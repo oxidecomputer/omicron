@@ -1413,6 +1413,13 @@ CREATE TYPE IF NOT EXISTS omicron.public.instance_cpu_platform AS ENUM (
   'amd_turin_v2'
 );
 
+CREATE TYPE IF NOT EXISTS omicron.public.instance_virtual_platform AS ENUM (
+  'initial_v1',
+  'initial_latest',
+  'generic_v1',
+  'generic_latest'
+);
+
 /*
  * Represents the *desired* state of an instance, as requested by the user.
  */
@@ -1574,6 +1581,15 @@ CREATE TABLE IF NOT EXISTS omicron.public.instance (
      * The means by which to stop the instance.
      */
     shutdown_policy_action omicron.public.instance_shutdown_action NOT NULL,
+
+    /*
+     * A selector for the required virtual platform for this instance.
+     *
+     * This can select either a specific VMM virtual platform, or more specify
+     * how one should be selected when a virtual machine for this instance is
+     * created.
+     */
+    virtual_platform omicron.public.instance_virtual_platform NOT NULL,
 
     CONSTRAINT vmm_iff_active_propolis CHECK (
         ((state = 'vmm') AND (active_propolis_id IS NOT NULL)) OR
@@ -6909,6 +6925,11 @@ CREATE TYPE IF NOT EXISTS omicron.public.vmm_cpu_platform AS ENUM (
   'amd_turin_v2'
 );
 
+CREATE TYPE IF NOT EXISTS omicron.public.vmm_virtual_platform AS ENUM (
+  'initial_v1',
+  'generic_v1'
+);
+
 /* Describes why a VMM record is in the 'failed' `vmm_state`. */
 CREATE TYPE IF NOT EXISTS omicron.public.vmm_failure_reason AS ENUM (
     /*
@@ -6972,6 +6993,7 @@ CREATE TABLE IF NOT EXISTS omicron.public.vmm (
      * state has not been modified by an update.
      */
     stop_for_update_disposition_generation INT8,
+    virtual_platform omicron.public.vmm_virtual_platform NOT NULL,
 
     -- If a VMM is in the 'failed' state, it must have a failure reason; VMMs
     -- not in the 'failed' state are allowed to keep a stale reason from an
@@ -10662,7 +10684,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '333.0.0', NULL)
+    (TRUE, NOW(), NOW(), '334.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;

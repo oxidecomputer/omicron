@@ -458,6 +458,7 @@ table! {
         enable_jumbo_frames -> Bool,
         shutdown_policy_timeout -> Nullable<Interval>,
         shutdown_policy_action -> crate::enums::InstanceShutdownActionEnum,
+        virtual_platform -> crate::enums::InstanceVirtualPlatformEnum,
     }
 }
 
@@ -478,6 +479,7 @@ table! {
         cpu_platform -> crate::enums::VmmCpuPlatformEnum,
         failure_reason -> Nullable<crate::enums::VmmFailureReasonEnum>,
         stop_for_update_disposition_generation -> Nullable<Int8>,
+        virtual_platform -> crate::enums::VmmVirtualPlatformEnum,
     }
 }
 joinable!(vmm -> sled (sled_id));

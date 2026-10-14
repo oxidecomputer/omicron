@@ -600,12 +600,18 @@ impl super::Nexus {
             auto_restart_policy,
             boot_disk,
             cpu_platform,
+            virtual_platform,
             multicast_groups,
             enable_jumbo_frames,
             stop_timeout_seconds,
         } = params;
 
-        check_instance_cpu_memory_sizes(*ncpus, *memory)?;
+        check_instance_settings(
+            *virtual_platform,
+            *ncpus,
+            *memory,
+            **cpu_platform,
+        )?;
 
         // Opting in to jumbo frames requires the fleet-wide opt-in. Opting out
         // (`Some(false)`) is always allowed.
@@ -650,6 +656,7 @@ impl super::Nexus {
             *ncpus,
             *memory,
             **cpu_platform,
+            *virtual_platform,
             *enable_jumbo_frames,
             (*stop_timeout_seconds).into(),
         );
@@ -690,7 +697,12 @@ impl super::Nexus {
         let (.., authz_project) =
             project_lookup.lookup_for(authz::Action::CreateChild).await?;
 
-        check_instance_cpu_memory_sizes(params.ncpus, params.memory)?;
+        check_instance_settings(
+            params.virtual_platform,
+            params.ncpus,
+            params.memory,
+            params.cpu_platform,
+        )?;
 
         let all_disks: Vec<&instance::InstanceDiskAttachment> =
             params.boot_disk.iter().chain(params.disks.iter()).collect();
@@ -3302,11 +3314,12 @@ pub(crate) async fn process_vmm_update(
     })
 }
 
-/// Determines whether the supplied instance sizes (CPU count and memory size)
-/// are acceptable.
-fn check_instance_cpu_memory_sizes(
+/// Determines whether the supplied instance settings are acceptable.
+fn check_instance_settings(
+    virtual_platform: instance::InstanceVirtualPlatform,
     ncpus: instance::InstanceCpuCount,
     memory: ByteCount,
+    cpu_platform: Option<instance::InstanceCpuPlatform>,
 ) -> Result<(), Error> {
     if ncpus.0 > MAX_VCPU_PER_INSTANCE {
         return Err(Error::invalid_request(&format!(
@@ -3351,6 +3364,60 @@ fn check_instance_cpu_memory_sizes(
                 ByteCount::try_from(MAX_MEMORY_BYTES_PER_INSTANCE).unwrap()
             ),
         ));
+    }
+
+    // The virtual platform for this instance may be pickier than the global
+    // checks we've done above.
+    //
+    // Pick a specific virtual platform to do platform-specific checks against.
+    // This is mostly a choice to treat `*_latest` platforms as the latest as of
+    // right now - if a future Nexus would have a newer virtual platform that
+    // allows a config we reject here... try again then?
+    let db_platform =
+        crate::db::model::InstanceVirtualPlatform::from(virtual_platform);
+    let effective_platform = db_platform.select_vmm_platform();
+    let platform_definition =
+        crate::app::instance_platform::PlatformDefinition::definition_for(
+            effective_platform,
+        );
+
+    fn virtual_platform_desc(
+        actual_platform: crate::db::model::InstanceVirtualPlatform,
+        effective_platform: crate::db::model::VmmVirtualPlatform,
+    ) -> String {
+        if actual_platform == effective_platform.into() {
+            actual_platform.name().to_string()
+        } else {
+            format!(
+                "{} (currently: {})",
+                actual_platform.name(),
+                effective_platform.name()
+            )
+        }
+    }
+
+    let platform_max_vcpus = platform_definition.max_cpus(cpu_platform);
+    if ncpus.0 > platform_max_vcpus {
+        return Err(Error::invalid_value(
+            "ncpus",
+            format!(
+                "virtual platform {} does not support more than {} vCPUs",
+                virtual_platform_desc(db_platform, effective_platform),
+                platform_max_vcpus,
+            ),
+        ));
+    }
+
+    if platform_definition.has_smt() {
+        if !ncpus.0.is_multiple_of(2) {
+            return Err(Error::invalid_value(
+                "ncpus",
+                format!(
+                    "virtual platform {} does not support odd vCPU counts",
+                    virtual_platform_desc(db_platform, effective_platform),
+                ),
+            ));
+        }
     }
 
     Ok(())
@@ -3465,9 +3532,10 @@ mod tests {
     use core::time::Duration;
     use futures::{SinkExt, StreamExt};
     use instance::InstanceNetworkInterfaceAttachment;
+    use instance::InstanceVirtualPlatform;
     use nexus_db_model::{
         Instance as DbInstance, InstanceState as DbInstanceState,
-        VmmCpuPlatform, VmmState as DbVmmState,
+        VmmCpuPlatform, VmmState as DbVmmState, VmmVirtualPlatform,
     };
     use nexus_types::external_api::instance;
     use omicron_common::api::external::{
@@ -3591,6 +3659,7 @@ mod tests {
             disks: vec![],
             boot_disk: None,
             cpu_platform: None,
+            virtual_platform: InstanceVirtualPlatform::GenericLatest,
             ssh_public_keys: None,
             start: false,
             auto_restart_policy: Default::default(),
@@ -3614,6 +3683,7 @@ mod tests {
                 .unwrap(),
             0,
             VmmCpuPlatform::SledDefault,
+            VmmVirtualPlatform::InitialV1,
         );
 
         (instance, vmm)
@@ -3951,6 +4021,7 @@ mod tests {
             disks: vec![],
             boot_disk: None,
             cpu_platform: None,
+            virtual_platform: InstanceVirtualPlatform::GenericLatest,
             ssh_public_keys: None,
             start: false,
             auto_restart_policy: Default::default(),

@@ -202,10 +202,12 @@ pub mod instance {
 
     pub use crate::v2026_11_11_00::instance::InstanceStopOrRebootParams;
 
-    pub use crate::v2026_11_30_00::instance::Instance;
-    pub use crate::v2026_11_30_00::instance::InstanceCreate;
-    pub use crate::v2026_11_30_00::instance::InstanceUpdate;
     pub use crate::v2026_11_30_00::instance::StopTimeoutSeconds;
+
+    pub use crate::v2026_12_10_00::instance::Instance;
+    pub use crate::v2026_12_10_00::instance::InstanceCreate;
+    pub use crate::v2026_12_10_00::instance::InstanceUpdate;
+    pub use crate::v2026_12_10_00::instance::InstanceVirtualPlatform;
 }
 
 pub mod internet_gateway {

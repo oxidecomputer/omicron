@@ -12,8 +12,9 @@ use serde::Serialize;
 use std::convert::TryFrom;
 use uuid::Uuid;
 
-pub use propolis_client::instance_spec::CpuTopology;
-pub use propolis_client::{CrucibleOpts, VolumeConstructionRequest};
+pub use propolis_client::{
+    CrucibleOpts, VolumeConstructionRequest, instance_spec::CpuTopology,
+};
 progenitor::generate_api!(
     spec = "../../openapi/sled-agent/sled-agent-latest.json",
     interface = Positional,
