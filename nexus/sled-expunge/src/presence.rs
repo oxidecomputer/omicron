@@ -9,12 +9,20 @@ use iddqd::IdOrdMap;
 use iddqd::id_upcast;
 use nexus_types::internal_api::background::SledExpungeMgsFailure;
 use nexus_types::internal_api::background::SledExpungeRackAbsence;
+use nexus_types::inventory::Collection;
+use nexus_types::inventory::SpType;
 use nexus_types::sled_expunge::RackScanCubbyUnidentified;
 use nexus_types::sled_expunge::SledCubbyBaseboard;
 use nexus_types::sled_expunge::SledCubbyIgnition;
+use nexus_types::sled_expunge::SledExpungeRefusal;
+use nexus_types::sled_expunge::SledExpungeRequestCreateError;
 use nexus_types::sled_expunge::SledExpungeUnidentifiedCubbies;
 use nexus_types::sled_expunge::UnidentifiedCubby;
+use omicron_common::api::external::Error;
+use omicron_uuid_kinds::RackUuid;
+use omicron_uuid_kinds::SledUuid;
 use sled_hardware_types::BaseboardId;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::net::SocketAddrV6;
 
@@ -203,13 +211,137 @@ impl SledExpungeLivePresence {
     }
 }
 
+// TODO-RAINCLAUDE: What the latest inventory collection says about where a
+// sled is, for request creation. `InCubby` means the collection has the sled's
+// SP in a sled cubby of the sled's rack. `NotInInventory` means the collection
+// has neither the sled's SP nor its sled agent, so creation runs the rack-wide
+// scan through MGS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SledExpungeInventoryPresence {
+    InCubby { sp_slot: u16 },
+    NotInInventory,
+}
+
+impl SledExpungeInventoryPresence {
+    // TODO-RAINCLAUDE: Reads where the sled is from the latest collection. The
+    // other cases are refused:
+    // * The collection has the sled's sled agent but not its SP. The sled is
+    //   running, but its cubby is unknown, so it can't be powered off safely.
+    //   This is a 409.
+    // * The collection has the sled's SP in a sled cubby of another rack. That
+    //   is physically possible, so it is also a 409.
+    // * The collection has the sled's baseboard on a switch or power shelf SP.
+    //   That can't happen, so the collection is corrupt, and this is a 500.
+    pub fn for_collection(
+        collection: &Collection,
+        sled_id: SledUuid,
+        rack_id: RackUuid,
+        baseboard_id: &BaseboardId,
+    ) -> Result<Self, SledExpungeRequestCreateError> {
+        let not_in_sled_cubby = |kind: &str, slot: u16| {
+            SledExpungeRequestCreateError::Other(Error::internal_error(
+                format!(
+                    "sled expunge inventory presence for sled {sled_id}: \
+                     inventory collection {} has the sled's baseboard \
+                     {baseboard_id} on a {kind} SP in slot {slot}, but a \
+                     sled's baseboard can only be on a sled SP",
+                    collection.id,
+                ),
+            ))
+        };
+        match collection.sps.get(baseboard_id) {
+            Some(sp) => match sp.sp_type {
+                SpType::Sled if sp.rack_id == rack_id => {
+                    Ok(Self::InCubby { sp_slot: sp.sp_slot })
+                }
+                SpType::Sled => Err(SledExpungeRequestCreateError::Refused(
+                    SledExpungeRefusal::SpInOtherRack {
+                        sled_id,
+                        rack_id,
+                        collection_id: collection.id,
+                        sp_slot: sp.sp_slot,
+                        sp_rack_id: sp.rack_id,
+                    },
+                )),
+                SpType::Switch => Err(not_in_sled_cubby("switch", sp.sp_slot)),
+                SpType::Power => {
+                    Err(not_in_sled_cubby("power shelf", sp.sp_slot))
+                }
+            },
+            None if collection.sled_agents.contains_key(&sled_id) => {
+                Err(SledExpungeRequestCreateError::Refused(
+                    SledExpungeRefusal::SpNotInInventory {
+                        sled_id,
+                        collection_id: collection.id,
+                    },
+                ))
+            }
+            None => Ok(Self::NotInInventory),
+        }
+    }
+}
+
+// TODO-RAINCLAUDE: The baseboards that the latest inventory collection found
+// in a rack's sled cubbies, at most one per cubby. Request creation's rack-wide
+// scan counts these cubbies as identified without an `sp_get`, so that an SP
+// that was inventoried but has since stopped answering doesn't leave its cubby
+// unidentified. The `sled_expunge` task's scans start from an empty set.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SledExpungeInventoriedCubbies(IdOrdMap<SledCubbyBaseboard>);
+
+impl SledExpungeInventoriedCubbies {
+    // TODO-RAINCLAUDE: Collects the baseboards that `collection` found in
+    // `rack_id`'s sled cubbies. A cubby in which the collection found two
+    // different baseboards is left out, because the collection doesn't say
+    // which of them is there, so the scan identifies that cubby live.
+    pub fn from_collection(collection: &Collection, rack_id: RackUuid) -> Self {
+        let mut baseboards: BTreeMap<u16, Option<&BaseboardId>> =
+            BTreeMap::new();
+        for (baseboard_id, sp) in &collection.sps {
+            let in_sled_cubby = match sp.sp_type {
+                SpType::Sled => true,
+                SpType::Switch | SpType::Power => false,
+            };
+            if !in_sled_cubby || sp.rack_id != rack_id {
+                continue;
+            }
+            baseboards
+                .entry(sp.sp_slot)
+                .and_modify(|baseboard| *baseboard = None)
+                .or_insert(Some(baseboard_id));
+        }
+        let mut inventoried = IdOrdMap::new();
+        for (slot, baseboard) in baseboards {
+            if let Some(baseboard_id) = baseboard {
+                inventoried
+                    .insert_unique(SledCubbyBaseboard {
+                        slot,
+                        baseboard_id: baseboard_id.clone(),
+                    })
+                    .expect("a BTreeMap has one entry per slot");
+            }
+        }
+        Self(inventoried)
+    }
+
+    pub fn get(&self, slot: u16) -> Option<&BaseboardId> {
+        self.0.get(&slot).map(|baseboard| &baseboard.baseboard_id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Utc;
+    use gateway_types::component::PowerState;
     use iddqd::id_ord_map;
+    use nexus_inventory::CollectionBuilder;
+    use nexus_inventory::examples::representative;
+    use nexus_types::inventory::ServiceProcessor;
     use nexus_types::sled_expunge::CubbyUnidentified;
     use proptest::prelude::*;
     use std::net::Ipv6Addr;
+    use std::sync::Arc;
     use test_strategy::proptest;
 
     // --- Cubbies to identify ---
@@ -537,6 +669,162 @@ mod tests {
                      unidentified",
                 );
             }
+        }
+    }
+
+    // --- Inventory presence ---
+
+    const EXAMPLE_SLED_ID: SledUuid =
+        SledUuid::from_u128(0x5d1a3c1e_0b6e_4f43_9a3b_1f0d5e6c7a81);
+    const EXAMPLE_RACK_ID: RackUuid =
+        RackUuid::from_u128(0x9f3c5e30_2d80_4165_9c5d_3b2f7a8e9ca3);
+    const EXAMPLE_OTHER_RACK_ID: RackUuid =
+        RackUuid::from_u128(0xa04d6f41_3e91_4276_8d6e_4c3a8b9fadb4);
+    const INVENTORY_PRESENCE_TEST: &str =
+        "test_sled_expunge_inventory_presence_for_collection";
+
+    // TODO-RAINCLAUDE: Builds a collection that has one SP, for
+    // `baseboard_id`, in slot `sp_slot` of type `sp_type` in rack `rack_id`.
+    fn collection_with_sp(
+        baseboard_id: &BaseboardId,
+        sp_type: SpType,
+        sp_slot: u16,
+        rack_id: RackUuid,
+    ) -> Collection {
+        let mut collection =
+            CollectionBuilder::new(INVENTORY_PRESENCE_TEST).build();
+        collection.sps.insert(
+            Arc::new(baseboard_id.clone()),
+            ServiceProcessor {
+                time_collected: Utc::now(),
+                source: INVENTORY_PRESENCE_TEST.to_string(),
+                sp_type,
+                sp_slot,
+                baseboard_revision: 0,
+                hubris_archive: String::new(),
+                power_state: PowerState::A0,
+                rack_id,
+            },
+        );
+        collection
+    }
+
+    #[test]
+    fn test_sled_expunge_inventory_presence_for_collection() {
+        let baseboard = |serial: &str| BaseboardId {
+            part_number: "913-0000019".to_string(),
+            serial_number: serial.to_string(),
+        };
+        let ours = baseboard("ours");
+
+        let in_this_rack =
+            collection_with_sp(&ours, SpType::Sled, 4, EXAMPLE_RACK_ID);
+        let in_other_rack =
+            collection_with_sp(&ours, SpType::Sled, 3, EXAMPLE_OTHER_RACK_ID);
+        let on_switch =
+            collection_with_sp(&ours, SpType::Switch, 1, EXAMPLE_RACK_ID);
+        let on_power_shelf =
+            collection_with_sp(&ours, SpType::Power, 0, EXAMPLE_RACK_ID);
+        let neither = collection_with_sp(
+            &baseboard("other"),
+            SpType::Sled,
+            4,
+            EXAMPLE_RACK_ID,
+        );
+        // TODO-RAINCLAUDE: The representative collection's sled agents are
+        // the easiest complete `SledAgent` values to borrow. Only the sled ID
+        // matters here.
+        let mut sled_agent = representative()
+            .builder
+            .build()
+            .sled_agents
+            .into_iter()
+            .next()
+            .expect("the representative collection has a sled agent");
+        sled_agent.sled_id = EXAMPLE_SLED_ID;
+        let mut sled_agent_without_sp = collection_with_sp(
+            &baseboard("other"),
+            SpType::Sled,
+            4,
+            EXAMPLE_RACK_ID,
+        );
+        sled_agent_without_sp
+            .sled_agents
+            .insert_unique(sled_agent)
+            .expect("the collection has no other sled agent");
+
+        let cases = [
+            (
+                "our SP in a sled cubby of this rack places the sled there",
+                &in_this_rack,
+                Ok(SledExpungeInventoryPresence::InCubby { sp_slot: 4 }),
+            ),
+            (
+                "our SP in a sled cubby of another rack is refused",
+                &in_other_rack,
+                Err(SledExpungeRequestCreateError::Refused(
+                    SledExpungeRefusal::SpInOtherRack {
+                        sled_id: EXAMPLE_SLED_ID,
+                        rack_id: EXAMPLE_RACK_ID,
+                        collection_id: in_other_rack.id,
+                        sp_slot: 3,
+                        sp_rack_id: EXAMPLE_OTHER_RACK_ID,
+                    },
+                )),
+            ),
+            (
+                "our sled agent without our SP is refused",
+                &sled_agent_without_sp,
+                Err(SledExpungeRequestCreateError::Refused(
+                    SledExpungeRefusal::SpNotInInventory {
+                        sled_id: EXAMPLE_SLED_ID,
+                        collection_id: sled_agent_without_sp.id,
+                    },
+                )),
+            ),
+            (
+                "neither our SP nor our sled agent leaves the sled to the scan",
+                &neither,
+                Ok(SledExpungeInventoryPresence::NotInInventory),
+            ),
+            (
+                "our baseboard on a switch SP is an internal error",
+                &on_switch,
+                Err(SledExpungeRequestCreateError::Other(
+                    Error::internal_error(format!(
+                        "sled expunge inventory presence for sled \
+                         {EXAMPLE_SLED_ID}: inventory collection {} has the \
+                         sled's baseboard {ours} on a switch SP in slot 1, \
+                         but a sled's baseboard can only be on a sled SP",
+                        on_switch.id,
+                    )),
+                )),
+            ),
+            (
+                "our baseboard on a power shelf SP is an internal error",
+                &on_power_shelf,
+                Err(SledExpungeRequestCreateError::Other(
+                    Error::internal_error(format!(
+                        "sled expunge inventory presence for sled \
+                         {EXAMPLE_SLED_ID}: inventory collection {} has the \
+                         sled's baseboard {ours} on a power shelf SP in slot \
+                         0, but a sled's baseboard can only be on a sled SP",
+                        on_power_shelf.id,
+                    )),
+                )),
+            ),
+        ];
+        for (description, collection, expected) in cases {
+            assert_eq!(
+                SledExpungeInventoryPresence::for_collection(
+                    collection,
+                    EXAMPLE_SLED_ID,
+                    EXAMPLE_RACK_ID,
+                    &ours,
+                ),
+                expected,
+                "{description}",
+            );
         }
     }
 }

@@ -16,6 +16,7 @@ use nexus_sled_expunge::RackCubbyScan;
 use nexus_sled_expunge::SledCubbyIdentity;
 use nexus_sled_expunge::SledCubbyIdentityEntry;
 use nexus_sled_expunge::SledExpungeCubbiesToIdentify;
+use nexus_sled_expunge::SledExpungeInventoriedCubbies;
 use nexus_types::internal_api::background::SledExpungeMgsFailure;
 use nexus_types::internal_api::background::SledExpungeMgsPowerOffFailure;
 use nexus_types::internal_api::background::SledPoweredDown;
@@ -37,20 +38,41 @@ use tokio::sync::OnceCell;
 #[derive(Debug)]
 pub(crate) struct RackMgs {
     rack: RackGateways,
-    // TODO-RAINCLAUDE: The rack-wide cubby scan, shared by every request in
-    // the rack for one activation. It is lazy, because whether a rack needs a
-    // scan is known only after each request's attempt at its recorded cubby,
-    // and most activations need none. The first request that needs it runs
-    // it, and later requests get the same result, including an unavailable
-    // ignition list. If that first request times out mid-scan, the next one
-    // starts the scan over. A later request may see results that are minutes
-    // old.
+    // TODO-RAINCLAUDE: The cubbies that the scan counts as identified without
+    // an `sp_get`. Request creation fills this from the latest inventory
+    // collection through `with_inventoried_cubbies`. The `sled_expunge` task
+    // builds its `RackMgs` with `new`, so this is empty there.
+    inventoried: SledExpungeInventoriedCubbies,
+    // TODO-RAINCLAUDE: The rack-wide cubby scan, which runs at most once for
+    // each `RackMgs`. Request creation builds a new `RackMgs` for each call.
+    // The `sled_expunge` task builds one per rack for each activation, and
+    // runs the scan only when a request needs it, because most activations
+    // don't. Later requests in the rack get the same result, even if it is an
+    // unavailable ignition list or minutes old. If the request that started
+    // the scan times out, the next request starts it over.
     cubby_scan: OnceCell<RackCubbyScan>,
 }
 
 impl RackMgs {
+    // TODO-RAINCLAUDE: Creates a `RackMgs` whose scan reads every cubby
+    // through MGS. The `sled_expunge` task uses this, because only MGS reads
+    // made after the removal reached `Committing` may decide a request's
+    // outcome, and an inventory collection may be older than that.
     pub(crate) fn new(rack: RackGateways) -> Self {
-        Self { rack, cubby_scan: OnceCell::new() }
+        Self::with_inventoried_cubbies(
+            rack,
+            SledExpungeInventoriedCubbies::default(),
+        )
+    }
+
+    // TODO-RAINCLAUDE: Creates a `RackMgs` whose scan counts the cubbies in
+    // `inventoried` as identified without an `sp_get`. Request creation uses
+    // this with the baseboards from the latest inventory collection.
+    pub(crate) fn with_inventoried_cubbies(
+        rack: RackGateways,
+        inventoried: SledExpungeInventoriedCubbies,
+    ) -> Self {
+        Self { rack, inventoried, cubby_scan: OnceCell::new() }
     }
 
     /// Powers off the sled in one cubby, trying one MGS at a time.
@@ -175,9 +197,10 @@ impl RackMgs {
         PowerOffAtSlotOutcome::NotPoweredOff { failed_attempts }
     }
 
-    // TODO-RAINCLAUDE: Returns the rack's cubby scan, running it unless a
-    // request in this activation already has. `log` is the activation's
-    // logger, because the scan serves every request in the rack.
+    // TODO-RAINCLAUDE: Returns the rack's cubby scan, running it only if this
+    // `RackMgs` hasn't already (in the task, for an earlier request in the
+    // same activation). In the task, `log` is the activation's logger, because
+    // the scan serves every request in the rack.
     pub(crate) async fn cubby_scan(&self, log: &Logger) -> &RackCubbyScan {
         self.cubby_scan.get_or_init(|| self.scan_cubbies(log)).await
     }
@@ -185,8 +208,9 @@ impl RackMgs {
     // TODO-RAINCLAUDE: Scans the rack's sled cubbies. The ignition list comes
     // from the first MGS, in discovery order, that returns a usable one,
     // because one MGS's list is enough to rule a sled out of the rack. Every
-    // cubby that list says to identify is then read with an `sp_get`. Nothing
-    // here retries, other than by failing over to the next MGS.
+    // cubby that list says to identify is then read with an `sp_get`, unless
+    // `inventoried` has its baseboard. Nothing here retries, other than by
+    // failing over to the next MGS.
     //
     // TODO-RAINCLAUDE: Trusting one MGS has a known gap. Each switch reaches
     // each cubby over its own ignition link, so if this switch's link to a
@@ -253,18 +277,27 @@ impl RackMgs {
         RackCubbyScan::Scanned { mgs: listing_mgs.addr, identities }
     }
 
-    // TODO-RAINCLAUDE: Identifies the baseboard in one sled cubby by asking
-    // each MGS in turn, starting with `listing_mgs`, until one reads a
-    // baseboard there. A baseboard read through any MGS is conclusive. If no
-    // MGS reads one, only `listing_mgs`'s reason is kept, because
-    // `SledCubbyIdentity::Unidentified` carries a single reason. Each failure
-    // is logged in `read_sled_cubby`.
+    // TODO-RAINCLAUDE: Identifies the baseboard in one sled cubby. If
+    // `inventoried` has the cubby's baseboard, that baseboard is the answer,
+    // and no MGS is asked. Otherwise, each MGS is asked in turn, starting with
+    // `listing_mgs`, until one reads a baseboard there. A baseboard read
+    // through any MGS is conclusive. If no MGS reads one, only `listing_mgs`'s
+    // reason is kept, because `SledCubbyIdentity::Unidentified` carries a
+    // single reason. Each failure is logged in `read_sled_cubby`.
     async fn identify_cubby(
         &self,
         log: &Logger,
         listing_mgs: &GatewayClient,
         slot: u16,
     ) -> SledCubbyIdentityEntry {
+        // TODO-RAINCLAUDE: Without this lookup, an inventoried SP that has
+        // since stopped answering would make creation return a 409.
+        if let Some(baseboard) = self.inventoried.get(slot) {
+            return SledCubbyIdentityEntry {
+                slot,
+                identity: SledCubbyIdentity::Known(baseboard.clone()),
+            };
+        }
         // TODO-RAINCLAUDE: The MGS that returned the ignition list is tried
         // first, because the MGSes before it in discovery order just failed.
         // If one of them is hung, trying it again would make every cubby wait
