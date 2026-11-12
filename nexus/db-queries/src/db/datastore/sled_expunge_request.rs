@@ -117,7 +117,8 @@ pub enum SledTqRemovalStatusOutcome {
 
 /// The result of creation checks that don't need to know the location of the
 /// sled.
-enum SledExpungeValidation {
+#[derive(Clone, Debug)]
+pub enum SledExpungeValidation {
     /// The sled already has an unfinished request.
     Existing(SledExpungeRequest),
     /// The sled passed all validation checks, and its location can now be
@@ -313,6 +314,45 @@ impl DataStore {
         )
         .filter(unfinished_state())
         .select(DbSledExpungeRequest::as_select())
+    }
+
+    // TODO-RAINCLAUDE: Runs the creation checks that don't need to know where
+    // the sled is, outside a transaction, so that the caller can run them
+    // before it probes MGS. `sled_expunge_request_create` runs them again.
+    pub async fn sled_expunge_request_validate(
+        &self,
+        opctx: &OpContext,
+        authz_sled: &authz::Sled,
+        authz_tq: &authz::TrustQuorumConfig,
+        acknowledged_serial: &str,
+    ) -> Result<SledExpungeValidation, SledExpungeRequestCreateError> {
+        opctx
+            .authorize(authz::Action::Modify, authz_sled)
+            .await
+            .map_err(SledExpungeRequestCreateError::Other)?;
+        opctx
+            .authorize(authz::Action::Modify, authz_tq)
+            .await
+            .map_err(SledExpungeRequestCreateError::Other)?;
+        let conn = self
+            .pool_connection_authorized(opctx)
+            .await
+            .map_err(SledExpungeRequestCreateError::Other)?;
+
+        let err = OptionalError::new();
+        Self::sled_expunge_request_validate_conn(
+            &conn,
+            authz_sled,
+            acknowledged_serial,
+            &err,
+        )
+        .await
+        .map_err(|error| match err.take() {
+            Some(error) => error,
+            None => SledExpungeRequestCreateError::Other(
+                public_error_from_diesel(error, ErrorHandler::Server),
+            ),
+        })
     }
 
     /// Creates a sled expunge request (RFD 747), or returns the

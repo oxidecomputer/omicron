@@ -105,6 +105,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_04_00, SLED_EXPUNGE_REQUESTS),
     (2026_12_02_01, WICKET_SSH_AUTH),
     (2026_12_02_00, ADD_OPERATOR_NOTES_TO_UPDATE_STATUS),
     (2026_12_01_00, ADOPT_RACK),
@@ -8322,6 +8323,74 @@ pub trait NexusExternalApi {
         HttpResponseOk<latest::sled::SledProvisionPolicyResponse>,
         HttpError,
     >;
+
+    // TODO-RAINCLAUDE: Expunge sled
+    //
+    // Rain will write the rest of this doc. It should cover the following:
+    // * What the endpoint does, and that the expunge is carried out
+    //   asynchronously through a sled expunge request.
+    // * The serial number in the body, which confirms which sled the caller
+    //   means.
+    // * The two dispositions in the response.
+    // * The refusals. This includes the 503, which is returned for a sled that
+    //   is missing from inventory when MGS can't be reached or no MGS returns a
+    //   usable ignition list, so the rack can't be checked for the sled. The
+    //   caller should retry later.
+    // * How the sled is powered off, in brief. The details are on
+    //   `SledExpungePowerOffOutcome`.
+    // * The risks described in RFD 747.
+    // * How to follow a request. The call returns before the sled is expunged,
+    //   so clients poll `sled_expunge_request_view` until the request is
+    //   `done`, `aborted` or `failed`. `done` means that the sled's policy and
+    //   the policies of its disks are now expunged, in the same transaction.
+    //   The system then expunges the sled's zones through the blueprint
+    //   planner, when automatic planning is enabled. While the request is
+    //   unfinished, `last_error` is the latest error that the system is
+    //   retrying, and `time_state_updated` shows how long the request has been
+    //   in its current state.
+    #[endpoint {
+        method = POST,
+        path = "/v1/system/hardware/sleds/{sled_id}/expunge",
+        tags = ["system/hardware"],
+        versions = VERSION_SLED_EXPUNGE_REQUESTS..,
+    }]
+    async fn sled_expunge(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<latest::path_params::SledPath>,
+        params: TypedBody<latest::sled::SledExpungeParams>,
+    ) -> Result<
+        HttpResponseAccepted<latest::sled::SledExpungeResponse>,
+        HttpError,
+    >;
+
+    // TODO-RAINCLAUDE: List sled expunge requests
+    //
+    // Requests in every state are listed, oldest first by default.
+    #[endpoint {
+        method = GET,
+        path = "/v1/system/hardware/sled-expunge-requests",
+        tags = ["system/hardware"],
+        versions = VERSION_SLED_EXPUNGE_REQUESTS..,
+    }]
+    async fn sled_expunge_request_list(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<PaginatedByTimeAndId>,
+    ) -> Result<
+        HttpResponseOk<ResultsPage<latest::sled::SledExpungeRequest>>,
+        HttpError,
+    >;
+
+    // TODO-RAINCLAUDE: Fetch sled expunge request
+    #[endpoint {
+        method = GET,
+        path = "/v1/system/hardware/sled-expunge-requests/{sled_expunge_request_id}",
+        tags = ["system/hardware"],
+        versions = VERSION_SLED_EXPUNGE_REQUESTS..,
+    }]
+    async fn sled_expunge_request_view(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<latest::path_params::SledExpungeRequestPath>,
+    ) -> Result<HttpResponseOk<latest::sled::SledExpungeRequest>, HttpError>;
 
     /// List instances running on given sled
     #[endpoint {

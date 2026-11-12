@@ -133,3 +133,5 @@ pub mod v2026_12_01_00;
 pub mod v2026_12_02_00;
 #[path = "wicket_ssh_auth/mod.rs"]
 pub mod v2026_12_02_01;
+#[path = "sled_expunge_requests/mod.rs"]
+pub mod v2026_12_04_00;

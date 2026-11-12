@@ -20,6 +20,8 @@ pub use presence::RackCubbyScan;
 pub use presence::SledCubbyIdentity;
 pub use presence::SledCubbyIdentityEntry;
 pub use presence::SledExpungeCubbiesToIdentify;
+pub use presence::SledExpungeInventoriedCubbies;
+pub use presence::SledExpungeInventoryPresence;
 pub use presence::SledExpungeLivePresence;
 pub use trust_quorum::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
 pub use trust_quorum::TqDecision;

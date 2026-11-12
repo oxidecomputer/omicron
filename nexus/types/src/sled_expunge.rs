@@ -3,6 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use crate::deployment::SledFilter;
+use crate::external_api::rack::RackMembershipVersion;
+use crate::external_api::sled as views;
 use crate::external_api::sled::SledPolicy;
 use crate::external_api::sled::SledState;
 use crate::internal_api::background::SledExpungeMgsPowerOffFailure;
@@ -16,6 +18,7 @@ use iddqd::IdOrdMap;
 use iddqd::id_upcast;
 use omicron_common::api::external::Error;
 use omicron_generation_kinds::SledExpungeRequestGeneration;
+use omicron_uuid_kinds::CollectionUuid;
 use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SledExpungeRequestUuid;
@@ -24,6 +27,8 @@ use serde::Deserialize;
 use serde::Serialize;
 use sled_hardware_types::BaseboardId;
 use std::fmt;
+use swrite::SWrite;
+use swrite::swrite;
 use trust_quorum_types::membership::TRUST_QUORUM_MIN_MEMBERS;
 use trust_quorum_types::types::Epoch;
 
@@ -95,6 +100,21 @@ pub enum SledExpungeRefusal {
         sled_id: SledUuid,
         rack_id: RackUuid,
         num_members: usize,
+    },
+    SpInOtherRack {
+        sled_id: SledUuid,
+        rack_id: RackUuid,
+        collection_id: CollectionUuid,
+        sp_slot: u16,
+        sp_rack_id: RackUuid,
+    },
+    SpNotInInventory {
+        sled_id: SledUuid,
+        collection_id: CollectionUuid,
+    },
+    CubbiesUnidentified {
+        sled_id: SledUuid,
+        cubbies: SledExpungeUnidentifiedCubbies,
     },
 }
 
@@ -194,6 +214,70 @@ impl SledExpungeRefusal {
                  {TRUST_QUORUM_MIN_MEMBERS}, so this sled can't be removed \
                  from it. Contact Oxide support."
             )),
+            Self::SpInOtherRack {
+                sled_id,
+                rack_id,
+                collection_id,
+                sp_slot,
+                sp_rack_id,
+            } => Error::conflict(format!(
+                "Cannot expunge sled {sled_id}: the latest inventory \
+                 collection ({collection_id}) found its service processor in \
+                 sled cubby {sp_slot} of rack {sp_rack_id}, but the sled is in \
+                 rack {rack_id}, so Nexus can't tell which cubby to power off. \
+                 Contact \
+                 Oxide support."
+            )),
+            Self::SpNotInInventory { sled_id, collection_id } => {
+                Error::conflict(format!(
+                    "Cannot expunge sled {sled_id}: the latest inventory \
+                     collection ({collection_id}) has a record from its sled \
+                     agent but none from its service processor, so Nexus \
+                     doesn't know which cubby to power off. Retry after the \
+                     next inventory collection; if this persists, check that \
+                     the sled's service processor is reachable, or contact \
+                     Oxide support."
+                ))
+            }
+            // TODO-RAINCLAUDE: Operators see this message, so for each cubby
+            // it gives only the cubby number and the kind of failure. The
+            // client error strings that `CubbyUnidentified` carries stay in the
+            // Nexus log, along with the MGS addresses.
+            Self::CubbiesUnidentified { sled_id, cubbies } => {
+                let mut unidentified = String::new();
+                let mut sep = "";
+                for cubby in cubbies.iter() {
+                    let why = match &cubby.reason {
+                        RackScanCubbyUnidentified::ReadFailed {
+                            reason:
+                                CubbyUnidentified::SpUnreachable { error: _ },
+                        } => "its service processor did not answer",
+                        RackScanCubbyUnidentified::ReadFailed {
+                            reason:
+                                CubbyUnidentified::MgsRequestFailed { error: _ },
+                        } => {
+                            "the request to identify its baseboard through \
+                             MGS failed"
+                        }
+                        RackScanCubbyUnidentified::UnexpectedSystemType {
+                            system_type: _,
+                        } => {
+                            "ignition reports a system type that does not \
+                             belong in a sled cubby"
+                        }
+                    };
+                    swrite!(unidentified, "{sep}cubby {}: {why}", cubby.slot);
+                    sep = "; ";
+                }
+                Error::conflict(format!(
+                    "Cannot expunge sled {sled_id}: Nexus has no inventory \
+                     record of its service processor or its sled agent, but \
+                     the baseboards in some sled cubbies could not be \
+                     identified, so the sled may still be running in one of \
+                     them ({unidentified}). Retry after the next inventory \
+                     collection; if this persists, contact Oxide support."
+                ))
+            }
         }
     }
 }
@@ -465,6 +549,53 @@ impl SledExpungeRequestState {
                 power_off: SledExpungePowerOffProgress::Settled(power_off),
                 reason: _,
             } => Some(*power_off),
+        }
+    }
+
+    // TODO-RAINCLAUDE: Converts this state to its external view. A finished
+    // state never changes again, so `time_state_updated` is the time the
+    // request finished, and the view reports it as `time_completed`.
+    pub fn into_view(
+        self,
+        time_state_updated: DateTime<Utc>,
+    ) -> views::SledExpungeRequestState {
+        match self {
+            Self::WaitingForTrustQuorum { cubby, last_error } => {
+                views::SledExpungeRequestState::WaitingForTrustQuorum {
+                    cubby: cubby.map(views::SledExpungeCubby::from),
+                    last_error,
+                }
+            }
+            Self::PoweringOff { cubby, last_error } => {
+                views::SledExpungeRequestState::PoweringOff {
+                    cubby: cubby.map(views::SledExpungeCubby::from),
+                    last_error,
+                }
+            }
+            Self::Expunging { power_off, last_error } => {
+                views::SledExpungeRequestState::Expunging {
+                    power_off: power_off.into(),
+                    last_error,
+                }
+            }
+            Self::Done { power_off } => views::SledExpungeRequestState::Done {
+                power_off: power_off.into(),
+                time_completed: time_state_updated,
+            },
+            Self::Aborted { cubby, reason } => {
+                views::SledExpungeRequestState::Aborted {
+                    cubby: cubby.map(views::SledExpungeCubby::from),
+                    abort_reason: reason,
+                    time_completed: time_state_updated,
+                }
+            }
+            Self::InvariantViolation { power_off, reason } => {
+                views::SledExpungeRequestState::Failed {
+                    failure_reason: reason,
+                    power_off: power_off.into(),
+                    time_completed: time_state_updated,
+                }
+            }
         }
     }
 }
@@ -790,6 +921,89 @@ impl SledExpungeRequestTransition {
     }
 }
 
+impl From<SledExpungeRequest> for views::SledExpungeRequest {
+    fn from(request: SledExpungeRequest) -> Self {
+        let SledExpungeRequest {
+            id,
+            rack_id,
+            sled_id,
+            hw_baseboard_id: _,
+            baseboard_id,
+            tq_epoch,
+            state,
+            time_created,
+            time_modified,
+            time_state_updated,
+            generation: _,
+        } = request;
+        Self {
+            id,
+            rack_id,
+            sled_id,
+            baseboard_id,
+            status: state.into_view(time_state_updated),
+            rack_membership_version: RackMembershipVersion(tq_epoch.0),
+            time_created,
+            time_modified,
+            time_state_updated,
+        }
+    }
+}
+
+impl From<SledExpungeRecordedCubby> for views::SledExpungeCubby {
+    fn from(cubby: SledExpungeRecordedCubby) -> Self {
+        let SledExpungeRecordedCubby { slot, source } = cubby;
+        Self { slot, source: source.into() }
+    }
+}
+
+impl From<SledExpungeSpSlotSource> for views::SledExpungeCubbySource {
+    fn from(source: SledExpungeSpSlotSource) -> Self {
+        match source {
+            SledExpungeSpSlotSource::AtCreation(
+                SledExpungeCreationSpSlotSource::Inventory,
+            ) => Self::Inventory,
+            SledExpungeSpSlotSource::AtCreation(
+                SledExpungeCreationSpSlotSource::LiveScan,
+            ) => Self::LiveScan,
+            SledExpungeSpSlotSource::FoundAfterAbsent => Self::FoundAfterAbsent,
+            SledExpungeSpSlotSource::Relocated => Self::Relocated,
+        }
+    }
+}
+
+impl From<SledExpungePowerOff> for views::SledExpungePowerOffOutcome {
+    fn from(power_off: SledExpungePowerOff) -> Self {
+        match power_off {
+            SledExpungePowerOff::PoweredOff { cubby } => {
+                Self::PoweredOff { cubby: cubby.into() }
+            }
+            SledExpungePowerOff::AlreadyOff { cubby } => {
+                Self::AlreadyOff { cubby: cubby.into() }
+            }
+            SledExpungePowerOff::NotFound { last_known_cubby } => {
+                Self::NotFound {
+                    last_known_cubby: last_known_cubby
+                        .map(views::SledExpungeCubby::from),
+                }
+            }
+        }
+    }
+}
+
+impl From<SledExpungePowerOffProgress> for views::SledExpungePowerOffProgress {
+    fn from(progress: SledExpungePowerOffProgress) -> Self {
+        match progress {
+            SledExpungePowerOffProgress::Pending { cubby } => Self::Pending {
+                cubby: cubby.map(views::SledExpungeCubby::from),
+            },
+            SledExpungePowerOffProgress::Settled(power_off) => {
+                Self::Settled { outcome: power_off.into() }
+            }
+        }
+    }
+}
+
 // TODO-RAINCLAUDE: Why the rack-wide scan could not identify the baseboard in a
 // sled cubby. `ReadFailed` means every `sp_get` of the cubby failed, and
 // `reason` is the failure from the MGS whose ignition list the scan used.
@@ -927,8 +1141,9 @@ pub struct NoUnidentifiedCubbiesError;
 mod tests {
     use super::*;
     use crate::external_api::sled::SledProvisionPolicy;
+    use iddqd::id_ord_map;
+    use serde_json::json;
     use strum::VariantArray;
-    use swrite::SWrite;
     use swrite::swriteln;
 
     // --- Error message snapshots ---
@@ -939,6 +1154,10 @@ mod tests {
         SledUuid::from_u128(0x7e2b4d2f_1c7f_4054_8b4c_2a1e6f7d8b92);
     const EXAMPLE_RACK_ID: RackUuid =
         RackUuid::from_u128(0x9f3c5e30_2d80_4165_9c5d_3b2f7a8e9ca3);
+    const EXAMPLE_OTHER_RACK_ID: RackUuid =
+        RackUuid::from_u128(0xa04d6f41_3e91_4276_8d6e_4c3a8b9fadb4);
+    const EXAMPLE_COLLECTION_ID: CollectionUuid =
+        CollectionUuid::from_u128(0xc26f8163_50b3_4498_8f80_6e5cadbc1fd6);
     const EXAMPLE_REQUEST_ID: SledExpungeRequestUuid =
         SledExpungeRequestUuid::from_u128(
             0xb15e7052_4fa2_4387_9e7f_5d4b9cab0ec5,
@@ -1042,6 +1261,52 @@ mod tests {
                     sled_id,
                     rack_id: EXAMPLE_RACK_ID,
                     num_members: TRUST_QUORUM_MIN_MEMBERS,
+                }]
+            }
+            SledExpungeRefusalKind::SpInOtherRack => {
+                vec![SledExpungeRefusal::SpInOtherRack {
+                    sled_id,
+                    rack_id: EXAMPLE_RACK_ID,
+                    collection_id: EXAMPLE_COLLECTION_ID,
+                    sp_slot: 3,
+                    sp_rack_id: EXAMPLE_OTHER_RACK_ID,
+                }]
+            }
+            SledExpungeRefusalKind::SpNotInInventory => {
+                vec![SledExpungeRefusal::SpNotInInventory {
+                    sled_id,
+                    collection_id: EXAMPLE_COLLECTION_ID,
+                }]
+            }
+            SledExpungeRefusalKind::CubbiesUnidentified => {
+                vec![SledExpungeRefusal::CubbiesUnidentified {
+                    sled_id,
+                    cubbies: SledExpungeUnidentifiedCubbies::new(id_ord_map! {
+                        UnidentifiedCubby {
+                            slot: 2,
+                            reason: RackScanCubbyUnidentified::ReadFailed {
+                                reason: CubbyUnidentified::SpUnreachable {
+                                    error: "timed out".to_string(),
+                                },
+                            },
+                        },
+                        UnidentifiedCubby {
+                            slot: 3,
+                            reason: RackScanCubbyUnidentified::ReadFailed {
+                                reason: CubbyUnidentified::MgsRequestFailed {
+                                    error: "connection refused".to_string(),
+                                },
+                            },
+                        },
+                        UnidentifiedCubby {
+                            slot: 5,
+                            reason:
+                                RackScanCubbyUnidentified::UnexpectedSystemType {
+                                    system_type: SpIgnitionSystemType::Sidecar,
+                                },
+                        },
+                    })
+                    .expect("three unidentified cubbies are a non-empty set"),
                 }]
             }
         }
@@ -1162,5 +1427,101 @@ mod tests {
             error.to_string(),
             "a list of unidentified sled cubbies must not be empty",
         );
+    }
+
+    // --- External views ---
+
+    // TODO-RAINCLAUDE: This test checks the JSON that operators see for the
+    // `aborted` and `failed` states. `failed` is the external API's name for
+    // the internal `InvariantViolation` state, so the conversion to the view
+    // renames it.
+    //
+    // The expected values are JSON literals, and are not built by serializing
+    // view values. So a renamed tag or field fails this test.
+    #[test]
+    fn test_sled_expunge_finished_state_views() {
+        const TIME_COMPLETED: &str = "2026-11-25T01:02:03Z";
+        const ABORT_REASON: &str = "the abort reason";
+        const FAILURE_REASON: &str = "the reason";
+        let time_completed: DateTime<Utc> =
+            TIME_COMPLETED.parse().expect("parsed the completion timestamp");
+        let cubby = SledExpungeRecordedCubby {
+            slot: 14,
+            source: SledExpungeSpSlotSource::AtCreation(
+                SledExpungeCreationSpSlotSource::Inventory,
+            ),
+        };
+        let cubby_json = json!({ "slot": 14, "source": "inventory" });
+        let cases = [
+            (
+                SledExpungeRequestState::Aborted {
+                    cubby: Some(cubby),
+                    reason: ABORT_REASON.to_string(),
+                },
+                json!({
+                    "state": "aborted",
+                    "cubby": cubby_json.clone(),
+                    "abort_reason": ABORT_REASON,
+                    "time_completed": TIME_COMPLETED,
+                }),
+            ),
+            (
+                SledExpungeRequestState::Aborted {
+                    cubby: None,
+                    reason: ABORT_REASON.to_string(),
+                },
+                json!({
+                    "state": "aborted",
+                    "cubby": null,
+                    "abort_reason": ABORT_REASON,
+                    "time_completed": TIME_COMPLETED,
+                }),
+            ),
+            (
+                SledExpungeRequestState::InvariantViolation {
+                    power_off: SledExpungePowerOffProgress::Pending {
+                        cubby: Some(cubby),
+                    },
+                    reason: FAILURE_REASON.to_string(),
+                },
+                json!({
+                    "state": "failed",
+                    "failure_reason": FAILURE_REASON,
+                    "power_off": {
+                        "type": "pending",
+                        "cubby": cubby_json.clone(),
+                    },
+                    "time_completed": TIME_COMPLETED,
+                }),
+            ),
+            (
+                SledExpungeRequestState::InvariantViolation {
+                    power_off: SledExpungePowerOffProgress::Settled(
+                        SledExpungePowerOff::PoweredOff { cubby },
+                    ),
+                    reason: FAILURE_REASON.to_string(),
+                },
+                json!({
+                    "state": "failed",
+                    "failure_reason": FAILURE_REASON,
+                    "power_off": {
+                        "type": "settled",
+                        "outcome": {
+                            "type": "powered_off",
+                            "cubby": cubby_json,
+                        },
+                    },
+                    "time_completed": TIME_COMPLETED,
+                }),
+            ),
+        ];
+        for (state, expected) in cases {
+            let view = state.clone().into_view(time_completed);
+            assert_eq!(
+                serde_json::to_value(&view).expect("serialized the view"),
+                expected,
+                "{state:?}",
+            );
+        }
     }
 }
