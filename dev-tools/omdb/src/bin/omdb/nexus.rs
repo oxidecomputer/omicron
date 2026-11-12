@@ -7001,7 +7001,7 @@ mod tests {
                         slot: 3,
                         provenance: SledExpungeCubbyProvenance::Recorded {
                             source: SledExpungeSpSlotSource::AtCreation(
-                                SledExpungeCreationSpSlotSource::LiveScan,
+                                SledExpungeCreationSpSlotSource::Inventory,
                             ),
                         },
                         failed_attempts: id_ord_map! {

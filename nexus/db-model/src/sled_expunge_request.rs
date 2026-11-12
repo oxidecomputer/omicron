@@ -146,8 +146,11 @@ impl_enum_type!(
     )]
     pub enum DbSledExpungeSpSlotSource;
 
+    // TODO-RAINCLAUDE: The database enum still has a `live_scan` value, which
+    // creation wrote when it scanned the rack. Creation now only checks
+    // inventory, so nothing writes `live_scan`, and this type has no variant
+    // for it. The next schema change to this table should drop the value.
     Inventory => b"inventory"
-    LiveScan => b"live_scan"
     FoundAfterAbsent => b"found_after_absent"
     Relocated => b"relocated"
 );
@@ -158,9 +161,6 @@ impl From<SledExpungeSpSlotSource> for DbSledExpungeSpSlotSource {
             SledExpungeSpSlotSource::AtCreation(
                 SledExpungeCreationSpSlotSource::Inventory,
             ) => Self::Inventory,
-            SledExpungeSpSlotSource::AtCreation(
-                SledExpungeCreationSpSlotSource::LiveScan,
-            ) => Self::LiveScan,
             SledExpungeSpSlotSource::FoundAfterAbsent => Self::FoundAfterAbsent,
             SledExpungeSpSlotSource::Relocated => Self::Relocated,
         }
@@ -172,9 +172,6 @@ impl From<DbSledExpungeSpSlotSource> for SledExpungeSpSlotSource {
         match source {
             DbSledExpungeSpSlotSource::Inventory => {
                 Self::AtCreation(SledExpungeCreationSpSlotSource::Inventory)
-            }
-            DbSledExpungeSpSlotSource::LiveScan => {
-                Self::AtCreation(SledExpungeCreationSpSlotSource::LiveScan)
             }
             DbSledExpungeSpSlotSource::FoundAfterAbsent => {
                 Self::FoundAfterAbsent

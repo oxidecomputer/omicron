@@ -3,6 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use crate::deployment::SledFilter;
+use crate::external_api::rack::RackMembershipVersion;
+use crate::external_api::sled as views;
 use crate::external_api::sled::SledPolicy;
 use crate::external_api::sled::SledState;
 use crate::internal_api::background::MgsPowerOffSuccess;
@@ -412,6 +414,35 @@ pub struct SledExpungeRequest {
     pub generation: SledExpungeRequestGeneration,
 }
 
+impl From<SledExpungeRequest> for views::SledExpungeRequest {
+    fn from(request: SledExpungeRequest) -> Self {
+        let SledExpungeRequest {
+            id,
+            rack_id,
+            sled_id,
+            hw_baseboard_id: _,
+            baseboard_id,
+            tq_epoch,
+            state,
+            time_created,
+            time_modified,
+            time_state_updated,
+            generation: _,
+        } = request;
+        Self {
+            id,
+            rack_id,
+            sled_id,
+            baseboard_id,
+            status: state.into_view(time_state_updated),
+            rack_membership_version: RackMembershipVersion(tq_epoch.0),
+            time_created,
+            time_modified,
+            time_state_updated,
+        }
+    }
+}
+
 /// The state of a sled expunge request.
 ///
 /// In the unfinished states (which are ordered by progression), `last_error`
@@ -522,6 +553,53 @@ impl SledExpungeRequestState {
             } => Some(*power_off),
         }
     }
+
+    // TODO-RAINCLAUDE: Converts this state to its external view. A finished
+    // state never changes again, so `time_state_updated` is the time the
+    // request finished, and the view reports it as `time_completed`.
+    pub fn into_view(
+        self,
+        time_state_updated: DateTime<Utc>,
+    ) -> views::SledExpungeRequestState {
+        match self {
+            Self::WaitingForTrustQuorum { cubby, last_error } => {
+                views::SledExpungeRequestState::WaitingForTrustQuorum {
+                    cubby: cubby.map(views::SledExpungeCubby::from),
+                    last_error,
+                }
+            }
+            Self::PoweringOff { cubby, last_error } => {
+                views::SledExpungeRequestState::PoweringOff {
+                    cubby: cubby.map(views::SledExpungeCubby::from),
+                    last_error,
+                }
+            }
+            Self::Expunging { power_off, last_error } => {
+                views::SledExpungeRequestState::Expunging {
+                    power_off: power_off.into(),
+                    last_error,
+                }
+            }
+            Self::Done { power_off } => views::SledExpungeRequestState::Done {
+                power_off: power_off.into(),
+                time_completed: time_state_updated,
+            },
+            Self::Aborted { cubby, reason } => {
+                views::SledExpungeRequestState::Aborted {
+                    cubby: cubby.map(views::SledExpungeCubby::from),
+                    abort_reason: reason,
+                    time_completed: time_state_updated,
+                }
+            }
+            Self::InvariantViolation { power_off, reason } => {
+                views::SledExpungeRequestState::Failed {
+                    failure_reason: reason,
+                    power_off: power_off.into(),
+                    time_completed: time_state_updated,
+                }
+            }
+        }
+    }
 }
 
 impl SledExpungeRequestStateKind {
@@ -581,10 +659,8 @@ impl fmt::Display for SledExpungeRequestStateKind {
 /// The cubby that a request's sled was last known to be in, and the way in
 /// which we learned that.
 ///
-/// This is recorded at expunge request creation:
-///
-/// * From inventory, if present there.
-/// * Otherwise, from a live scan of the powered sled SPs via MGS.
+/// This is recorded at expunge request creation, from inventory, if the sled
+/// is present there.
 ///
 /// This can also be populated or updated during the powering-off step, if a
 /// sled that wasn't found at creation is seen again, or if the sled is found
@@ -599,6 +675,13 @@ pub struct SledExpungeRecordedCubby {
     pub source: SledExpungeSpSlotSource,
 }
 
+impl From<SledExpungeRecordedCubby> for views::SledExpungeCubby {
+    fn from(cubby: SledExpungeRecordedCubby) -> Self {
+        let SledExpungeRecordedCubby { slot, source } = cubby;
+        Self { slot, source: source.into() }
+    }
+}
+
 /// The time at which we learned which cubby a request's sled is in.
 ///
 /// Only the most recent source is kept. For example, if a sled is found in a
@@ -609,8 +692,8 @@ pub struct SledExpungeRecordedCubby {
 pub enum SledExpungeSpSlotSource {
     /// The sled's cubby was found at expunge request creation.
     AtCreation(SledExpungeCreationSpSlotSource),
-    /// At creation, the sled wasn't found anywhere. It was found during the
-    /// powering-off step.
+    /// At creation, the sled wasn't in the latest inventory collection. It was
+    /// found during the powering-off step.
     FoundAfterAbsent,
     /// The powering-off step found the sled in a different cubby from the one
     /// recorded before.
@@ -626,9 +709,6 @@ pub enum SledExpungeSpSlotSource {
 pub enum SledExpungeCreationSpSlotSource {
     /// The sled was in the latest inventory collection.
     Inventory,
-    /// The sled wasn't in the latest inventory collection, but a scan of the
-    /// powered sled cubbies found it.
-    LiveScan,
 }
 
 impl fmt::Display for SledExpungeSpSlotSource {
@@ -637,12 +717,21 @@ impl fmt::Display for SledExpungeSpSlotSource {
             Self::AtCreation(SledExpungeCreationSpSlotSource::Inventory) => {
                 "inventory"
             }
-            Self::AtCreation(SledExpungeCreationSpSlotSource::LiveScan) => {
-                "live_scan"
-            }
             Self::FoundAfterAbsent => "found_after_absent",
             Self::Relocated => "relocated",
         })
+    }
+}
+
+impl From<SledExpungeSpSlotSource> for views::SledExpungeCubbySource {
+    fn from(source: SledExpungeSpSlotSource) -> Self {
+        match source {
+            SledExpungeSpSlotSource::AtCreation(
+                SledExpungeCreationSpSlotSource::Inventory,
+            ) => Self::Inventory,
+            SledExpungeSpSlotSource::FoundAfterAbsent => Self::FoundAfterAbsent,
+            SledExpungeSpSlotSource::Relocated => Self::Relocated,
+        }
     }
 }
 
@@ -696,6 +785,25 @@ impl SledExpungePowerOff {
     }
 }
 
+impl From<SledExpungePowerOff> for views::SledExpungePowerOffOutcome {
+    fn from(power_off: SledExpungePowerOff) -> Self {
+        match power_off {
+            SledExpungePowerOff::PoweredOff { cubby } => {
+                Self::PoweredOff { cubby: cubby.into() }
+            }
+            SledExpungePowerOff::AlreadyOff { cubby } => {
+                Self::AlreadyOff { cubby: cubby.into() }
+            }
+            SledExpungePowerOff::NotFound { last_known_cubby } => {
+                Self::NotFound {
+                    last_known_cubby: last_known_cubby
+                        .map(views::SledExpungeCubby::from),
+                }
+            }
+        }
+    }
+}
+
 /// For a request that hit an invariant violation, how far the power-off step
 /// got.
 ///
@@ -718,6 +826,19 @@ impl SledExpungePowerOffProgress {
         match self {
             Self::Pending { cubby } => *cubby,
             Self::Settled(power_off) => power_off.cubby(),
+        }
+    }
+}
+
+impl From<SledExpungePowerOffProgress> for views::SledExpungePowerOffProgress {
+    fn from(progress: SledExpungePowerOffProgress) -> Self {
+        match progress {
+            SledExpungePowerOffProgress::Pending { cubby } => Self::Pending {
+                cubby: cubby.map(views::SledExpungeCubby::from),
+            },
+            SledExpungePowerOffProgress::Settled(power_off) => {
+                Self::Settled { outcome: power_off.into() }
+            }
         }
     }
 }
@@ -756,10 +877,10 @@ pub enum SledExpungeCreationPresence {
     Present {
         /// The SP slot where the sled was found.
         sp_slot: u16,
-        /// How the sled was found (inventory or live scan).
+        /// How the sled was found.
         source: SledExpungeCreationSpSlotSource,
     },
-    /// The sled was not found in any cubby.
+    /// The sled was not in the latest inventory collection.
     Absent,
 }
 
@@ -981,6 +1102,7 @@ impl fmt::Display for RackScanCubbyUnidentifiedReason {
 mod tests {
     use super::*;
     use crate::external_api::sled::SledProvisionPolicy;
+    use serde_json::json;
     use strum::VariantArray;
     use swrite::SWrite;
     use swrite::swriteln;
@@ -1216,5 +1338,101 @@ mod tests {
             error.to_string(),
             "a list of unidentified sled cubbies must not be empty",
         );
+    }
+
+    // --- External views ---
+
+    // TODO-RAINCLAUDE: This test checks the JSON that operators see for the
+    // `aborted` and `failed` states. `failed` is the external API's name for
+    // the internal `InvariantViolation` state, so the conversion to the view
+    // renames it.
+    //
+    // The expected values are JSON literals, and are not built by serializing
+    // view values. So a renamed tag or field fails this test.
+    #[test]
+    fn test_sled_expunge_finished_state_views() {
+        const TIME_COMPLETED: &str = "2026-11-25T01:02:03Z";
+        const ABORT_REASON: &str = "the abort reason";
+        const FAILURE_REASON: &str = "the reason";
+        let time_completed: DateTime<Utc> =
+            TIME_COMPLETED.parse().expect("parsed the completion timestamp");
+        let cubby = SledExpungeRecordedCubby {
+            slot: 14,
+            source: SledExpungeSpSlotSource::AtCreation(
+                SledExpungeCreationSpSlotSource::Inventory,
+            ),
+        };
+        let cubby_json = json!({ "slot": 14, "source": "inventory" });
+        let cases = [
+            (
+                SledExpungeRequestState::Aborted {
+                    cubby: Some(cubby),
+                    reason: ABORT_REASON.to_string(),
+                },
+                json!({
+                    "state": "aborted",
+                    "cubby": cubby_json.clone(),
+                    "abort_reason": ABORT_REASON,
+                    "time_completed": TIME_COMPLETED,
+                }),
+            ),
+            (
+                SledExpungeRequestState::Aborted {
+                    cubby: None,
+                    reason: ABORT_REASON.to_string(),
+                },
+                json!({
+                    "state": "aborted",
+                    "cubby": null,
+                    "abort_reason": ABORT_REASON,
+                    "time_completed": TIME_COMPLETED,
+                }),
+            ),
+            (
+                SledExpungeRequestState::InvariantViolation {
+                    power_off: SledExpungePowerOffProgress::Pending {
+                        cubby: Some(cubby),
+                    },
+                    reason: FAILURE_REASON.to_string(),
+                },
+                json!({
+                    "state": "failed",
+                    "failure_reason": FAILURE_REASON,
+                    "power_off": {
+                        "type": "pending",
+                        "cubby": cubby_json.clone(),
+                    },
+                    "time_completed": TIME_COMPLETED,
+                }),
+            ),
+            (
+                SledExpungeRequestState::InvariantViolation {
+                    power_off: SledExpungePowerOffProgress::Settled(
+                        SledExpungePowerOff::PoweredOff { cubby },
+                    ),
+                    reason: FAILURE_REASON.to_string(),
+                },
+                json!({
+                    "state": "failed",
+                    "failure_reason": FAILURE_REASON,
+                    "power_off": {
+                        "type": "settled",
+                        "outcome": {
+                            "type": "powered_off",
+                            "cubby": cubby_json,
+                        },
+                    },
+                    "time_completed": TIME_COMPLETED,
+                }),
+            ),
+        ];
+        for (state, expected) in cases {
+            let view = state.clone().into_view(time_completed);
+            assert_eq!(
+                serde_json::to_value(&view).expect("serialized the view"),
+                expected,
+                "{state:?}",
+            );
+        }
     }
 }
