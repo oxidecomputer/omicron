@@ -22,6 +22,8 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
+use dpd_client::types::{IpSrc, MulticastGroupResponse};
+use dpd_types::mcast::is_ssm_address;
 use http::{Method, StatusCode};
 
 use nexus_test_utils::http_testing::{
@@ -41,7 +43,6 @@ use nexus_types::external_api::multicast::{
     MulticastGroupJoinSpec, MulticastGroupMember,
 };
 use nexus_types_versions::latest::instance::Instance;
-use omicron_common::address::is_ssm_address;
 use omicron_common::api::external::{ByteCount, IdentityMetadataCreateParams};
 
 use super::*;
@@ -629,7 +630,7 @@ async fn test_ssm_source_validation(cptestctx: &ControlPlaneTestContext) {
         let join_url = format!(
             "/v1/instances/ssm-inst-joiner/multicast-groups/{group_id}?project={project_name}"
         );
-        let error = NexusRequest::new(
+        let err = NexusRequest::new(
             RequestBuilder::new(client, Method::PUT, &join_url)
                 .body(Some(&join_body_no_sources))
                 .expect_status(Some(StatusCode::BAD_REQUEST)),
@@ -641,10 +642,10 @@ async fn test_ssm_source_validation(cptestctx: &ControlPlaneTestContext) {
         .parsed_body::<dropshot::HttpErrorResponseBody>()
         .unwrap();
         assert_eq!(
-            error.error_code,
+            err.error_code,
             Some("InvalidRequest".to_string()),
             "Expected InvalidRequest for join-by-ID, got: {:?}",
-            error.error_code
+            err.error_code
         );
     }
 
@@ -738,9 +739,10 @@ async fn test_ssm_source_validation(cptestctx: &ControlPlaneTestContext) {
     wait_for_group_deleted(cptestctx, &group_name).await;
 }
 
-/// Test join-by-IP with IP not in any pool should fail.
+/// Test join-by-IP with an address that is invalid or not in any pool
+/// should fail.
 #[nexus_test]
-async fn test_join_by_ip_not_in_pool_fails(
+async fn test_join_by_ip_invalid_or_unpooled_fails(
     cptestctx: &ControlPlaneTestContext,
 ) {
     let client = &cptestctx.external_client;
@@ -789,6 +791,29 @@ async fn test_join_by_ip_not_in_pool_fails(
         error_body.error_code
     );
 
+    for group_ip in ["ff04::1", "232.0.0.0"] {
+        let join_url = format!(
+            "/v1/instances/{instance_name}/multicast-groups/{group_ip}?project={project_name}"
+        );
+        let err = NexusRequest::new(
+            RequestBuilder::new(client, Method::PUT, &join_url)
+                .body(Some(&InstanceMulticastGroupJoin::default()))
+                .expect_status(Some(StatusCode::BAD_REQUEST)),
+        )
+        .authn_as(AuthnMode::PrivilegedUser)
+        .execute()
+        .await
+        .expect("join with an invalid group IP should fail");
+
+        let err_body: dropshot::HttpErrorResponseBody =
+            err.parsed_body().expect("error body should parse");
+        assert!(
+            err_body.message.starts_with("invalid multicast group address"),
+            "{group_ip}: Received: {}",
+            err_body.message
+        );
+    }
+
     cleanup_instances(cptestctx, client, project_name, &[instance_name]).await;
 }
 
@@ -796,6 +821,11 @@ async fn test_join_by_ip_not_in_pool_fails(
 /// without specifying sources.
 #[nexus_test]
 async fn test_join_by_ip_existing_group(cptestctx: &ControlPlaneTestContext) {
+    use async_bb8_diesel::AsyncRunQueryDsl;
+    use diesel::prelude::*;
+    use ipnetwork::IpNetwork;
+    use nexus_db_schema::schema::multicast_group::dsl;
+
     let client = &cptestctx.external_client;
     let project_name = "join-by-ip-existing-project";
 
@@ -847,6 +877,54 @@ async fn test_join_by_ip_existing_group(cptestctx: &ControlPlaneTestContext) {
         list_multicast_group_members(client, &expected_group_name).await;
     assert_eq!(members.len(), 2, "Group should have 2 members");
 
+    let ssm_null_ip = IpAddr::V4(Ipv4Addr::new(232, 0, 0, 0));
+    let datastore = cptestctx.server.server_context().nexus.datastore();
+    let conn = datastore.pool_connection_for_tests().await.unwrap();
+    let updated =
+        diesel::update(dsl::multicast_group.find(member1.multicast_group_id))
+            .set(dsl::multicast_ip.eq(IpNetwork::from(ssm_null_ip)))
+            .execute_async(&*conn)
+            .await
+            .unwrap();
+    assert_eq!(updated, 1);
+
+    let mut statuses = Vec::new();
+    for selector in [
+        ssm_null_ip.to_string(),
+        expected_group_name.clone(),
+        member1.multicast_group_id.to_string(),
+    ] {
+        let url = format!(
+            "/v1/instances/existing-inst-2/multicast-groups/{selector}?project={project_name}"
+        );
+        let response = NexusRequest::new(
+            RequestBuilder::new(client, Method::PUT, &url)
+                .body(Some(&InstanceMulticastGroupJoin::default())),
+        )
+        .authn_as(AuthnMode::PrivilegedUser)
+        .execute()
+        .await
+        .expect("join request should complete");
+        statuses.push((selector, response.status));
+    }
+
+    let updated =
+        diesel::update(dsl::multicast_group.find(member1.multicast_group_id))
+            .set(dsl::multicast_ip.eq(IpNetwork::from(member1.multicast_ip)))
+            .execute_async(&*conn)
+            .await
+            .unwrap();
+    assert_eq!(updated, 1);
+    drop(conn);
+
+    for (selector, status) in statuses {
+        assert_eq!(
+            status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{selector}: Received: {status}"
+        );
+    }
+
     cleanup_instances(
         cptestctx,
         client,
@@ -868,6 +946,49 @@ async fn test_join_by_ip_existing_group(cptestctx: &ControlPlaneTestContext) {
 async fn test_join_by_ip_asm_with_sources_succeeds(
     cptestctx: &ControlPlaneTestContext,
 ) {
+    async fn dpd_sources(
+        cptestctx: &ControlPlaneTestContext,
+        ip: IpAddr,
+    ) -> Option<Vec<IpSrc>> {
+        match nexus_test_utils::dpd_client(cptestctx)
+            .multicast_group_get(&ip)
+            .await
+            .expect("multicast group should exist in DPD")
+            .into_inner()
+        {
+            MulticastGroupResponse::External { sources: srcs, .. } => srcs,
+            MulticastGroupResponse::Underlay { .. } => {
+                panic!("expected external multicast group")
+            }
+        }
+    }
+
+    async fn wait_for_dpd_sources(
+        cptestctx: &ControlPlaneTestContext,
+        ip: IpAddr,
+        expected: &Option<Vec<IpSrc>>,
+    ) {
+        wait_for_condition_with_reconciler(
+            &cptestctx.lockstep_client,
+            || async {
+                let actual = dpd_sources(cptestctx, ip).await;
+                if &actual == expected {
+                    Ok(())
+                } else {
+                    Err(CondCheckError::<()>::NotYet {
+                        status: Some(format!("dpd sources {actual:?}")),
+                    })
+                }
+            },
+            &POLL_INTERVAL,
+            &MULTICAST_OPERATION_TIMEOUT,
+        )
+        .await
+        .unwrap_or_else(|err| {
+            panic!("DPD sources for {ip} did not become {expected:?}: {err:?}")
+        });
+    }
+
     let client = &cptestctx.external_client;
     let project_name = "join-by-ip-asm-sources-project";
 
@@ -922,6 +1043,11 @@ async fn test_join_by_ip_asm_with_sources_succeeds(
     expected_sources.sort();
     assert_eq!(actual_sources, expected_sources);
 
+    let expected_dpd_sources = Some(
+        expected_sources.iter().copied().map(IpSrc::Exact).collect::<Vec<_>>(),
+    );
+    wait_for_dpd_sources(cptestctx, explicit_ip, &expected_dpd_sources).await;
+
     // Second instance joins without sources (any-source subscription)
     let join_url2 = format!(
         "/v1/instances/{}/multicast-groups/{explicit_ip}?project={project_name}",
@@ -973,6 +1099,39 @@ async fn test_join_by_ip_asm_with_sources_succeeds(
     assert_eq!(listed_sources, expected_sources);
     assert!(listed_group.has_any_source_member);
 
+    wait_for_dpd_sources(cptestctx, explicit_ip, &None).await;
+
+    object_delete(client, &join_url2).await;
+    wait_for_dpd_sources(cptestctx, explicit_ip, &expected_dpd_sources).await;
+
+    create_multicast_ip_pool_v6(client, "asm-sources-v6-pool").await;
+    let explicit_v6: IpAddr = "ff0e::55".parse().unwrap();
+    let v6_group_name = "mcast-ff0e-0-0-0-0-0-0-55";
+    let v6_source: IpAddr = "2001:db8::1".parse().unwrap();
+    let join_url_v6 = format!(
+        "/v1/instances/{}/multicast-groups/{explicit_v6}?project={project_name}",
+        instance1.identity.name
+    );
+    put_upsert::<_, MulticastGroupMember>(
+        client,
+        &join_url_v6,
+        &InstanceMulticastGroupJoin {
+            source_ips: Some(vec![v6_source]),
+            ip_version: None,
+        },
+    )
+    .await;
+    let v6_group = wait_for_group_active(client, v6_group_name).await;
+    assert_eq!(v6_group.multicast_ip, explicit_v6);
+    assert_eq!(v6_group.source_ips, vec![v6_source]);
+    assert!(!v6_group.has_any_source_member);
+    wait_for_dpd_sources(
+        cptestctx,
+        explicit_v6,
+        &Some(vec![IpSrc::Exact(v6_source)]),
+    )
+    .await;
+
     cleanup_instances(
         cptestctx,
         client,
@@ -981,6 +1140,7 @@ async fn test_join_by_ip_asm_with_sources_succeeds(
     )
     .await;
     wait_for_group_deleted(cptestctx, &expected_group_name).await;
+    wait_for_group_deleted(cptestctx, v6_group_name).await;
 }
 
 /// Test that explicit IP determines pool selection, not source presence.

@@ -29,6 +29,7 @@ use omicron_common::backoff::retry_policy_internal_service;
 use omicron_uuid_kinds::{GenericUuid, InstanceUuid, PropolisUuid, SledUuid};
 use progenitor_extras::retry::retry_operation_while_indefinitely;
 use serde::{Deserialize, Serialize};
+use sled_agent_types::system_networking::to_dpd_vni;
 use slog_error_chain::InlineErrorChain;
 use steno::ActionError;
 
@@ -386,7 +387,7 @@ pub(super) async fn send_subnet_attachment_to_dpd(
             a: primary_nic.mac.into_array(),
         },
         internal_ip: sled.ip.into(),
-        vni: dpd_client::types::Vni(primary_nic.vni.into()),
+        vni: to_dpd_vni(primary_nic.vni),
     };
     osagactx
         .nexus()

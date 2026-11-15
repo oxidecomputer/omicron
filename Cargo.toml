@@ -540,7 +540,9 @@ digest = "0.10.7"
 dns-server = { path = "dns-server" }
 dns-server-api = { path = "dns-server-api" }
 dns-service-client = { path = "clients/dns-service-client" }
-dpd-client = { git = "https://github.com/oxidecomputer/dendrite", rev = "0f581e3c2fdb17553ea4b702d2fffe1251bcf245" }
+# TODO: -> dendrite main once oxidecomputer/dendrite#396 merges.
+dpd-client = { git = "https://github.com/oxidecomputer/dendrite", rev = "775c56a4a75c73f852913e7c3883832876499709" }
+dpd-types = { git = "https://github.com/oxidecomputer/dendrite", rev = "775c56a4a75c73f852913e7c3883832876499709" }
 dropshot = { version = "0.18.0", features = [ "usdt-probes" ] }
 dropshot-api-manager = "0.9.1"
 dropshot-api-manager-types = "0.9.1"

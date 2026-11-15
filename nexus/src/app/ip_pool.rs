@@ -16,17 +16,10 @@ use nexus_db_queries::authz;
 use nexus_db_queries::authz::ApiResource;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db;
+use nexus_db_queries::db::datastore::multicast::range::MulticastRange;
 use nexus_db_queries::db::model::Name;
 use nexus_types::external_api::ip_pool;
 use nexus_types::identity::Resource;
-use omicron_common::address::{
-    IPV4_LINK_LOCAL_MULTICAST_SUBNET, IPV4_SSM_SUBNET,
-    IPV6_INTERFACE_LOCAL_MULTICAST_LAST, IPV6_INTERFACE_LOCAL_MULTICAST_SUBNET,
-    IPV6_LINK_LOCAL_MULTICAST_LAST, IPV6_LINK_LOCAL_MULTICAST_SUBNET,
-    IPV6_RESERVED_SCOPE_MULTICAST_LAST, IPV6_RESERVED_SCOPE_MULTICAST_SUBNET,
-    IPV6_SSM_SUBNET, Ipv4Range, Ipv6Range, UNDERLAY_MULTICAST_SUBNET,
-    UNDERLAY_MULTICAST_SUBNET_LAST,
-};
 use omicron_common::api::external::CreateResult;
 use omicron_common::api::external::DataPageParams;
 use omicron_common::api::external::DeleteResult;
@@ -39,128 +32,31 @@ use omicron_common::api::external::UpdateResult;
 use omicron_common::api::external::http_pagination::PaginatedBy;
 use omicron_uuid_kinds::GenericUuid;
 use ref_cast::RefCast;
+use slog_error_chain::InlineErrorChain;
 use std::matches;
 use std::num::NonZeroU32;
 use uuid::Uuid;
 
-/// Validate multicast-specific constraints for IP ranges.
+/// Validate a range before adding it to a multicast pool.
 ///
-/// Rejects reserved or special-use addresses that Dendrite would reject:
+/// Addresses within the range are checked against Dendrite's external
+/// multicast ruleset ([IPv4], [IPv6]), and the range has to be either all ASM
+/// or all SSM.
 ///
-/// - IPv4: link-local (224.0.0.0/24), ASM/SSM boundary spanning
-/// - IPv6: reserved-scope (ff00::/16), interface-local (ff01::/16),
-///   link-local (ff02::/16), underlay (ff04::/64), ASM/SSM boundary spanning
+/// Note: Dendrite re-checks each group address on group creation, while
+/// member source lists are (re-)validated on join.
 ///
-/// The underlay prefix (ff04::/64) is reserved for internal external→underlay
-/// mapping via `UNDERLAY_MULTICAST_SUBNET`. This prefix is static for
-/// consistency across racks. External pools may use other admin-local
-/// prefixes (e.g., `ff04:0:0:1::/64`) or other scopes (e.g., `ff05::/16`).
-///
-/// Validates early so operators get immediate feedback rather than errors
-/// when allocating addresses later.
-fn validate_multicast_range(range: &ip_pool::IpRange) -> Result<(), Error> {
-    // These restrictions match the validation performed by Dendrite DPD
-    // management (see dendrite/dpd/src/mcast/validate.rs).
-    match range {
-        ip_pool::IpRange::V4(v4_range) => {
-            let first = v4_range.first_address();
-            let last = v4_range.last_address();
-
-            // Reject IPv4 ranges that intersect reserved subnets
-            {
-                // link-local (224.0.0.0/24)
-                let reserved = Ipv4Range {
-                    first: IPV4_LINK_LOCAL_MULTICAST_SUBNET.addr(),
-                    last: IPV4_LINK_LOCAL_MULTICAST_SUBNET
-                        .broadcast()
-                        .expect("valid IPv4 subnet"),
-                };
-                if v4_range.overlaps(&reserved) {
-                    return Err(Error::invalid_request(
-                        "Cannot add IPv4 link-local multicast range \
-                         (224.0.0.0/24) to IP pool",
-                    ));
-                }
-            }
-
-            // Validate range doesn't span ASM/SSM boundary
-            let first_is_ssm = IPV4_SSM_SUBNET.contains(first);
-            let last_is_ssm = IPV4_SSM_SUBNET.contains(last);
-
-            if first_is_ssm != last_is_ssm {
-                return Err(Error::invalid_request(
-                    "IP range cannot span ASM and SSM address spaces",
-                ));
-            }
-        }
-        ip_pool::IpRange::V6(v6_range) => {
-            let first = v6_range.first_address();
-            let last = v6_range.last_address();
-
-            // Reject IPv6 ranges that intersect reserved subnets
-            {
-                // reserved-scope (ff00::/16)
-                let reserved = Ipv6Range {
-                    first: IPV6_RESERVED_SCOPE_MULTICAST_SUBNET.addr(),
-                    last: IPV6_RESERVED_SCOPE_MULTICAST_LAST,
-                };
-                if v6_range.overlaps(&reserved) {
-                    return Err(Error::invalid_request(
-                        "Cannot add IPv6 reserved-scope multicast range \
-                         (ff00::/16) to IP pool",
-                    ));
-                }
-
-                // interface-local (ff01::/16)
-                let reserved = Ipv6Range {
-                    first: IPV6_INTERFACE_LOCAL_MULTICAST_SUBNET.addr(),
-                    last: IPV6_INTERFACE_LOCAL_MULTICAST_LAST,
-                };
-                if v6_range.overlaps(&reserved) {
-                    return Err(Error::invalid_request(
-                        "Cannot add IPv6 interface-local multicast range \
-                         (ff01::/16) to IP pool",
-                    ));
-                }
-
-                // link-local (ff02::/16)
-                let reserved = Ipv6Range {
-                    first: IPV6_LINK_LOCAL_MULTICAST_SUBNET.addr(),
-                    last: IPV6_LINK_LOCAL_MULTICAST_LAST,
-                };
-                if v6_range.overlaps(&reserved) {
-                    return Err(Error::invalid_request(
-                        "Cannot add IPv6 link-local multicast range \
-                         (ff02::/16) to IP pool",
-                    ));
-                }
-
-                // underlay multicast (ff04::/64, reserved for internal use)
-                let underlay = Ipv6Range {
-                    first: UNDERLAY_MULTICAST_SUBNET.addr(),
-                    last: UNDERLAY_MULTICAST_SUBNET_LAST,
-                };
-                if v6_range.overlaps(&underlay) {
-                    return Err(Error::invalid_request(
-                        "Cannot add IPv6 underlay multicast range \
-                         (ff04::/64) to IP pool - reserved for internal use",
-                    ));
-                }
-            }
-
-            // Validate range doesn't span ASM/SSM boundary
-            let first_is_ssm = IPV6_SSM_SUBNET.contains(first);
-            let last_is_ssm = IPV6_SSM_SUBNET.contains(last);
-
-            if first_is_ssm != last_is_ssm {
-                return Err(Error::invalid_request(
-                    "IP range cannot span ASM and SSM address spaces",
-                ));
-            }
-        }
-    }
-
-    Ok(())
+/// [IPv4]: dpd_types::mcast::validate_external_multicast_ipv4
+/// [IPv6]: dpd_types::mcast::validate_external_multicast_ipv6
+fn validate_multicast_range(
+    range: &ip_pool::IpRange,
+) -> Result<MulticastRange, Error> {
+    MulticastRange::new(range).map_err(|err| {
+        Error::invalid_request(format!(
+            "Cannot add multicast range to IP pool: {}",
+            InlineErrorChain::new(&err)
+        ))
+    })
 }
 
 impl super::Nexus {
@@ -432,78 +328,45 @@ impl super::Nexus {
         let (.., authz_pool, db_pool) =
             pool_lookup.fetch_for(authz::Action::Modify).await?;
 
-        // Validate uniformity and pool type constraints.
-        // Extract first/last addresses once and reuse for all validation checks.
-        match range {
-            ip_pool::IpRange::V4(v4_range) => {
-                let first = v4_range.first_address();
-                let last = v4_range.last_address();
-                let first_is_multicast = first.is_multicast();
-                let last_is_multicast = last.is_multicast();
+        self.ip_pool_add_range_inner(opctx, &authz_pool, &db_pool, range).await
+    }
 
-                // Ensure range doesn't span multicast/unicast boundary
-                if first_is_multicast != last_is_multicast {
-                    return Err(Error::invalid_request(
-                        "IP range cannot span multicast and unicast address spaces",
-                    ));
-                }
-
-                // Validate pool type matches range type
-                match db_pool.pool_type {
-                    IpPoolType::Multicast => {
-                        if !first_is_multicast {
-                            return Err(Error::invalid_request(
-                                "Cannot add unicast address range to multicast IP pool",
-                            ));
-                        }
-                        validate_multicast_range(range)?;
-                    }
-                    IpPoolType::Unicast => {
-                        if first_is_multicast {
-                            return Err(Error::invalid_request(
-                                "Cannot add multicast address range to unicast IP pool",
-                            ));
-                        }
-                    }
-                }
-            }
-            ip_pool::IpRange::V6(v6_range) => {
-                let first = v6_range.first_address();
-                let last = v6_range.last_address();
-                let first_is_multicast = first.is_multicast();
-                let last_is_multicast = last.is_multicast();
-
-                // Ensure range doesn't span multicast/unicast boundary
-                if first_is_multicast != last_is_multicast {
-                    return Err(Error::invalid_request(
-                        "IP range cannot span multicast and unicast address spaces",
-                    ));
-                }
-
-                // Validate pool type matches range type
-                match db_pool.pool_type {
-                    IpPoolType::Multicast => {
-                        if !first_is_multicast {
-                            return Err(Error::invalid_request(
-                                "Cannot add unicast address range to multicast IP pool",
-                            ));
-                        }
-                        validate_multicast_range(range)?;
-                    }
-                    IpPoolType::Unicast => {
-                        if first_is_multicast {
-                            return Err(Error::invalid_request(
-                                "Cannot add multicast address range to unicast IP pool",
-                            ));
-                        }
-                    }
-                }
-            }
+    async fn ip_pool_add_range_inner(
+        &self,
+        opctx: &OpContext,
+        authz_pool: &authz::IpPool,
+        db_pool: &IpPool,
+        range: &ip_pool::IpRange,
+    ) -> UpdateResult<db::model::IpPoolRange> {
+        let first_is_multicast = range.first_address().is_multicast();
+        let last_is_multicast = range.last_address().is_multicast();
+        if first_is_multicast != last_is_multicast {
+            return Err(Error::invalid_request(
+                "IP range cannot span multicast and unicast address spaces",
+            ));
         }
 
-        self.db_datastore
-            .ip_pool_add_range(opctx, &authz_pool, &db_pool, range)
-            .await
+        match (db_pool.pool_type, first_is_multicast) {
+            (IpPoolType::Multicast, true) => {
+                let range = validate_multicast_range(range)?;
+                self.db_datastore
+                    .ip_pool_add_multicast_range(
+                        opctx, authz_pool, db_pool, &range,
+                    )
+                    .await
+            }
+            (IpPoolType::Unicast, false) => {
+                self.db_datastore
+                    .ip_pool_add_range(opctx, authz_pool, db_pool, range)
+                    .await
+            }
+            (IpPoolType::Multicast, false) => Err(Error::invalid_request(
+                "Cannot add unicast address range to multicast IP pool",
+            )),
+            (IpPoolType::Unicast, true) => Err(Error::invalid_request(
+                "Cannot add multicast address range to unicast IP pool",
+            )),
+        }
     }
 
     pub(crate) async fn ip_pool_assign(
@@ -614,78 +477,7 @@ impl super::Nexus {
             ));
         }
 
-        // Validate uniformity and pool type constraints.
-        // Extract first/last addresses once and reuse for all validation checks.
-        match range {
-            ip_pool::IpRange::V4(v4_range) => {
-                let first = v4_range.first_address();
-                let last = v4_range.last_address();
-                let first_is_multicast = first.is_multicast();
-                let last_is_multicast = last.is_multicast();
-
-                // Ensure range doesn't span multicast/unicast boundary
-                if first_is_multicast != last_is_multicast {
-                    return Err(Error::invalid_request(
-                        "IP range cannot span multicast and unicast address spaces",
-                    ));
-                }
-
-                // Validate pool type matches range type
-                match db_pool.pool_type {
-                    IpPoolType::Multicast => {
-                        if !first_is_multicast {
-                            return Err(Error::invalid_request(
-                                "Cannot add unicast address range to multicast IP pool",
-                            ));
-                        }
-                        validate_multicast_range(range)?;
-                    }
-                    IpPoolType::Unicast => {
-                        if first_is_multicast {
-                            return Err(Error::invalid_request(
-                                "Cannot add multicast address range to unicast IP pool",
-                            ));
-                        }
-                    }
-                }
-            }
-            ip_pool::IpRange::V6(v6_range) => {
-                let first = v6_range.first_address();
-                let last = v6_range.last_address();
-                let first_is_multicast = first.is_multicast();
-                let last_is_multicast = last.is_multicast();
-
-                // Ensure range doesn't span multicast/unicast boundary
-                if first_is_multicast != last_is_multicast {
-                    return Err(Error::invalid_request(
-                        "IP range cannot span multicast and unicast address spaces",
-                    ));
-                }
-
-                // Validate pool type matches range type
-                match db_pool.pool_type {
-                    IpPoolType::Multicast => {
-                        if !first_is_multicast {
-                            return Err(Error::invalid_request(
-                                "Cannot add unicast address range to multicast IP pool",
-                            ));
-                        }
-                        validate_multicast_range(range)?;
-                    }
-                    IpPoolType::Unicast => {
-                        if first_is_multicast {
-                            return Err(Error::invalid_request(
-                                "Cannot add multicast address range to unicast IP pool",
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-
-        self.db_datastore
-            .ip_pool_add_range(opctx, &authz_pool, &db_pool, range)
-            .await
+        self.ip_pool_add_range_inner(opctx, &authz_pool, &db_pool, range).await
     }
 
     pub(crate) async fn ip_pool_service_delete_range(
@@ -714,6 +506,7 @@ mod tests {
     use nexus_test_utils_macros::nexus_test;
     use omicron_common::address::IpRange;
     use omicron_common::address::Ipv4Range;
+    use omicron_common::address::Ipv6Range;
     use slog::o;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -909,17 +702,29 @@ mod tests {
 
     #[test]
     fn test_validate_multicast_rejects_asm_ssm_spanning_range() {
-        // Range spanning from ASM (224.x-231.x) to SSM (232.x)
         // SSM subnet is 232.0.0.0/8
         let spanning = IpRange::V4(
             Ipv4Range::new(
-                Ipv4Addr::new(231, 255, 255, 1),
-                Ipv4Addr::new(232, 0, 0, 10),
+                Ipv4Addr::new(232, 255, 255, 254),
+                Ipv4Addr::new(233, 0, 0, 1),
             )
             .unwrap(),
         );
         let result = validate_multicast_range(&spanning);
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("ASM and SSM"));
+    }
+
+    #[test]
+    fn test_validate_multicast_rejects_ipv6_asm_ssm_spanning_range() {
+        let range = IpRange::V6(
+            Ipv6Range::new(
+                "ff3e::ffff:ffff:ffff:ffff:ffff:fffe".parse().unwrap(),
+                "ff3e:1::1".parse().unwrap(),
+            )
+            .unwrap(),
+        );
+        let err = validate_multicast_range(&range).unwrap_err();
+        assert!(err.to_string().contains("ASM and SSM"), "Received: {err}");
     }
 }
