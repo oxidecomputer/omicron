@@ -21,6 +21,7 @@ cockroach-admin-types.workspace = true
 const_format.workspace = true
 diesel.workspace = true
 diesel-dtrace.workspace = true
+dpd-types.workspace = true
 dropshot.workspace = true
 futures.workspace = true
 hex.workspace = true
@@ -128,6 +129,7 @@ rustls.workspace = true
 sha2.workspace = true
 subprocess.workspace = true
 term.workspace = true
+test-strategy.workspace = true
 
 [target.'cfg(target_os = "illumos")'.dev-dependencies]
 # socket2 is used for an illumos-only test.

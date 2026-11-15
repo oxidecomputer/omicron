@@ -883,6 +883,7 @@ impl DataStore {
                                 &authz_pool,
                                 &db_pool,
                                 &range,
+                                None,
                             )
                             .await
                             .map_err(|e| {

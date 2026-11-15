@@ -41,11 +41,12 @@ use crate::db::pagination::paginated;
 /// Captures both the union of specific source IPs and whether any member
 /// wants "any source". Switch-level filtering behavior depends on address type:
 ///
-/// - **SSM (232.0.0.0/8, ff3x::/32)**: Always use `specific_sources` per RFC 4607.
+/// - **SSM ([`dpd_types::mcast::is_ssm_address`])**: Always use
+///   `specific_sources` per RFC 4607.
 ///   The `has_any_source_member` flag is ignored because API validation
 ///   prevents SSM joins without sources.
-/// - **ASM**: If `has_any_source_member` is true, passes `None` to DPD
-///   (no switch-level filtering). Otherwise uses `specific_sources`.
+/// - **ASM**: Use `specific_sources` when each member lists actual sources.
+///   If any member chooses any source, the switch accepts every source.
 /// - **OPTE**: Always uses per-member source lists for fine-grained filtering,
 ///   regardless of switch-level behavior.
 ///
@@ -61,8 +62,6 @@ pub struct SourceFilterState {
 
     /// True if any member has empty `source_ips` (wants any source).
     ///
-    /// For ASM groups: when true, switch-level source filtering is disabled
-    /// (sources passed as `None` to Dendrite).
     /// For SSM groups: ignored per RFC 4607 (API validation prevents SSM joins
     /// without sources).
     pub has_any_source_member: bool,
@@ -393,11 +392,6 @@ impl DataStore {
     /// Designed for batch lookups to avoid n+1 query patterns. Pass multiple
     /// group IDs to fetch in a single database round-trip.
     ///
-    /// # DPD Source Filtering
-    ///
-    /// When `has_any_source_member` is true, pass `None` to DPD for sources
-    /// (disabling switch-level filtering). Otherwise, use `specific_sources`.
-    ///
     /// # Parent Kinds
     ///
     /// Collects source IPs from non-removed members of each parent kind, while
@@ -444,6 +438,29 @@ impl DataStore {
         }
 
         Ok(res)
+    }
+
+    /// Check for a non-deleted member subscriber with at least one source IP
+    /// attached to it.
+    ///
+    /// A member in "Joining" can supply the first set of sources for an SSM
+    /// group in "Creating".
+    pub async fn multicast_group_has_member_sources(
+        &self,
+        opctx: &OpContext,
+        group_id: MulticastGroupUuid,
+    ) -> Result<bool, external::Error> {
+        use nexus_db_schema::schema::multicast_group_member::dsl;
+
+        diesel::select(diesel::dsl::exists(
+            dsl::multicast_group_member
+                .filter(dsl::time_deleted.is_null())
+                .filter(dsl::external_group_id.eq(group_id.into_untyped_uuid()))
+                .filter(dsl::source_ips.ne(Vec::<IpNetwork>::new())),
+        ))
+        .get_result_async(&*self.pool_connection_authorized(opctx).await?)
+        .await
+        .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
     }
 
     /// Atomically reconcile a member in "Joining" state.
@@ -914,12 +931,14 @@ mod tests {
     use super::*;
 
     use nexus_types::identity::Resource;
-    use nexus_types::multicast::MulticastGroupCreate;
     use omicron_common::api::external::DataPageParams;
     use omicron_common::api::external::IdentityMetadataCreateParams;
     use omicron_test_utils::dev;
     use omicron_uuid_kinds::SledUuid;
 
+    use crate::db::datastore::multicast::{
+        MulticastGroupAllocationParams, MulticastIpAllocation,
+    };
     use crate::db::model::MulticastGroupMemberValues;
     use crate::db::pub_test_utils::helpers::{
         SledUpdateBuilder, attach_instance_to_vmm, create_instance_with_vmm,
@@ -1217,14 +1236,14 @@ mod tests {
         .await;
 
         // Create creating group manually (needs to stay in "Creating" state)
-        let creating_group_params = MulticastGroupCreate {
+        let creating_group_params = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "creating-group".parse().unwrap(),
                 description: "Creating test group".to_string(),
             },
-            multicast_ip: Some("224.10.1.6".parse().unwrap()),
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Explicit {
+                ip: "224.10.1.6".parse().unwrap(),
+            },
         };
 
         let creating_group = datastore
@@ -3763,6 +3782,14 @@ mod tests {
         .await;
         let group_id = MulticastGroupUuid::from_untyped_uuid(group.id());
 
+        assert!(
+            !datastore
+                .multicast_group_has_member_sources(&opctx, group_id)
+                .await
+                .expect("Should check member sources"),
+            "Group without members has no sources"
+        );
+
         // Add member1 with source IPs [10.0.0.1, 10.0.0.2]
         let instance1 = create_stopped_instance_record(
             &opctx,
@@ -3796,6 +3823,13 @@ mod tests {
             "Should have 2 IPs from member1"
         );
         assert!(!state.has_any_source_member, "No ASM member yet");
+        assert!(
+            datastore
+                .multicast_group_has_member_sources(&opctx, group_id)
+                .await
+                .expect("Should check member sources"),
+            "Sourced member has sources"
+        );
 
         // Add member2 with source IPs [10.0.0.2, 10.0.0.3] (10.0.0.2 overlaps)
         let instance2 = create_stopped_instance_record(
@@ -3871,6 +3905,20 @@ mod tests {
         assert!(state.specific_sources.contains(&"10.0.0.1".parse().unwrap()));
         assert!(state.specific_sources.contains(&"10.0.0.2".parse().unwrap()));
         assert!(state.specific_sources.contains(&"10.0.0.3".parse().unwrap()));
+
+        for instance in [instance1, instance2] {
+            datastore
+                .multicast_group_members_mark_for_removal(&opctx, instance)
+                .await
+                .expect("Should mark sourced member for removal");
+        }
+        assert!(
+            !datastore
+                .multicast_group_has_member_sources(&opctx, group_id)
+                .await
+                .expect("Should check member sources"),
+            "Deleted sourced members and the ASM member have no sources"
+        );
 
         db.terminate().await;
         logctx.cleanup_successful();

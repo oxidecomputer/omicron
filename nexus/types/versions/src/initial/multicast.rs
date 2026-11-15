@@ -4,14 +4,16 @@
 
 //! Multicast group types for version INITIAL.
 
+use std::net::IpAddr;
+
 use api_identity::ObjectIdentity;
+use dpd_types::mcast;
 use omicron_common::api::external::{
     IdentityMetadata, NameOrId, ObjectIdentity,
 };
 use omicron_common::vlan::VlanID;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::net::IpAddr;
 use uuid::Uuid;
 
 /// View of a Multicast Group
@@ -197,8 +199,6 @@ where
     }
 }
 
-use crate::impls::multicast::{validate_multicast_ip, validate_source_ip};
-
 /// Deserializer for validating multicast IP addresses.
 pub(crate) fn validate_multicast_ip_param<'de, D>(
     deserializer: D,
@@ -206,11 +206,8 @@ pub(crate) fn validate_multicast_ip_param<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    let ip_opt = Option::<IpAddr>::deserialize(deserializer)?;
-    if let Some(ip) = ip_opt {
-        validate_multicast_ip(ip).map_err(|e| de::Error::custom(e))?;
-    }
-    Ok(ip_opt)
+    let ip = Option::<mcast::ExternalMulticastIp>::deserialize(deserializer)?;
+    Ok(ip.map(IpAddr::from))
 }
 
 /// Deserializer for validating source IP addresses.
@@ -223,7 +220,7 @@ where
     let ips_opt = Option::<Vec<IpAddr>>::deserialize(deserializer)?;
     if let Some(ref ips) = ips_opt {
         for ip in ips {
-            validate_source_ip(*ip).map_err(|e| de::Error::custom(e))?;
+            mcast::ExactSource::new(*ip).map_err(de::Error::custom)?;
         }
     }
     Ok(ips_opt)

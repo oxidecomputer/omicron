@@ -113,8 +113,6 @@
 //! - Last member leaves → state="Deleting" (implicit lifecycle)
 //! - RPW cleans up switch config and associated resources
 //! - RPW hard-deletes the row (uses `diesel::delete`)
-//! - Note: `deallocate_external_multicast_group` (IP pool deallocation) sets
-//!   `time_deleted` directly for cleanup
 //!
 //! **Members** use dual-purpose "Left" state with soft-delete:
 //! - Instance stopped: state="Left", time_deleted=NULL
@@ -132,6 +130,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dpd_types::mcast::{UNDERLAY_MULTICAST_SUBNET, UnderlayMulticastIpv6};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use internal_dns_resolver::Resolver;
@@ -145,7 +144,6 @@ use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
 use nexus_types::internal_api::background::MulticastGroupReconcilerStatus;
 use nexus_types::inventory::{Collection, SpType};
-use omicron_common::address::UNDERLAY_MULTICAST_SUBNET;
 use omicron_uuid_kinds::SledUuid;
 use sled_hardware_types::BaseboardId;
 
@@ -184,6 +182,8 @@ pub(crate) enum StateTransition {
     NeedsCleanup,
     /// Entity was deleted during processing by another operation.
     EntityGone,
+    /// Processing can continue on a later pass.
+    Deferred,
 }
 
 /// Switch port configuration for multicast group members.
@@ -384,7 +384,10 @@ impl MulticastGroupReconciler {
 ///
 /// [RFC 7346]: https://www.rfc-editor.org/rfc/rfc7346
 /// [binary probing]: https://courses.grainger.illinois.edu/CS473/fa2025/notes/05-hashing.pdf
-fn map_external_to_underlay_ip(external_ip: IpAddr, salt: u8) -> IpAddr {
+fn map_external_to_underlay_ip(
+    external_ip: IpAddr,
+    salt: u8,
+) -> UnderlayMulticastIpv6 {
     // Derive constants from the underlay multicast subnet
     const HOST_BITS: u32 =
         u128::BITS - UNDERLAY_MULTICAST_SUBNET.width() as u32;
@@ -411,7 +414,8 @@ fn map_external_to_underlay_ip(external_ip: IpAddr, salt: u8) -> IpAddr {
     let salted = (host_value ^ u128::from(salt)) & host_mask;
 
     // Combine prefix + host (masking guarantees result stays in prefix)
-    IpAddr::V6(Ipv6Addr::from(prefix_base | salted))
+    UnderlayMulticastIpv6::new(Ipv6Addr::from(prefix_base | salted))
+        .expect("host bits are masked into UNDERLAY_MULTICAST_SUBNET")
 }
 
 impl BackgroundTask for MulticastGroupReconciler {
@@ -588,10 +592,7 @@ mod tests {
     use omicron_common::address::IPV6_ADMIN_SCOPED_MULTICAST_PREFIX;
 
     fn mapped_underlay(external_ip: IpAddr, salt: u8) -> Ipv6Addr {
-        match map_external_to_underlay_ip(external_ip, salt) {
-            IpAddr::V6(addr) => addr,
-            IpAddr::V4(addr) => panic!("Received IPv4 underlay {addr}"),
-        }
+        map_external_to_underlay_ip(external_ip, salt).ip()
     }
 
     /// Test IPv4 multicast mapping to admin-local IPv6 using default

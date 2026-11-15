@@ -4,4 +4,14 @@
 
 //! Types for system-level networking.
 
+use dpd_types::network;
+use omicron_common::api::external::Vni;
+
 pub use sled_agent_types_versions::latest::system_networking::*;
+
+const _: () = assert!(Vni::MAX_VNI == network::Vni::MAX_VNI);
+
+pub fn to_dpd_vni(vni: Vni) -> network::Vni {
+    network::Vni::try_from(vni.as_u32())
+        .expect("omicron and dpd VNIs share the same 24-bit bound")
+}

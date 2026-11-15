@@ -45,23 +45,26 @@
 //! mapped deterministically into this /64 and persisted with a per-group salt
 //! for collision avoidance.
 //!
-//! [`UNDERLAY_MULTICAST_SUBNET`]: omicron_common::address::UNDERLAY_MULTICAST_SUBNET
+//! [`UNDERLAY_MULTICAST_SUBNET`]: dpd_types::mcast::UNDERLAY_MULTICAST_SUBNET
 
 use std::net::IpAddr;
 use std::sync::Arc;
 
+use dpd_types::mcast;
 use ref_cast::RefCast;
 use slog::{debug, error};
+use slog_error_chain::InlineErrorChain;
 
 use super::MAX_MULTICAST_GROUPS_PER_INSTANCE;
 use nexus_db_lookup::{LookupPath, lookup};
 use nexus_db_model::Name;
 use nexus_db_queries::context::OpContext;
-use nexus_db_queries::db::datastore::multicast::ExternalMulticastGroupWithSources;
+use nexus_db_queries::db::datastore::multicast::{
+    ExternalMulticastGroupWithSources, MulticastGroupAllocationParams,
+    MulticastIpAllocation,
+};
 use nexus_db_queries::{authz, db};
 use nexus_types::external_api::multicast;
-use nexus_types::multicast::MulticastGroupCreate;
-use omicron_common::address::is_ssm_address;
 use omicron_common::api::external::{
     self, CreateResult, DataPageParams, DeleteResult,
     IdentityMetadataCreateParams, ListResultVec, LookupResult,
@@ -70,46 +73,6 @@ use omicron_common::api::external::{
 use omicron_uuid_kinds::{GenericUuid, InstanceUuid, MulticastGroupUuid};
 
 pub(crate) mod dataplane;
-
-/// Validate that SSM addresses have source IPs.
-///
-/// Source-Specific Multicast (SSM) addresses (232/8 for IPv4, ff3x::/32 for
-/// IPv6) require at least one source IP. This is fundamental to SSM semantics:
-///
-/// - **SSM subscription model**: (S, G) - subscribe to traffic from specific
-///   source(s) to a group. Without sources, the subscription doesn't make
-///   much sense.
-/// - **Per-member sources**: Each member specifies their own (S, G) subscriptions.
-///   Different members can have different source lists for the same group.
-///
-/// Contrast with ASM (Any-Source Multicast):
-/// - ASM subscription model: (*, G) - receive from ANY source to the group.
-/// - Routing may still create (S, G) state internally, but receivers don't
-///   need to specify sources upfront.
-/// - Sources are optional for filtering (IGMPv3/MLDv2), not required.
-///
-/// This validation applies to all SSM joins (new or existing groups) because
-/// every member must explicitly declare their source subscriptions.
-///
-/// # Arguments
-/// - `group_ip`: The multicast group's IP address
-/// - `source_ips`: The source IPs for the membership (None = no sources,
-///   Some([]) = empty, both invalid for SSM)
-///
-/// # Returns
-/// - `Ok(())` if validation passes (ASM address, or SSM with sources)
-/// - `Err` if SSM address without sources
-pub(crate) fn validate_ssm_sources(
-    group_ip: std::net::IpAddr,
-    source_ips: Option<&[std::net::IpAddr]>,
-) -> Result<(), external::Error> {
-    if is_ssm_address(group_ip) && source_ips.is_none_or(|s| s.is_empty()) {
-        return Err(external::Error::invalid_request(
-            "SSM multicast addresses require at least one source IP",
-        ));
-    }
-    Ok(())
-}
 
 impl super::Nexus {
     /// Look up a fleet-scoped multicast group by name, ID, or IP address.
@@ -160,16 +123,21 @@ impl super::Nexus {
     pub(crate) async fn multicast_group_create(
         &self,
         opctx: &OpContext,
-        params: &MulticastGroupCreate,
-    ) -> CreateResult<db::model::ExternalMulticastGroup> {
+        params: &MulticastGroupAllocationParams,
+    ) -> CreateResult<(
+        db::model::ExternalMulticastGroup,
+        mcast::ExternalMulticastIp,
+    )> {
         // Create multicast group (fleet-scoped, uses DEFAULT_MULTICAST_VNI)
         // Pool resolution (from explicit IP or default) happens in datastore.
-        let group =
-            self.db_datastore.multicast_group_create(opctx, params).await?;
+        let allocated = self
+            .db_datastore
+            .allocate_external_multicast_group(opctx, params)
+            .await?;
 
         // Activate reconciler to process the new group ("Creating" → "Active")
         self.background_tasks.task_multicast_reconciler.activate();
-        Ok(group)
+        Ok(allocated)
     }
 
     /// View a multicast group by selector.
@@ -309,7 +277,8 @@ impl super::Nexus {
     ///
     /// - **IP/name joins**: Creates the group implicitly if it doesn't exist
     /// - **ID joins**: The group must already exist (returns error otherwise)
-    /// - **Source IPs**: Optional for ASM, required for SSM addresses (232/8, ff3x::/32)
+    /// - **Source IPs**: Optional for ASM, but required for SSM addresses
+    ///   ([`mcast::is_ssm_address`])
     /// - **IP version**: Required when joining by name if multiple default pools exist
     pub(crate) async fn instance_join_multicast_group(
         self: &Arc<Self>,
@@ -353,33 +322,23 @@ impl super::Nexus {
 
         // Find or create the group based on identifier type.
         // SSM validation happens inside resolve functions.
-        let group_id = match group_identifier {
-            multicast::MulticastGroupIdentifier::Ip(ip) => {
-                self.resolve_or_create_group_by_ip(opctx, *ip, source_ips)
-                    .await?
-            }
-            multicast::MulticastGroupIdentifier::Name(name) => {
-                self.resolve_or_create_group_by_name(
-                    opctx,
-                    name.clone().into(),
-                    source_ips,
-                    ip_version,
-                )
-                .await?
-            }
-            multicast::MulticastGroupIdentifier::Id(id) => {
-                self.resolve_group_by_id(opctx, *id, source_ips).await?
-            }
-        };
+        let join = self
+            .resolve_multicast_group_identifier_with_sources(
+                opctx,
+                group_identifier,
+                source_ips,
+                ip_version,
+            )
+            .await?;
 
         // Attach the member with its source IPs
         let member = self
             .db_datastore
             .multicast_group_member_attach_to_instance(
                 opctx,
-                group_id,
+                join.group_id(),
                 instance_id,
-                source_ips,
+                join.source_ips().as_deref(),
             )
             .await?;
 
@@ -399,14 +358,8 @@ impl super::Nexus {
         &self,
         opctx: &OpContext,
         ip: IpAddr,
-        source_ips: Option<&[IpAddr]>,
-    ) -> Result<MulticastGroupUuid, external::Error> {
-        // Source IPs must match the multicast group's address family
-        validate_source_address_family(ip, source_ips)?;
-
-        // SSM groups always require sources when joining
-        validate_ssm_sources(ip, source_ips)?;
-
+        sources: MemberSources,
+    ) -> Result<MulticastJoin, external::Error> {
         // Try to find existing group by IP
         match self.db_datastore.multicast_group_lookup_by_ip(opctx, ip).await {
             Ok(existing) => {
@@ -417,8 +370,11 @@ impl super::Nexus {
                     external::LookupType::ById(existing.identity.id),
                 );
                 opctx.authorize(authz::Action::Read, &authz_group).await?;
-                return Ok(MulticastGroupUuid::from_untyped_uuid(
-                    existing.identity.id,
+                let group_ip = existing
+                    .dpd_multicast_ip()
+                    .map_err(invalid_stored_address)?;
+                return Ok(sources.check(group_ip)?.join(
+                    MulticastGroupUuid::from_untyped_uuid(existing.identity.id),
                 ));
             }
             Err(external::Error::ObjectNotFound { .. }) => {
@@ -427,31 +383,38 @@ impl super::Nexus {
             Err(e) => return Err(e),
         }
 
-        let has_sources = source_ips.as_ref().is_some_and(|s| !s.is_empty());
-        let create_params = MulticastGroupCreate {
+        let group_ip = mcast::ExternalMulticastIp::new(ip).map_err(|err| {
+            external::Error::invalid_request(format!(
+                "invalid multicast group address: {err}"
+            ))
+        })?;
+        // SSM groups always require sources when joining
+        let sources = sources.check(group_ip)?;
+
+        let create_params = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: generate_group_name_from_ip(ip)?,
                 description: format!(
                     "Implicitly created multicast group for {ip}"
                 ),
             },
-            multicast_ip: Some(ip),
-            has_sources,
-            // IP version is determined by the multicast IP address itself
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Explicit { ip: group_ip },
         };
 
         // Create the group; on conflict -> re-lookup
         match self.multicast_group_create(opctx, &create_params).await {
-            Ok(created) => {
-                Ok(MulticastGroupUuid::from_untyped_uuid(created.identity.id))
-            }
-            Err(external::Error::ObjectAlreadyExists { .. }) => {
+            Ok((created, _)) => Ok(sources.join(
+                MulticastGroupUuid::from_untyped_uuid(created.identity.id),
+            )),
+            Err(create_err) => {
                 // Another request created it first -> re-lookup
-                let group = self
+                let Ok(group) = self
                     .db_datastore
-                    .multicast_group_lookup_by_ip(opctx, ip)
-                    .await?;
+                    .multicast_group_lookup_by_ip(opctx, group_ip.ip())
+                    .await
+                else {
+                    return Err(create_err);
+                };
                 // Authorize Read for audit trail symmetry
                 let authz_group = authz::MulticastGroup::new(
                     authz::FLEET,
@@ -459,9 +422,10 @@ impl super::Nexus {
                     external::LookupType::ById(group.identity.id),
                 );
                 opctx.authorize(authz::Action::Read, &authz_group).await?;
-                Ok(MulticastGroupUuid::from_untyped_uuid(group.identity.id))
+                Ok(sources.join(MulticastGroupUuid::from_untyped_uuid(
+                    group.identity.id,
+                )))
             }
-            Err(e) => Err(e),
         }
     }
 
@@ -481,9 +445,9 @@ impl super::Nexus {
         &self,
         opctx: &OpContext,
         name: Name,
-        source_ips: Option<&[IpAddr]>,
+        sources: MemberSources,
         ip_version: Option<external::IpVersion>,
-    ) -> Result<MulticastGroupUuid, external::Error> {
+    ) -> Result<MulticastJoin, external::Error> {
         let selector = multicast::MulticastGroupSelector {
             multicast_group: multicast::MulticastGroupIdentifier::Name(
                 name.clone().into(),
@@ -495,11 +459,11 @@ impl super::Nexus {
         // Check if group exists; we use `fetch_for` to get multicast IP for validation
         match group_lookup.fetch_for(authz::Action::Read).await {
             Ok((.., db_group)) => {
-                let group_ip = db_group.multicast_ip.ip();
-                validate_source_address_family(group_ip, source_ips)?;
-                validate_ssm_sources(group_ip, source_ips)?;
-                return Ok(MulticastGroupUuid::from_untyped_uuid(
-                    db_group.identity.id,
+                let group_ip = db_group
+                    .dpd_multicast_ip()
+                    .map_err(invalid_stored_address)?;
+                return Ok(sources.check(group_ip)?.join(
+                    MulticastGroupUuid::from_untyped_uuid(db_group.identity.id),
                 ));
             }
             Err(external::Error::ObjectNotFound { .. }) => {
@@ -508,54 +472,49 @@ impl super::Nexus {
             Err(e) => return Err(e),
         }
 
-        let has_sources = source_ips.as_ref().is_some_and(|s| !s.is_empty());
-        let create_params = MulticastGroupCreate {
+        let create_params = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: name.into(),
                 description: "Implicitly created for instance attachment"
                     .to_string(),
             },
-            multicast_ip: None,
-            has_sources,
-            ip_version,
+            ip_allocation: MulticastIpAllocation::Auto {
+                ip_version,
+                has_sources: sources.has_sources(),
+            },
         };
 
         // Create the group; on conflict -> re-lookup
         match self.multicast_group_create(opctx, &create_params).await {
-            Ok(created) => {
+            Ok((created, group_ip)) => {
                 let group_id =
                     MulticastGroupUuid::from_untyped_uuid(created.identity.id);
-                let allocated_ip = created.multicast_ip.ip();
 
                 // Post-allocation validation with rollback.
                 // We couldn't validate earlier because the IP was unknown
                 // until pool allocation. If validation fails, clean up
                 // the orphaned group immediately.
-                if let Err(e) =
-                    validate_source_address_family(allocated_ip, source_ips)
-                        .and_then(|_| {
-                            validate_ssm_sources(allocated_ip, source_ips)
-                        })
-                {
-                    if let Err(rollback_err) = self
-                        .db_datastore
-                        .mark_multicast_group_for_removal_if_no_members(
-                            opctx, group_id,
-                        )
-                        .await
-                    {
-                        error!(
-                            opctx.log,
-                            "failed to rollback orphaned multicast group";
-                            "group_id" => %group_id,
-                            "allocated_ip" => %allocated_ip,
-                            "error" => ?rollback_err,
-                        );
+                match sources.check(group_ip) {
+                    Ok(sources) => Ok(sources.join(group_id)),
+                    Err(e) => {
+                        if let Err(rollback_err) = self
+                            .db_datastore
+                            .mark_multicast_group_for_removal_if_no_members(
+                                opctx, group_id,
+                            )
+                            .await
+                        {
+                            error!(
+                                opctx.log,
+                                "failed to rollback orphaned multicast group";
+                                "group_id" => %group_id,
+                                "allocated_ip" => %group_ip,
+                                "error" => InlineErrorChain::new(&rollback_err),
+                            );
+                        }
+                        Err(e)
                     }
-                    return Err(e);
                 }
-
-                Ok(group_id)
             }
             Err(
                 create_err @ (external::Error::ObjectAlreadyExists { .. }
@@ -570,10 +529,12 @@ impl super::Nexus {
                         }
                         Err(e) => return Err(e),
                     };
-                let group_ip = db_group.multicast_ip.ip();
-                validate_source_address_family(group_ip, source_ips)?;
-                validate_ssm_sources(group_ip, source_ips)?;
-                Ok(MulticastGroupUuid::from_untyped_uuid(db_group.identity.id))
+                let group_ip = db_group
+                    .dpd_multicast_ip()
+                    .map_err(invalid_stored_address)?;
+                Ok(sources.check(group_ip)?.join(
+                    MulticastGroupUuid::from_untyped_uuid(db_group.identity.id),
+                ))
             }
             Err(e) => Err(e),
         }
@@ -584,8 +545,8 @@ impl super::Nexus {
         &self,
         opctx: &OpContext,
         id: uuid::Uuid,
-        source_ips: Option<&[IpAddr]>,
-    ) -> Result<MulticastGroupUuid, external::Error> {
+        sources: MemberSources,
+    ) -> Result<MulticastJoin, external::Error> {
         let selector = multicast::MulticastGroupSelector {
             multicast_group: multicast::MulticastGroupIdentifier::Id(id),
         };
@@ -597,11 +558,11 @@ impl super::Nexus {
             group_lookup.fetch_for(authz::Action::Read).await?;
 
         // Validate source IPs: address family + SSM requirements
-        let group_ip = db_group.multicast_ip.ip();
-        validate_source_address_family(group_ip, source_ips)?;
-        validate_ssm_sources(group_ip, source_ips)?;
-
-        Ok(MulticastGroupUuid::from_untyped_uuid(db_group.identity.id))
+        let group_ip =
+            db_group.dpd_multicast_ip().map_err(invalid_stored_address)?;
+        Ok(sources
+            .check(group_ip)?
+            .join(MulticastGroupUuid::from_untyped_uuid(db_group.identity.id)))
     }
 
     /// Resolve a multicast group identifier to a UUID (lookup only).
@@ -634,7 +595,7 @@ impl super::Nexus {
     ///
     /// Validates internally so callers don't need to validate:
     /// - Address family match (IPv4 sources for IPv4 group, etc.)
-    /// - SSM requirements (232/8, ff3x::/32 require sources)
+    /// - SSM requirements ([`mcast::is_ssm_address`] addresses require sources)
     ///
     /// # Source IPs Semantics
     ///
@@ -643,7 +604,7 @@ impl super::Nexus {
     /// - `Some([a,b])` → set sources (required for SSM addresses)
     ///
     /// The address range determines SSM vs ASM mode, not the presence of sources.
-    /// SSM addresses (232/8, ff3x::/32) always require sources.
+    /// SSM addresses ([`mcast::is_ssm_address`]) always require sources.
     ///
     /// # Behavior
     ///
@@ -662,24 +623,25 @@ impl super::Nexus {
         identifier: &multicast::MulticastGroupIdentifier,
         source_ips: Option<&[IpAddr]>,
         ip_version: Option<external::IpVersion>,
-    ) -> Result<MulticastGroupUuid, external::Error> {
+    ) -> Result<MulticastJoin, external::Error> {
+        let sources = MemberSources::new(source_ips)?;
         match identifier {
             multicast::MulticastGroupIdentifier::Ip(ip) => {
-                self.resolve_or_create_group_by_ip(opctx, *ip, source_ips).await
+                self.resolve_or_create_group_by_ip(opctx, *ip, sources).await
             }
             multicast::MulticastGroupIdentifier::Name(name) => {
                 // Name-based: implicit auto-create if default pool exists.
                 self.resolve_or_create_group_by_name(
                     opctx,
                     name.clone().into(),
-                    source_ips,
+                    sources,
                     ip_version,
                 )
                 .await
             }
             multicast::MulticastGroupIdentifier::Id(id) => {
                 // ID-based: lookup only (UUID implies existing resource).
-                self.resolve_group_by_id(opctx, *id, source_ips).await
+                self.resolve_group_by_id(opctx, *id, sources).await
             }
         }
     }
@@ -814,25 +776,86 @@ impl super::Nexus {
     }
 }
 
-/// Validate that source IPs match the multicast group's address family.
-fn validate_source_address_family(
-    multicast_ip: IpAddr,
-    source_ips: Option<&[IpAddr]>,
-) -> Result<(), external::Error> {
-    let Some(sources) = source_ips else {
-        return Ok(());
-    };
+pub(crate) fn invalid_stored_address(
+    err: impl std::error::Error,
+) -> external::Error {
+    external::Error::internal_error(&format!(
+        "invalid stored multicast address: {}",
+        InlineErrorChain::new(&err)
+    ))
+}
 
-    let is_v4_group = multicast_ip.is_ipv4();
-    for source in sources {
-        if source.is_ipv4() != is_v4_group {
-            return Err(external::Error::invalid_request(&format!(
-                "source IP {source} does not match multicast group address family ({})",
-                if is_v4_group { "IPv4" } else { "IPv6" }
-            )));
-        }
+#[derive(Clone, Debug)]
+struct MemberSources(Option<Vec<mcast::ExactSource>>);
+
+impl MemberSources {
+    fn new(source_ips: Option<&[IpAddr]>) -> Result<Self, external::Error> {
+        source_ips
+            .map(|ips| {
+                ips.iter()
+                    .map(|ip| mcast::ExactSource::new(*ip))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()
+            .map(Self)
+            .map_err(|err| {
+                external::Error::invalid_request(
+                    InlineErrorChain::new(&err).to_string(),
+                )
+            })
     }
-    Ok(())
+
+    fn has_sources(&self) -> bool {
+        self.0.as_ref().is_some_and(|sources| !sources.is_empty())
+    }
+
+    fn check(
+        self,
+        group_ip: mcast::ExternalMulticastIp,
+    ) -> Result<CheckedSources, external::Error> {
+        let entries = self
+            .0
+            .iter()
+            .flatten()
+            .copied()
+            .map(mcast::SourceEntry::Exact)
+            .collect::<Vec<_>>();
+        mcast::SourceFilter::from_entries(group_ip, Some(&entries)).map_err(
+            |err| {
+                external::Error::invalid_request(
+                    InlineErrorChain::new(&err).to_string(),
+                )
+            },
+        )?;
+        Ok(CheckedSources(self.0))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CheckedSources(Option<Vec<mcast::ExactSource>>);
+
+impl CheckedSources {
+    fn join(self, group_id: MulticastGroupUuid) -> MulticastJoin {
+        MulticastJoin { group_id, sources: self.0 }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct MulticastJoin {
+    group_id: MulticastGroupUuid,
+    sources: Option<Vec<mcast::ExactSource>>,
+}
+
+impl MulticastJoin {
+    pub(crate) fn group_id(&self) -> MulticastGroupUuid {
+        self.group_id
+    }
+
+    pub(crate) fn source_ips(&self) -> Option<Vec<IpAddr>> {
+        self.sources
+            .as_ref()
+            .map(|sources| sources.iter().map(mcast::ExactSource::ip).collect())
+    }
 }
 
 /// Generate a group name from an IP address (e.g., "mcast-224-1-2-3").
@@ -868,32 +891,116 @@ fn generate_group_name_from_ip(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) fn group_ip_strategy()
+-> impl proptest::strategy::Strategy<Value = mcast::ExternalMulticastIp> {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
-    #[test]
-    fn test_is_ssm_address() {
-        // IPv4 SSM range: 232/8
-        assert!(is_ssm_address(IpAddr::V4(Ipv4Addr::new(232, 1, 1, 1))));
-        assert!(is_ssm_address(IpAddr::V4(Ipv4Addr::new(232, 255, 255, 255))));
-        // ASM ranges
-        assert!(!is_ssm_address(IpAddr::V4(Ipv4Addr::new(224, 1, 1, 1))));
-        assert!(!is_ssm_address(IpAddr::V4(Ipv4Addr::new(239, 1, 1, 1))));
+    use proptest::prelude::*;
 
-        // IPv6 SSM range: ff3x::/32
-        assert!(is_ssm_address(IpAddr::V6(Ipv6Addr::new(
-            0xff31, 0, 0, 0, 0, 0, 0, 1
-        ))));
-        assert!(is_ssm_address(IpAddr::V6(Ipv6Addr::new(
-            0xff3e, 0, 0, 0, 0, 0, 0, 1
-        ))));
-        // ASM ranges
-        assert!(!is_ssm_address(IpAddr::V6(Ipv6Addr::new(
-            0xff0e, 0, 0, 0, 0, 0, 0, 1
-        ))));
-        assert!(!is_ssm_address(IpAddr::V6(Ipv6Addr::new(
-            0xff1e, 0, 0, 0, 0, 0, 0, 1
-        ))));
+    prop_oneof![
+        any::<u32>().prop_map(|bits| {
+            IpAddr::V4(Ipv4Addr::from(0xe000_0000 | (bits >> 4)))
+        }),
+        (0u32..=0x00ff_ffff)
+            .prop_map(|bits| IpAddr::V4(Ipv4Addr::from(0xe800_0000 | bits))),
+        any::<u128>().prop_map(|bits| {
+            IpAddr::V6(Ipv6Addr::from((0xff_u128 << 120) | (bits >> 8)))
+        }),
+        (
+            proptest::sample::select(vec![0xff30u16, 0xffb0]),
+            0u16..=0xf,
+            any::<u8>(),
+            any::<u64>(),
+        )
+            .prop_map(|(flags, scope, reserved, group)| {
+                IpAddr::V6(Ipv6Addr::from(
+                    (u128::from(flags | scope) << 112)
+                        | (u128::from(reserved) << 104)
+                        | u128::from(group),
+                ))
+            }),
+    ]
+    .prop_filter_map("dendrite rejects the group address", |addr| {
+        mcast::ExternalMulticastIp::new(addr).ok()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_sources(
+        group_ip: mcast::ExternalMulticastIp,
+        source_ips: Option<&[IpAddr]>,
+        accepted: bool,
+    ) {
+        match (
+            MemberSources::new(source_ips)
+                .and_then(|srcs| srcs.check(group_ip)),
+            accepted,
+        ) {
+            (Ok(_), true) | (Err(_), false) => {}
+            (Ok(_), false) => panic!(
+                "{group_ip} with sources {source_ips:?}: expected rejection, \
+                 received acceptance"
+            ),
+            (Err(err), true) => panic!(
+                "{group_ip} with sources {source_ips:?}: expected acceptance, \
+                 received {}",
+                InlineErrorChain::new(&err)
+            ),
+        }
+    }
+
+    #[test]
+    fn test_join_keeps_update_source_semantics() {
+        let group_ip = mcast::ExternalMulticastIp::new(
+            "224.1.0.1".parse().expect("valid address"),
+        )
+        .expect("valid ASM group");
+        let source: IpAddr = "10.0.0.1".parse().expect("valid address");
+        let group_id = MulticastGroupUuid::new_v4();
+
+        for (source_ips, has_sources) in [
+            (None, false),
+            (Some(Vec::new()), false),
+            (Some(vec![source]), true),
+        ] {
+            let srcs = MemberSources::new(source_ips.as_deref())
+                .expect("valid sources");
+            assert_eq!(srcs.has_sources(), has_sources);
+            let join = srcs
+                .check(group_ip)
+                .expect("ASM accepts any source list")
+                .join(group_id);
+            assert_eq!(join.group_id(), group_id);
+            assert_eq!(join.source_ips(), source_ips);
+        }
+    }
+
+    #[test]
+    fn test_member_sources_required_only_for_ssm() {
+        let source: IpAddr = "224.0.0.1".parse().expect("valid address");
+        assert!(MemberSources::new(Some(&[source])).is_err());
+
+        for (addr, requires_sources) in [
+            ("ffbe::1", true),
+            ("ff3e:1000::1", true),
+            ("ffbe:1000::1", true),
+            ("ff3e:1::1", false),
+            ("ff3e:38:2001:db8::1", false),
+        ] {
+            let parsed = addr
+                .parse()
+                .unwrap_or_else(|err| panic!("failed to parse {addr}: {err}"));
+            let group_ip = mcast::ExternalMulticastIp::new(parsed)
+                .unwrap_or_else(|err| panic!("{addr} should be valid: {err}"));
+            assert_sources(group_ip, None, !requires_sources);
+            assert_sources(group_ip, Some(&[]), !requires_sources);
+            let srcs = ["2001:db8::1"
+                .parse()
+                .unwrap_or_else(|err| panic!("failed to parse source: {err}"))];
+            assert_sources(group_ip, Some(&srcs), true);
+        }
     }
 }

@@ -22,6 +22,7 @@ use oxnet::IpNet;
 use oxnet::Ipv6Net;
 use sled_agent_types::early_networking::SwitchSlot;
 use sled_agent_types::inventory::NetworkInterface;
+use sled_agent_types::system_networking::to_dpd_vni;
 use slog_error_chain::InlineErrorChain;
 use std::collections::HashSet;
 use std::str::FromStr;
@@ -496,7 +497,7 @@ pub(crate) async fn instance_ensure_dpd_config(
                     a: network_interface.mac.into_array(),
                 },
                 internal_ip: *sled_ip_address.ip(),
-                vni: dpd_client::types::Vni(network_interface.vni.into()),
+                vni: to_dpd_vni(network_interface.vni),
             };
             let _ = instance_send_attached_subnets_to_dendrite(
                 datastore,
