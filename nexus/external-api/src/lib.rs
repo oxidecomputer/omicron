@@ -94,6 +94,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_02_01, WICKET_SSH_AUTH),
     (2026_12_02_00, ADD_OPERATOR_NOTES_TO_UPDATE_STATUS),
     (2026_12_01_00, ADOPT_RACK),
     (2026_11_30_00, STOP_TIMEOUT_SECS),
@@ -10464,6 +10465,80 @@ pub trait NexusExternalApi {
         rqctx: RequestContext<Self::Context>,
         path_params: Path<latest::alert::WebhookSecretSelector>,
     ) -> Result<HttpResponseDeleted, HttpError>;
+
+    // WICKET SSH AUTH
+
+    /// Add an SSH authentication setting for access to `wicket`
+    ///
+    /// This setting is applied system-wide to SSH connections to `wicket` via
+    /// the technician port. Application of the requested setting happens
+    /// asynchronously in the background. Use the `wicket` SSH auth status
+    /// endpoint to view the setting in effect on all sleds.
+    #[endpoint {
+        method = POST,
+        path = "/v1/system/wicket-ssh-auth",
+        tags = ["system/update"], // right tag? wicket is kinda for updates...
+        versions = VERSION_WICKET_SSH_AUTH..,
+    }]
+    async fn wicket_ssh_auth_create(
+        rqctx: RequestContext<Self::Context>,
+        params: TypedBody<latest::wicket_ssh_auth::WicketSshAuthCreate>,
+    ) -> Result<
+        HttpResponseCreated<latest::wicket_ssh_auth::WicketSshAuth>,
+        HttpError,
+    >;
+
+    /// View the details of the latest `wicket` SSH setting
+    ///
+    /// This setting may not yet be in effect. Use the `wicket` SSH auth status
+    /// endpoint to view the status of applying this setting to the system.
+    #[endpoint {
+        method = GET,
+        path = "/v1/system/wicket-ssh-auth",
+        tags = ["system/update"], // right tag? wicket is kinda for updates...
+        versions = VERSION_WICKET_SSH_AUTH..,
+    }]
+    async fn wicket_ssh_auth_view_latest(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<HttpResponseOk<latest::wicket_ssh_auth::WicketSshAuth>, HttpError>;
+
+    /// View the details of a specific `wicket` SSH setting
+    #[endpoint {
+        method = GET,
+        path = "/v1/system/wicket-ssh-auth/generation/{generation}",
+        tags = ["system/update"], // right tag? wicket is kinda for updates...
+        versions = VERSION_WICKET_SSH_AUTH..,
+    }]
+    async fn wicket_ssh_auth_view_generation(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<latest::wicket_ssh_auth::WicketSshAuthPath>,
+    ) -> Result<HttpResponseOk<latest::wicket_ssh_auth::WicketSshAuth>, HttpError>;
+
+    /// View the status of `wicket` SSH authentication across the system
+    ///
+    /// The returned status includes four levels of generation number, each of
+    /// which uniquely identifies a setting:
+    ///
+    /// 1. The latest setting known to the control plane. This will always match
+    ///    the most recent setting sent to the `wicket` SSH auth create
+    ///    endpoint.
+    /// 2. Per-sled (all sleds): the generation the control plane is attempting
+    ///    to configure for that sled.
+    /// 3. Per-sled (all sleds): the generation the sled has locally persisted.
+    /// 4. Per-sled (only sleds connected to switches): the generation number in
+    ///    effect for new SSH connections to `wicket`.
+    #[endpoint {
+        method = GET,
+        path = "/v1/system/wicket-ssh-auth/status",
+        tags = ["system/update"], // right tag? wicket is kinda for updates...
+        versions = VERSION_WICKET_SSH_AUTH..,
+    }]
+    async fn wicket_ssh_auth_status(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<
+        HttpResponseOk<latest::wicket_ssh_auth::WicketSshAuthStatus>,
+        HttpError,
+    >;
 }
 
 /// Perform extra validations on the OpenAPI document, and generate the

@@ -847,8 +847,8 @@ impl DataStore {
                         // nothing to do - we already loaded this generation
                     }
                     btree_map::Entry::Vacant(entry) => {
-                        entry.insert(
-                            self.wicket_ssh_auth_read_optional_on_connection(
+                        let setting_for_gen = self
+                            .wicket_ssh_auth_read_optional_on_connection(
                                 &conn, wicket_gen,
                             )
                             .await
@@ -864,8 +864,8 @@ impl DataStore {
                                      to nonexistent wicket SSH auth \
                                      generation {wicket_gen}"
                                 ))
-                            })?,
-                        );
+                            })?;
+                        entry.insert(setting_for_gen.into());
                     }
                 }
             }
@@ -3621,9 +3621,6 @@ fn insert_target_query(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexus_types::deployment::ReflectsCollection;
-    use omicron_generation_kinds::NexusGeneration;
-
     use crate::db::pub_test_utils::TestDatabase;
     use crate::db::pub_test_utils::helpers::create_service_ip_pool;
     use crate::db::raw_query_builder::QueryBuilder;
@@ -3653,6 +3650,7 @@ mod tests {
     use nexus_types::deployment::PendingMgsUpdate;
     use nexus_types::deployment::PlanningInput;
     use nexus_types::deployment::ReconfiguratorDisruptionPolicy;
+    use nexus_types::deployment::ReflectsCollection;
     use nexus_types::deployment::SledDetails;
     use nexus_types::deployment::SledDisk;
     use nexus_types::deployment::SledFilter;
@@ -3662,6 +3660,7 @@ mod tests {
         PhysicalDiskPolicy, PhysicalDiskState,
     };
     use nexus_types::external_api::sled::{SledPolicy, SledState};
+    use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthKeysCreate;
     use nexus_types::inventory::Collection;
     use nexus_types::tuf_repo::TufRepoDescription;
     use omicron_common::address::IpRange;
@@ -3671,6 +3670,7 @@ mod tests {
     use omicron_common::api::internal::shared::PrivateIpv4Config;
     use omicron_common::api::internal::shared::PrivateIpv6Config;
     use omicron_common::zpool_name::ZpoolName;
+    use omicron_generation_kinds::NexusGeneration;
     use omicron_test_utils::dev;
     use omicron_test_utils::dev::poll::CondCheckError;
     use omicron_test_utils::dev::poll::wait_for_condition;
@@ -4018,7 +4018,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_blueprint_wicket_ssh_auth_round_trip() {
-        use sled_agent_types::inventory::WicketSshAuthKind;
+        use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthCreate;
+        use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthKindCreate;
 
         const TEST_NAME: &str = "test_blueprint_wicket_ssh_auth_round_trip";
         let logctx = dev::test_setup_log(TEST_NAME);
@@ -4026,17 +4027,20 @@ mod tests {
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
         let initial = WicketSshAuth::initial();
-        let gen2 = WicketSshAuth {
-            generation: initial.generation.next(),
-            kind: WicketSshAuthKind::PublicKeys {
-                authorized_keys: ["fake key 1", "fake key 2"]
-                    .into_iter()
-                    .map(String::from)
-                    .collect(),
-                allow_support_keys: false,
-            },
-        };
-        datastore.wicket_ssh_auth_insert_for_tests(gen2.clone()).await;
+        let gen2: WicketSshAuth = datastore
+            .wicket_ssh_auth_insert(
+                opctx,
+                WicketSshAuthCreate {
+                    description: "test gen 2".into(),
+                    kind: WicketSshAuthKindCreate::PublicKeys {
+                        authorized_keys: WicketSshAuthKeysCreate::empty(),
+                        allow_support_keys: true,
+                    },
+                },
+            )
+            .await
+            .unwrap()
+            .into();
 
         let (_, _, mut blueprint) = representative(&logctx.log, TEST_NAME);
         assert!(

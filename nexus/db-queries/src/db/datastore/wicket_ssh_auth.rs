@@ -17,6 +17,7 @@ use diesel::QueryDsl;
 use diesel::expression::SelectableHelper;
 use diesel::result::Error as DieselError;
 use nexus_db_errors::ErrorHandler;
+use nexus_db_errors::OptionalError;
 use nexus_db_errors::TransactionError;
 use nexus_db_errors::public_error_from_diesel;
 use nexus_db_lookup::DbConnection;
@@ -25,14 +26,16 @@ use nexus_db_model::WicketSshAuth as DbWicketSshAuth;
 use nexus_db_model::WicketSshAuthKey as DbWicketSshAuthKey;
 use nexus_db_model::to_db_typed_generation;
 use nexus_types::deployment::Blueprint;
+use nexus_types::external_api::wicket_ssh_auth::WicketSshAuth;
+use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthCreate;
+use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthKind;
 use nexus_types::inventory::Collection;
 use omicron_common::api::external::Error;
 use omicron_generation_kinds::WicketSshAuthGeneration;
 use omicron_generation_kinds::WicketSshAuthGenerationKind;
 use omicron_uuid_kinds::SledUuid;
 use sled_agent_types::inventory::ConfigReconcilerInventoryStatus;
-use sled_agent_types::inventory::WicketSshAuth;
-use sled_agent_types::inventory::WicketSshAuthKind;
+use sled_agent_types::inventory::WicketSshAuth as SaWicketSshAuth;
 use slog_error_chain::InlineErrorChain;
 use std::collections::BTreeMap;
 use std::collections::btree_map;
@@ -58,7 +61,7 @@ pub(crate) struct WicketSshAuthRefs {
 
 #[derive(Debug)]
 struct WicketSshAuthRef {
-    auth: WicketSshAuth,
+    auth: SaWicketSshAuth,
     referenced_by: SledUuid,
 }
 
@@ -137,7 +140,7 @@ impl WicketSshAuthRefs {
 
     fn insert(
         by_generation: &mut BTreeMap<WicketSshAuthGeneration, WicketSshAuthRef>,
-        auth: &WicketSshAuth,
+        auth: &SaWicketSshAuth,
         referenced_by: SledUuid,
     ) -> Result<(), WicketSshAuthRefError> {
         match by_generation.entry(auth.generation) {
@@ -231,6 +234,83 @@ impl DataStore {
         Ok(())
     }
 
+    /// Insert the operator-provided wicket SSH auth setting, choosing the next
+    /// available generation number.
+    ///
+    /// This API does not guard against dueling operators; multiple concurrent
+    /// calls to this function may all succeed, each picking a distinct
+    /// generation number, with the highest-valued generation ending up as the
+    /// latest setting.
+    pub async fn wicket_ssh_auth_insert(
+        &self,
+        opctx: &OpContext,
+        params: WicketSshAuthCreate,
+    ) -> Result<WicketSshAuth, Error> {
+        use nexus_db_schema::schema::wicket_ssh_auth::dsl as auth_dsl;
+        use nexus_db_schema::schema::wicket_ssh_auth_key::dsl as key_dsl;
+
+        opctx.authorize(authz::Action::Modify, &authz::WICKET_SSH_AUTH).await?;
+        let conn = self.pool_connection_authorized(opctx).await?;
+
+        let err = OptionalError::new();
+        self.transaction_retry_wrapper("wicket_ssh_auth_insert")
+            .transaction(&conn, |conn| {
+                let params = params.clone();
+                let err = err.clone();
+                async move {
+                    // Read the latest generation present in the table; we'll
+                    // create the new record at that generation plus 1. (This
+                    // doesn't prevent dueling administrators, but it doesn't
+                    // seem worth it to complicate the API to deal with that for
+                    // something so rarely-used.)
+                    let latest_gen =
+                        Self::wicket_ssh_auth_latest_generation_on_connection(
+                            &conn,
+                        )
+                        .await?;
+                    let generation = latest_gen.next();
+
+                    let (auth_to_insert, keys_to_insert) =
+                        DbWicketSshAuth::new(params, generation);
+
+                    // Insert all the keys...
+                    if !keys_to_insert.is_empty() {
+                        diesel::insert_into(key_dsl::wicket_ssh_auth_key)
+                            .values(keys_to_insert)
+                            .execute_async(&conn)
+                            .await?;
+                    }
+
+                    // ... and the top-level metadata row.
+                    diesel::insert_into(auth_dsl::wicket_ssh_auth)
+                        .values(auth_to_insert)
+                        .execute_async(&conn)
+                        .await?;
+
+                    // Read back the settings we just wrote; this ensures we
+                    // return the same thing a caller trying to read this same
+                    // generation would see (e.g., key ordering).
+                    match self
+                        .wicket_ssh_auth_read_optional_on_connection(
+                            &conn, generation,
+                        )
+                        .await?
+                    {
+                        Some(inserted) => Ok(inserted),
+                        None => Err(err.bail(Error::internal_error(format!(
+                            "failed to read back wicket SSH auth setting we \
+                             just inserted (generation {generation})"
+                        )))),
+                    }
+                }
+            })
+            .await
+            .map_err(|e| match err.take() {
+                Some(err) => err,
+                None => public_error_from_diesel(e, ErrorHandler::Server),
+            })
+    }
+
     // Helper to read the latest generation recorded in `wicket_ssh_auth`.
     async fn wicket_ssh_auth_latest_generation_on_connection(
         conn: &async_bb8_diesel::Connection<DbConnection>,
@@ -274,7 +354,7 @@ impl DataStore {
                     },
                 ));
             };
-            if stored != expected.auth {
+            if SaWicketSshAuth::from(stored) != expected.auth {
                 return Err(TransactionError::CustomError(
                     WicketSshAuthRefError::ContentsDiffer {
                         generation,
@@ -289,11 +369,6 @@ impl DataStore {
     /// Read the full wicket SSH auth setting for `generation`.
     ///
     /// Fails if `generation` refers to a generation that doesn't exist.
-    //
-    // TODO omicron#11821 This returns the sled-agent `WicketSshAuth` type, for
-    // now. As a part of the upcoming external API, we'll want to return a Nexus
-    // type here instead (from which we can project to the sled-agent type as
-    // needed).
     pub async fn wicket_ssh_auth_read(
         &self,
         opctx: &OpContext,
@@ -319,6 +394,17 @@ impl DataStore {
             }
         };
 
+        self.wicket_ssh_auth_read_on_connection(&conn, generation).await
+    }
+
+    // Helper that calls `wicket_ssh_auth_read_optional_on_connection()` and
+    // converts `None` to an error. Assumes the caller has already performed the
+    // necessary authz check to acquire `conn`.
+    async fn wicket_ssh_auth_read_on_connection(
+        &self,
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        generation: WicketSshAuthGeneration,
+    ) -> Result<WicketSshAuth, Error> {
         self.wicket_ssh_auth_read_optional_on_connection(&conn, generation)
             .await
             .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?
@@ -385,7 +471,7 @@ impl DataStore {
                             row.authorized_key.clone()
                         });
                     for row in batch {
-                        authorized_keys.insert(row.authorized_key);
+                        authorized_keys.push(row.into());
                     }
                 }
             }
@@ -396,56 +482,62 @@ impl DataStore {
 }
 
 #[cfg(test)]
-impl DataStore {
-    // TODO omicron#11821 Remove this method once we add a real datastore method
-    // for inserting `WicketSshAuth`s, and update the tests currently calling
-    // this to use that instead.
-    pub(crate) async fn wicket_ssh_auth_insert_for_tests(
-        &self,
-        auth: WicketSshAuth,
-    ) {
-        use nexus_db_schema::schema::wicket_ssh_auth::dsl as auth_dsl;
-        use nexus_db_schema::schema::wicket_ssh_auth_key::dsl as key_dsl;
-
-        let conn = self.pool_connection_for_tests().await.unwrap();
-        let description =
-            format!("test setting for generation {}", auth.generation);
-        let (row, keys) = DbWicketSshAuth::new(auth, description);
-        diesel::insert_into(auth_dsl::wicket_ssh_auth)
-            .values(row)
-            .execute_async(&*conn)
-            .await
-            .expect("inserted wicket_ssh_auth row");
-
-        if !keys.is_empty() {
-            diesel::insert_into(key_dsl::wicket_ssh_auth_key)
-                .values(keys)
-                .execute_async(&*conn)
-                .await
-                .expect("inserted wicket_ssh_auth_key rows");
-        }
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::pub_test_utils::TestDatabase;
     use assert_matches::assert_matches;
     use nexus_auth::authn;
+    use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthKindCreate;
+    use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthorizedKey;
+    use nexus_types::external_api::wicket_ssh_auth::WicketSshKey;
+    use nexus_types::external_api::wicket_ssh_auth::WicketSshKeyCreate;
     use omicron_test_utils::dev;
-    use std::collections::BTreeSet;
     use std::sync::Arc;
+    use std::sync::LazyLock;
+
+    // The Nexus API type `WicketSshAuthorizedKey` used for inserting wicket SSH
+    // auth settings requires keys to be parseable and valid algorithms. These
+    // public keys were generated via `ssh-keygen -t ed25519 -N '' -C ''` and
+    // the private keys were discarded.
+    static TEST_KEY_1: LazyLock<WicketSshAuthorizedKey> = LazyLock::new(|| {
+        "ssh-ed25519 \
+         AAAAC3NzaC1lZDI1NTE5AAAAICwsTCxE5MlxdZcgkvr5J18hQ7ZYIp8UXyozCdsmT9aV"
+            .to_string()
+            .try_into()
+            .expect("public key is valid")
+    });
+    static TEST_KEY_2: LazyLock<WicketSshAuthorizedKey> = LazyLock::new(|| {
+        "ssh-ed25519 \
+         AAAAC3NzaC1lZDI1NTE5AAAAIDGiUgLjX0nF+WGTZ/gR7yvKe2k6TMYLhOoIISEPBRtm"
+            .to_string()
+            .try_into()
+            .expect("public key is valid")
+    });
+    static TEST_KEY_3: LazyLock<WicketSshAuthorizedKey> = LazyLock::new(|| {
+        "ssh-ed25519 \
+         AAAAC3NzaC1lZDI1NTE5AAAAINRjOlJBw//Dck47U6EBzmX6rmayvZFuxVeT/Xh7k3zx"
+            .to_string()
+            .try_into()
+            .expect("public key is valid")
+    });
 
     fn public_keys(
-        generation: u32,
-        keys: &[&str],
+        keys: &[&WicketSshAuthorizedKey],
         allow_support_keys: bool,
-    ) -> WicketSshAuth {
-        WicketSshAuth {
-            generation: generation.into(),
-            kind: WicketSshAuthKind::PublicKeys {
-                authorized_keys: keys.iter().map(|k| k.to_string()).collect(),
+    ) -> WicketSshAuthCreate {
+        WicketSshAuthCreate {
+            description: "test keys".into(),
+            kind: WicketSshAuthKindCreate::PublicKeys {
+                authorized_keys: keys
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &k)| WicketSshKeyCreate {
+                        key: k.clone(),
+                        description: format!("test key {i}"),
+                    })
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .expect("test key set is valid"),
                 allow_support_keys,
             },
         }
@@ -460,24 +552,40 @@ mod tests {
         let read = |generation| async move {
             datastore.wicket_ssh_auth_read(opctx, generation).await
         };
+        let write = |params| async move {
+            datastore.wicket_ssh_auth_insert(opctx, params).await.unwrap()
+        };
 
-        // Before we add anything, the only setting is the initial one.
-        let initial = WicketSshAuth::initial();
+        // Before we add anything, the only setting is the initial one; we can
+        // read it either via `Latest` or `Specific(1)`.
         assert_eq!(
-            read(WicketSshAuthGenerationDescription::Latest).await.unwrap(),
-            initial,
+            SaWicketSshAuth::from(
+                read(WicketSshAuthGenerationDescription::Latest).await.unwrap()
+            ),
+            SaWicketSshAuth::initial(),
+        );
+        assert_eq!(
+            SaWicketSshAuth::from(
+                read(WicketSshAuthGenerationDescription::Specific(
+                    WicketSshAuthGeneration::new()
+                ))
+                .await
+                .unwrap()
+            ),
+            SaWicketSshAuth::initial(),
         );
 
-        let gen2 = public_keys(2, &["fake key 1", "fake key 2"], false);
-        let gen3 = public_keys(3, &[], true);
-        let gen4 = public_keys(4, &["fake key 3"], true);
+        // Insert three more settings; they'll be assigned subsequent
+        // generations.
+        let gen2 = write(public_keys(&[&TEST_KEY_1, &TEST_KEY_2], false)).await;
+        let gen3 = write(public_keys(&[], true)).await;
+        let gen4 = write(public_keys(&[&TEST_KEY_3], true)).await;
 
-        // Insert out of order; `Latest` must not depend on insertion order.
-        for auth in [&gen4, &gen2, &gen3] {
-            datastore.wicket_ssh_auth_insert_for_tests(auth.clone()).await;
-        }
+        assert_eq!(gen2.generation, WicketSshAuthGeneration::new().next());
+        assert_eq!(gen3.generation, gen2.generation.next());
+        assert_eq!(gen4.generation, gen3.generation.next());
 
-        for expected in [&initial, &gen2, &gen3, &gen4] {
+        for expected in [&gen2, &gen3, &gen4] {
             let found = read(WicketSshAuthGenerationDescription::Specific(
                 expected.generation,
             ))
@@ -510,19 +618,61 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
-        let nkeys = usize::try_from(SQL_BATCH_SIZE.get()).unwrap() + 1;
-        let authorized_keys: BTreeSet<String> =
-            (0..nkeys).map(|i| format!("ssh-ed25519 key{i}")).collect();
-        assert_eq!(authorized_keys.len(), nkeys);
-        let auth = WicketSshAuth {
-            generation: 2.into(),
-            kind: WicketSshAuthKind::PublicKeys {
-                authorized_keys,
-                allow_support_keys: false,
-            },
-        };
-        datastore.wicket_ssh_auth_insert_for_tests(auth.clone()).await;
+        let key_with_comment =
+            |i: usize| format!("{} testkey-{i:05}", TEST_KEY_1.as_str());
 
+        let nkeys = usize::try_from(SQL_BATCH_SIZE.get()).unwrap() + 1;
+
+        // Start with a small set of keys (which is allowed by the Nexus API
+        // type)...
+        let authorized_keys: Vec<WicketSshAuthorizedKey> = (0..5)
+            .map(|i| {
+                key_with_comment(i)
+                    .try_into()
+                    .expect("public key is still valid after appending comment")
+            })
+            .collect();
+        let authorized_keys: Vec<&WicketSshAuthorizedKey> =
+            authorized_keys.iter().collect();
+        let mut auth = datastore
+            .wicket_ssh_auth_insert(opctx, public_keys(&authorized_keys, false))
+            .await
+            .unwrap();
+
+        // ... then append a bunch more keys directly to the db, bypassing the
+        // Nexus type's limit enforcement.
+        let mut more_db_keys: Vec<DbWicketSshAuthKey> = Vec::new();
+        for i in 5..nkeys {
+            let key = key_with_comment(i);
+            let description = format!("test key {i}");
+            match &mut auth.kind {
+                WicketSshAuthKind::Unauthenticated => unreachable!(),
+                WicketSshAuthKind::PublicKeys { authorized_keys, .. } => {
+                    authorized_keys.push(WicketSshKey {
+                        key: key.clone(),
+                        description: description.clone(),
+                    });
+                }
+            }
+            more_db_keys.push(DbWicketSshAuthKey {
+                generation: auth.generation.into(),
+                authorized_key: key,
+                description,
+            });
+        }
+        {
+            use nexus_db_schema::schema::wicket_ssh_auth_key::dsl as key_dsl;
+            let conn = datastore.pool_connection_for_tests().await.unwrap();
+            diesel::insert_into(key_dsl::wicket_ssh_auth_key)
+                .values(more_db_keys)
+                .execute_async(&*conn)
+                .await
+                .expect("inserting more keys should succeed");
+        }
+
+        // Read the entire set back from the db; we should get the complete set
+        // (ordered by key string, which in this case is the same order in which
+        // we constructed them).
         let found = datastore
             .wicket_ssh_auth_read(
                 opctx,
@@ -541,15 +691,15 @@ mod tests {
         let logctx =
             dev::test_setup_log("test_wicket_ssh_auth_validate_contents");
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
-        let datastore = db.datastore();
+        let (opctx, datastore) = (db.opctx(), db.datastore());
         let conn = datastore.pool_connection_for_tests().await.unwrap();
 
-        const KEY_A: &str = "fake key A";
-        const KEY_B: &str = "fake key B";
-        let stored = public_keys(2, &[KEY_A], false);
-        datastore.wicket_ssh_auth_insert_for_tests(stored.clone()).await;
+        let stored = datastore
+            .wicket_ssh_auth_insert(opctx, public_keys(&[&TEST_KEY_1], false))
+            .await
+            .expect("inserted test setting");
 
-        let validate = |auths: Vec<WicketSshAuth>| {
+        let validate = |auths: Vec<SaWicketSshAuth>| {
             let conn = &conn;
             async move {
                 let mut by_generation = BTreeMap::new();
@@ -570,25 +720,26 @@ mod tests {
             }
         };
 
-        validate(vec![WicketSshAuth::initial(), stored.clone()])
+        validate(vec![SaWicketSshAuth::initial(), stored.clone().into()])
             .await
             .expect("matching contents should validate");
 
-        // Same generation and kind but a different set of keys or a different
-        // `allow_support_keys` should fail validation.
-        for bad in [
-            public_keys(2, &[KEY_A, KEY_B], false),
-            public_keys(2, &[KEY_B], false),
-            public_keys(2, &[], false),
-            public_keys(2, &[KEY_A], true),
-            WicketSshAuth {
-                generation: 2.into(),
-                kind: WicketSshAuthKind::Unauthenticated,
-            },
+        // Same generation but a different `kind` (either a different variant
+        // entirely, or the same variant but different `keys` or
+        // `allow_support_keys`) should fail validation.
+        for bad_kind in [
+            public_keys(&[&TEST_KEY_1, &TEST_KEY_2], false).kind,
+            public_keys(&[&TEST_KEY_2], false).kind,
+            public_keys(&[], false).kind,
+            public_keys(&[&TEST_KEY_1], true).kind,
+            WicketSshAuthKindCreate::Unauthenticated,
         ] {
-            let err = validate(vec![WicketSshAuth::initial(), bad.clone()])
-                .await
-                .expect_err("differing contents should not validate");
+            let mut bad = stored.clone();
+            bad.kind = bad_kind.into();
+            let err =
+                validate(vec![SaWicketSshAuth::initial(), bad.clone().into()])
+                    .await
+                    .expect_err("differing contents should not validate");
             assert_matches!(
                 err,
                 TransactionError::CustomError(
@@ -599,8 +750,9 @@ mod tests {
         }
 
         // A generation that doesn't exist in the db should also fail validation.
-        let missing = public_keys(9, &[KEY_A], false);
-        let err = validate(vec![stored.clone(), missing.clone()])
+        let mut missing = stored.clone();
+        missing.generation = 9.into();
+        let err = validate(vec![stored.clone().into(), missing.clone().into()])
             .await
             .expect_err("missing generation should not validate");
         assert_matches!(
@@ -632,7 +784,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(latest, WicketSshAuth::initial());
+        assert_eq!(SaWicketSshAuth::from(latest), SaWicketSshAuth::initial());
 
         // Confirm we can run it again without error, and that it doesn't insert
         // any new generations. (We have to construct an opctx that's valid; the
@@ -658,7 +810,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(latest, WicketSshAuth::initial());
+        assert_eq!(SaWicketSshAuth::from(latest), SaWicketSshAuth::initial());
         let err = datastore
             .wicket_ssh_auth_read(
                 opctx,
