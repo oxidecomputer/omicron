@@ -110,7 +110,6 @@ use omicron_uuid_kinds::ZpoolUuid;
 use oximeter_collector::Oximeter;
 use oximeter_producer::LogConfig;
 use oximeter_producer::Server as ProducerServer;
-use sled_agent_scrimlet_reconcilers::BgpSocketConfig;
 use sled_agent_scrimlet_reconcilers::ScrimletReconcilersMode;
 use sled_agent_types::disk::CompressionAlgorithm;
 use sled_agent_types::disk::DiskIdentity;
@@ -2009,7 +2008,6 @@ pub(crate) async fn setup_with_config_impl<N: NexusServer>(
                         dpd_addr,
                         mgd_addr,
                         ddmd_addr,
-                        bgp_socket_config: BgpSocketConfig::for_test(mgd_addr),
                     };
                     builder
                         .start_sled(
@@ -2063,7 +2061,6 @@ pub(crate) async fn setup_with_config_impl<N: NexusServer>(
                             dpd_addr,
                             mgd_addr,
                             ddmd_addr,
-                            bgp_socket_config: BgpSocketConfig::for_test(mgd_addr),
                         };
                         builder
                             .start_sled(

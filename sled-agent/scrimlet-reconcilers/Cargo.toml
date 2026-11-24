@@ -19,7 +19,6 @@ either.workspace = true
 futures.workspace = true
 gateway-client.workspace = true
 gateway-types.workspace = true
-http.workspace = true
 iddqd.workspace = true
 illumos-utils.workspace = true
 macaddr.workspace = true
@@ -35,6 +34,7 @@ slog.workspace = true
 slog-error-chain.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+uuid.workspace = true
 
 omicron-workspace-hack.workspace = true
 

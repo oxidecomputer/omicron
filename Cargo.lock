@@ -15407,7 +15407,6 @@ dependencies = [
  "gateway-messages",
  "gateway-test-utils",
  "gateway-types",
- "http",
  "httpmock",
  "iddqd",
  "illumos-utils",
@@ -15429,6 +15428,7 @@ dependencies = [
  "test-strategy",
  "thiserror 2.0.18",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
