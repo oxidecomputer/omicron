@@ -694,47 +694,50 @@ output.type = "zone"
 service_name = "mg-ddm"
 # Note: unlike every other package, `maghemite` is not restricted to either the
 # "standard" or "trampoline" image; it is included in both.
-source.type = "prebuilt"
-source.repo = "maghemite"
+# XXX(ry) source.type = "prebuilt"
+source.type = "manual" # XXX(ry)
+# XXX(ry) source.repo = "maghemite"
 # Updating the commit hash here currently requires also updating
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "930995dec9fe02a363be74c3fbda187b8c5f7cf9"
+# XXX(ry) source.commit = "930995dec9fe02a363be74c3fbda187b8c5f7cf9"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mg-ddm-gz.sha256.txt
-source.sha256 = "719ef51f9b20bac5216ea40d517a75e77d01f34d84887cb498b58e00093a299d"
+# XXX(ry) source.sha256 = "719ef51f9b20bac5216ea40d517a75e77d01f34d84887cb498b58e00093a299d"
 output.type = "tarball"
 
 [package.mg-ddm]
 service_name = "mg-ddm"
 # Note: unlike every other package, `maghemite` is not restricted to either the
 # "standard" or "trampoline" image; it is included in both.
-source.type = "prebuilt"
+# XXX(ry) source.type = "prebuilt"
 source.repo = "maghemite"
+source.type = "manual" # XXX(ry)
 # Updating the commit hash here currently requires also updating
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "930995dec9fe02a363be74c3fbda187b8c5f7cf9"
+# XXX(ry) source.commit = "930995dec9fe02a363be74c3fbda187b8c5f7cf9"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mg-ddm.sha256.txt
-source.sha256 = "509b811641f743b39a8b9239cd0359883b8f86795077bf7a94cce1ba02748d5e"
+# XXX(ry) source.sha256 = "509b811641f743b39a8b9239cd0359883b8f86795077bf7a94cce1ba02748d5e"
 output.type = "zone"
 output.intermediate_only = true
 
 [package.mgd]
 service_name = "mgd"
-source.type = "prebuilt"
+# XXX(ry) source.type = "prebuilt"
+source.type = "manual" # XXX(ry)
 source.repo = "maghemite"
 # Updating the commit hash here currently requires also updating
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "930995dec9fe02a363be74c3fbda187b8c5f7cf9"
+# XXX(ry) source.commit = "930995dec9fe02a363be74c3fbda187b8c5f7cf9"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mgd.sha256.txt
-source.sha256 = "ceb9b0204256106dce69102c4d5c8de072b80ffdf8798d303de1deb40131ade1"
+# XXX(ry) source.sha256 = "ceb9b0204256106dce69102c4d5c8de072b80ffdf8798d303de1deb40131ade1"
 output.type = "zone"
 output.intermediate_only = true
 
