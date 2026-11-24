@@ -1074,8 +1074,9 @@ async fn test_scrimlet_reconcilers_update_on_bootstore_change(
     // switch0's mgd until the route we configured (`2000::/64` via `2000::1`)
     // is present there.
     let mgd_addr = ctx.mgd.get(&SwitchSlot::Switch0).unwrap().address();
-    let mgd_client = mg_admin_client::Client::new(
+    let mgd_client = mg_admin_client::Client::new_with_client(
         &format!("http://{mgd_addr}"),
+        reqwest::Client::new(),
         ctx.logctx.log.clone(),
     );
     wait_for_condition(

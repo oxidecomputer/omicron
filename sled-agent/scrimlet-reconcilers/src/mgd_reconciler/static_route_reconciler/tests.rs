@@ -1132,8 +1132,9 @@ async fn proptest_full_reconciliation() {
         dev::maghemite::MgdInstance::start(0, mgsctx.address().into())
             .await
             .expect("started mgd");
-    let client = Client::new(
+    let client = Client::new_with_client(
         &format!("http://{}", mgdctx.address()),
+        reqwest::Client::new(),
         logctx.log.clone(),
     );
     let rt = tokio::runtime::Handle::current();
