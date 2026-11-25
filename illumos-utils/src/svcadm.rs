@@ -19,6 +19,13 @@ impl Svcadm {
         Ok(())
     }
 
+    pub async fn refresh_service(fmri: &str) -> Result<(), ExecutionError> {
+        let mut cmd = Command::new(PFEXEC);
+        let cmd = cmd.args(&[SVCADM, "refresh", fmri]);
+        execute_async(cmd).await?;
+        Ok(())
+    }
+
     pub async fn enable_service(fmri: String) -> Result<(), ExecutionError> {
         let mut cmd = Command::new(PFEXEC);
         let cmd = cmd.args(&[SVCADM, "enable", "-s", &fmri]);

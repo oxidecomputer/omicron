@@ -45,6 +45,8 @@ enum ZoneSetupCommand {
     ChronySetup(ChronySetupArgs),
     /// Sets up switch zone configuration
     SwitchZone(SwitchZoneArgs),
+    /// Manages technician port sshd listeners in switch zone
+    TechportSshd,
 }
 
 // Some of our `String` cli arguments may be set to the literal "unknown" if
@@ -201,6 +203,9 @@ async fn do_run() -> anyhow::Result<()> {
         ZoneSetupCommand::ChronySetup(args) => chrony_setup(args, &log).await,
         ZoneSetupCommand::SwitchZone(args) => {
             switch_zone_setup(args, &log).await
+        }
+        ZoneSetupCommand::TechportSshd => {
+            zone_setup::techport_sshd::run(&log).await
         }
     }
 }

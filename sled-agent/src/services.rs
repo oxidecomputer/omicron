@@ -2444,6 +2444,8 @@ impl ServiceManager {
         let mut mg_ddm_service = ServiceBuilder::new("oxide/mg-ddm");
         let mut uplink_service = ServiceBuilder::new("oxide/uplink");
         let mut sush_proxy_service = ServiceBuilder::new("oxide/sush-proxy");
+        let techport_sshd_service = ServiceBuilder::new("oxide/techport-sshd")
+            .add_instance(ServiceInstanceBuilder::new("default"));
 
         let mut switch_zone_setup_config = PropertyGroupBuilder::new("config")
             .add_property(
@@ -3115,7 +3117,8 @@ impl ServiceManager {
             .add_service(mgd_service)
             .add_service(mg_ddm_service)
             .add_service(uplink_service)
-            .add_service(sush_proxy_service);
+            .add_service(sush_proxy_service)
+            .add_service(techport_sshd_service);
 
         // If we have the rack subnet, also set up /etc/resolv.conf.
         if let Some(info) = info {
