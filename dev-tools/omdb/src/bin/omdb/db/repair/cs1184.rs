@@ -656,7 +656,7 @@ made for this disk"#,
                 vmm.propolis_port,
             );
 
-            let client = propolis_client::Client::new(&url);
+            let client = propolis_client::Client::new(&url)?;
 
             let spec = match client.instance_spec_get().send().await {
                 Err(e) => {
