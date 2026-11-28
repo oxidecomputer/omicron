@@ -990,6 +990,7 @@ mod tests {
         IsLrtqUpgrade, ProposedTrustQuorumConfig, TrustQuorumConfigState,
     };
     use omicron_test_utils::dev::test_setup_log;
+    use omicron_uuid_kinds::HwBaseboardUuid;
     use trust_quorum_types::configuration::Configuration;
     use trust_quorum_types::crypto::{
         EncryptedRackSecrets, Salt, Sha3_256Digest,
@@ -1025,7 +1026,7 @@ mod tests {
 
         let hw_ids: Vec<_> = (0..5)
             .map(|_| HwBaseboardId {
-                id: Uuid::new_v4(),
+                id: HwBaseboardUuid::new_v4().into(),
                 part_number: "test-part".to_string(),
                 serial_number: Uuid::new_v4().to_string(),
             })

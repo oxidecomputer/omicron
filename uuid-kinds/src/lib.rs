@@ -68,6 +68,7 @@ impl_typed_uuid_kinds! {
         Fact = {},
         FmdHostCase = {},
         FmdResource = {},
+        HwBaseboard = {},
         Instance = {},
         InternalZpool = {},
         IpPool = {},
