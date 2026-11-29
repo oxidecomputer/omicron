@@ -6,28 +6,40 @@ use super::DataStore;
 use super::SQL_BATCH_SIZE;
 use crate::authz;
 use crate::context::OpContext;
+use crate::db::datastore::RunnableQuery;
 use crate::db::pagination::Paginator;
 use crate::db::pagination::paginated;
 use crate::db::pagination::paginated_multicolumn;
 use async_bb8_diesel::AsyncRunQueryDsl;
+use chrono::DateTime;
+use chrono::Utc;
+use diesel::dsl::And;
+use diesel::dsl::NotEq;
 use diesel::prelude::*;
+use diesel::result::Error as DieselError;
+use iddqd::IdOrdMap;
 use nexus_db_errors::ErrorHandler;
 use nexus_db_errors::public_error_from_diesel;
+use nexus_db_lookup::DbConnection;
 use nexus_db_lookup::LookupPath;
 use nexus_db_model::DbSledExpungeRequestState;
+use nexus_db_model::HwBaseboardId;
 use nexus_db_model::SledExpungeRequest as DbSledExpungeRequest;
+use nexus_db_schema::schema::hw_baseboard_id;
 use nexus_db_schema::schema::sled_expunge_request::dsl;
 use nexus_types::sled_expunge::SledExpungeRequest;
 use omicron_common::api::external::DataPageParams;
-use omicron_common::api::external::Error;
 use omicron_common::api::external::ListResultVec;
 use omicron_common::api::external::LookupResult;
 use omicron_uuid_kinds::GenericUuid;
+use omicron_uuid_kinds::HwBaseboardUuid;
 use omicron_uuid_kinds::SledExpungeRequestUuid;
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use uuid::Uuid;
 
 impl DataStore {
+    /// Retrieves a single sled expunge request by its UUID.
     pub async fn sled_expunge_request_get(
         &self,
         opctx: &OpContext,
@@ -37,13 +49,23 @@ impl DataStore {
             .sled_expunge_request(id)
             .fetch()
             .await?;
-        decode_sled_expunge_request(request)
+        let conn = self.pool_connection_authorized(opctx).await?;
+        let baseboards =
+            load_baseboards_conn(&conn, std::slice::from_ref(&request))
+                .await
+                .map_err(|error| {
+                public_error_from_diesel(error, ErrorHandler::Server)
+            })?;
+        request.into_sled_expunge_request(&baseboards)
     }
 
+    /// Lists a page of sled expunge requests across all racks.
+    ///
+    /// Used by the external API.
     pub async fn sled_expunge_request_list(
         &self,
         opctx: &OpContext,
-        pagparams: &DataPageParams<'_, (chrono::DateTime<chrono::Utc>, Uuid)>,
+        pagparams: &DataPageParams<'_, (DateTime<Utc>, Uuid)>,
     ) -> ListResultVec<SledExpungeRequest> {
         opctx.authorize(authz::Action::ListChildren, &authz::FLEET).await?;
         let conn = self.pool_connection_authorized(opctx).await?;
@@ -58,7 +80,13 @@ impl DataStore {
         .map_err(|error| {
             public_error_from_diesel(error, ErrorHandler::Server)
         })?;
-        rows.into_iter().map(decode_sled_expunge_request).collect()
+        let baseboards =
+            load_baseboards_conn(&conn, &rows).await.map_err(|error| {
+                public_error_from_diesel(error, ErrorHandler::Server)
+            })?;
+        rows.into_iter()
+            .map(|row| row.into_sled_expunge_request(&baseboards))
+            .collect()
     }
 
     /// Lists every unfinished sled expunge request, across all
@@ -67,15 +95,18 @@ impl DataStore {
     /// The read is paginated and not inside a transaction so it isn't
     /// necessarily a consistent snapshot. Callers must always compare-and-set
     /// against the current values.
-    pub async fn sled_expunge_request_list_unfinished(
+    pub async fn sled_expunge_request_list_unfinished_batched(
         &self,
         opctx: &OpContext,
     ) -> ListResultVec<SledExpungeRequest> {
-        self.sled_expunge_request_list_unfinished_batched(opctx, SQL_BATCH_SIZE)
-            .await
+        self.sled_expunge_request_list_unfinished_with_batch_size(
+            opctx,
+            SQL_BATCH_SIZE,
+        )
+        .await
     }
 
-    async fn sled_expunge_request_list_unfinished_batched(
+    async fn sled_expunge_request_list_unfinished_with_batch_size(
         &self,
         opctx: &OpContext,
         batch_size: NonZeroU32,
@@ -87,15 +118,9 @@ impl DataStore {
         let mut paginator =
             Paginator::new(batch_size, dropshot::PaginationOrder::Ascending);
         while let Some(p) = paginator.next() {
-            let batch = paginated(
-                dsl::sled_expunge_request,
-                // There's a unique index on sled IDs contingent on unfinished
-                // requests.
-                dsl::sled_id,
+            let batch = Self::sled_expunge_request_list_unfinished_query(
                 &p.current_pagparams(),
             )
-            .filter(dsl::state.eq_any(DbSledExpungeRequestState::UNFINISHED))
-            .select(DbSledExpungeRequest::as_select())
             .load_async(&*conn)
             .await
             .map_err(|error| {
@@ -105,55 +130,88 @@ impl DataStore {
                 p.found_batch(&batch, &|request: &DbSledExpungeRequest| {
                     request.sled_id.into_untyped_uuid()
                 });
+            let baseboards =
+                load_baseboards_conn(&conn, &batch).await.map_err(|error| {
+                    public_error_from_diesel(error, ErrorHandler::Server)
+                })?;
             for row in batch {
-                requests.push(decode_sled_expunge_request(row)?);
+                requests.push(row.into_sled_expunge_request(&baseboards)?);
             }
         }
         Ok(requests)
     }
+
+    fn sled_expunge_request_list_unfinished_query(
+        pagparams: &DataPageParams<'_, Uuid>,
+    ) -> impl RunnableQuery<DbSledExpungeRequest> + use<> {
+        paginated(
+            dsl::sled_expunge_request,
+            // There's a unique index on sled IDs contingent on unfinished
+            // requests.
+            dsl::sled_id,
+            pagparams,
+        )
+        .filter(unfinished_state())
+        .select(DbSledExpungeRequest::as_select())
+    }
 }
 
-fn decode_sled_expunge_request(
-    row: DbSledExpungeRequest,
-) -> Result<SledExpungeRequest, Error> {
-    SledExpungeRequest::try_from(row)
-        .map_err(|error| Error::internal_error(format!("{error:#}")))
+type StateNe = NotEq<dsl::state, DbSledExpungeRequestState>;
+
+/// Returns a filter that matches unfinished requests.
+fn unfinished_state() -> And<And<StateNe, StateNe>, StateNe> {
+    // We use `!=` instead of `NOT IN` because CockroachDB 22.1 can't use a
+    // partial index for a `NOT IN` filter with bound parameters. (But it can
+    // with !=. Strange.)
+    let [a, b, c] = DbSledExpungeRequestState::FINISHED;
+    dsl::state.ne(a).and(dsl::state.ne(b)).and(dsl::state.ne(c))
+}
+
+async fn load_baseboards_conn(
+    conn: &async_bb8_diesel::Connection<DbConnection>,
+    rows: &[DbSledExpungeRequest],
+) -> Result<IdOrdMap<HwBaseboardId>, DieselError> {
+    let ids: BTreeSet<HwBaseboardUuid> =
+        rows.iter().map(|row| row.hw_baseboard_id.into()).collect();
+    if ids.is_empty() {
+        return Ok(IdOrdMap::new());
+    }
+    let baseboards =
+        hw_baseboard_id::table
+            .filter(hw_baseboard_id::id.eq_any(
+                ids.into_iter().map(HwBaseboardUuid::into_untyped_uuid),
+            ))
+            .select(HwBaseboardId::as_select())
+            .load_async(conn)
+            .await?;
+    Ok(baseboards.into_iter().collect())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::authn;
-    use crate::authz;
-    use crate::context::OpContext;
     use crate::db::pub_test_utils::TestDatabase;
-    use crate::db::pub_test_utils::sled_expunge_request::TEST_FAILURE_REASON;
+    use crate::db::pub_test_utils::sled_expunge_request::TEST_INVARIANT_VIOLATION_REASON;
+    use crate::db::pub_test_utils::sled_expunge_request::insert_hw_baseboard_id;
     use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request;
     use crate::db::pub_test_utils::sled_expunge_request::new_sled_expunge_request;
-    use async_bb8_diesel::AsyncRunQueryDsl;
-    use diesel::prelude::*;
     use diesel::result::DatabaseErrorKind;
-    use diesel::result::Error as DieselError;
     use itertools::iproduct;
     use nexus_db_model::DbSledExpungePowerOffOutcome;
-    use nexus_db_model::DbSledExpungeRequestState;
     use nexus_db_model::DbSledExpungeSpSlotSource;
-    use nexus_db_model::SledExpungeRequest as DbSledExpungeRequest;
     use nexus_db_model::SpMgsSlot;
-    use nexus_db_schema::schema::sled_expunge_request::dsl;
-    use nexus_types::sled_expunge::SledExpungeRequest;
     use nexus_types::sled_expunge::SledExpungeRequestState;
     use nexus_types::sled_expunge::SledExpungeRequestStateKind;
-    use omicron_common::api::external::DataPageParams;
+    use omicron_common::api::external::Error;
     use omicron_common::now_db_precision;
     use omicron_test_utils::dev;
     use omicron_uuid_kinds::RackUuid;
     use omicron_uuid_kinds::SledUuid;
     use sled_hardware_types::BaseboardId;
-    use std::num::NonZeroU32;
     use std::sync::Arc;
     use strum::VariantArray;
     use trust_quorum_types::types::Epoch;
-    use uuid::Uuid;
 
     // The names of the CHECK constraints on the `sled_expunge_request` table.
     const SP_SLOT_SOURCE_IFF_SP_SLOT: &str = "sp_slot_source_iff_sp_slot";
@@ -161,7 +219,8 @@ mod tests {
     const POWER_OFF_OUTCOME_MATCHES_SP_SLOT: &str =
         "power_off_outcome_matches_sp_slot";
     const TIME_COMPLETED_IFF_FINISHED: &str = "time_completed_iff_finished";
-    const FAILURE_REASON_IFF_FAILED: &str = "failure_reason_iff_failed";
+    const INVARIANT_VIOLATION_REASON_IFF_INVARIANT_VIOLATION: &str =
+        "invariant_violation_reason_iff_invariant_violation";
     const POWER_OFF_OUTCOME_MATCHES_STATE: &str =
         "power_off_outcome_matches_state";
     const LAST_ERROR_ONLY_IF_UNFINISHED: &str = "last_error_only_if_unfinished";
@@ -181,13 +240,13 @@ mod tests {
 
     fn request_in_valid_state(
         sled_id: SledUuid,
-        baseboard_id: BaseboardId,
+        hw_baseboard_id: HwBaseboardUuid,
         state: SledExpungeRequestStateKind,
     ) -> DbSledExpungeRequest {
         new_sled_expunge_request(
             RackUuid::new_v4(),
             sled_id,
-            baseboard_id,
+            hw_baseboard_id,
             Epoch(2),
             state,
         )
@@ -231,7 +290,7 @@ mod tests {
         let valid = |state| {
             request_in_valid_state(
                 SledUuid::new_v4(),
-                unique_baseboard(),
+                HwBaseboardUuid::new_v4(),
                 state,
             )
         };
@@ -247,9 +306,11 @@ mod tests {
                 },
             ),
             (
-                FAILURE_REASON_IFF_FAILED,
+                INVARIANT_VIOLATION_REASON_IFF_INVARIANT_VIOLATION,
                 DbSledExpungeRequest {
-                    failure_reason: Some(TEST_FAILURE_REASON.to_string()),
+                    invariant_violation_reason: Some(
+                        TEST_INVARIANT_VIOLATION_REASON.to_string(),
+                    ),
                     ..valid(SledExpungeRequestStateKind::WaitingForTrustQuorum)
                 },
             ),
@@ -349,7 +410,7 @@ mod tests {
                 power_off_outcome: Some(
                     DbSledExpungePowerOffOutcome::OtherBoardPresent,
                 ),
-                ..valid(SledExpungeRequestStateKind::Failed)
+                ..valid(SledExpungeRequestStateKind::InvariantViolation)
             },
         ];
         for request in &allowed {
@@ -400,31 +461,34 @@ mod tests {
             &(sp_slot, sp_slot_source),
             &power_off_outcome,
             last_error,
-            failure_reason,
+            invariant_violation_reason,
             &time_completed,
         ) in iproduct!(
             DbSledExpungeRequestState::VARIANTS,
             &cubby_columns,
             &outcomes,
             [None, Some("test last error".to_string())],
-            [None, Some(TEST_FAILURE_REASON.to_string())],
+            [None, Some(TEST_INVARIANT_VIOLATION_REASON.to_string())],
             &time_completed_values
         ) {
             combination_count += 1;
             // Each row gets its own ID, sled and baseboard so that the unique
             // indexes don't get in the way.
+            let baseboard = HwBaseboardId::from(unique_baseboard());
+            let hw_baseboard_id = baseboard.id();
+            let baseboards = IdOrdMap::from_iter([baseboard]);
             let row = DbSledExpungeRequest {
                 state,
                 sp_slot,
                 sp_slot_source,
                 power_off_outcome,
                 last_error,
-                failure_reason,
+                invariant_violation_reason,
                 time_completed,
                 ..DbSledExpungeRequest::new(
                     RackUuid::new_v4(),
                     SledUuid::new_v4(),
-                    unique_baseboard(),
+                    hw_baseboard_id,
                     None,
                     Epoch(2),
                 )
@@ -437,14 +501,15 @@ mod tests {
                 .await;
             match &result {
                 Ok(read_back) => {
-                    let decoded =
-                        SledExpungeRequest::try_from(read_back.clone())
-                            .unwrap_or_else(|error| {
-                                panic!(
-                                    "a row the database accepted decodes: \
-                                     {row:?}: {error:#}"
-                                )
-                            });
+                    let decoded = read_back
+                        .clone()
+                        .into_sled_expunge_request(&baseboards)
+                        .unwrap_or_else(|error| {
+                            panic!(
+                                "a row the database accepted decodes: \
+                                 {row:?}: {error:#}"
+                            )
+                        });
                     decoded_states.push(decoded.state);
                 }
                 Err(_) => {
@@ -453,7 +518,9 @@ mod tests {
                         DatabaseErrorKind::CheckViolation,
                         &format!("{row:?}"),
                     );
-                    let error = SledExpungeRequest::try_from(row.clone())
+                    let error = row
+                        .clone()
+                        .into_sled_expunge_request(&baseboards)
                         .expect_err(&format!(
                             "a row the database rejected fails to decode: \
                              {row:?}"
@@ -463,15 +530,22 @@ mod tests {
                          sled expunge request {} has ",
                         row.id(),
                     );
+                    let Error::InternalError { internal_message } = &error
+                    else {
+                        panic!(
+                            "decoding {row:?} fails with an internal error, \
+                             got: {error:#}"
+                        );
+                    };
                     assert!(
-                        error.to_string().starts_with(&expected_prefix),
+                        internal_message.starts_with(&expected_prefix),
                         "decoding {row:?} fails with the illegal database \
-                         state error, got: {error:#}",
+                         state error, got: {internal_message}",
                     );
                 }
             }
         }
-        assert_eq!(combination_count, 960);
+        assert_eq!(combination_count, 1152);
 
         for (index, state) in decoded_states.iter().enumerate() {
             for other in &decoded_states[index + 1..] {
@@ -508,7 +582,7 @@ mod tests {
                 &conn,
                 &request_in_valid_state(
                     sled_id,
-                    unique_baseboard(),
+                    HwBaseboardUuid::new_v4(),
                     existing_state,
                 ),
             )
@@ -516,7 +590,11 @@ mod tests {
             .expect("inserted the first request for a sled");
             let result = insert(
                 &conn,
-                &request_in_valid_state(sled_id, unique_baseboard(), new_state),
+                &request_in_valid_state(
+                    sled_id,
+                    HwBaseboardUuid::new_v4(),
+                    new_state,
+                ),
             )
             .await;
             if both_unfinished {
@@ -532,12 +610,12 @@ mod tests {
                 });
             }
 
-            let baseboard_id = unique_baseboard();
+            let hw_baseboard_id = HwBaseboardUuid::new_v4();
             insert(
                 &conn,
                 &request_in_valid_state(
                     SledUuid::new_v4(),
-                    baseboard_id.clone(),
+                    hw_baseboard_id,
                     existing_state,
                 ),
             )
@@ -547,7 +625,7 @@ mod tests {
                 &conn,
                 &request_in_valid_state(
                     SledUuid::new_v4(),
-                    baseboard_id,
+                    hw_baseboard_id,
                     new_state,
                 ),
             )
@@ -598,34 +676,44 @@ mod tests {
         let states_by_sled: [&[SledExpungeRequestStateKind]; 11] = [
             &[Done],
             &[WaitingForTrustQuorum],
-            &[Failed],
-            &[PoweringOff, Done, Failed],
+            &[InvariantViolation],
+            &[PoweringOff, Done, Aborted, InvariantViolation],
             &[Done],
-            &[Failed],
+            &[Aborted],
             &[Expunging, Done],
             &[WaitingForTrustQuorum],
-            &[Failed, Done],
+            &[InvariantViolation, Done],
             &[PoweringOff],
             &[Done],
         ];
-        let rows: Vec<_> = (0..)
+        let sled_states: Vec<_> = (0..)
             .zip(states_by_sled)
             .flat_map(|(index, states)| {
                 let sled_id = SledUuid::from_u128(
                     0x5ed00000_0000_4000_8000_000000000000 + index,
                 );
-                states.iter().map(move |&state| {
-                    request_in_valid_state(sled_id, unique_baseboard(), state)
-                })
+                states.iter().map(move |&state| (sled_id, state))
             })
             .collect();
+        let mut baseboards = IdOrdMap::new();
+        let mut rows = Vec::new();
+        for (sled_id, state) in sled_states {
+            let baseboard =
+                insert_hw_baseboard_id(datastore, unique_baseboard()).await;
+            rows.push(request_in_valid_state(sled_id, baseboard.id(), state));
+            baseboards
+                .insert_unique(baseboard)
+                .expect("each test baseboard is unique");
+        }
         let expected: Vec<_> = rows
             .iter()
             .filter(|request| {
                 !SledExpungeRequestStateKind::from(request.state).is_finished()
             })
             .map(|request| {
-                SledExpungeRequest::try_from(request.clone())
+                request
+                    .clone()
+                    .into_sled_expunge_request(&baseboards)
                     .expect("decoded a test request")
             })
             .collect();
@@ -640,7 +728,7 @@ mod tests {
 
         for batch_size in [1, 2, 3] {
             let listed = datastore
-                .sled_expunge_request_list_unfinished_batched(
+                .sled_expunge_request_list_unfinished_with_batch_size(
                     opctx,
                     NonZeroU32::new(batch_size).expect("batch size is nonzero"),
                 )
@@ -661,32 +749,49 @@ mod tests {
         let datastore = db.datastore();
         let opctx = opctx_as(&db, authn::Context::internal_read());
 
+        let rack_id = RackUuid::new_v4();
+        let baseboard_id = unique_baseboard();
+        let done = insert_sled_expunge_request(
+            datastore,
+            rack_id,
+            baseboard_id.clone(),
+            Epoch(1),
+            SledExpungeRequestStateKind::Done,
+        )
+        .await;
         let request = insert_sled_expunge_request(
             datastore,
-            RackUuid::new_v4(),
-            unique_baseboard(),
+            rack_id,
+            baseboard_id.clone(),
             Epoch(1),
             SledExpungeRequestStateKind::WaitingForTrustQuorum,
         )
         .await;
+        assert_eq!(done.baseboard_id, baseboard_id);
+        assert_eq!(request.baseboard_id, baseboard_id);
+        assert_eq!(request.hw_baseboard_id, done.hw_baseboard_id);
 
-        assert_eq!(
-            datastore
-                .sled_expunge_request_get(&opctx, request.id)
-                .await
-                .expect("a fleet viewer can get a request"),
-            request,
-        );
+        for expected in [&done, &request] {
+            assert_eq!(
+                &datastore
+                    .sled_expunge_request_get(&opctx, expected.id)
+                    .await
+                    .expect("a fleet viewer can get a request"),
+                expected,
+            );
+        }
+        let mut expected_list = vec![done, request.clone()];
+        expected_list.sort_by_key(|request| (request.time_created, request.id));
         assert_eq!(
             datastore
                 .sled_expunge_request_list(&opctx, &DataPageParams::max_page())
                 .await
                 .expect("a fleet viewer can list requests"),
-            vec![request.clone()],
+            expected_list,
         );
         assert_eq!(
             datastore
-                .sled_expunge_request_list_unfinished(&opctx)
+                .sled_expunge_request_list_unfinished_batched(&opctx)
                 .await
                 .expect("a fleet viewer can list unfinished requests"),
             vec![request],

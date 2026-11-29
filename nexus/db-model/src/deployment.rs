@@ -77,8 +77,9 @@ use omicron_generation_kinds::{
 use omicron_git_version_types::GitVersion;
 use omicron_uuid_kinds::{
     BlueprintKind, BlueprintUuid, CollectionKind, DatasetKind, ExternalIpKind,
-    GenericUuid, MupdateOverrideKind, OmicronZoneKind, OmicronZoneUuid,
-    PhysicalDiskKind, SledKind, SledUuid, ZpoolKind, ZpoolUuid,
+    GenericUuid, HwBaseboardKind, HwBaseboardUuid, MupdateOverrideKind,
+    OmicronZoneKind, OmicronZoneUuid, PhysicalDiskKind, SledKind, SledUuid,
+    ZpoolKind, ZpoolUuid,
 };
 use sled_agent_types::disk::DiskIdentity;
 use sled_agent_types::inventory::NetworkInterface;
@@ -1796,14 +1797,14 @@ pub trait BpPendingMgsUpdateComponent {
     fn into_generic(self, baseboard_id: Arc<BaseboardId>) -> PendingMgsUpdate;
 
     /// Retrieves the baseboard ID
-    fn hw_baseboard_id(&self) -> &Uuid;
+    fn hw_baseboard_id(&self) -> HwBaseboardUuid;
 }
 
 #[derive(Queryable, Clone, Debug, Selectable, Insertable)]
 #[diesel(table_name = bp_pending_mgs_update_rot_bootloader)]
 pub struct BpPendingMgsUpdateRotBootloader {
     pub blueprint_id: DbTypedUuid<BlueprintKind>,
-    pub hw_baseboard_id: Uuid,
+    pub hw_baseboard_id: DbTypedUuid<HwBaseboardKind>,
     pub sp_type: SpType,
     pub sp_slot: SpMgsSlot,
     pub artifact_sha256: ArtifactHash,
@@ -1813,8 +1814,8 @@ pub struct BpPendingMgsUpdateRotBootloader {
 }
 
 impl BpPendingMgsUpdateComponent for BpPendingMgsUpdateRotBootloader {
-    fn hw_baseboard_id(&self) -> &Uuid {
-        &self.hw_baseboard_id
+    fn hw_baseboard_id(&self) -> HwBaseboardUuid {
+        self.hw_baseboard_id.into()
     }
 
     fn into_generic(self, baseboard_id: Arc<BaseboardId>) -> PendingMgsUpdate {
@@ -1844,7 +1845,7 @@ impl BpPendingMgsUpdateComponent for BpPendingMgsUpdateRotBootloader {
 #[diesel(table_name = bp_pending_mgs_update_sp)]
 pub struct BpPendingMgsUpdateSp {
     pub blueprint_id: DbTypedUuid<BlueprintKind>,
-    pub hw_baseboard_id: Uuid,
+    pub hw_baseboard_id: DbTypedUuid<HwBaseboardKind>,
     pub sp_type: SpType,
     pub sp_slot: SpMgsSlot,
     pub artifact_sha256: ArtifactHash,
@@ -1854,8 +1855,8 @@ pub struct BpPendingMgsUpdateSp {
 }
 
 impl BpPendingMgsUpdateComponent for BpPendingMgsUpdateSp {
-    fn hw_baseboard_id(&self) -> &Uuid {
-        &self.hw_baseboard_id
+    fn hw_baseboard_id(&self) -> HwBaseboardUuid {
+        self.hw_baseboard_id.into()
     }
 
     fn into_generic(self, baseboard_id: Arc<BaseboardId>) -> PendingMgsUpdate {
@@ -1882,7 +1883,7 @@ impl BpPendingMgsUpdateComponent for BpPendingMgsUpdateSp {
 #[diesel(table_name = bp_pending_mgs_update_rot)]
 pub struct BpPendingMgsUpdateRot {
     pub blueprint_id: DbTypedUuid<BlueprintKind>,
-    pub hw_baseboard_id: Uuid,
+    pub hw_baseboard_id: DbTypedUuid<HwBaseboardKind>,
     pub sp_type: SpType,
     pub sp_slot: SpMgsSlot,
     pub artifact_sha256: ArtifactHash,
@@ -1896,8 +1897,8 @@ pub struct BpPendingMgsUpdateRot {
 }
 
 impl BpPendingMgsUpdateComponent for BpPendingMgsUpdateRot {
-    fn hw_baseboard_id(&self) -> &Uuid {
-        &self.hw_baseboard_id
+    fn hw_baseboard_id(&self) -> HwBaseboardUuid {
+        self.hw_baseboard_id.into()
     }
 
     fn into_generic(self, baseboard_id: Arc<BaseboardId>) -> PendingMgsUpdate {
@@ -1934,7 +1935,7 @@ impl BpPendingMgsUpdateComponent for BpPendingMgsUpdateRot {
 #[diesel(table_name = bp_pending_mgs_update_host_phase_1)]
 pub struct BpPendingMgsUpdateHostPhase1 {
     pub blueprint_id: DbTypedUuid<BlueprintKind>,
-    pub hw_baseboard_id: Uuid,
+    pub hw_baseboard_id: DbTypedUuid<HwBaseboardKind>,
     pub sp_type: SpType,
     pub sp_slot: SpMgsSlot,
     pub artifact_sha256: ArtifactHash,
@@ -1950,8 +1951,8 @@ pub struct BpPendingMgsUpdateHostPhase1 {
 }
 
 impl BpPendingMgsUpdateComponent for BpPendingMgsUpdateHostPhase1 {
-    fn hw_baseboard_id(&self) -> &Uuid {
-        &self.hw_baseboard_id
+    fn hw_baseboard_id(&self) -> HwBaseboardUuid {
+        self.hw_baseboard_id.into()
     }
 
     fn into_generic(self, baseboard_id: Arc<BaseboardId>) -> PendingMgsUpdate {

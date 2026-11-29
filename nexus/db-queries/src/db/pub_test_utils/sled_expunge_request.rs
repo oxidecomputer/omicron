@@ -5,20 +5,24 @@
 use crate::db::DataStore;
 use async_bb8_diesel::AsyncRunQueryDsl;
 use diesel::prelude::*;
+use iddqd::IdOrdMap;
 use nexus_db_model::DbSledExpungePowerOffOutcome;
+use nexus_db_model::HwBaseboardId;
 use nexus_db_model::SledExpungeRequest as DbSledExpungeRequest;
+use nexus_db_schema::schema::hw_baseboard_id;
 use nexus_db_schema::schema::sled_expunge_request::dsl;
 use nexus_types::sled_expunge::SledExpungeRecordedCubby;
 use nexus_types::sled_expunge::SledExpungeRequest;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
 use nexus_types::sled_expunge::SledExpungeSpSlotSource;
 use omicron_common::now_db_precision;
+use omicron_uuid_kinds::HwBaseboardUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SledUuid;
 use sled_hardware_types::BaseboardId;
 use trust_quorum_types::types::Epoch;
 
-pub const TEST_FAILURE_REASON: &str = "test failure";
+pub const TEST_INVARIANT_VIOLATION_REASON: &str = "test invariant violation";
 pub const TEST_SP_SLOT: u16 = 0;
 
 fn sled_expunge_request_with_state(
@@ -32,20 +36,24 @@ fn sled_expunge_request_with_state(
     };
     let power_off_outcome = match state {
         SledExpungeRequestStateKind::WaitingForTrustQuorum
-        | SledExpungeRequestStateKind::PoweringOff => None,
+        | SledExpungeRequestStateKind::PoweringOff
+        | SledExpungeRequestStateKind::Aborted => None,
         SledExpungeRequestStateKind::Expunging
         | SledExpungeRequestStateKind::Done => {
             Some(request.power_off_outcome.unwrap_or(default_outcome))
         }
-        SledExpungeRequestStateKind::Failed => request.power_off_outcome,
+        SledExpungeRequestStateKind::InvariantViolation => {
+            request.power_off_outcome
+        }
     };
-    let failure_reason = match state {
+    let invariant_violation_reason = match state {
         SledExpungeRequestStateKind::WaitingForTrustQuorum
         | SledExpungeRequestStateKind::PoweringOff
         | SledExpungeRequestStateKind::Expunging
-        | SledExpungeRequestStateKind::Done => None,
-        SledExpungeRequestStateKind::Failed => {
-            Some(TEST_FAILURE_REASON.to_string())
+        | SledExpungeRequestStateKind::Done
+        | SledExpungeRequestStateKind::Aborted => None,
+        SledExpungeRequestStateKind::InvariantViolation => {
+            Some(TEST_INVARIANT_VIOLATION_REASON.to_string())
         }
     };
     let finished = state.is_finished();
@@ -53,7 +61,7 @@ fn sled_expunge_request_with_state(
         time_modified: now,
         state: state.into(),
         power_off_outcome,
-        failure_reason,
+        invariant_violation_reason,
         time_completed: finished.then_some(now),
         last_error: if finished { None } else { request.last_error },
         ..request
@@ -70,7 +78,7 @@ fn sled_expunge_request_with_state(
 fn new_request_with_inventory_slot(
     rack_id: RackUuid,
     sled_id: SledUuid,
-    baseboard_id: BaseboardId,
+    hw_baseboard_id: HwBaseboardUuid,
     sp_slot: Option<u16>,
     tq_epoch: Epoch,
 ) -> DbSledExpungeRequest {
@@ -78,14 +86,20 @@ fn new_request_with_inventory_slot(
         slot,
         source: SledExpungeSpSlotSource::Inventory,
     });
-    DbSledExpungeRequest::new(rack_id, sled_id, baseboard_id, cubby, tq_epoch)
-        .expect("test epoch fits in the database")
+    DbSledExpungeRequest::new(
+        rack_id,
+        sled_id,
+        hw_baseboard_id,
+        cubby,
+        tq_epoch,
+    )
+    .expect("test epoch fits in the database")
 }
 
 pub fn new_sled_expunge_request(
     rack_id: RackUuid,
     sled_id: SledUuid,
-    baseboard_id: BaseboardId,
+    hw_baseboard_id: HwBaseboardUuid,
     tq_epoch: Epoch,
     state: SledExpungeRequestStateKind,
 ) -> DbSledExpungeRequest {
@@ -93,7 +107,7 @@ pub fn new_sled_expunge_request(
         new_request_with_inventory_slot(
             rack_id,
             sled_id,
-            baseboard_id,
+            hw_baseboard_id,
             Some(TEST_SP_SLOT),
             tq_epoch,
         ),
@@ -101,9 +115,36 @@ pub fn new_sled_expunge_request(
     )
 }
 
-fn decode(request: DbSledExpungeRequest) -> SledExpungeRequest {
-    SledExpungeRequest::try_from(request)
+fn decode(
+    request: DbSledExpungeRequest,
+    baseboard: HwBaseboardId,
+) -> SledExpungeRequest {
+    request
+        .into_sled_expunge_request(&IdOrdMap::from_iter([baseboard]))
         .unwrap_or_else(|error| panic!("decoded the request row: {error:#}"))
+}
+
+pub async fn insert_hw_baseboard_id(
+    datastore: &DataStore,
+    baseboard_id: BaseboardId,
+) -> HwBaseboardId {
+    let conn = datastore
+        .pool_connection_for_tests()
+        .await
+        .expect("got a database connection");
+    DataStore::hw_baseboard_ids_insert_conn(
+        &conn,
+        vec![HwBaseboardId::from(baseboard_id.clone())],
+    )
+    .await
+    .expect("inserted the hw_baseboard_id row if it was missing");
+    hw_baseboard_id::table
+        .filter(hw_baseboard_id::part_number.eq(baseboard_id.part_number))
+        .filter(hw_baseboard_id::serial_number.eq(baseboard_id.serial_number))
+        .select(HwBaseboardId::as_select())
+        .get_result_async(&*conn)
+        .await
+        .expect("read back the hw_baseboard_id row")
 }
 
 pub async fn insert_sled_expunge_request(
@@ -113,10 +154,11 @@ pub async fn insert_sled_expunge_request(
     tq_epoch: Epoch,
     state: SledExpungeRequestStateKind,
 ) -> SledExpungeRequest {
+    let baseboard = insert_hw_baseboard_id(datastore, baseboard_id).await;
     let request = new_sled_expunge_request(
         rack_id,
         SledUuid::new_v4(),
-        baseboard_id,
+        baseboard.id(),
         tq_epoch,
         state,
     );
@@ -130,5 +172,5 @@ pub async fn insert_sled_expunge_request(
         .get_result_async(&*conn)
         .await
         .expect("inserted a sled expunge request");
-    decode(row)
+    decode(row, baseboard)
 }

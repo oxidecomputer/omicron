@@ -1367,7 +1367,29 @@ CREATE TYPE IF NOT EXISTS omicron.public.vmm_state AS ENUM (
     'migrating',
     'failed',
     'destroyed',
-    'saga_unwound'
+    'saga_unwound',
+
+    /*
+     * The start or migrate saga that created this VMM either is unwinding or
+     * *should* be unwinding, and the VMM either has not yet been registered
+     * with the sled-agent or be unregistered shortly by the unwinding saga
+     * that created it.
+     *
+     * When a VMM is in this state, it is not guaranteed to be registered with
+     * the sled-agent. Attempting to act on an instance with a "cancelling"
+     * active VMM should not result in a request to the sled-agent, and the VMM
+     * should not be health-checked, because it either does not exist or will
+     * not exist shortly.
+     *
+     * An in-progress `instance_start` saga which has not yet transitioned the
+     * VMM's state from "creating" to "starting" may be cancelled by changing
+     * the state from "creating" to "cancelling",  provided the state generation
+     * has not changed since the VMM was observed to be "creating".
+     *
+     * Instances whose active VMMs are "cancelling" will appear as "stopping" in
+     * the external API.
+     */
+    'cancelling'
 );
 
 CREATE TYPE IF NOT EXISTS omicron.public.instance_auto_restart AS ENUM (
@@ -10284,16 +10306,25 @@ CREATE TABLE IF NOT EXISTS omicron.public.fm_problem_support_bundle (
     PRIMARY KEY (sitrep_id, problem_id, support_bundle_id)
 );
 
+-- The state of a sled expunge request.
+--
+-- These values mirror `SledExpungeRequestStateKind` in nexus-types. See that
+-- type for information on what each variant means.
+--
+-- The finished states are `done`, `aborted`, and `invariant_violation`.
 CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_request_state AS ENUM (
     'waiting_for_trust_quorum',
     'powering_off',
     'expunging',
     'done',
-    'failed'
+    'aborted',
+    'invariant_violation'
 );
 
--- These values mirror `SledExpungePowerOffOutcome` in the external API. See
--- that type for information on what each variant means.
+-- The power-off outcome of a sled expunge request.
+--
+-- These values mirror `SledExpungePowerOff` in nexus-types. See that type for
+-- information on what each variant means.
 CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_power_off_outcome AS ENUM (
     'powered_off',
     'already_off',
@@ -10304,6 +10335,9 @@ CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_power_off_outcome AS ENUM 
 
 -- The source from which a sled expunge request's `sp_slot` (last known cubby)
 -- was obtained.
+--
+-- These values mirror `SledExpungeSpSlotSource` in nexus-types. See that type
+-- for information on what each variant means.
 CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_sp_slot_source AS ENUM (
     'inventory',
     'live_scan',
@@ -10318,68 +10352,80 @@ CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
     id UUID PRIMARY KEY,
     time_created TIMESTAMPTZ NOT NULL,
     time_modified TIMESTAMPTZ NOT NULL,
+    generation INT8 NOT NULL,
 
     rack_id UUID NOT NULL,
     sled_id UUID NOT NULL,
 
-    -- The baseboard ID (part_number and serial_number) are captured at creation
-    -- time and stored here.
+    -- The baseboard's ID (a foreign key into the `hw_baseboard_id` table) is
+    -- captured at creation time and stored here.
     --
-    -- Why do this and not just use the sled ID? Because a baseboard can outlive
-    -- the corresponding sled's control plane object. For example, if a sled is
-    -- manually clean slated and before expunge is marked as completed here, we
-    -- want to ensure that the baseboard can't get re-adopted until the expunge
-    -- state machine reaches completion.
-    part_number STRING(63) NOT NULL,
-    serial_number STRING(63) NOT NULL,
+    -- See `SledExpungeRequest::hw_baseboard_id` in nexus-types for why a
+    -- request records the baseboard and not just the sled.
+    hw_baseboard_id UUID NOT NULL,
 
-    -- The sled's last known cubby.
+    -- The sled's last known cubby, and information on how we learned it.
+    -- `sp_slot` and `sp_slot_source` are either both set or both NULL.
     --
-    -- This is recorded at creation from inventory or from the ignition scan's
-    -- sp_get, or written later if a sled that wasn't present at creation is
-    -- seen again.
+    -- See `SledExpungeRecordedCubby` in nexus-types for when this is
+    -- recorded.
     sp_slot INT4,
     sp_slot_source omicron.public.sled_expunge_sp_slot_source,
 
+    -- The version of the rack membership change that removes the sled.
     tq_epoch INT8 NOT NULL,
 
     state omicron.public.sled_expunge_request_state NOT NULL,
+
+    -- `power_off_outcome` is set once the powering-off step settles.
     power_off_outcome omicron.public.sled_expunge_power_off_outcome,
 
-    -- `last_error` describes a problem that is being retried, and is only set
-    -- on unfinished requests. `failure_reason` says why a request failed, and
-    -- is set exactly when the state is `failed`. Both are shown to operators as
-    -- is, so they must not contain raw MGS or SQL errors.
+    -- * `last_error` describes a problem that is being retried. This is only
+    --   set for unfinished requests.
+    -- * `invariant_violation_reason` says which invariant was broken. This is
+    --   set if and only if the state is `invariant_violation`.
+    --
+    -- See `SledExpungeRequestState` in nexus-types for what these may contain.
     last_error TEXT,
-    failure_reason TEXT,
+    invariant_violation_reason TEXT,
     time_completed TIMESTAMPTZ,
 
+    -- See the note on `lookup_unfinished_sled_expunge_request_by_sled` below
+    -- for why we use the != syntax over NOT IN. Strictly speaking, != syntax is
+    -- not necessary for CHECK constraints, but we use it anyway for
+    -- consistency.
     CONSTRAINT time_completed_iff_finished CHECK (
-        (state IN ('done', 'failed') AND time_completed IS NOT NULL)
-        OR
-        (state NOT IN ('done', 'failed') AND time_completed IS NULL)
+        (state != 'done'
+            AND state != 'aborted'
+            AND state != 'invariant_violation')
+        = (time_completed IS NULL)
     ),
 
-    CONSTRAINT failure_reason_iff_failed CHECK (
-        (state = 'failed' AND failure_reason IS NOT NULL)
-        OR
-        (state != 'failed' AND failure_reason IS NULL)
+    CONSTRAINT invariant_violation_reason_iff_invariant_violation CHECK (
+        (state = 'invariant_violation')
+        = (invariant_violation_reason IS NOT NULL)
     ),
 
-    -- A `failed` request may or may not have an outcome, because a request can
-    -- fail before the power-off step finishes, or afterwards while it is
-    -- expunging.
+    -- An `invariant_violation` request may or may not have an outcome, because
+    -- an invariant can be found to be broken before the power-off step
+    -- finishes, or afterwards while the request is expunging.
     CONSTRAINT power_off_outcome_matches_state CHECK (
-        (state IN ('waiting_for_trust_quorum', 'powering_off')
+        (state IN ('waiting_for_trust_quorum', 'powering_off', 'aborted')
             AND power_off_outcome IS NULL)
         OR
         (state IN ('expunging', 'done') AND power_off_outcome IS NOT NULL)
         OR
-        state = 'failed'
+        state = 'invariant_violation'
     ),
 
+    -- See the note on `lookup_unfinished_sled_expunge_request_by_sled` below
+    -- for why we use the != syntax over NOT IN. Strictly speaking, != syntax is
+    -- not necessary for CHECK constraints, but we use it anyway for
+    -- consistency.
     CONSTRAINT last_error_only_if_unfinished CHECK (
-        state IN ('waiting_for_trust_quorum', 'powering_off', 'expunging')
+        (state != 'done'
+            AND state != 'aborted'
+            AND state != 'invariant_violation')
         OR
         last_error IS NULL
     ),
@@ -10388,10 +10434,15 @@ CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
         (sp_slot IS NULL) = (sp_slot_source IS NULL)
     ),
 
+    -- Sled cubbies are numbered 0 to 31, inclusive. The background task
+    -- decides what to power off based on the recorded cubby, so here we reject
+    -- an invalid cubby value.
     CONSTRAINT sp_slot_is_sled_cubby CHECK (
         sp_slot BETWEEN 0 AND 31
     ),
 
+    -- Every outcome except `absent_at_creation` is with reference to a
+    -- particular cubby.
     CONSTRAINT power_off_outcome_matches_sp_slot CHECK (
         power_off_outcome IS NULL
         OR
@@ -10399,17 +10450,37 @@ CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
     )
 );
 
--- At most one request per sled can be unfinished.
+-- At most one request per sled, and at most one per baseboard, can be
+-- unfinished.
+--
+-- Notes:
+--
+-- 1. You might notice that we're filtering by _finished_ states rather than
+--    unfinished ones. This is because we expect the set of finished states
+--    to be static and the set of unfinished ones to potentially grow in
+--    the future (e.g., for power cycling rather than merely turning off).
+--    If we filtered by unfinished states, we'd have to drop and recreate
+--    the indexes as new ones were added. (Maybe we'll add another finished
+--    state in the future and this assumption will be completely wrong,
+--    though!)
+--
+-- 2. We use != syntax rather than NOT IN. This is required to make
+--    CockroachDB 22.1 avoid full table scans with bound parameters.
+--    See `DbSledExpungeRequestState::FINISHED`.
 CREATE UNIQUE INDEX IF NOT EXISTS lookup_unfinished_sled_expunge_request_by_sled
     ON omicron.public.sled_expunge_request (sled_id)
-    WHERE state IN ('waiting_for_trust_quorum', 'powering_off', 'expunging');
+    WHERE state != 'done'
+        AND state != 'aborted'
+        AND state != 'invariant_violation';
 
 CREATE INDEX IF NOT EXISTS lookup_sled_expunge_request_by_sled
     ON omicron.public.sled_expunge_request (sled_id);
 
 CREATE UNIQUE INDEX IF NOT EXISTS lookup_unfinished_sled_expunge_request_by_baseboard
-    ON omicron.public.sled_expunge_request (part_number, serial_number)
-    WHERE state IN ('waiting_for_trust_quorum', 'powering_off', 'expunging');
+    ON omicron.public.sled_expunge_request (hw_baseboard_id)
+    WHERE state != 'done'
+        AND state != 'aborted'
+        AND state != 'invariant_violation';
 
 CREATE UNIQUE INDEX IF NOT EXISTS lookup_sled_expunge_request_by_creation
     ON omicron.public.sled_expunge_request (time_created, id);
@@ -10423,7 +10494,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '325.0.0', NULL)
+    (TRUE, NOW(), NOW(), '326.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;

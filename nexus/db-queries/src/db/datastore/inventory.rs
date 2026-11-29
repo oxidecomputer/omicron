@@ -32,6 +32,7 @@ use nexus_db_errors::public_error_from_diesel;
 use nexus_db_errors::public_error_from_diesel_lookup;
 use nexus_db_lookup::DbConnection;
 use nexus_db_model::ArtifactHash;
+use nexus_db_model::DbTypedUuid;
 use nexus_db_model::HwM2Slot;
 use nexus_db_model::InvClickhouseKeeperMembership;
 use nexus_db_model::InvCockroachStatus;
@@ -121,6 +122,8 @@ use omicron_common::bail_unless;
 use omicron_uuid_kinds::CollectionUuid;
 use omicron_uuid_kinds::DatasetUuid;
 use omicron_uuid_kinds::GenericUuid;
+use omicron_uuid_kinds::HwBaseboardKind;
+use omicron_uuid_kinds::HwBaseboardUuid;
 use omicron_uuid_kinds::OmicronSledConfigUuid;
 use omicron_uuid_kinds::OmicronZoneUuid;
 use omicron_uuid_kinds::PhysicalDiskUuid;
@@ -3162,7 +3165,7 @@ impl DataStore {
         &self,
         opctx: &OpContext,
         baseboard_id: &BaseboardId,
-    ) -> Result<Uuid, Error> {
+    ) -> Result<HwBaseboardUuid, Error> {
         opctx.authorize(authz::Action::Read, &authz::INVENTORY).await?;
         let conn = self.pool_connection_authorized(opctx).await?;
         use nexus_db_schema::schema::hw_baseboard_id::dsl;
@@ -3170,8 +3173,9 @@ impl DataStore {
             .filter(dsl::serial_number.eq(baseboard_id.serial_number.clone()))
             .filter(dsl::part_number.eq(baseboard_id.part_number.clone()))
             .select(dsl::id)
-            .first_async::<Uuid>(&*conn)
+            .first_async::<DbTypedUuid<HwBaseboardKind>>(&*conn)
             .await
+            .map(HwBaseboardUuid::from)
             .map_err(|e| {
                 public_error_from_diesel_lookup(
                     e,

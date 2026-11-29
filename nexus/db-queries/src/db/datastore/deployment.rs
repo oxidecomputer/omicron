@@ -111,6 +111,7 @@ use omicron_generation_kinds::Generation;
 use omicron_uuid_kinds::BlueprintKind;
 use omicron_uuid_kinds::BlueprintUuid;
 use omicron_uuid_kinds::GenericUuid;
+use omicron_uuid_kinds::HwBaseboardUuid;
 use omicron_uuid_kinds::OmicronZoneUuid;
 use omicron_uuid_kinds::SledUuid;
 use omicron_uuid_kinds::TypedUuid;
@@ -1208,7 +1209,7 @@ impl DataStore {
                 bbs.extend(
                     batch
                         .into_iter()
-                        .map(|bb| (bb.id, Arc::new(BaseboardId::from(bb)))),
+                        .map(|bb| (bb.id(), Arc::new(BaseboardId::from(bb)))),
                 );
             }
 
@@ -3233,14 +3234,14 @@ async fn insert_pending_mgs_update(
 // Helper to process BpPendingMgsUpdateComponent rows
 fn process_update_row<T>(
     row: T,
-    baseboards_by_id: &BTreeMap<Uuid, Arc<BaseboardId>>,
+    baseboards_by_id: &BTreeMap<HwBaseboardUuid, Arc<BaseboardId>>,
     pending_mgs_updates: &mut PendingMgsUpdates,
     blueprint_id: &TypedUuid<BlueprintKind>,
 ) -> Result<(), Error>
 where
     T: BpPendingMgsUpdateComponent,
 {
-    let Some(baseboard) = baseboards_by_id.get(row.hw_baseboard_id()) else {
+    let Some(baseboard) = baseboards_by_id.get(&row.hw_baseboard_id()) else {
         // This should be impossible.
         return Err(Error::internal_error(&format!(
             "loading blueprint {}: missing baseboard that we should \

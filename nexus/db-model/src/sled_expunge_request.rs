@@ -3,11 +3,14 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use super::impl_enum_type;
+use crate::HwBaseboardId;
 use crate::SpMgsSlot;
+use crate::typed_generation::DbTypedGeneration;
 use crate::typed_uuid::DbTypedUuid;
 use anyhow::anyhow;
 use chrono::DateTime;
 use chrono::Utc;
+use iddqd::IdOrdMap;
 use nexus_db_schema::schema::sled_expunge_request;
 use nexus_types::sled_expunge::SledExpungeCubbyPowerOffOutcome;
 use nexus_types::sled_expunge::SledExpungePowerOff;
@@ -16,7 +19,12 @@ use nexus_types::sled_expunge::SledExpungeRecordedCubby;
 use nexus_types::sled_expunge::SledExpungeRequestState;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
 use nexus_types::sled_expunge::SledExpungeSpSlotSource;
+use omicron_common::api::external::Error;
 use omicron_common::now_db_precision;
+use omicron_generation_kinds::SledExpungeRequestGeneration;
+use omicron_generation_kinds::SledExpungeRequestGenerationKind;
+use omicron_uuid_kinds::HwBaseboardKind;
+use omicron_uuid_kinds::HwBaseboardUuid;
 use omicron_uuid_kinds::RackKind;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SledExpungeRequestKind;
@@ -29,6 +37,8 @@ use trust_quorum_types::types::Epoch;
 impl_enum_type!(
     SledExpungeRequestStateEnum:
 
+    /// The `sled_expunge_request_state` enum. This mirrors
+    /// [`SledExpungeRequestStateKind`].
     #[derive(
         Copy,
         Clone,
@@ -45,16 +55,39 @@ impl_enum_type!(
     PoweringOff => b"powering_off"
     Expunging => b"expunging"
     Done => b"done"
-    Failed => b"failed"
+    Aborted => b"aborted"
+    InvariantViolation => b"invariant_violation"
 );
 
 impl DbSledExpungeRequestState {
-    pub const UNFINISHED: &'static [Self] =
-        &[Self::WaitingForTrustQuorum, Self::PoweringOff, Self::Expunging];
-}
+    /// The set of finished states.
+    ///
+    /// See [`SledExpungeRequestStateKind::is_finished`] for the canonical
+    /// definition.
+    pub const FINISHED: [Self; 3] = {
+        let all = SledExpungeRequestStateKind::ALL;
+        let mut finished = [Self::Done; 3];
+        let mut i = 0;
+        let mut count = 0;
+        while i < all.len() {
+            if all[i].is_finished() {
+                assert!(
+                    count < finished.len(),
+                    "there are more finished states than FINISHED can hold",
+                );
+                finished[count] = Self::from_kind(all[i]);
+                count += 1;
+            }
+            i += 1;
+        }
+        assert!(
+            count == finished.len(),
+            "there are fewer finished states than FINISHED holds",
+        );
+        finished
+    };
 
-impl From<SledExpungeRequestStateKind> for DbSledExpungeRequestState {
-    fn from(kind: SledExpungeRequestStateKind) -> Self {
+    const fn from_kind(kind: SledExpungeRequestStateKind) -> Self {
         match kind {
             SledExpungeRequestStateKind::WaitingForTrustQuorum => {
                 Self::WaitingForTrustQuorum
@@ -62,8 +95,20 @@ impl From<SledExpungeRequestStateKind> for DbSledExpungeRequestState {
             SledExpungeRequestStateKind::PoweringOff => Self::PoweringOff,
             SledExpungeRequestStateKind::Expunging => Self::Expunging,
             SledExpungeRequestStateKind::Done => Self::Done,
-            SledExpungeRequestStateKind::Failed => Self::Failed,
+            SledExpungeRequestStateKind::Aborted => Self::Aborted,
+            SledExpungeRequestStateKind::InvariantViolation => {
+                Self::InvariantViolation
+            }
         }
+    }
+}
+
+// Forces `FINISHED` to be evaluated when this crate is built.
+const _: [DbSledExpungeRequestState; 3] = DbSledExpungeRequestState::FINISHED;
+
+impl From<SledExpungeRequestStateKind> for DbSledExpungeRequestState {
+    fn from(kind: SledExpungeRequestStateKind) -> Self {
+        Self::from_kind(kind)
     }
 }
 
@@ -76,7 +121,10 @@ impl From<DbSledExpungeRequestState> for SledExpungeRequestStateKind {
             DbSledExpungeRequestState::PoweringOff => Self::PoweringOff,
             DbSledExpungeRequestState::Expunging => Self::Expunging,
             DbSledExpungeRequestState::Done => Self::Done,
-            DbSledExpungeRequestState::Failed => Self::Failed,
+            DbSledExpungeRequestState::Aborted => Self::Aborted,
+            DbSledExpungeRequestState::InvariantViolation => {
+                Self::InvariantViolation
+            }
         }
     }
 }
@@ -84,6 +132,8 @@ impl From<DbSledExpungeRequestState> for SledExpungeRequestStateKind {
 impl_enum_type!(
     SledExpungeSpSlotSourceEnum:
 
+    /// The `sled_expunge_sp_slot_source` enum. This mirrors
+    /// [`SledExpungeSpSlotSource`].
     #[derive(
         Copy,
         Clone,
@@ -129,6 +179,9 @@ impl From<DbSledExpungeSpSlotSource> for SledExpungeSpSlotSource {
 impl_enum_type!(
     SledExpungePowerOffOutcomeEnum:
 
+    /// The `sled_expunge_power_off_outcome` enum. See [`SledExpungePowerOff`].
+    ///
+    /// The cubby is stored in the `sp_slot` and `sp_slot_source` columns.
     #[derive(
         Copy,
         Clone,
@@ -191,23 +244,49 @@ impl From<SledExpungePowerOff> for DbSledExpungePowerOffOutcome {
 }
 
 /// A row of the `sled_expunge_request` table.
+///
+/// Use [`Self::into_sled_expunge_request`] to decode a row into the domain
+/// type.
 #[derive(Queryable, Insertable, Selectable, Clone, Debug, PartialEq, Eq)]
 #[diesel(table_name = sled_expunge_request)]
 pub struct SledExpungeRequest {
     pub id: DbTypedUuid<SledExpungeRequestKind>,
     pub time_created: DateTime<Utc>,
     pub time_modified: DateTime<Utc>,
+    /// A generation number used for CAS.
+    pub generation: DbTypedGeneration<SledExpungeRequestGenerationKind>,
     pub rack_id: DbTypedUuid<RackKind>,
     pub sled_id: DbTypedUuid<SledKind>,
-    pub part_number: String,
-    pub serial_number: String,
+    /// A key into the `hw_baseboard_id` table.
+    ///
+    /// See [`nexus_types::sled_expunge::SledExpungeRequest::hw_baseboard_id`]
+    /// for why the baseboard is recorded.
+    pub hw_baseboard_id: DbTypedUuid<HwBaseboardKind>,
+    /// The sled's last known cubby.
+    ///
+    /// This is NULL if and only if `sp_slot_source` is NULL. When it's set,
+    /// it's between 0 and 31 (`sp_slot_is_sled_cubby`).
     pub sp_slot: Option<SpMgsSlot>,
+    /// How we determined the cubby in `sp_slot`.
     pub sp_slot_source: Option<DbSledExpungeSpSlotSource>,
+    /// The version of the rack membership change that removes the sled.
     pub tq_epoch: i64,
+    /// See [`SledExpungeRequestStateKind`] for what each state means.
     pub state: DbSledExpungeRequestState,
+    /// Set after the powering-off step settles.
     pub power_off_outcome: Option<DbSledExpungePowerOffOutcome>,
+    /// Only set for unfinished requests (`last_error_only_if_unfinished`).
+    ///
+    /// See [`SledExpungeRequestState`] for what this may contain.
     pub last_error: Option<String>,
-    pub failure_reason: Option<String>,
+    /// Set if and only if the state is `invariant_violation`
+    /// (`invariant_violation_reason_iff_invariant_violation`).
+    ///
+    /// See [`SledExpungeRequestState::InvariantViolation`] for what this may
+    /// contain.
+    pub invariant_violation_reason: Option<String>,
+    /// Set if and only if the request is finished
+    /// (`time_completed_iff_finished`).
     pub time_completed: Option<DateTime<Utc>>,
 }
 
@@ -215,7 +294,7 @@ impl SledExpungeRequest {
     pub fn new(
         rack_id: RackUuid,
         sled_id: SledUuid,
-        baseboard_id: BaseboardId,
+        hw_baseboard_id: HwBaseboardUuid,
         cubby: Option<SledExpungeRecordedCubby>,
         tq_epoch: Epoch,
     ) -> anyhow::Result<Self> {
@@ -226,23 +305,22 @@ impl SledExpungeRequest {
                 i64::MAX,
             )
         })?;
-        let BaseboardId { part_number, serial_number } = baseboard_id;
         let now = now_db_precision();
         Ok(Self {
             id: SledExpungeRequestUuid::new_v4().into(),
             time_created: now,
             time_modified: now,
+            generation: SledExpungeRequestGeneration::new().into(),
             rack_id: rack_id.into(),
             sled_id: sled_id.into(),
-            part_number,
-            serial_number,
+            hw_baseboard_id: hw_baseboard_id.into(),
             sp_slot: cubby.map(|cubby| SpMgsSlot::from(cubby.slot)),
             sp_slot_source: cubby.map(|cubby| cubby.source.into()),
             tq_epoch,
             state: DbSledExpungeRequestState::WaitingForTrustQuorum,
             power_off_outcome: None,
             last_error: None,
-            failure_reason: None,
+            invariant_violation_reason: None,
             time_completed: None,
         })
     }
@@ -262,19 +340,19 @@ struct SledExpungeRequestStateColumns {
     sp_slot_source: Option<DbSledExpungeSpSlotSource>,
     power_off_outcome: Option<DbSledExpungePowerOffOutcome>,
     last_error: Option<String>,
-    failure_reason: Option<String>,
+    invariant_violation_reason: Option<String>,
     time_completed: Option<DateTime<Utc>>,
 }
 
 impl SledExpungeRequestStateColumns {
     /// Turns the columns into the domain type, [`SledExpungeRequestState`].
     ///
-    /// The checks here correspond exactly to the CHECK contsraints in the
+    /// The checks here correspond exactly to the CHECK constraints in the
     /// database. This can only return `None` if the database is corrupt and one
     /// or more CHECK constraints have been violated. (The actual error is
     /// returned via the `TryFrom` conversion.)
     ///
-    /// Note that this doesn't check `sp_slot_is_sled_cubby` (slots 0 to 31)..
+    /// Note that this doesn't check `sp_slot_is_sled_cubby` (slots 0 to 31).
     fn decode(&self) -> Option<SledExpungeRequestState> {
         let cubby = match (self.sp_slot, self.sp_slot_source) {
             (Some(slot), Some(source)) => Some(SledExpungeRecordedCubby {
@@ -296,9 +374,11 @@ impl SledExpungeRequestStateColumns {
         };
         match self.state {
             DbSledExpungeRequestState::WaitingForTrustQuorum => {
-                let (None, None, None) =
-                    (power_off, &self.failure_reason, self.time_completed)
-                else {
+                let (None, None, None) = (
+                    power_off,
+                    &self.invariant_violation_reason,
+                    self.time_completed,
+                ) else {
                     return None;
                 };
                 Some(SledExpungeRequestState::WaitingForTrustQuorum {
@@ -307,9 +387,11 @@ impl SledExpungeRequestStateColumns {
                 })
             }
             DbSledExpungeRequestState::PoweringOff => {
-                let (None, None, None) =
-                    (power_off, &self.failure_reason, self.time_completed)
-                else {
+                let (None, None, None) = (
+                    power_off,
+                    &self.invariant_violation_reason,
+                    self.time_completed,
+                ) else {
                     return None;
                 };
                 Some(SledExpungeRequestState::PoweringOff {
@@ -318,9 +400,11 @@ impl SledExpungeRequestStateColumns {
                 })
             }
             DbSledExpungeRequestState::Expunging => {
-                let (Some(power_off), None, None) =
-                    (power_off, &self.failure_reason, self.time_completed)
-                else {
+                let (Some(power_off), None, None) = (
+                    power_off,
+                    &self.invariant_violation_reason,
+                    self.time_completed,
+                ) else {
                     return None;
                 };
                 Some(SledExpungeRequestState::Expunging {
@@ -332,7 +416,7 @@ impl SledExpungeRequestStateColumns {
                 let (Some(power_off), None, None, Some(time_completed)) = (
                     power_off,
                     &self.last_error,
-                    &self.failure_reason,
+                    &self.invariant_violation_reason,
                     self.time_completed,
                 ) else {
                     return None;
@@ -342,10 +426,21 @@ impl SledExpungeRequestStateColumns {
                     time_completed,
                 })
             }
-            DbSledExpungeRequestState::Failed => {
-                let (None, Some(failure_reason), Some(time_completed)) = (
+            DbSledExpungeRequestState::Aborted => {
+                let (None, None, None, Some(time_completed)) = (
+                    power_off,
                     &self.last_error,
-                    &self.failure_reason,
+                    &self.invariant_violation_reason,
+                    self.time_completed,
+                ) else {
+                    return None;
+                };
+                Some(SledExpungeRequestState::Aborted { cubby, time_completed })
+            }
+            DbSledExpungeRequestState::InvariantViolation => {
+                let (None, Some(reason), Some(time_completed)) = (
+                    &self.last_error,
+                    &self.invariant_violation_reason,
                     self.time_completed,
                 ) else {
                     return None;
@@ -356,9 +451,9 @@ impl SledExpungeRequestStateColumns {
                     }
                     None => SledExpungePowerOffProgress::Pending { cubby },
                 };
-                Some(SledExpungeRequestState::Failed {
+                Some(SledExpungeRequestState::InvariantViolation {
                     power_off,
-                    failure_reason: failure_reason.clone(),
+                    reason: reason.clone(),
                     time_completed,
                 })
             }
@@ -366,35 +461,46 @@ impl SledExpungeRequestStateColumns {
     }
 }
 
-impl TryFrom<SledExpungeRequest>
-    for nexus_types::sled_expunge::SledExpungeRequest
-{
-    type Error = anyhow::Error;
-
-    fn try_from(request: SledExpungeRequest) -> Result<Self, Self::Error> {
-        let SledExpungeRequest {
+impl SledExpungeRequest {
+    /// Decodes this row into the domain type.
+    ///
+    /// `baseboards` must contain the row's `hw_baseboard_id`. This returns an
+    /// error if it doesn't, or if the row breaks one of the invariants that
+    /// the CHECK constraints describe.
+    pub fn into_sled_expunge_request(
+        self,
+        baseboards: &IdOrdMap<HwBaseboardId>,
+    ) -> Result<nexus_types::sled_expunge::SledExpungeRequest, Error> {
+        let Self {
             id,
             time_created,
             time_modified,
+            generation,
             rack_id,
             sled_id,
-            part_number,
-            serial_number,
+            hw_baseboard_id,
             sp_slot,
             sp_slot_source,
             tq_epoch,
             state,
             power_off_outcome,
             last_error,
-            failure_reason,
+            invariant_violation_reason,
             time_completed,
-        } = request;
+        } = self;
         let id = SledExpungeRequestUuid::from(id);
+        let hw_baseboard_id = HwBaseboardUuid::from(hw_baseboard_id);
+        let baseboard = baseboards.get(&hw_baseboard_id).ok_or_else(|| {
+            Error::internal_error(format!(
+                "sled expunge request {id} references hw_baseboard_id \
+                 {hw_baseboard_id}, which wasn't loaded"
+            ))
+        })?;
         let tq_epoch = u64::try_from(tq_epoch).map(Epoch).map_err(|_| {
-            anyhow!(
+            Error::internal_error(format!(
                 "sled expunge request {id} has tq_epoch {tq_epoch}, which is \
                  negative and so is not a valid trust quorum epoch"
-            )
+            ))
         })?;
         let columns = SledExpungeRequestStateColumns {
             state,
@@ -402,39 +508,26 @@ impl TryFrom<SledExpungeRequest>
             sp_slot_source,
             power_off_outcome,
             last_error,
-            failure_reason,
+            invariant_violation_reason,
             time_completed,
         };
         let state = columns.decode().ok_or_else(|| {
-            anyhow!(
+            Error::internal_error(format!(
                 "illegal database state (CHECK constraint broken?!): sled \
                  expunge request {id} has {columns:?}"
-            )
+            ))
         })?;
-        Ok(Self {
+        Ok(nexus_types::sled_expunge::SledExpungeRequest {
             id,
             rack_id: rack_id.into(),
             sled_id: sled_id.into(),
-            baseboard_id: BaseboardId { part_number, serial_number },
+            hw_baseboard_id,
+            baseboard_id: BaseboardId::from(baseboard.clone()),
             tq_epoch,
             state,
             time_created,
             time_modified,
+            generation: generation.into(),
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_unfinished_matches_kind() {
-        let converted: Vec<DbSledExpungeRequestState> =
-            SledExpungeRequestStateKind::UNFINISHED
-                .iter()
-                .map(|&kind| DbSledExpungeRequestState::from(kind))
-                .collect();
-        assert_eq!(converted, DbSledExpungeRequestState::UNFINISHED);
     }
 }

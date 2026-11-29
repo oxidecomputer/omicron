@@ -3,5 +3,6 @@ CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_request_state AS ENUM (
     'powering_off',
     'expunging',
     'done',
-    'failed'
+    'aborted',
+    'invariant_violation'
 );
