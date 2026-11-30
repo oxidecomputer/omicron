@@ -68,6 +68,7 @@ pub use handle::SledAgentNetworkingInfo;
 pub use wicket_ssh_auth_reconciler::SwitchZoneBootedGuard;
 pub use wicket_ssh_auth_reconciler::WicketSshAuthReconciler;
 pub use wicket_ssh_auth_reconciler::WicketSshAuthReconcilerError;
+pub use wicket_ssh_auth_reconciler::sshd_smf;
 
 // TODO-cleanup The SMF-based reconcilers need to know the name of the switch
 // zone. This is a little spread out today: `illumos-utils` defines

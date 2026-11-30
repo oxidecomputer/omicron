@@ -49,9 +49,14 @@ const WICKET_AUTHORIZED_KEYS_PATH: &str = "opt/oxide/wicket/authorized_keys";
 const WICKET_SSHD_CONFIG_PATH: &str = "opt/oxide/wicket/wicket_sshd_config";
 const SUPPORT_AUTHORIZED_KEYS_PATH: &str = "opt/oxide/support/authorized_keys";
 
-// SMF service and instance names for sshd
-const SSHD_SERVICE_NAME: &str = "network/ssh";
-const SSHD_INSTANCE_NAME: &str = "default";
+/// Constants related to sshd and SMF.
+pub mod sshd_smf {
+    /// SMF service name for sshd.
+    pub const SERVICE_NAME: &str = "network/ssh";
+
+    /// SMF instance name for the only sshd.
+    pub const INSTANCE_NAME: &str = "default";
+}
 
 // Default interval on which this reconciler will retry reconfiguring sshd, if
 // it fails to do so.
@@ -348,12 +353,17 @@ impl RealSshdRefresher {
     /// setup.
     fn refresh_via_scf_handle(scf: &Scf<'_>) -> anyhow::Result<()> {
         let scope = scf.scope_local()?;
-        let Some(service) = scope.service(SSHD_SERVICE_NAME)? else {
-            bail!("no `{SSHD_SERVICE_NAME}` service present in switch zone");
-        };
-        let Some(mut instance) = service.instance(SSHD_INSTANCE_NAME)? else {
+        let Some(service) = scope.service(sshd_smf::SERVICE_NAME)? else {
             bail!(
-                "no `{SSHD_INSTANCE_NAME}` instance within {}",
+                "no `{}` service present in switch zone",
+                sshd_smf::SERVICE_NAME
+            );
+        };
+        let Some(mut instance) = service.instance(sshd_smf::INSTANCE_NAME)?
+        else {
+            bail!(
+                "no `{}` instance within {}",
+                sshd_smf::INSTANCE_NAME,
                 service.fmri()
             );
         };

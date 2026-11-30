@@ -87,6 +87,7 @@ use sled_agent_resolvable_files::{
 };
 use sled_agent_scrimlet_reconcilers::WicketSshAuthReconciler;
 use sled_agent_scrimlet_reconcilers::WicketSshAuthReconcilerError;
+use sled_agent_scrimlet_reconcilers::sshd_smf;
 use sled_agent_types::inventory::{
     OmicronZoneConfig, OmicronZoneType, ZoneKind,
 };
@@ -1369,8 +1370,10 @@ impl ServiceManager {
         config: &OmicronZoneConfig,
         installed_zone: InstalledZone,
     ) -> Result<RunningZone, Error> {
-        let disabled_ssh_service = ServiceBuilder::new("network/ssh")
-            .add_instance(ServiceInstanceBuilder::new("default").disable());
+        let disabled_ssh_service = ServiceBuilder::new(sshd_smf::SERVICE_NAME)
+            .add_instance(
+                ServiceInstanceBuilder::new(sshd_smf::INSTANCE_NAME).disable(),
+            );
 
         let disabled_dns_client_service =
             ServiceBuilder::new(DnsService::Client.service_name())
