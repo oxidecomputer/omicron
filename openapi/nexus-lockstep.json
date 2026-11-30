@@ -5827,7 +5827,7 @@
           "run_state": {
             "$ref": "#/components/schemas/InstanceState"
           },
-          "stop_timeout_secs": {
+          "stop_timeout_seconds": {
             "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nIf the timeout period is configured for zero seconds, the instance is stopped as if power was immediately pulled; no notification is sent to the guest.",
             "allOf": [
               {
@@ -5867,7 +5867,7 @@
           "ncpus",
           "project_id",
           "run_state",
-          "stop_timeout_secs",
+          "stop_timeout_seconds",
           "time_created",
           "time_modified",
           "time_run_state_updated"

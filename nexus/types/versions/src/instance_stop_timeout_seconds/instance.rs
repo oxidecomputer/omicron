@@ -71,7 +71,7 @@ impl StopTimeoutSecs {
     // message.
     const fn from_u64(time: u64) -> Result<Self, &'static str> {
         if time > Self::MAX {
-            return Err("shutdown_timeout_secs is out of range");
+            return Err("stop_timeout_seconds is out of range");
         }
 
         Ok(Self(time))
@@ -102,10 +102,10 @@ impl From<StopTimeoutSecs> for InstanceShutdownPolicy {
         match value.0 {
             0 => InstanceShutdownPolicy::HardOff,
             n => {
-                // `stop_timeout_secs_and_shutdown_policy_are_equivalent`
+                // `stop_timeout_seconds_and_shutdown_policy_are_equivalent`
                 // exhaustively covers that these are identically expressive.
                 let timeout_secs = AcpiTimeoutSecs::try_from(n).expect(
-                    "instance_stop_timeout_secs tests this cannot fail",
+                    "instance_stop_timeout_seconds tests this cannot fail",
                 );
                 InstanceShutdownPolicy::PowerButton { timeout_secs }
             }
@@ -122,10 +122,10 @@ impl From<InstanceShutdownPolicy> for StopTimeoutSecs {
             }
         };
 
-        // `stop_timeout_secs_and_shutdown_policy_are_equivalent`
+        // `stop_timeout_seconds_and_shutdown_policy_are_equivalent`
         // exhaustively covers that these are identically expressive.
         StopTimeoutSecs::try_from(timeout)
-            .expect("instance_stop_timeout_secs tests this cannot fail")
+            .expect("instance_stop_timeout_seconds tests this cannot fail")
     }
 }
 
@@ -172,7 +172,7 @@ pub struct Instance {
     /// If the timeout period is configured for zero seconds, the instance is
     /// stopped as if power was immediately pulled; no notification is sent to
     /// the guest.
-    pub stop_timeout_secs: StopTimeoutSecs,
+    pub stop_timeout_seconds: StopTimeoutSecs,
 }
 
 impl From<Instance> for v2026_11_11_00::instance::Instance {
@@ -188,7 +188,7 @@ impl From<Instance> for v2026_11_11_00::instance::Instance {
             auto_restart_status: value.auto_restart_status,
             cpu_platform: value.cpu_platform,
             enable_jumbo_frames: value.enable_jumbo_frames,
-            shutdown_policy: value.stop_timeout_secs.into(),
+            shutdown_policy: value.stop_timeout_seconds.into(),
         }
     }
 }
@@ -301,14 +301,15 @@ pub struct InstanceCreate {
     /// stopped as if power was immediately pulled; no notification is sent to
     /// the guest.
     ///
-    /// This timeout period applies when the instance is stopped for any reason,
-    /// including when waiting for a guest to stop as part of a call to the
-    /// `instance_reboot` API.
+    /// This timeout period applies when the instance is non-forcefully stopped
+    /// for any reason, including when waiting for a guest to stop as part of a
+    /// call to the `instance_reboot` API. A stop or reboot request with
+    /// `force: true` bypasses this timeout.
     ///
     /// If not provided, the timeout period will be set to zero, meaning instance
     /// stop will be immediate with no notification.
     #[serde(default)]
-    pub stop_timeout_secs: StopTimeoutSecs,
+    pub stop_timeout_seconds: StopTimeoutSecs,
 }
 
 impl From<v2026_11_11_00::instance::InstanceCreate> for InstanceCreate {
@@ -330,7 +331,7 @@ impl From<v2026_11_11_00::instance::InstanceCreate> for InstanceCreate {
             anti_affinity_groups: old.anti_affinity_groups,
             cpu_platform: old.cpu_platform,
             enable_jumbo_frames: old.enable_jumbo_frames,
-            stop_timeout_secs: old.shutdown_policy.into(),
+            stop_timeout_seconds: old.shutdown_policy.into(),
         }
     }
 }
@@ -412,12 +413,12 @@ pub struct InstanceUpdate {
     /// This timeout applies starting from the next instance stop after the
     /// update completes; if a shutdown is in progress when the instance is
     /// updated, that in-progress shutdown's timeout (if any) is not altered.
-    pub stop_timeout_secs: StopTimeoutSecs,
+    pub stop_timeout_seconds: StopTimeoutSecs,
 }
 
 impl From<v2026_11_11_00::instance::InstanceUpdate> for InstanceUpdate {
     fn from(old: v2026_11_11_00::instance::InstanceUpdate) -> Self {
-        let stop_timeout_secs = match old.shutdown_policy.0 {
+        let stop_timeout_seconds = match old.shutdown_policy.0 {
             // From the old API docs:
             // > If not provided, the current default policy will be selected
             // > (hard power of without an ACPI soft shutdown)
@@ -432,7 +433,7 @@ impl From<v2026_11_11_00::instance::InstanceUpdate> for InstanceUpdate {
             cpu_platform: old.cpu_platform,
             multicast_groups: old.multicast_groups,
             enable_jumbo_frames: old.enable_jumbo_frames,
-            stop_timeout_secs,
+            stop_timeout_seconds,
         }
     }
 }
@@ -442,7 +443,7 @@ mod test {
     use super::*;
 
     #[test]
-    fn stop_timeout_secs_and_shutdown_policy_are_equivalent() {
+    fn stop_timeout_seconds_and_shutdown_policy_are_equivalent() {
         assert_eq!(AcpiTimeoutSecs::MAX, StopTimeoutSecs::MAX);
 
         fn as_shutdown_policy(
