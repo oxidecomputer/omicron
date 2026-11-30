@@ -28,10 +28,13 @@ use nexus_types::external_api::certificate;
 use nexus_types::external_api::identity_provider;
 use nexus_types::external_api::ip_pool;
 use nexus_types::external_api::project;
-use nexus_types::external_api::silo;
+use nexus_types::external_api::silo::{
+    self, SiloAuthSettings, SiloAuthSettingsUpdate,
+};
 use nexus_types::external_api::subnet_pool;
 use nexus_types::external_api::user;
 use nexus_types::silo::DEFAULT_SILO_ID;
+use nexus_types_versions::v2025_11_20_00;
 use omicron_common::address::{IpRange, Ipv4Range};
 use omicron_common::api::external::{
     DataPageParams, IdentityMetadataCreateParams, LookupType, Name,
@@ -43,6 +46,7 @@ use omicron_uuid_kinds::SiloUserUuid;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 
 use base64::Engine;
@@ -3059,4 +3063,110 @@ async fn test_silo_delete_cleans_up_subnet_pool_links(
 
     object_delete(client, "/v1/system/subnet-pools/pool1").await;
     object_delete(client, "/v1/system/subnet-pools/pool2").await;
+}
+
+#[nexus_test]
+async fn test_silo_auth_settings_can_be_updated(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    let client = &cptestctx.external_client;
+    let url = "/v1/auth-settings";
+
+    let settings: SiloAuthSettings = NexusRequest::object_get(client, url)
+        .authn_as(AuthnMode::PrivilegedUser)
+        .execute_and_parse_unwrap()
+        .await;
+
+    assert_eq!(settings.agreement_text, None);
+    assert_eq!(settings.device_token_max_ttl_seconds, None);
+
+    let settings: SiloAuthSettings = NexusRequest::object_put(
+        client,
+        url,
+        Some(&SiloAuthSettingsUpdate {
+            agreement_text: Some("Please enjoy my website.".to_string()).into(),
+            device_token_max_ttl_seconds: NonZeroU32::new(3).into(),
+        }),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute_and_parse_unwrap()
+    .await;
+
+    assert_eq!(
+        settings.agreement_text,
+        Some("Please enjoy my website.".to_string())
+    );
+    assert_eq!(settings.device_token_max_ttl_seconds, Some(3));
+
+    let settings: SiloAuthSettings = NexusRequest::object_put(
+        client,
+        url,
+        Some(&SiloAuthSettingsUpdate {
+            agreement_text: None.into(),
+            device_token_max_ttl_seconds: None.into(),
+        }),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute_and_parse_unwrap()
+    .await;
+
+    assert_eq!(settings.agreement_text, None);
+    assert_eq!(settings.device_token_max_ttl_seconds, None);
+}
+
+#[nexus_test]
+async fn test_outdated_silo_auth_settings_update_clears_agreement_text(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    let client = &cptestctx.external_client;
+    let url = "/v1/auth-settings";
+
+    let settings: SiloAuthSettings = NexusRequest::object_get(client, url)
+        .authn_as(AuthnMode::PrivilegedUser)
+        .execute_and_parse_unwrap()
+        .await;
+
+    assert_eq!(settings.agreement_text, None);
+    assert_eq!(settings.device_token_max_ttl_seconds, None);
+
+    let settings: SiloAuthSettings = NexusRequest::object_put(
+        client,
+        url,
+        Some(&SiloAuthSettingsUpdate {
+            agreement_text: Some("Please enjoy my website.".to_string()).into(),
+            device_token_max_ttl_seconds: None.into(),
+        }),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute_and_parse_unwrap()
+    .await;
+
+    assert_eq!(
+        settings.agreement_text,
+        Some("Please enjoy my website.".to_string())
+    );
+
+    NexusRequest::new(
+        RequestBuilder::new(client, Method::PUT, url)
+            .header(
+                omicron_common::api::VERSION_HEADER,
+                nexus_external_api::VERSION_EXPUNGE_PRECHECK.to_string(),
+            )
+            .body(Some(&v2025_11_20_00::silo::SiloAuthSettingsUpdate {
+                device_token_max_ttl_seconds: None.into(),
+            }))
+            .expect_status(Some(StatusCode::OK)),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute_and_parse_unwrap::<v2025_11_20_00::silo::SiloAuthSettings>()
+    .await;
+
+    let settings: SiloAuthSettings = NexusRequest::object_get(client, url)
+        .authn_as(AuthnMode::PrivilegedUser)
+        .execute_and_parse_unwrap()
+        .await;
+
+    // Old clients can't send `agreement_text`, so for now, a PUT from one will
+    // clear the field. Expect this to change prior to merge.
+    assert_eq!(settings.agreement_text, None);
 }

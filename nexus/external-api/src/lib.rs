@@ -106,6 +106,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_10_00, SILO_LOGIN_AGREEMENT),
     (2026_12_08_00, SLED_EXPUNGE_REQUESTS),
     (2026_12_07_00, EXPUNGE_PRECHECK_CONTROL_PLANE),
     (2026_12_02_01, WICKET_SSH_AUTH),
@@ -592,9 +593,39 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/auth-settings",
         tags = ["silos"],
+        versions = VERSION_SILO_LOGIN_AGREEMENT..,
     }]
     async fn auth_settings_view(
         rqctx: RequestContext<Self::Context>,
+    ) -> Result<HttpResponseOk<latest::silo::SiloAuthSettings>, HttpError>;
+
+    /// Fetch current silo's auth settings
+    #[endpoint {
+        method = GET,
+        path = "/v1/auth-settings",
+        tags = ["silos"],
+        operation_id = "auth_settings_view",
+        versions = ..VERSION_SILO_LOGIN_AGREEMENT,
+    }]
+    async fn auth_settings_view_v2025_11_20_00(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<HttpResponseOk<v2025_11_20_00::silo::SiloAuthSettings>, HttpError>
+    {
+        Self::auth_settings_view(rqctx)
+            .await
+            .map(|response| response.map(From::from))
+    }
+
+    /// Update current silo's auth settings
+    #[endpoint {
+        method = PUT,
+        path = "/v1/auth-settings",
+        tags = ["silos"],
+        versions = VERSION_SILO_LOGIN_AGREEMENT..,
+    }]
+    async fn auth_settings_update(
+        rqctx: RequestContext<Self::Context>,
+        new_settings: TypedBody<latest::silo::SiloAuthSettingsUpdate>,
     ) -> Result<HttpResponseOk<latest::silo::SiloAuthSettings>, HttpError>;
 
     /// Update current silo's auth settings
@@ -602,11 +633,18 @@ pub trait NexusExternalApi {
         method = PUT,
         path = "/v1/auth-settings",
         tags = ["silos"],
+        operation_id = "auth_settings_update",
+        versions = ..VERSION_SILO_LOGIN_AGREEMENT,
     }]
-    async fn auth_settings_update(
+    async fn auth_settings_update_v2025_11_20_00(
         rqctx: RequestContext<Self::Context>,
-        new_settings: TypedBody<latest::silo::SiloAuthSettingsUpdate>,
-    ) -> Result<HttpResponseOk<latest::silo::SiloAuthSettings>, HttpError>;
+        new_settings: TypedBody<v2025_11_20_00::silo::SiloAuthSettingsUpdate>,
+    ) -> Result<HttpResponseOk<v2025_11_20_00::silo::SiloAuthSettings>, HttpError>
+    {
+        Self::auth_settings_update(rqctx, new_settings.map(Into::into))
+            .await
+            .map(|response| response.map(From::from))
+    }
 
     /// Fetch resource utilization for user's current silo
     #[endpoint {

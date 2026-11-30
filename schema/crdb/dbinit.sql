@@ -1242,7 +1242,8 @@ CREATE TABLE IF NOT EXISTS omicron.public.silo_auth_settings (
     time_modified TIMESTAMPTZ NOT NULL,
 
     -- null means no max: users can tokens that never expire
-    device_token_max_ttl_seconds INT8 CHECK (device_token_max_ttl_seconds > 0)
+    device_token_max_ttl_seconds INT8 CHECK (device_token_max_ttl_seconds > 0),
+    agreement_text TEXT
 );
 
 /*
@@ -10676,7 +10677,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '334.0.0', NULL)
+    (TRUE, NOW(), NOW(), '335.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;

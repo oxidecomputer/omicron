@@ -137,3 +137,5 @@ pub mod v2026_12_02_01;
 pub mod v2026_12_07_00;
 #[path = "sled_expunge_requests/mod.rs"]
 pub mod v2026_12_08_00;
+#[path = "silo_login_agreement/mod.rs"]
+pub mod v2026_12_10_00;
