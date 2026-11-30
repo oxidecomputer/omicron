@@ -4330,6 +4330,7 @@ mod test {
 
     use crate::InvOmicronSledConfigZoneNic;
     use crate::typed_uuid;
+    use omicron_common::address::SLED_AGENT_PORT;
     use omicron_common::api::external::Vni;
     use omicron_common::api::internal::shared::PrivateIpConfig;
     use omicron_common::api::internal::shared::PrivateIpv4Config;
