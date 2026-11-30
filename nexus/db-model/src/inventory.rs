@@ -59,7 +59,6 @@ use nexus_types::inventory::{
     InternalDnsGenerationStatus, NvmeFirmware, PowerState, PsuSlot, RotPage,
     RotSlot, TimeSync,
 };
-use omicron_common::address::SLED_AGENT_PORT;
 use omicron_common::address::{
     Ipv6Subnet, RACK_PREFIX_LENGTH, SLED_PREFIX_LENGTH,
 };
@@ -4165,8 +4164,7 @@ impl InvDiscoveredRack {
             rack_id: rack.rack_id.into(),
             rack_subnet: IpNetwork::V6(rack.rack_subnet.into()),
             join_service_ip: ipv6::Ipv6Addr::from(&rack.join_service_ip),
-            // The port is only overridden in tests, so we just hardcode it here
-            join_service_port: SLED_AGENT_PORT.into(),
+            join_service_port: rack.join_service_port.into(),
         }
     }
 
@@ -4198,6 +4196,7 @@ impl InvDiscoveredRack {
             rack_id,
             rack_subnet,
             join_service_ip: self.join_service_ip.into(),
+            join_service_port: self.join_service_port.into(),
             discovered_sleds,
         })
     }
@@ -4329,7 +4328,7 @@ mod test {
     use nexus_types::inventory::{
         DiscoveredRack, DiscoveredSled, NvmeFirmware,
     };
-    use omicron_common::address::Ipv6Subnet;
+    use omicron_common::address::{Ipv6Subnet, SLED_AGENT_PORT};
     use omicron_uuid_kinds::RackUuid;
     use omicron_uuid_kinds::{CollectionKind, SledUuid, TypedUuid};
     use sled_agent_types::multirack::SledAgentStartState;
@@ -4641,6 +4640,7 @@ mod test {
             rack_id: RackUuid::new_v4(),
             rack_subnet: Ipv6Subnet::new("fd00:1122:3344::".parse().unwrap()),
             join_service_ip: "fd00:1122:3344:101::1".parse().unwrap(),
+            join_service_port: SLED_AGENT_PORT,
             discovered_sleds: IdOrdMap::from_iter_unique(sleds)
                 .expect("sled IDs are unique"),
         }
