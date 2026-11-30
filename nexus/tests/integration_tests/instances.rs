@@ -5825,7 +5825,7 @@ async fn test_updating_missing_instance_is_not_found(
             memory: ByteCount::from_gibibytes_u32(0),
             multicast_groups: None,
             enable_jumbo_frames: false,
-            stop_timeout_secs: instance::StopTimeoutSecs::ZERO,
+            stop_timeout_seconds: instance::StopTimeoutSecs::ZERO,
         },
         http::StatusCode::NOT_FOUND,
     )
@@ -5853,7 +5853,7 @@ fn instance_compute_update(
         // be changed."
         multicast_groups: None,
         enable_jumbo_frames: instance.enable_jumbo_frames,
-        stop_timeout_secs: instance.stop_timeout_secs,
+        stop_timeout_seconds: instance.stop_timeout_seconds,
     };
 
     edit_update(&mut update);
@@ -9537,7 +9537,7 @@ async fn can_create_instance_with_multiple_nics_and_ephemeral_ip(
 async fn setup_shutdown_test_instance_and_mock_propolis(
     cptestctx: &ControlPlaneTestContext,
     instance_name: &str,
-    stop_timeout_secs: instance::StopTimeoutSecs,
+    stop_timeout_seconds: instance::StopTimeoutSecs,
 ) -> (Instance, std::net::SocketAddr) {
     let client = &cptestctx.external_client;
     create_project_and_pool(&client).await;
@@ -9552,7 +9552,7 @@ async fn setup_shutdown_test_instance_and_mock_propolis(
             .unwrap();
 
     let instance_params = InstanceCreateBuilder::new(instance_name)
-        .with_stop_timeout_secs(stop_timeout_secs)
+        .with_stop_timeout_seconds(stop_timeout_seconds)
         .with_start(true)
         .finish();
 
@@ -9640,7 +9640,7 @@ async fn test_instances_stop_timeout_force_hardstop_during_soft(
         )
         .await;
 
-    assert_eq!(instance.stop_timeout_secs, timeout);
+    assert_eq!(instance.stop_timeout_seconds, timeout);
 
     // check the instance receives a shutdown request on stop
     expect_instance_stop_ok(client, instance_name, false).await;
@@ -9674,7 +9674,7 @@ async fn test_instances_stop_timeout_force_hardstop(
         )
         .await;
 
-    assert_eq!(instance.stop_timeout_secs, timeout);
+    assert_eq!(instance.stop_timeout_seconds, timeout);
 
     // stop with force=true param should request normal Stop
     // to propolis, ignoring configured soft-off policy.
@@ -9702,7 +9702,7 @@ async fn test_instances_stop_timeout_change_policy_and_send_hardstop_during_soft
         )
         .await;
 
-    assert_eq!(instance_soft.stop_timeout_secs, timeout);
+    assert_eq!(instance_soft.stop_timeout_seconds, timeout);
 
     expect_instance_stop_ok(client, instance_name, false).await;
     assert_matches::assert_matches!(
@@ -9714,12 +9714,12 @@ async fn test_instances_stop_timeout_change_policy_and_send_hardstop_during_soft
         client,
         &instance_soft.identity.id,
         instance_compute_update(&instance_soft, |update| {
-            update.stop_timeout_secs = instance::StopTimeoutSecs::ZERO;
+            update.stop_timeout_seconds = instance::StopTimeoutSecs::ZERO;
         }),
     )
     .await;
     assert_eq!(
-        instance_hard.stop_timeout_secs,
+        instance_hard.stop_timeout_seconds,
         instance::StopTimeoutSecs::ZERO
     );
 
@@ -9747,7 +9747,7 @@ async fn test_instances_stop_timeout_change_timeout_and_resend(
             timeout,
         )
         .await;
-    assert_eq!(instance_default.stop_timeout_secs, timeout);
+    assert_eq!(instance_default.stop_timeout_seconds, timeout);
 
     // configured timeout is sent with normal stop request
     expect_instance_stop_ok(client, instance_name, false).await;
@@ -9762,11 +9762,11 @@ async fn test_instances_stop_timeout_change_timeout_and_resend(
         client,
         &instance_default.identity.id,
         instance_compute_update(&instance_default, |update| {
-            update.stop_timeout_secs = new_timeout;
+            update.stop_timeout_seconds = new_timeout;
         }),
     )
     .await;
-    assert_eq!(instance_soft.stop_timeout_secs, new_timeout);
+    assert_eq!(instance_soft.stop_timeout_seconds, new_timeout);
 
     // we still *send* propolis the different timeout (but per rfd622 it will
     // be ignored if an existing timeout is underway)
@@ -9794,7 +9794,7 @@ async fn test_instances_stop_timeout_reboot(
         )
         .await;
 
-    assert_eq!(instance.stop_timeout_secs, timeout);
+    assert_eq!(instance.stop_timeout_seconds, timeout);
 
     expect_instance_reboot_ok(client, instance_name).await;
     assert_matches::assert_matches!(
@@ -9820,7 +9820,7 @@ async fn test_instances_stop_timeout_reboot_after_stop(
         )
         .await;
 
-    assert_eq!(instance.stop_timeout_secs, timeout);
+    assert_eq!(instance.stop_timeout_seconds, timeout);
 
     expect_instance_stop_ok(client, instance_name, false).await;
     assert_matches::assert_matches!(

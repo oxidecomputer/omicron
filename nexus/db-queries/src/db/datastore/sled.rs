@@ -5987,7 +5987,7 @@ pub(in crate::db::datastore) mod test {
                         anti_affinity_groups: Vec::new(),
                         multicast_groups: Vec::new(),
                         enable_jumbo_frames: false,
-                        stop_timeout_secs: Default::default(),
+                        stop_timeout_seconds: Default::default(),
                     },
                 ),
             )

@@ -1581,7 +1581,7 @@ mod tests {
                                 anti_affinity_groups: Vec::new(),
                                 multicast_groups: Vec::new(),
                                 enable_jumbo_frames: false,
-                                stop_timeout_secs: shutdown_policy.into(),
+                                stop_timeout_seconds: shutdown_policy.into(),
                             },
                         ),
                     )

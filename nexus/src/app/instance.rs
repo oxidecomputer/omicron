@@ -593,7 +593,7 @@ impl super::Nexus {
             cpu_platform,
             multicast_groups,
             enable_jumbo_frames,
-            stop_timeout_secs,
+            stop_timeout_seconds,
         } = params;
 
         check_instance_cpu_memory_sizes(*ncpus, *memory)?;
@@ -642,7 +642,7 @@ impl super::Nexus {
             *memory,
             **cpu_platform,
             *enable_jumbo_frames,
-            (*stop_timeout_secs).into(),
+            (*stop_timeout_seconds).into(),
         );
 
         // Update the instance configuration
@@ -3379,7 +3379,7 @@ mod tests {
             anti_affinity_groups: Vec::new(),
             multicast_groups: Vec::new(),
             enable_jumbo_frames: false,
-            stop_timeout_secs: Default::default(),
+            stop_timeout_seconds: Default::default(),
         };
 
         let instance_id = InstanceUuid::from_untyped_uuid(Uuid::new_v4());
@@ -3739,7 +3739,7 @@ mod tests {
             anti_affinity_groups: Vec::new(),
             multicast_groups: Vec::new(),
             enable_jumbo_frames,
-            stop_timeout_secs: Default::default(),
+            stop_timeout_seconds: Default::default(),
         };
         let instance_id = InstanceUuid::from_untyped_uuid(Uuid::new_v4());
         let project_id = ProjectUuid::new_v4();

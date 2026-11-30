@@ -778,7 +778,7 @@ mod tests {
                 )],
                 multicast_groups: Vec::new(),
                 enable_jumbo_frames: false,
-                stop_timeout_secs: StopTimeoutSecs::ZERO,
+                stop_timeout_seconds: StopTimeoutSecs::ZERO,
             },
         )
         .await;

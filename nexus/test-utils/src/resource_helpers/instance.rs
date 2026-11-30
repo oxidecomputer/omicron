@@ -46,7 +46,7 @@ impl InstanceCreateBuilder {
             anti_affinity_groups: Vec::new(),
             multicast_groups: Vec::new(),
             enable_jumbo_frames: false,
-            stop_timeout_secs: instance::StopTimeoutSecs::ZERO,
+            stop_timeout_seconds: instance::StopTimeoutSecs::ZERO,
         };
 
         Self { interim_body }
@@ -162,11 +162,11 @@ impl InstanceCreateBuilder {
         self
     }
 
-    pub fn with_stop_timeout_secs(
+    pub fn with_stop_timeout_seconds(
         mut self,
-        stop_timeout_secs: instance::StopTimeoutSecs,
+        stop_timeout_seconds: instance::StopTimeoutSecs,
     ) -> Self {
-        self.interim_body.stop_timeout_secs = stop_timeout_secs;
+        self.interim_body.stop_timeout_seconds = stop_timeout_seconds;
         self
     }
 

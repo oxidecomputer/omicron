@@ -2024,7 +2024,7 @@ mod tests {
             anti_affinity_groups: Vec::new(),
             multicast_groups: Vec::new(),
             enable_jumbo_frames: false,
-            stop_timeout_secs: Default::default(),
+            stop_timeout_seconds: Default::default(),
         };
 
         let instance = Instance::new(instance_id, project_id, &params);
