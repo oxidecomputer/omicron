@@ -467,7 +467,7 @@ impl DataStore {
     /// current revision, ordered by creation time.
     ///
     /// Only support bundles attached at the problem's current revision or
-    /// earlier are listed. Support bundleshich do not
+    /// earlier are listed. Support bundles which do not
     /// exist (or no longer exist) are not listed. If the problem has been
     /// deleted, no support bundles are listed.
     pub async fn problem_list_support_bundles(
