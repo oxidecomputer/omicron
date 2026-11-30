@@ -15,7 +15,7 @@ use sled_agent_client::types::CpuidEntry;
 use thiserror::Error;
 
 /// Some kind of error while instantiating a CPU platform.
-#[derive(Error, Debug)]
+#[derive(Clone, Error, Debug)]
 pub enum CpuPlatformError {
     #[error(
         "\"{param}\" resulted in an out-of-range value \
@@ -861,6 +861,9 @@ pub fn turin_v2(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     // 2.35, which is in Ubuntu 22.04, which has LTS extending another year or
     // so. So while this is a (fixed!) guest software bug, we'll not try being
     // clever about 8000_0006 for a while longer.
+    //
+    // PS: this turned out to be a counter-optimization for some guest
+    // workloads, and is *also* revisited in Turin V3.
     let mut cpuid = CpuId::with_cpuid_reader(turin_v1());
 
     // Set up L1 cache+TLB info (leaf 8000_0005h)
@@ -891,17 +894,21 @@ pub fn turin_v2(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         .expect("can set leaf 8000_0005h");
 
     // Set up L2 and L3 cache+TLB info (leaf 8000_0006h)
+    //
+    // Note that associativity values here are encoded according to APM table
+    // > L2/L3 Cache and TLB Associativity Field Encoding
     let mut leaf = L2And3CacheTlbInfo::empty();
 
     // Set up leaf 8000_0006h EAX
     //
-    // Gee, it sure is curious that these sizes are *lower* than Milan, huh?
-    // The AMD APM as of 3.37 (2025-07-02) describes the {I,D}TLB sizes as "The
-    // value returned is for the number of entries available for the 2 MB page
-    // size", but Zen 5 hardware reports 0x40 and 0x80, below. Surely the TLB
-    // sizes are not actually 64/128 entries? Correct! AMD marketing material
-    // describes the L2 TLB as having 2048 entries. That means the hardware
-    // values are scaled by 32 on Zen 5. (And PPRs agree with this.)
+    // The "smaller" sizes are because between Milan and Turin these values are
+    // encoded as a multiple of 32. As of AMD APM 3.39 (2026-10-28), the
+    // "multiply-by-32" behavior is documented as required when L2TlbSizeX32 is
+    // set, but that bit was omitted in the Turin V2 CPU platform. The L2 TLB is
+    // described as having 2048 entries, so (with apologies to guests), Turin V2
+    // VMs would have to "simply know" to scale by 32.
+    //
+    // L2TlbSizeX32 is set in TurinV3.
     leaf.set_itlb_2m_4m_size(0x040);
     leaf.set_itlb_2m_4m_associativity(0x2);
     leaf.set_dtlb_2m_4m_size(0x080);
@@ -920,6 +927,9 @@ pub fn turin_v2(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     // This generally the same shape as Milan, but larger.
     leaf.set_l2cache_line_size(0x40);
     leaf.set_l2cache_lines_per_tag(0x1);
+    // 8-way associative (encoded as "8 to 15-way"). This was retained from
+    // Milan in error, and should have been "8", encoding "16-way" to reflect
+    // the 1MiB L2 cache.
     leaf.set_l2cache_associativity(0x6);
     leaf.set_l2cache_size(0x0400);
 
@@ -934,9 +944,13 @@ pub fn turin_v2(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     let vm_l3_share_kb = L3_KB_PER_VCPU * u32::from(vcpu_count);
     leaf.set_l3cache_line_size(0x40);
     leaf.set_l3cache_lines_per_tag(0x1);
+    // "9" means "Value for all fields should be determined from Fn8000_001D". A
+    // Turin V2 did not have a leaf 8000_001D, so arguably this should have been
+    // "8", to encode "16 to 31-way". Turin V3 adds leaf 8000_001D, making this
+    // acceptable later on.
     leaf.set_l3cache_associativity(0x9);
-    // then, L3 is recorded in units of 512KiB. L3_PER_VCPU is 2MiB, so this
-    // will divide evenly (i.e. not round down!) for all vCPU counts.
+    // L3 is recorded in units of 512KiB. L3_PER_VCPU is 2MiB, so this will
+    // divide evenly (i.e. not round down!) for all vCPU counts.
     let leaf_edx_l3_size_scaled = vm_l3_share_kb / 512;
     // This field in edx is 14 bits, so check the computed value fits. This is
     // effectively a limit of 4096 vCPUs.
@@ -952,6 +966,313 @@ pub fn turin_v2(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     cpuid
         .set_l2_l3_cache_and_tlb_info(Some(leaf))
         .expect("can set leaf 8000_0006h");
+
+    Ok(cpuid.into_source())
+}
+
+pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
+    // Turin V3, like Turin V2 before it, is a result of discovering that some
+    // guest software reads cache information in unanticipated ways. This time,
+    // see https://github.com/oxidecomputer/propolis/issues/1258 for some
+    // background.
+    //
+    // There were typos in both L2 and L3 cache associativity, in the earlier
+    // Turin V2 leaf 8000_0006h. L2 cache associativity is fixed here, and the
+    // earlier Turin V2 description of L3 cache associativity becomes more
+    // correct here by adding leaf 8000_001D.
+    //
+    // Leaf 8000_001Dh and 8000_001Eh are both indicated as valid by
+    // 8000_0001_ECX[TopologyExtensions]. Since neither of these *should* be
+    // read, to our knowledge guest software only reads 8000_001Dh incorrectly,
+    // and all bits in 8000_001Eh would come from Propolis, we'll only fill in
+    // 8000_001D here, and leave 8000_001Eh all zeroes.
+    //
+    // The actual cache layout is a mirror of 8000_0006, above.
+    //
+    // Finally, Turin V3 takes the revisiting of cache topology as an
+    // opportunity to address the reported L3 size resulting in wayward
+    // optimization attempts.
+    //
+    // Since actual L3 caches are the smaller per-CCD constructions, an
+    // individual core can only access up to (say) 32 MiB of L3. The same glibc
+    // non-temporal threshold which (due to a short-lived bug) resulted in Turin
+    // V2 then looks at the guest's reported huge L3, and picks a fairly high
+    // threshold to switch to non-temporal instructions. The consequence of this
+    // was a guest may move much more data through an L3 cache than hardware can
+    // hold, thinking the L3 cache was up to 512 MiB.  This would fully churn L3
+    // (multiple times!), with generally subpar throughput for that core and any
+    // cores sharing the L3.
+    //
+    // Turin V3 tries to find a better resting point by indicating L3 caches as
+    // up-to-16 vCPUs per-cache, with vcpu_count % 16 cores in a "remainder" L3
+    // that is also reported as 32 MiB. This strictly-speaking overstates cache,
+    // compared to Turin V2, and admits the possibility that the total of guests
+    // on a sled could see more L3 than actually present in hardware[1]. It also
+    // implies particular L3 sharing relationships which may not be upheld in
+    // in practice.
+    //
+    // [1]: Imagine a CPU with 6 CCDs each having a 32 MiB L3 cache, and four
+    //      20-core VMs. Each VM would have "16-processor-shared" L3s of 32MiB.
+    //      The first L3 in each VM would be 16-processor-shared, but the second
+    //      would only be shared across four processors. In total, the four VMs
+    //      would see eight 32 MiB L3s while the hardware they're on has six.
+    //      This is still probably "less weird" than CPUs having a different
+    //      size of L3, since guest software seems to generally not consider
+    //      that possibility at all.
+    //
+    //      An alternative would be to divide cores across CCDs evenly. 22-core
+    //      VMs (and many others) don't divide evenly, so some L3s would have 5
+    //      cores and some would have 6, with attendant varying sizes.
+    let mut cpuid = CpuId::with_cpuid_reader(turin_v2(vcpu_count)?);
+
+    let mut l2_l3_info = cpuid
+        .get_l2_l3_cache_and_tlb_info()
+        .expect("turin_v2 has leaf 8000_0006h");
+    // "8", encoding "16 to 31-way". As noted in `turin_v2`, the previous value
+    // of "6" was an incorrect holdover from the 512KiB L2 caches of Milan.
+    l2_l3_info.set_l2cache_associativity(8);
+    // We'll also update L3 cache size here based on the calculation below, so
+    // don't store this back to the CPUID leaves yet.
+
+    let mut ext_features_2 = cpuid
+        .get_extended_feature_identification_2()
+        .expect("can get leaf 8000_0021h");
+    // This should have been set in Turin V2 with the other 8000_0006 bits, but
+    // was overlooked at the time.
+    ext_features_2.set_l2_tlb_size_x32(true);
+    cpuid
+        .set_extended_feature_identification_2(Some(ext_features_2))
+        .expect("can set leaf 8000_0021h");
+
+    // Set up extended cache hierarchy info (leaf 8000_001Dh)
+    let mut levels = Vec::new();
+
+    // The following enums and builders are as definedi n the APM under
+    // > Function 8000_001Dh—Cache Topology Information
+    //
+    // Note that for fields that record "N-1" like `NumSharingCache`, the
+    // structs take "N" and subtract 1 when encoding to a u32.
+
+    enum CacheLevel {
+        L1 = 0b001,
+        L2 = 0b010,
+        L3 = 0b011,
+    }
+
+    #[allow(dead_code)]
+    enum CacheType {
+        // Unused (see `dead_code` above), included for completeness.
+        Null = 0x00,
+        Data = 0x01,
+        Instruction = 0x02,
+        Unified = 0x03,
+    }
+
+    struct CachePropertiesEax {
+        num_sharing_cache: u16,
+        fully_associative: bool,
+        self_initialization: bool,
+        cache_level: CacheLevel,
+        cache_type: CacheType,
+    }
+
+    impl CachePropertiesEax {
+        fn encode(self) -> u32 {
+            (self.cache_type as u32)
+                | (self.cache_level as u32) << 5
+                | (self.self_initialization as u32) << 8
+                | (self.fully_associative as u32) << 9
+                | (self.num_sharing_cache as u32 - 1) << 14
+        }
+    }
+
+    struct CachePropertiesEbx {
+        cache_num_ways: u16,
+        cache_phys_partitions: u16,
+        cache_line_size: u16,
+    }
+
+    impl CachePropertiesEbx {
+        fn encode(self) -> u32 {
+            self.cache_line_size as u32 - 1
+                | (self.cache_phys_partitions as u32 - 1) << 12
+                | (self.cache_num_ways as u32 - 1) << 22
+        }
+    }
+
+    struct CachePropertiesEcx {
+        cache_num_sets: u32,
+    }
+
+    impl CachePropertiesEcx {
+        fn encode(self) -> u32 {
+            self.cache_num_sets - 1
+        }
+    }
+
+    struct CachePropertiesEdx {
+        wbinvd: bool,
+        cache_inclusive: bool,
+    }
+
+    impl CachePropertiesEdx {
+        fn encode(self) -> u32 {
+            self.wbinvd as u32 | (self.cache_inclusive as u32) << 1
+        }
+    }
+
+    let l1d_desc = CpuIdResult {
+        eax: CachePropertiesEax {
+            // Updated to 2 by Propolis if SMT is enabled.
+            num_sharing_cache: 1,
+            fully_associative: false,
+            self_initialization: true,
+            cache_level: CacheLevel::L1,
+            cache_type: CacheType::Data,
+        }
+        .encode(),
+        ebx: CachePropertiesEbx {
+            // In accordance L1d associativity above.
+            cache_num_ways: 12,
+            cache_phys_partitions: 1,
+            // In accordance with `set_dcache_line_size` above.
+            cache_line_size: 64,
+        }
+        .encode(),
+        ecx: CachePropertiesEcx {
+            // In accordance with the cache size above:
+            // 64 * 12 * 64 == 48KiB of L1d.
+            cache_num_sets: 64,
+        }
+        .encode(),
+        edx: CachePropertiesEdx { wbinvd: false, cache_inclusive: false }
+            .encode(),
+    };
+
+    let l1i_desc = CpuIdResult {
+        eax: CachePropertiesEax {
+            // Updated to 2 by Propolis if SMT is enabled.
+            num_sharing_cache: 1,
+            fully_associative: false,
+            self_initialization: true,
+            cache_level: CacheLevel::L1,
+            cache_type: CacheType::Instruction,
+        }
+        .encode(),
+        ebx: CachePropertiesEbx {
+            // In accordance L1i associativity above.
+            cache_num_ways: 8,
+            cache_phys_partitions: 1,
+            // In accordance with `set_icache_line_size` above.
+            cache_line_size: 64,
+        }
+        .encode(),
+        ecx: CachePropertiesEcx {
+            // In accordance with the cache size above:
+            // 64 * 8 * 1 * 64 == 32KiB of L1d.
+            cache_num_sets: 64,
+        }
+        .encode(),
+        edx: CachePropertiesEdx { wbinvd: false, cache_inclusive: false }
+            .encode(),
+    };
+
+    let l2_desc = CpuIdResult {
+        eax: CachePropertiesEax {
+            // Updated to 2 by Propolis if SMT is enabled.
+            num_sharing_cache: 1,
+            fully_associative: false,
+            self_initialization: true,
+            cache_level: CacheLevel::L2,
+            cache_type: CacheType::Unified,
+        }
+        .encode(),
+        ebx: CachePropertiesEbx {
+            // In accordance L2 associativity as updated for Turin V3.
+            cache_num_ways: 16,
+            cache_phys_partitions: 1,
+            // In accordance with `set_l2cache_line_size` above.
+            cache_line_size: 64,
+        }
+        .encode(),
+        ecx: CachePropertiesEcx {
+            // In accordance with the cache size above:
+            // 64 * 16 * 0x400 == 1024KiB (aka 0x400 KiB) of L2.
+            cache_num_sets: 0x400,
+        }
+        .encode(),
+        edx: CachePropertiesEdx { wbinvd: false, cache_inclusive: true }
+            .encode(),
+    };
+
+    // Get ahead of computing `vm_l3_share_sets` as zero, below. One is
+    // subtracted for the CPUID leaf encoding, and `0-1` would unleash havoc.
+    if vcpu_count == 0 {
+        return Err(CpuPlatformError::OutOfRange {
+            leaf: 0x8000_001D,
+            field: "CacheNumSets",
+            param: "vcpu_count",
+        });
+    }
+
+    const L3_KB_PER_CCD: u32 = 32 * 1024;
+    const VCPU_PER_CCD: u16 = 16;
+    // Did you know const From is not stable? (as of Rust 1.99.1)
+    const L3_KB_PER_VCPU: u32 = L3_KB_PER_CCD / VCPU_PER_CCD as u32;
+    // As a Zen 5 L3 is 16-way associative. Leaf 8000_0006's value says to look
+    // here, rather than us having to make the two match.
+    const VM_L3_NUM_WAYS: u32 = 16;
+    const CACHE_LINE_SIZE: u32 = 64;
+    // Limiting by VCPU_PER_CCD is unfortunate, and not without issue, but
+    // hopefully less troublesome than Turin V2. The theory comment above gets
+    // into why.
+    //
+    // Not in the theory comment: this value is used for 8000_001D
+    // NumSharingCache, and even the future configurable CPU topology bits in
+    // Propolis won't express L3 topologies. So currently, we pass this as-is,
+    // and Propolis will leave NumSharingCache as it is in the provided leaves.
+    let vcpu_per_l3 = std::cmp::min(VCPU_PER_CCD, vcpu_count);
+    let vm_l3_share_bytes = L3_KB_PER_VCPU * 1024 * u32::from(vcpu_per_l3);
+    // This is the math in comments on cache sizes above, but backwards to work
+    // out the correct `cache_num_sets` for L3.
+    let vm_l3_share_sets = vm_l3_share_bytes / CACHE_LINE_SIZE / VM_L3_NUM_WAYS;
+
+    let l3_desc = CpuIdResult {
+        eax: CachePropertiesEax {
+            num_sharing_cache: vcpu_per_l3,
+            fully_associative: false,
+            self_initialization: true,
+            cache_level: CacheLevel::L3,
+            cache_type: CacheType::Unified,
+        }
+        .encode(),
+        ebx: CachePropertiesEbx {
+            cache_num_ways: VM_L3_NUM_WAYS as u16,
+            cache_phys_partitions: 1,
+            // In accordance with `set_l3cache_line_size` above.
+            cache_line_size: 64,
+        }
+        .encode(),
+        ecx: CachePropertiesEcx { cache_num_sets: vm_l3_share_sets }.encode(),
+        edx: CachePropertiesEdx { wbinvd: true, cache_inclusive: false }
+            .encode(),
+    };
+
+    // L3 is recorded in units of 512KiB. L3_PER_VCPU is 2MiB, so this will
+    // divide evenly (i.e. not round down!) for all vCPU counts.
+    let leaf_edx_l3_size_scaled = vm_l3_share_bytes / (512 * 1024);
+    l2_l3_info.set_l3cache_size(leaf_edx_l3_size_scaled);
+    cpuid
+        .set_l2_l3_cache_and_tlb_info(Some(l2_l3_info))
+        .expect("can set leaf 8000_0006h");
+
+    levels.push(l1d_desc);
+    levels.push(l1i_desc);
+    levels.push(l2_desc);
+    levels.push(l3_desc);
+    cpuid
+        .set_extended_cache_parameters(Some(levels.as_slice()))
+        .expect("can set leaf 8000_001Dh");
 
     Ok(cpuid.into_source())
 }
@@ -1032,6 +1353,9 @@ pub fn milan_rfd314() -> CpuIdDump {
         .expect("can set leaf 8000_0005h");
 
     // Set up L2 and L3 cache+TLB info (leaf 8000_0006h)
+    //
+    // Note that associativity values here are encoded according to APM table
+    // > L2/L3 Cache and TLB Associativity Field Encoding
     let mut leaf = L2And3CacheTlbInfo::empty();
 
     // Set up leaf 8000_0006h EAX
@@ -1049,12 +1373,14 @@ pub fn milan_rfd314() -> CpuIdDump {
     // Set up leaf 8000_0006h ECX
     leaf.set_l2cache_line_size(0x40);
     leaf.set_l2cache_lines_per_tag(0x1);
+    // 8-way associative (encoded as "8 to 15-way")
     leaf.set_l2cache_associativity(0x6);
     leaf.set_l2cache_size(0x0200);
 
     // Set up leaf 8000_0006h EDX
     leaf.set_l3cache_line_size(0x40);
     leaf.set_l3cache_lines_per_tag(0x1);
+    // "9" is described in the APM to mean "see leaf 8000_001D".
     leaf.set_l3cache_associativity(0x9);
     leaf.set_l3cache_size(0x0200);
 
@@ -1161,7 +1487,7 @@ pub fn dump_to_cpuid_entries(dump: CpuIdDump) -> Vec<CpuidEntry> {
 #[cfg(test)]
 mod test {
     use crate::app::instance_platform::cpu_platform::{
-        dump_to_cpuid_entries, milan_rfd314, turin_v1, turin_v2,
+        dump_to_cpuid_entries, milan_rfd314, turin_v1, turin_v2, turin_v3,
     };
     use raw_cpuid::{
         CpuId, CpuIdReader, CpuIdResult, CpuIdWriter, L1CacheTlbInfo,
@@ -1356,6 +1682,104 @@ mod test {
         cpuid_leaf!(0x80000021, 0x411D8C47, 0x00000000, 0x00000000, 0x00000000),
     ];
 
+    // Turin V3, like Turin V2 before it, is a function of VM shape. Leaves
+    // generally match, except for additional cache information in 0x8000_001D.
+    const TURIN_V3_CPUID: [CpuidEntry; 31] = [
+        cpuid_leaf!(0x0, 0x0000000D, 0x68747541, 0x444D4163, 0x69746E65),
+        cpuid_leaf!(0x1, 0x00B00F21, 0x00000800, 0xF6D83203, 0x078BFBFF),
+        cpuid_leaf!(0x5, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x6, 0x00000004, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_subleaf!(
+            0x7, 0x0, 0x00000001, 0xF1BB03A9, 0x18005F42, 0x00000110
+        ),
+        cpuid_subleaf!(
+            0x7, 0x1, 0x00000030, 0x00000000, 0x00000000, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0xD, 0x0, 0x000000E7, 0x00000980, 0x00000980, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0xD, 0x1, 0x00000007, 0x00000980, 0x00000000, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0xD, 0x2, 0x00000100, 0x00000240, 0x00000000, 0x00000000
+        ),
+        /*
+         * subleaves 3 and 4 are all-zero
+         */
+        cpuid_subleaf!(
+            0xD, 0x5, 0x00000040, 0x00000340, 0x00000000, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0xD, 0x6, 0x00000200, 0x00000380, 0x00000000, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0xD, 0x7, 0x00000400, 0x00000580, 0x00000000, 0x00000000
+        ),
+        cpuid_leaf!(0x80000000, 0x80000021, 0x68747541, 0x444D4163, 0x69746E65),
+        cpuid_leaf!(0x80000001, 0x00B00F21, 0x40000000, 0x440001F1, 0x25D3FBFF),
+        cpuid_leaf!(0x80000002, 0x6469784F, 0x69562065, 0x61757472, 0x7554206C),
+        cpuid_leaf!(0x80000003, 0x2D6E6972, 0x656B696C, 0x6F725020, 0x73736563),
+        cpuid_leaf!(0x80000004, 0x2020726F, 0x20202020, 0x20202020, 0x00202020),
+        cpuid_leaf!(0x80000005, 0xFF60FF40, 0xFF60FF40, 0x300C0140, 0x20080140),
+        cpuid_leaf!(0x80000006, 0x40802040, 0x60804040, 0x04008140, 0x00409140),
+        cpuid_leaf!(0x80000007, 0x00000000, 0x00000000, 0x00000000, 0x00000100),
+        cpuid_leaf!(0x80000008, 0x00003030, 0x20000005, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000000A, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001A, 0x0000000A, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001B, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x8000001C, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_subleaf!(
+            0x8000001D, 0x0, 0x00000121, 0x02C0003F, 0x0000003F, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x8000001D, 0x1, 0x00000122, 0x01C0003F, 0x0000003F, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0x8000001D, 0x2, 0x00000143, 0x03C0003F, 0x000003FF, 0x00000002
+        ),
+        cpuid_subleaf!(
+            0x8000001D, 0x3, 0x0000C163, 0x03C0003F, 0x00001FFF, 0x00000001
+        ),
+        cpuid_leaf!(0x8000001F, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
+        cpuid_leaf!(0x80000021, 0x411DCC47, 0x00000000, 0x00000000, 0x00000000),
+    ];
+
+    // Test that Turin V3 matches the predetermined CPUID leaves written above
+    // (e.g. that the collection of builders behind `turin_v3` produce this
+    // profile as used for testing and elsewhere).
+    //
+    // This platform is Turin V2, but with the addition of leaf 8000_001D for
+    // *more* cache information. See the theory comment in `turin_v3()` for much
+    // more.
+    #[test]
+    fn turin_v3_is_as_described() {
+        let computed = dump_to_cpuid_entries(turin_v3(4).expect("valid cpus"));
+
+        for (l, r) in TURIN_V3_CPUID.iter().zip(computed.as_slice().iter()) {
+            eprintln!("comparing {:#08x}.{:?}", l.leaf, l.subleaf);
+            assert_eq!(
+                l, r,
+                "leaf 0x{:08x} (subleaf? {:?}) did not match",
+                l.leaf, l.subleaf
+            );
+        }
+    }
+
+    #[test]
+    fn turin_v3_tolerates_all_vcpu_counts() {
+        // turin_v2 has an implicit limit at 4096 vCPUs, v3 which inherits by
+        // building on.
+        for i in 0..=u16::MAX {
+            let res = turin_v3(i);
+            if i != 0 && i < 4096 {
+                assert!(res.is_ok());
+            } else {
+                assert!(res.is_err());
+            }
+        }
+    }
+
     // Test that Turin V2 matches the predetermined CPUID leaves written above
     // (e.g. that the collection of builders behind `turin_v2` produce this
     // profile as used for testing and elsewhere).
@@ -1374,6 +1798,19 @@ mod test {
                 "leaf 0x{:08x} (subleaf? {:?}) did not match",
                 l.leaf, l.subleaf
             );
+        }
+    }
+
+    #[test]
+    fn turin_v2_tolerates_all_vcpu_counts() {
+        // turin_v2 has an implicit limit at 4096 vCPUs.
+        for i in 0..=u16::MAX {
+            let res = turin_v2(i);
+            if i < 4096 {
+                assert!(res.is_ok());
+            } else {
+                assert!(res.is_err());
+            }
         }
     }
 

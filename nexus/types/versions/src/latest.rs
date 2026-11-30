@@ -192,8 +192,6 @@ pub mod instance {
 
     pub use crate::v2026_06_05_00::instance::InstanceDiskAttachment;
 
-    pub use crate::v2026_06_08_00::instance::InstanceCpuPlatform;
-
     // `AcpiTimeoutSecs` and `InstanceShutdownPolicy` are no longer part of the
     // external API, but (for now) are still used to communicate shutdown
     // parameters to sled-agent.
@@ -202,10 +200,12 @@ pub mod instance {
 
     pub use crate::v2026_11_11_00::instance::InstanceStopOrRebootParams;
 
-    pub use crate::v2026_11_30_00::instance::Instance;
-    pub use crate::v2026_11_30_00::instance::InstanceCreate;
-    pub use crate::v2026_11_30_00::instance::InstanceUpdate;
     pub use crate::v2026_11_30_00::instance::StopTimeoutSeconds;
+
+    pub use crate::v2026_12_01_01::instance::Instance;
+    pub use crate::v2026_12_01_01::instance::InstanceCpuPlatform;
+    pub use crate::v2026_12_01_01::instance::InstanceCreate;
+    pub use crate::v2026_12_01_01::instance::InstanceUpdate;
 }
 
 pub mod internet_gateway {

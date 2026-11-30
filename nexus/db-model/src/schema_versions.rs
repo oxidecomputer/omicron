@@ -28,6 +28,7 @@ pub static KNOWN_VERSIONS: LazyLock<Vec<KnownVersion>> = LazyLock::new(|| {
         // |  leaving the first copy as an example for the next person.
         // v
         // KnownVersion::new(next_int, "unique-dirname-with-the-sql-files"),
+        KnownVersion::new(327, "instance-cpu-type-turin-v3"),
         KnownVersion::new(326, "inv-discovered-rack-join-service-port"),
         KnownVersion::new(325, "vmm-state-cancelling"),
         KnownVersion::new(324, "fm-sitrep-problems"),

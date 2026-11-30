@@ -1410,7 +1410,8 @@ CREATE TYPE IF NOT EXISTS omicron.public.instance_auto_restart AS ENUM (
 CREATE TYPE IF NOT EXISTS omicron.public.instance_cpu_platform AS ENUM (
   'amd_milan',
   'amd_turin',
-  'amd_turin_v2'
+  'amd_turin_v2',
+  'amd_turin_v3'
 );
 
 /*
@@ -6876,7 +6877,8 @@ CREATE TYPE IF NOT EXISTS omicron.public.vmm_cpu_platform AS ENUM (
   'sled_default',
   'amd_milan',
   'amd_turin',
-  'amd_turin_v2'
+  'amd_turin_v2',
+  'amd_turin_v3'
 );
 
 /* Describes why a VMM record is in the 'failed' `vmm_state`. */

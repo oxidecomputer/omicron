@@ -27,6 +27,7 @@ impl_enum_type!(
     AmdMilan => b"amd_milan"
     AmdTurin => b"amd_turin"
     AmdTurinV2 => b"amd_turin_v2"
+    AmdTurinV3 => b"amd_turin_v3"
 );
 
 impl VmmCpuPlatform {
@@ -44,10 +45,9 @@ impl VmmCpuPlatform {
                 SledCpuFamily::AmdTurin,
                 SledCpuFamily::AmdTurinDense,
             ],
-            Self::AmdTurin => {
-                &[SledCpuFamily::AmdTurin, SledCpuFamily::AmdTurinDense]
-            }
-            Self::AmdTurinV2 => {
+            // The Turin CPU platform does not have hardware dependencies beyond
+            // "the host can look Turin-like".
+            Self::AmdTurin | Self::AmdTurinV2 | Self::AmdTurinV3 => {
                 &[SledCpuFamily::AmdTurin, SledCpuFamily::AmdTurinDense]
             }
 
@@ -77,6 +77,7 @@ impl From<InstanceCpuPlatform> for VmmCpuPlatform {
             InstanceCpuPlatform::AmdMilan => Self::AmdMilan,
             InstanceCpuPlatform::AmdTurin => Self::AmdTurin,
             InstanceCpuPlatform::AmdTurinV2 => Self::AmdTurinV2,
+            InstanceCpuPlatform::AmdTurinV3 => Self::AmdTurinV3,
         }
     }
 }

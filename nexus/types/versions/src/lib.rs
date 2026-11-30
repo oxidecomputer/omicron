@@ -127,3 +127,5 @@ pub mod v2026_11_24_00;
 pub mod v2026_11_30_00;
 #[path = "adopt_rack/mod.rs"]
 pub mod v2026_12_01_00;
+#[path = "instance_cpu_type_turin_v3/mod.rs"]
+pub mod v2026_12_01_01;
