@@ -373,7 +373,7 @@ impl SshdRefresher for RealSshdRefresher {
 struct WicketSshAuthActor {
     wicket_auth_rx: WicketSshAuthReceiver,
     zone_lifecycle_rx: SwitchZoneLifecycleReceiver,
-    zone_state: ZoneState,
+    status_tx: watch::Sender<WicketSshAuthStatus>,
     refresh_sshd: Arc<dyn SshdRefresher>,
     reconfigure_retry_interval: Duration,
     log: Logger,
@@ -389,58 +389,129 @@ impl WicketSshAuthActor {
     {
         let (zone_lifecycle_tx, zone_lifecycle_rx) =
             SwitchZoneLifecycle::channel();
-        let (zone_state, zone_state_rx) = ZoneState::new();
+        let (status_tx, status_rx) =
+            watch::channel(WicketSshAuthStatus::NoSwitchZone);
         (
             Self {
                 wicket_auth_rx,
                 zone_lifecycle_rx,
-                zone_state,
+                status_tx,
                 refresh_sshd,
                 reconfigure_retry_interval,
                 log,
             },
             zone_lifecycle_tx,
-            zone_state_rx,
+            status_rx,
         )
     }
 
     async fn run(mut self) -> Result<Infallible, watch::error::RecvError> {
-        let mut need_reconfigure_retry = false;
+        // We always start in the "no switch zone" state, so wait for the first
+        // lifecycle event from sled agent. (This should either be "configure
+        // the switch zone", if we're a scrimlet, or should block forever, if we
+        // aren't.)
+        let mut event = self.zone_lifecycle_rx.changed_value().await?;
+        loop {
+            event = match event {
+                SwitchZoneLifecycle::ConfigureForBoot {
+                    zone_root,
+                    response,
+                } => {
+                    let result =
+                        self.configure_for_boot(Arc::clone(&zone_root)).await;
+
+                    // We need to do the following in this order:
+                    //
+                    // 1. Update our status watch channel based on `result`
+                    // 2. Send `result` to our caller via `response`
+                    // 3. If `result` was `Ok(_)`, go into `run_active()` until
+                    //    we get another lifecycle event
+                    //
+                    // This is a little awkward, because we need to inspect
+                    // `result` to do 1, then do 2, then do 3 conditionally on
+                    // 1 (which we lost in doing 2, so as a part of 1 we also
+                    // save off the `Ok(_)` result in `configured_gen`).
+
+                    // 1. Update our status watch channel based on `result`
+                    // (and save off the `Ok(_)` result, if it was successful)
+                    let configured_gen = match result.as_ref() {
+                        Ok(configured_gen) => {
+                            self.status_tx.send_replace(
+                                WicketSshAuthStatus::SwitchZone {
+                                    effective_auth_gen: *configured_gen,
+                                    last_error: None,
+                                },
+                            );
+                            Some(*configured_gen)
+                        }
+                        Err(_) => {
+                            self.status_tx.send_replace(
+                                WicketSshAuthStatus::NoSwitchZone,
+                            );
+                            None
+                        }
+                    };
+
+                    // 2. Send `result` to our caller via `response`
+                    //
+                    // We don't care if our caller has gone away (although it
+                    // presumably shouldn't, since it's sled-agent!).
+                    response.send(result.map(|_configured_gen| ())).ok();
+
+                    // 3. If `result` was `Ok(_)`, go into `run_active()` until
+                    //    we get another lifecycle event
+                    match configured_gen {
+                        Some(configured_gen) => {
+                            // `configure_for_boot` succeeded; sled-agent will
+                            // proceed with starting up the switch zone. Start
+                            // trying to reconcile any incoming changes while
+                            // it's up.
+                            self.run_active(zone_root, configured_gen).await?
+                        }
+                        None => {
+                            // `configure_for_boot` failed; put ourselves back
+                            // in the inert state and wait for sled-agent to try
+                            // again.
+                            SwitchZoneLifecycle::Uninstalled
+                        }
+                    }
+                }
+
+                SwitchZoneLifecycle::Uninstalled => {
+                    self.status_tx
+                        .send_replace(WicketSshAuthStatus::NoSwitchZone);
+                    self.zone_lifecycle_rx.changed_value().await?
+                }
+            };
+        }
+    }
+
+    /// Reconcile an active switch zone, applying any changes to the wicket ssh
+    /// auth. Returns if and when we receive a switch zone lifecycle event from
+    /// sled-agent.
+    async fn run_active(
+        &mut self,
+        zone_root: Arc<Utf8Path>,
+        mut effective_auth_gen: WicketSshAuthGeneration,
+    ) -> Result<SwitchZoneLifecycle, watch::error::RecvError> {
+        let mut needs_retry = false;
 
         loop {
-            // Check whether we have a switch zone. (If we don't, wait until we
-            // get a "lifecycle change" event from sled-agent; i.e., wait for
-            // sled-agent to tell us it's started the switch zone.)
-            let Some(active_zone) = self.zone_state.active_switch_zone() else {
-                let event = self.zone_lifecycle_rx.changed_value().await?;
-                self.handle_lifecycle_changed(event).await;
-                // Lifecycle events either succeed or fail; they cannot be
-                // meaningfully retried. (Uninstalling the zone is infallible.
-                // If configuring the zone for installation fails, there's
-                // nothing to retry: our caller will have to try to install the
-                // zone again.)
-                need_reconfigure_retry = false;
-                continue;
-            };
-
-            // This enum separates "use `select!` to decide what to do next"
-            // from "actually do that", so we can make this `select!` more
-            // obviously futurelock free: none of the arms contain an inner
-            // `.await`.
-            enum Op {
-                LifecycleChanged(SwitchZoneLifecycle),
-                Reconfigure(WicketSshAuth),
-            }
-            let op = tokio::select! {
-                // Cancel-safe per the docs on changed().
+            // This `select!` should be free of cancellation and futurelock
+            // issues: all arms wait for cancel-safe futures, and no body
+            // contains an inner `.await` point.
+            let wicket_ssh_auth = tokio::select! {
+                // Cancel-safe per the docs on changed_value().
                 result = self.zone_lifecycle_rx.changed_value() => {
-                    let event = result?;
-                    info!(
-                        self.log,
-                        "reconciler activating due to \
-                         switch zone lifecycle event",
-                    );
-                    Op::LifecycleChanged(event)
+                    if let Ok(event) = result.as_ref() {
+                        info!(
+                            self.log,
+                            "reconciler activating due to \
+                             switch zone lifecycle event";
+                            "event" => ?event,
+                        );
+                    }
+                    return result;
                 }
 
                 // Cancel-safe per the docs on changed_value().
@@ -454,7 +525,7 @@ impl WicketSshAuthActor {
                                 "wicket_ssh_auth_gen" =>
                                     wicket_ssh_auth.generation,
                             );
-                            Op::Reconfigure(wicket_ssh_auth)
+                            wicket_ssh_auth
                         }
                         Err(WicketSshAuthReceiverError::NoInternalDisks) => {
                             // The M.2s have gone away! We must have had them at
@@ -469,7 +540,11 @@ impl WicketSshAuthActor {
                                  change in wicket_ssh_auth, but \
                                  internal disks are no longer available!",
                             );
-                            need_reconfigure_retry = false;
+
+                            // Retrying won't help - we have to wait until we
+                            // get another `changed_value()`.
+                            needs_retry = false;
+
                             continue;
                         }
                         Err(WicketSshAuthReceiverError::RecvError(err)) => {
@@ -480,7 +555,7 @@ impl WicketSshAuthActor {
 
                 // Inherently cancel-safe (it's just a sleep).
                 () = tokio::time::sleep(self.reconfigure_retry_interval),
-                    if need_reconfigure_retry =>
+                    if needs_retry =>
                 {
                     match self.wicket_auth_rx.current_and_update() {
                         Ok(wicket_ssh_auth) => {
@@ -491,7 +566,7 @@ impl WicketSshAuthActor {
                                 "wicket_ssh_auth_gen" =>
                                     wicket_ssh_auth.generation,
                             );
-                            Op::Reconfigure(wicket_ssh_auth)
+                            wicket_ssh_auth
                         }
                         Err(WicketSshAuthReceiverError::NoInternalDisks) => {
                             // This is even more unfortunate: we _had_ an auth
@@ -507,7 +582,11 @@ impl WicketSshAuthActor {
                                  retry after previous failure, but \
                                  internal disks are no longer available!",
                             );
-                            need_reconfigure_retry = false;
+
+                            // As above, there's no need to retry if we see
+                            // `NoInternalDisks`; we need to wait for a change.
+                            needs_retry = false;
+
                             continue;
                         }
                         Err(WicketSshAuthReceiverError::RecvError(err)) => {
@@ -517,58 +596,34 @@ impl WicketSshAuthActor {
                 }
             };
 
-            // We've woken up from the `select!` and have something to do; do
-            // that thing.
-            match op {
-                Op::LifecycleChanged(event) => {
-                    self.handle_lifecycle_changed(event).await;
+            match self
+                .reconfigure_running_zone(
+                    Arc::clone(&zone_root),
+                    wicket_ssh_auth,
+                )
+                .await
+            {
+                Ok(new_auth_gen) => {
+                    effective_auth_gen = new_auth_gen;
+                    needs_retry = false;
 
-                    // Either we successfully configured the zone or cleared our
-                    // zone state; either way, if we were previously retrying
-                    // from a failed reconfigure, we can stop.
-                    need_reconfigure_retry = false;
-                }
-
-                Op::Reconfigure(wicket_ssh_auth) => {
-                    if Self::reconfigure_running_zone(
-                        active_zone,
-                        wicket_ssh_auth,
-                        Arc::clone(&self.refresh_sshd),
-                        &self.log,
-                    )
-                    .await
-                    .is_ok()
-                    {
-                        need_reconfigure_retry = false;
-                    } else {
-                        // If we have a new auth setting that we failed to
-                        // reconfigure, we'll keep trying until we succeed (or
-                        // more likely, until sled-agent tells us it's
-                        // uninstalled the zone; us racing with zone shutdown is
-                        // the most likely reason for this to fail).
-                        need_reconfigure_retry = true;
-                    }
-                }
-            }
-        }
-    }
-
-    async fn handle_lifecycle_changed(&mut self, event: SwitchZoneLifecycle) {
-        match event {
-            SwitchZoneLifecycle::ConfigureForBoot { zone_root, response } => {
-                let result = self.configure_for_boot(zone_root).await;
-                // We don't care if our caller has gone away (although it
-                // presumably shouldn't, since it's sled-agent!).
-                response.send(result).ok();
-            }
-            SwitchZoneLifecycle::Uninstalled => {
-                if self.zone_state.is_active() {
-                    info!(
-                        self.log,
-                        "clearing state (switch zone being uninstalled)",
+                    self.status_tx.send_replace(
+                        WicketSshAuthStatus::SwitchZone {
+                            effective_auth_gen,
+                            last_error: None,
+                        },
                     );
                 }
-                self.zone_state.set_inactive();
+                Err(err) => {
+                    needs_retry = true;
+
+                    self.status_tx.send_replace(
+                        WicketSshAuthStatus::SwitchZone {
+                            effective_auth_gen,
+                            last_error: Some(err),
+                        },
+                    );
+                }
             }
         }
     }
@@ -576,85 +631,71 @@ impl WicketSshAuthActor {
     async fn configure_for_boot(
         &mut self,
         zone_root: Arc<Utf8Path>,
-    ) -> Result<(), WicketSshAuthReconcilerError> {
-        let (new_zone_state, result) =
-            match self.wicket_auth_rx.current_and_update() {
-                Ok(wicket_ssh_auth) => {
-                    let log = self.log.clone();
-                    let wicket_auth_gen = wicket_ssh_auth.generation;
-                    let result = tokio::task::spawn_blocking(move || {
-                        // When setting up the zone, the order here doesn't
-                        // matter: both writes must succeed to proceed.
-                        write_wicket_authorized_keys(
-                            &zone_root,
-                            &wicket_ssh_auth,
-                            &log,
-                        )?;
-                        write_wicket_sshd_config_snippet(
-                            &zone_root,
-                            &wicket_ssh_auth,
-                            &log,
-                        )?;
-                        Ok(zone_root)
-                    })
-                    .await
-                    .expect("task did not panic");
+    ) -> Result<WicketSshAuthGeneration, WicketSshAuthReconcilerError> {
+        match self.wicket_auth_rx.current_and_update() {
+            Ok(wicket_ssh_auth) => {
+                let log = self.log.clone();
+                let wicket_auth_gen = wicket_ssh_auth.generation;
+                let result = tokio::task::spawn_blocking(move || {
+                    // When setting up the zone, the order here doesn't
+                    // matter: both writes must succeed to proceed.
+                    write_wicket_authorized_keys(
+                        &zone_root,
+                        &wicket_ssh_auth,
+                        &log,
+                    )?;
+                    write_wicket_sshd_config_snippet(
+                        &zone_root,
+                        &wicket_ssh_auth,
+                        &log,
+                    )?;
+                    Ok(())
+                })
+                .await
+                .expect("task did not panic");
 
-                    match result {
-                        Ok(zone_root) => {
-                            info!(
-                                self.log,
-                                "configured initial switch zone";
-                                "wicket_ssh_auth_gen" => wicket_auth_gen,
-                            );
-                            (Some((zone_root, wicket_auth_gen)), Ok(()))
-                        }
-                        Err(err) => {
-                            warn!(
-                                self.log,
-                                "failed to configure initial switch zone";
-                                "wicket_ssh_auth_gen" => wicket_auth_gen,
-                                InlineErrorChain::new(&err),
-                            );
-                            (None, Err(err))
-                        }
+                match result {
+                    Ok(()) => {
+                        info!(
+                            self.log,
+                            "configured initial switch zone";
+                            "wicket_ssh_auth_gen" => wicket_auth_gen,
+                        );
+                        Ok(wicket_auth_gen)
+                    }
+                    Err(err) => {
+                        warn!(
+                            self.log,
+                            "failed to configure initial switch zone";
+                            "wicket_ssh_auth_gen" => wicket_auth_gen,
+                            InlineErrorChain::new(&err),
+                        );
+                        Err(err)
                     }
                 }
-
-                Err(err) => {
-                    warn!(
-                        self.log,
-                        "failed to configure initial switch zone";
-                        InlineErrorChain::new(&err),
-                    );
-                    (None, Err(WicketSshAuthReconcilerError::from(err)))
-                }
-            };
-
-        match new_zone_state {
-            Some((zone_root, effective_auth_gen)) => {
-                self.zone_state.set_active(zone_root, effective_auth_gen);
             }
-            None => {
-                self.zone_state.set_inactive();
+
+            Err(err) => {
+                warn!(
+                    self.log,
+                    "failed to configure initial switch zone";
+                    InlineErrorChain::new(&err),
+                );
+                Err(WicketSshAuthReconcilerError::from(err))
             }
         }
-
-        result
     }
 
     async fn reconfigure_running_zone(
-        active_zone: ActiveSwitchZone<'_>,
+        &self,
+        zone_root: Arc<Utf8Path>,
         wicket_ssh_auth: WicketSshAuth,
-        ssh_refresher: Arc<dyn SshdRefresher>,
-        log: &Logger,
-    ) -> Result<(), ()> {
-        let zone_root = Arc::clone(active_zone.zone_root());
+    ) -> Result<WicketSshAuthGeneration, String> {
         let wicket_auth_gen = wicket_ssh_auth.generation;
 
         let result: anyhow::Result<()> = {
-            let log = log.clone();
-            let sshd_refresher = ssh_refresher.clone();
+            let log = self.log.clone();
+            let sshd_refresher = Arc::clone(&self.refresh_sshd);
             tokio::task::spawn_blocking(move || {
                 // The order of operations here is a little tricky, and we
                 // attempt to gracefully handle partial success as best we can.
@@ -736,147 +777,28 @@ impl WicketSshAuthActor {
                 // polling sshd's state somehow before returning?). For now we
                 // don't, and assume that a successful refresh is sufficient.
                 info!(
-                    log,
+                    self.log,
                     "successfully refreshed sshd config in running switch zone";
                     "wicket_ssh_auth_gen" => wicket_auth_gen,
                 );
-                active_zone.set_effective_auth_gen(wicket_auth_gen);
-                Ok(())
+                Ok(wicket_auth_gen)
             }
             Err(err) => {
                 let err = InlineErrorChain::new(&*err);
                 warn!(
-                    log,
+                    self.log,
                     "failed to update ssh config in running zone";
                     "wicket_ssh_auth_gen" => wicket_auth_gen,
                     &err,
                 );
-                active_zone.set_last_error(err.to_string());
-                Err(())
+                Err(err.to_string())
             }
         }
     }
 }
 
-/// This is a separate module to enforce privacy of the [`ZoneState`] fields
-/// separately from the [`WicketSshAuthActor`] that uses `ZoneState`.
-mod zone_state {
-    use super::*;
-
-    // Invariants maintained by this type:
-    //
-    // * `zone_root` is `None` IFF `status_tx` is
-    //   `WicketSshAuthStatus::NoSwitchZone`.
-    // * `zone_root` is `Some(_)` IFF `status_tx` is
-    //   `WicketSshAuthStatus::SwitchZone { .. }`.
-    #[derive(Debug)]
-    pub(super) struct ZoneState {
-        // Path to `/` of the zone, from the perspective of the global zone
-        // (i.e., where we're running).
-        //
-        // If `None`, we have no active switch zone.
-        //
-        zone_root: Option<Arc<Utf8Path>>,
-
-        // Status channel for sled-agent inventory consumption.
-        status_tx: watch::Sender<WicketSshAuthStatus>,
-    }
-
-    impl ZoneState {
-        pub(super) fn new() -> (Self, watch::Receiver<WicketSshAuthStatus>) {
-            let (status_tx, status_rx) =
-                watch::channel(WicketSshAuthStatus::NoSwitchZone);
-            (Self { zone_root: None, status_tx }, status_rx)
-        }
-
-        pub(super) fn set_active(
-            &mut self,
-            zone_root: Arc<Utf8Path>,
-            effective_auth_gen: WicketSshAuthGeneration,
-        ) {
-            // Maintain invariant:
-            //   `zone_root = Some(_)` <=> `WicketSshAuthStatus::SwitchZone`
-            self.zone_root = Some(zone_root);
-            self.status_tx.send_modify(|status| {
-                *status = WicketSshAuthStatus::SwitchZone {
-                    effective_auth_gen,
-                    last_error: None,
-                };
-            });
-        }
-
-        pub(super) fn set_inactive(&mut self) {
-            // Maintain invariant:
-            //   `zone_root = None` <=> `WicketSshAuthStatus::NoSwitchZone`
-            self.zone_root = None;
-            self.status_tx.send_modify(|status| {
-                *status = WicketSshAuthStatus::NoSwitchZone;
-            });
-        }
-
-        pub(super) fn is_active(&self) -> bool {
-            self.zone_root.is_some()
-        }
-
-        pub(super) fn active_switch_zone(
-            &mut self,
-        ) -> Option<ActiveSwitchZone<'_>> {
-            let zone_root = self.zone_root.as_ref()?;
-            Some(ActiveSwitchZone { zone_root, status_tx: &self.status_tx })
-        }
-    }
-
-    // Projection of `ZoneState`'s fields when we have an active switch zone.
-    //
-    // Per the invariants on `ZoneState`, we're guaranteed that because we have
-    // a `zone_root`, `status_tx` is in the `WicketSshAuthStatus::SwitchZone {
-    // .. }` state.
-    #[derive(Debug)]
-    pub(super) struct ActiveSwitchZone<'a> {
-        zone_root: &'a Arc<Utf8Path>,
-        status_tx: &'a watch::Sender<WicketSshAuthStatus>,
-    }
-
-    impl ActiveSwitchZone<'_> {
-        pub(super) fn zone_root(&self) -> &Arc<Utf8Path> {
-            self.zone_root
-        }
-
-        pub(super) fn set_effective_auth_gen(
-            &self,
-            generation: WicketSshAuthGeneration,
-        ) {
-            self.status_tx.send_modify(|status| match &mut *status {
-                WicketSshAuthStatus::NoSwitchZone => {
-                    unreachable!("internal invariant violated")
-                }
-                WicketSshAuthStatus::SwitchZone {
-                    effective_auth_gen,
-                    last_error,
-                } => {
-                    *effective_auth_gen = generation;
-                    *last_error = None;
-                }
-            });
-        }
-
-        pub(super) fn set_last_error(&self, err: String) {
-            self.status_tx.send_modify(|status| match &mut *status {
-                WicketSshAuthStatus::NoSwitchZone => {
-                    unreachable!("internal invariant violated")
-                }
-                WicketSshAuthStatus::SwitchZone { last_error, .. } => {
-                    *last_error = Some(err);
-                }
-            });
-        }
-    }
-}
-use self::zone_state::ActiveSwitchZone;
-use self::zone_state::ZoneState;
-
-/// As with `zone_state` above, use a private module to hide some gnarly details
-/// from the [`WicketSshAuthActor`] that uses it.
+/// This is a separate module to enforce separation between the main reconciler
+/// and some of the gnarly details of [`SwitchZoneLifecycle`]'s implementation.
 mod switch_zone_lifecycle {
     use super::*;
 
