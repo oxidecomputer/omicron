@@ -40,6 +40,8 @@ use diesel::result::Error as DieselError;
 use diesel::sql_types;
 use ipnetwork::IpNetwork;
 use nexus_db_errors::ErrorHandler;
+use nexus_db_errors::OptionalError;
+use nexus_db_errors::TransactionError;
 use nexus_db_errors::public_error_from_diesel;
 use nexus_db_errors::public_error_from_diesel_lookup;
 use nexus_db_lookup::DbConnection;
@@ -1747,10 +1749,30 @@ impl DataStore {
         range: &IpRange,
     ) -> CreateResult<IpPoolRange> {
         let conn = self.pool_connection_authorized(opctx).await?;
-        Self::ip_pool_add_range_on_connection(
-            &conn, opctx, authz_pool, pool, range,
-        )
-        .await
+        let res = if pool.pool_type == IpPoolType::Multicast {
+            let err = OptionalError::new();
+            self.transaction_retry_wrapper("ip_pool_add_multicast_range")
+                .transaction(&conn, |conn| {
+                    let err = err.clone();
+                    async move {
+                        Self::ip_pool_add_range_on_connection(
+                            &conn, opctx, authz_pool, pool, range,
+                        )
+                        .await
+                        .map_err(|e| e.into_diesel(&err))
+                    }
+                })
+                .await
+                .map_err(|e| {
+                    err.take().unwrap_or(TransactionError::Database(e))
+                })
+        } else {
+            Self::ip_pool_add_range_on_connection(
+                &conn, opctx, authz_pool, pool, range,
+            )
+            .await
+        };
+        res.map_err(TransactionError::into_public_ignore_retries)
     }
 
     /// Variant of [Self::ip_pool_add_range] which may be called from a
@@ -1761,7 +1783,7 @@ impl DataStore {
         authz_pool: &authz::IpPool,
         pool: &IpPool,
         range: &IpRange,
-    ) -> CreateResult<IpPoolRange> {
+    ) -> Result<IpPoolRange, TransactionError<Error>> {
         use nexus_db_schema::schema::ip_pool_range::dsl;
         opctx.authorize(authz::Action::CreateChild, authz_pool).await?;
 
@@ -1772,7 +1794,8 @@ impl DataStore {
                 DB ID is '{}' and authz ID is '{}'",
                 pool.id(),
                 authz_pool.id(),
-            )));
+            ))
+            .into());
         }
 
         // First ensure the IP range matches the IP version of the pool.
@@ -1784,7 +1807,8 @@ impl DataStore {
                 range.version(),
                 pool.ip_version,
                 pool_id,
-            )));
+            ))
+            .into());
         }
 
         // For multicast pools, validate ASM/SSM separation
@@ -1807,15 +1831,15 @@ impl DataStore {
 
                 match e {
                     AsyncInsertError::CollectionNotFound => {
-                        Error::ObjectNotFound {
+                        TransactionError::CustomError(Error::ObjectNotFound {
                             type_name: ResourceType::IpPool,
                             lookup_type: LookupType::ById(pool_id),
-                        }
+                        })
                     }
                     AsyncInsertError::DatabaseError(NotFound) => {
                         // We've filtered out the IP addresses the client provided,
                         // i.e., there's some overlap with existing addresses.
-                        Error::invalid_request(
+                        TransactionError::CustomError(Error::invalid_request(
                             format!(
                                 "The provided IP range {}-{} overlaps with \
                             an existing IP pool range or subnet pool member",
@@ -1823,11 +1847,9 @@ impl DataStore {
                                 range.last_address(),
                             )
                             .as_str(),
-                        )
+                        ))
                     }
-                    AsyncInsertError::DatabaseError(err) => {
-                        public_error_from_diesel(err, ErrorHandler::Server)
-                    }
+                    AsyncInsertError::DatabaseError(err) => err.into(),
                 }
             })
     }
@@ -1950,7 +1972,7 @@ impl DataStore {
         conn: &async_bb8_diesel::Connection<DbConnection>,
         authz_pool: &authz::IpPool,
         range: &IpRange,
-    ) -> Result<(), Error> {
+    ) -> Result<(), TransactionError<Error>> {
         use nexus_db_schema::schema::ip_pool_range::dsl;
 
         let new_range_is_ssm = match range {
@@ -1969,13 +1991,7 @@ impl DataStore {
             .filter(dsl::ip_pool_id.eq(authz_pool.id()))
             .filter(dsl::time_deleted.is_null())
             .get_results_async(conn)
-            .await
-            .map_err(|e| {
-                Error::internal_error(&format!(
-                    "Failed to fetch existing IP pool ranges: {}",
-                    e
-                ))
-            })?;
+            .await?;
 
         // Check if any existing range conflicts with the new range type
         for existing_range in &existing_ranges {
@@ -1990,7 +2006,8 @@ impl DataStore {
                 let existing_type = if existing_is_ssm { "SSM" } else { "ASM" };
                 return Err(Error::invalid_request(&format!(
                     "Cannot mix {new_type} and {existing_type} ranges in the same multicast pool"
-                )));
+                ))
+                .into());
             }
         }
 
@@ -3696,22 +3713,59 @@ mod test {
         );
 
         // Add IPv4 multicast range (224.0.0.0/4)
-        let ipv4_range = IpRange::V4(
+        let asm_range = IpRange::V4(
             Ipv4Range::new(
                 Ipv4Addr::new(224, 1, 1, 1),
                 Ipv4Addr::new(224, 1, 1, 10),
             )
             .unwrap(),
         );
-        datastore
+        let ssm_range = IpRange::V4(
+            Ipv4Range::new(
+                Ipv4Addr::new(232, 1, 1, 1),
+                Ipv4Addr::new(232, 1, 1, 10),
+            )
+            .unwrap(),
+        );
+        let (asm, ssm) = tokio::join!(
+            datastore.ip_pool_add_range(
+                &opctx,
+                &authz_ipv4_pool,
+                &ipv4_pool,
+                &asm_range,
+            ),
+            datastore.ip_pool_add_range(
+                &opctx,
+                &authz_ipv4_pool,
+                &ipv4_pool,
+                &ssm_range,
+            ),
+        );
+        let (err, rejected_range) = match (asm, ssm) {
+            (Ok(_), Err(err)) => (err, &ssm_range),
+            (Err(err), Ok(_)) => (err, &asm_range),
+            res => panic!("expected one range to be rejected, got {res:?}"),
+        };
+        assert_matches!(
+            err,
+            Error::InvalidRequest { message }
+                if message.external_message().starts_with("Cannot mix")
+        );
+
+        let err = datastore
             .ip_pool_add_range(
                 &opctx,
                 &authz_ipv4_pool,
                 &ipv4_pool,
-                &ipv4_range,
+                rejected_range,
             )
             .await
-            .expect("Could not add IPv4 multicast range");
+            .expect_err("mixing ASM and SSM ranges should fail");
+        assert_matches!(
+            err,
+            Error::InvalidRequest { message }
+                if message.external_message().starts_with("Cannot mix")
+        );
 
         // Create IPv6 multicast IP pool
         let ipv6_identity = IdentityMetadataCreateParams {

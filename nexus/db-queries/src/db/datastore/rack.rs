@@ -885,6 +885,7 @@ impl DataStore {
                             )
                             .await
                             .map_err(|e| {
+                                let e = e.into_public_ignore_retries();
                                 error!(
                                     log,
                                     "Initializing Rack: Failed to add \
