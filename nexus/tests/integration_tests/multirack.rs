@@ -21,6 +21,7 @@ use nexus_types::external_api::rack::RackToAdopt;
 use nexus_types::inventory::DiscoveredRack;
 use nexus_types::inventory::DiscoveredSled;
 use omicron_common::address::Ipv6Subnet;
+use omicron_common::address::SLED_AGENT_PORT;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SledUuid;
@@ -132,6 +133,7 @@ async fn test_rack_list_unadopted() {
             join_service_ip: format!("{REGION_PREFIX}{rack_idx}::1")
                 .parse()
                 .unwrap(),
+            join_service_port: SLED_AGENT_PORT,
             discovered_sleds: make_discovered_sleds(rack_idx, nsleds),
         };
     // Give the racks differing numbers of sleds:
@@ -213,8 +215,8 @@ async fn test_rack_list_unadopted() {
 
 #[tokio::test]
 async fn test_rack_adopt() {
-    // Start a fake multirack join service, and pass its port into the Nexus
-    // config
+    // Start a fake multirack join service, and pass its port into Nexus via the
+    // fake inventory record
     let mut join_service = ServerBuilder::new()
         .bind_addr((Ipv6Addr::LOCALHOST, 0).into())
         .run()
@@ -248,6 +250,7 @@ async fn test_rack_adopt() {
                 format!("{REGION_PREFIX}0::").parse().unwrap(),
             ),
             join_service_ip: Ipv6Addr::LOCALHOST,
+            join_service_port,
             discovered_sleds: make_discovered_sleds(0, 2),
         })
         .unwrap();
@@ -348,6 +351,7 @@ async fn test_rack_adopt_not_found() {
                 format!("{REGION_PREFIX}0::").parse().unwrap(),
             ),
             join_service_ip: Ipv6Addr::LOCALHOST,
+            join_service_port: SLED_AGENT_PORT,
             discovered_sleds: make_discovered_sleds(0, 2),
         })
         .unwrap();

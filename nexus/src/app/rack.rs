@@ -101,7 +101,7 @@ impl super::Nexus {
         // Now that we've found the unadopted rack in inventory, go ahead and
         // tell the new rack's multirack join service to complete the join:
         let ip = discovered_rack.join_service_ip;
-        let port = self.multirack_join_service_port;
+        let port = discovered_rack.join_service_port;
         let url = format!("http://[{ip}]:{port}");
         let log = self.log.new(o!("SledAgent" => url.clone()));
         let join_service_client = sled_agent_client::Client::new_with_client(
