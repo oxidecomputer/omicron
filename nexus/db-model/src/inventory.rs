@@ -59,6 +59,7 @@ use nexus_types::inventory::{
     InternalDnsGenerationStatus, NvmeFirmware, PowerState, PsuSlot, RotPage,
     RotSlot, TimeSync,
 };
+use omicron_common::address::SLED_AGENT_PORT;
 use omicron_common::address::{
     Ipv6Subnet, RACK_PREFIX_LENGTH, SLED_PREFIX_LENGTH,
 };
@@ -4151,6 +4152,7 @@ pub struct InvDiscoveredRack {
     pub rack_id: DbTypedUuid<RackKind>,
     pub rack_subnet: IpNetwork,
     pub join_service_ip: ipv6::Ipv6Addr,
+    pub join_service_port: SqlU16,
 }
 
 impl InvDiscoveredRack {
@@ -4163,6 +4165,8 @@ impl InvDiscoveredRack {
             rack_id: rack.rack_id.into(),
             rack_subnet: IpNetwork::V6(rack.rack_subnet.into()),
             join_service_ip: ipv6::Ipv6Addr::from(&rack.join_service_ip),
+            // The port is only overridden in tests, so we just hardcode it here
+            join_service_port: SLED_AGENT_PORT.into(),
         }
     }
 
