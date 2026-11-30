@@ -229,8 +229,6 @@ async fn test_rack_adopt() {
                 // Disable the inventory collection background task to avoid a
                 // race.
                 config.pkg.background_tasks.inventory.disable_collect = true;
-                config.deployment.multirack_join_service_port =
-                    join_service_port;
             })
             .start::<omicron_nexus::Server>()
             .await;
