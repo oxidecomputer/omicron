@@ -5594,7 +5594,9 @@ impl DataStore {
         //
         // The inventory insert and delete operations are transactional, so if
         // this read succeeds, we know the collection exists and hasn't been
-        // deleted.
+        // deleted. A missing row is also what `omdb` sees when the operator
+        // asks for an id that was never written; report that as "not found"
+        // rather than an internal length check (omicron#8336).
         let (time_started, time_done, collector) = {
             use nexus_db_schema::schema::inv_collection::dsl;
 
@@ -5607,8 +5609,17 @@ impl DataStore {
                 .map_err(|e| {
                     public_error_from_diesel(e, ErrorHandler::Server)
                 })?;
-            bail_unless!(collections.len() == 1);
-            let collection = collections.into_iter().next().unwrap();
+            let mut collections = collections.into_iter();
+            let Some(collection) = collections.next() else {
+                return Err(Error::non_resourcetype_not_found(format!(
+                    "inventory collection {id}"
+                )));
+            };
+            if collections.next().is_some() {
+                return Err(Error::internal_error(format!(
+                    "found multiple rows for inventory collection {id}"
+                )));
+            }
             (
                 collection.time_started,
                 collection.time_done,
@@ -7424,6 +7435,33 @@ mod test {
                 .map(|c| c.id.into())
                 .collect::<Vec<CollectionUuid>>(),
             &[]
+        );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// A collection id that is not in the database should be reported as not
+    /// found. See oxidecomputer/omicron#8336.
+    #[tokio::test]
+    async fn test_inventory_collection_read_missing() {
+        let logctx = dev::test_setup_log("inventory_collection_read_missing");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+
+        let id = CollectionUuid::new_v4();
+        let err = datastore
+            .inventory_collection_read(&opctx, id)
+            .await
+            .expect_err("missing collection should be an error");
+        let text = err.to_string();
+        assert!(
+            matches!(err, Error::NotFound { .. }),
+            "expected NotFound, got {text}"
+        );
+        assert!(
+            text.contains(&id.to_string()),
+            "error should name the missing collection, got {text}"
         );
 
         db.terminate().await;
