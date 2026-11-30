@@ -320,8 +320,9 @@ checksum = "9b34d609dfbaf33d6889b2b7106d3ca345eacad44200913df5ba02bfd31d2ba9"
 
 [[package]]
 name = "async-bb8-diesel"
-version = "0.3.1"
-source = "git+https://github.com/oxidecomputer/async-bb8-diesel?branch=remove-async-trait#bc047e1a82cc5fe71f87e0d243f623892ec0ad7b"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "302fb58fa89bb1eb6e1b16bc8cb9bcc892312882b34ff390098a412f71981057"
 dependencies = [
  "bb8",
  "diesel",
