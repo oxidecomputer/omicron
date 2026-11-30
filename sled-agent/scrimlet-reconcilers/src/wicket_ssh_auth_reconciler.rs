@@ -501,6 +501,10 @@ impl WicketSshAuthActor {
             // issues: all arms wait for cancel-safe futures, and no body
             // contains an inner `.await` point.
             let wicket_ssh_auth = tokio::select! {
+                // Prefer lifecycle events over reconfigure changes over retry
+                // timeouts.
+                biased;
+
                 // Cancel-safe per the docs on changed_value().
                 result = self.zone_lifecycle_rx.changed_value() => {
                     if let Ok(event) = result.as_ref() {
