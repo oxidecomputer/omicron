@@ -19,6 +19,7 @@ use crate::db::model::ProblemRevision;
 use crate::db::model::ProblemView;
 use crate::db::pagination::paginated_multicolumn;
 use crate::db::sitrep_guard::SitrepGuardedInsert;
+use crate::db::sitrep_guard::SitrepGuardedInsertError;
 use crate::db::sitrep_guard::SitrepGuardedInsertOutcome;
 use crate::db::update_and_check::UpdateAndCheck;
 use async_bb8_diesel::AsyncRunQueryDsl;
@@ -43,26 +44,6 @@ use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::ProblemUuid;
 use std::cmp::Ordering;
 use uuid::Uuid;
-
-/// Error returned by [`DataStore::problem_create`].
-#[derive(Debug, thiserror::Error)]
-pub enum CreateError {
-    /// A problem with this ID was already created by an earlier rendezvous
-    /// activation; the `rendezvous_problem_created` marker short-circuited the
-    /// insert.
-    ///
-    /// This does *not* imply that the problem still exists. It may have been
-    /// deleted since it was created.
-    #[error("problem was already created by a previous rendezvous activation")]
-    AlreadyCreated,
-    /// The sitrep being executed is stale: its `problem_generation` is behind
-    /// the current sitrep in the database, so no problem was created.
-    #[error("cannot create problem for a stale sitrep")]
-    StaleSitrep,
-    /// An error occurred while accessing the database.
-    #[error(transparent)]
-    Database(#[from] Error),
-}
 
 impl DataStore {
     /// Fetches the current revision of an already-fetched problem record,
@@ -207,25 +188,27 @@ impl DataStore {
     /// Because creating problems and revisions may be performed by multiple
     /// rendezvous tasks, creating a problem is idempotent: if this problem was
     /// already created, the existing record is left unchanged and this returns
-    /// [`CreateError::AlreadyCreated`]. A rendezvous task should treat that
-    /// error as permission to proceed to inserting revisions, bearing in mind
-    /// that the problem may since have been deleted, in which case those
-    /// operations fail with a not-found error.
+    /// [`SitrepGuardedInsertOutcome::AlreadyCreated`]. A rendezvous task should
+    /// treat that as permission to proceed to inserting revisions, bearing in
+    /// mind that `AlreadyExists` does *not* imply that the problem still
+    /// exists: it may since have been deleted, in which case those operations
+    /// fail with a not-found error.
     ///
     /// # Errors
     ///
-    /// - [`CreateError::StaleSitrep`] if the latest sitrep's
+    /// - [`SitrepGuardedInsertError::StaleSitrep`] if the latest sitrep's
     ///   `problem_generation` is not `expected_generation`.
-    /// - [`CreateError::AlreadyCreated`] if a problem with this ID was already
-    ///   created.
-    /// - [`CreateError::Database`] if authorization fails or the database
-    ///   cannot be accessed.
+    /// - [`SitrepGuardedInsertError::Database`] if the guarded insert fails in
+    ///   the database.
+    /// - [`SitrepGuardedInsertError::Other`] if authorization fails or a
+    ///   database connection cannot be acquired.
     pub async fn problem_create(
         &self,
         opctx: &OpContext,
         identity: ProblemIdentity,
         expected_generation: SitrepProblemGeneration,
-    ) -> Result<Problem, CreateError> {
+    ) -> Result<SitrepGuardedInsertOutcome<Problem>, SitrepGuardedInsertError>
+    {
         opctx.authorize(authz::Action::CreateChild, &authz::FLEET).await?;
         let conn = self.pool_connection_authorized(opctx).await?;
         // Taking the guard's resource ID from the inserted record ensures that
@@ -245,28 +228,18 @@ impl DataStore {
             expected_generation,
             insert,
         );
-        let problem =
-            match guarded.execute_async(&conn).await.map_err(|e| {
-                public_error_from_diesel(e, ErrorHandler::Server)
-            })? {
-                SitrepGuardedInsertOutcome::Created(problem) => problem,
-                SitrepGuardedInsertOutcome::AlreadyExists => {
-                    return Err(CreateError::AlreadyCreated);
-                }
-                SitrepGuardedInsertOutcome::StaleSitrep => {
-                    return Err(CreateError::StaleSitrep);
-                }
-            };
+        let outcome = guarded.execute_async(&conn).await?;
+        if let SitrepGuardedInsertOutcome::Created(ref problem) = outcome {
+            slog::debug!(
+                &opctx.log,
+                "created problem";
+                "problem_id" => %id,
+                "time_created" => ?problem.identity.time_created,
+                "problem_generation" => %expected_generation,
+            );
+        }
 
-        slog::debug!(
-            &opctx.log,
-            "created problem";
-            "problem_id" => %id,
-            "time_created" => ?problem.identity.time_created,
-            "problem_generation" => %expected_generation,
-        );
-
-        Ok(problem)
+        Ok(outcome)
     }
 
     /// Inserts a revision of a problem.
@@ -560,7 +533,7 @@ mod test {
 
         let id = ProblemUuid::new_v4();
         let identity = ProblemIdentity::new(id);
-        let created = datastore
+        let outcome = datastore
             .problem_create(
                 opctx,
                 identity.clone(),
@@ -568,6 +541,9 @@ mod test {
             )
             .await
             .expect("creating a problem should succeed");
+        let SitrepGuardedInsertOutcome::Created(created) = outcome else {
+            panic!("expected the problem to be created, got {outcome:?}");
+        };
         assert_eq!(created.identity, identity);
         assert_eq!(created.current_revision(), ProblemRevNum::ZERO);
         assert_eq!(
@@ -577,15 +553,15 @@ mod test {
              expected generation"
         );
 
-        let err = datastore
+        let outcome = datastore
             .problem_create(
                 opctx,
                 ProblemIdentity::new(id),
                 SitrepProblemGeneration::new(),
             )
             .await
-            .expect_err("creating a problem again should not create it");
-        assert_matches!(err, CreateError::AlreadyCreated);
+            .expect("creating a problem again should not fail");
+        assert_matches!(outcome, SitrepGuardedInsertOutcome::AlreadyCreated);
 
         let (authz_problem, problem) = LookupPath::new(opctx, datastore)
             .problem_id(id)
@@ -643,7 +619,7 @@ mod test {
             )
             .await
             .expect_err("creating a problem from a stale sitrep fails");
-        assert_matches!(err, CreateError::StaleSitrep);
+        assert_matches!(err, SitrepGuardedInsertError::StaleSitrep(_));
 
         let conn = datastore.pool_connection_for_tests().await.unwrap();
         let problems: i64 = problem_dsl::problem
@@ -660,10 +636,11 @@ mod test {
         );
 
         // At the current generation, the same problem can be created.
-        datastore
+        let outcome = datastore
             .problem_create(opctx, ProblemIdentity::new(id), current_generation)
             .await
             .expect("creating a problem at the current generation");
+        assert_matches!(outcome, SitrepGuardedInsertOutcome::Created(_));
         assert_eq!(
             load_marker_generation(datastore, id).await,
             Some(current_generation),
@@ -685,7 +662,7 @@ mod test {
             .await;
 
         let id = ProblemUuid::new_v4();
-        datastore
+        let outcome = datastore
             .problem_create(
                 opctx,
                 ProblemIdentity::new(id),
@@ -693,6 +670,7 @@ mod test {
             )
             .await
             .expect("creating a problem should succeed");
+        assert_matches!(outcome, SitrepGuardedInsertOutcome::Created(_));
 
         // Hard-delete the record, so that only the creation marker remains to
         // prevent the problem from being re-created.
@@ -703,15 +681,19 @@ mod test {
             .await
             .expect("deleting the problem should succeed");
 
-        let err = datastore
+        let outcome = datastore
             .problem_create(
                 opctx,
                 ProblemIdentity::new(id),
                 SitrepProblemGeneration::new(),
             )
             .await
-            .expect_err("a deleted problem should not be re-created");
-        assert_matches!(err, CreateError::AlreadyCreated);
+            .expect("creating a deleted problem should not fail");
+        assert_matches!(
+            outcome,
+            SitrepGuardedInsertOutcome::AlreadyCreated,
+            "a deleted problem should not be re-created"
+        );
 
         let problems: i64 = problem_dsl::problem
             .filter(problem_dsl::id.eq(id.into_untyped_uuid()))
@@ -992,10 +974,11 @@ mod test {
             time_created,
             time_modified: time_created,
         };
-        datastore
+        let outcome = datastore
             .problem_create(opctx, identity, SitrepProblemGeneration::new())
             .await
             .expect("creating a problem should succeed");
+        assert_matches!(outcome, SitrepGuardedInsertOutcome::Created(_));
         let (authz_problem,) = LookupPath::new(opctx, datastore)
             .problem_id(id)
             .lookup_for(authz::Action::Modify)
@@ -1092,7 +1075,7 @@ mod test {
             .expect("inserting a revision should succeed");
 
         // A problem with no current revision.
-        datastore
+        let outcome = datastore
             .problem_create(
                 opctx,
                 ProblemIdentity::new(ProblemUuid::new_v4()),
@@ -1100,6 +1083,7 @@ mod test {
             )
             .await
             .expect("creating a problem should succeed");
+        assert_matches!(outcome, SitrepGuardedInsertOutcome::Created(_));
 
         // A deleted problem.
         let deleted =

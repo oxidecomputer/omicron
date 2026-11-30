@@ -357,6 +357,7 @@ pub(super) mod problem {
     use crate::authz;
     use crate::context::OpContext;
     use crate::db::DataStore;
+    use crate::db::sitrep_guard::SitrepGuardedInsertOutcome;
     use chrono::DateTime;
     use chrono::Utc;
     use nexus_db_lookup::LookupPath;
@@ -447,7 +448,7 @@ pub(super) mod problem {
         revisions: u32,
     ) -> (authz::Problem, Vec<ProblemRevision>) {
         let id = ProblemUuid::new_v4();
-        datastore
+        let outcome = datastore
             .problem_create(
                 opctx,
                 ProblemIdentity::new(id),
@@ -455,6 +456,10 @@ pub(super) mod problem {
             )
             .await
             .expect("creating a problem should succeed");
+        assert!(
+            matches!(outcome, SitrepGuardedInsertOutcome::Created(_)),
+            "expected the problem to be created, got {outcome:?}"
+        );
 
         let time_base = omicron_common::now_db_precision();
         let (authz_problem,) = LookupPath::new(opctx, datastore)
