@@ -126,17 +126,26 @@ impl NextExternalMulticastGroup {
         out.push_bind_param::<nexus_db_schema::enums::MulticastGroupStateEnum, MulticastGroupState>(&MulticastGroupState::Creating)?;
         out.push_sql(" AS state");
 
-        // FROM the candidates subquery with LEFT JOIN (like external IP)
+        // The automatic subquery already excludes addresses used by live
+        // groups. The join below checks availability for explicit addresses.
+        //
+        // On an `external_ip_unique` violation for `(ip, first_port)`,
+        // unicast reports the address as unavailable. Multicast maps
+        // all unique violations to name conflicts, however.
         out.push_sql(" FROM (");
         self.push_address_candidates_subquery(out.reborrow())?;
-        out.push_sql(") LEFT OUTER JOIN ");
-        schema::multicast_group::table.walk_ast(out.reborrow())?;
-        out.push_sql(
-            " ON (multicast_ip = candidate_ip AND time_deleted IS NULL)",
-        );
-        out.push_sql(
-            " WHERE candidate_ip IS NOT NULL AND multicast_ip IS NULL LIMIT 1",
-        );
+        out.push_sql(")");
+        if self.group.explicit_address.is_some() {
+            out.push_sql(" LEFT OUTER JOIN ");
+            schema::multicast_group::table.walk_ast(out.reborrow())?;
+            out.push_sql(
+                " ON (multicast_ip = candidate_ip AND time_deleted IS NULL) \
+                 WHERE candidate_ip IS NOT NULL AND multicast_ip IS NULL",
+            );
+        } else {
+            out.push_sql(" WHERE candidate_ip IS NOT NULL");
+        }
+        out.push_sql(" ORDER BY candidate_ip LIMIT 1");
 
         Ok(())
     }
@@ -145,53 +154,84 @@ impl NextExternalMulticastGroup {
         &'a self,
         mut out: AstPass<'_, 'a, Pg>,
     ) -> QueryResult<()> {
-        use schema::ip_pool_range::dsl;
-
-        out.push_sql("SELECT ");
-        out.push_identifier(dsl::ip_pool_id::NAME)?;
-        out.push_sql(", ");
-        out.push_identifier(dsl::id::NAME)?;
-        out.push_sql(" AS ip_pool_range_id, ");
+        out.push_sql("SELECT r.ip_pool_id, r.id AS ip_pool_range_id, ");
 
         // Handle explicit address vs automatic allocation
         if let Some(explicit_addr) = &self.group.explicit_address {
             out.push_sql("CASE ");
-            out.push_identifier(dsl::first_address::NAME)?;
-            out.push_sql(" <= ");
             out.push_bind_param::<sql_types::Inet, IpNetwork>(explicit_addr)?;
-            out.push_sql(" AND ");
-            out.push_bind_param::<sql_types::Inet, IpNetwork>(explicit_addr)?;
-            out.push_sql(" <= ");
-            out.push_identifier(dsl::last_address::NAME)?;
-            out.push_sql(" WHEN TRUE THEN ");
+            out.push_sql(
+                " BETWEEN r.first_address AND r.last_address WHEN TRUE THEN ",
+            );
             out.push_bind_param::<sql_types::Inet, IpNetwork>(explicit_addr)?;
             out.push_sql(" ELSE NULL END");
         } else {
-            // Generate series of candidate IPs (like external IP does)
-            out.push_identifier(dsl::first_address::NAME)?;
-            out.push_sql(" + generate_series(0, ");
-            out.push_identifier(dsl::last_address::NAME)?;
-            out.push_sql(" - ");
-            out.push_identifier(dsl::first_address::NAME)?;
-            out.push_sql(")");
+            // The candidate subqueries match allocated groups to a range by
+            // `ip_pool_range_id`. This relies on ranges never overlapping and
+            // on `ip_pool_delete_range` declining to remove ranges while
+            // groups still use them.
+            let pool_id = &self.group.ip_pool_id;
+            out.push_sql(
+                "COALESCE(\
+                    CASE \
+                        WHEN NOT EXISTS (\
+                            SELECT 1 \
+                            FROM multicast_group AS g \
+                            WHERE g.ip_pool_id = ",
+            );
+            out.push_bind_param::<sql_types::Uuid, Uuid>(pool_id)?;
+            out.push_sql(
+                " \
+                            AND g.ip_pool_range_id = r.id \
+                            AND g.multicast_ip = r.first_address \
+                            AND g.time_deleted IS NULL\
+                        ) \
+                        THEN r.first_address \
+                    END, \
+                    (\
+                        SELECT g.multicast_ip + 1 \
+                        FROM multicast_group AS g \
+                        WHERE g.ip_pool_id = ",
+            );
+            out.push_bind_param::<sql_types::Uuid, Uuid>(pool_id)?;
+            out.push_sql(
+                " \
+                        AND g.ip_pool_range_id = r.id \
+                        AND g.multicast_ip < r.last_address \
+                        AND g.time_deleted IS NULL \
+                        AND NOT EXISTS (\
+                            SELECT 1 \
+                            FROM multicast_group AS g2 \
+                            WHERE g2.ip_pool_id = ",
+            );
+            out.push_bind_param::<sql_types::Uuid, Uuid>(pool_id)?;
+            // The `CASE` avoids an `INET` overflow if CockroachDB
+            // evaluates the lookup key before applying the outer filter.
+            out.push_sql(
+                " \
+                            AND g2.ip_pool_range_id = r.id \
+                            AND g2.multicast_ip = CASE \
+                                WHEN g.multicast_ip < r.last_address \
+                                THEN g.multicast_ip + 1 \
+                            END \
+                            AND g2.time_deleted IS NULL\
+                        ) \
+                        ORDER BY g.multicast_ip \
+                        LIMIT 1\
+                    )\
+                )",
+            );
         }
 
-        out.push_sql(" AS candidate_ip FROM ");
-        schema::ip_pool_range::table.walk_ast(out.reborrow())?;
-        out.push_sql(" WHERE ");
-        out.push_identifier(dsl::ip_pool_id::NAME)?;
-        out.push_sql(" = ");
+        out.push_sql(
+            " AS candidate_ip FROM ip_pool_range AS r WHERE r.ip_pool_id = ",
+        );
         out.push_bind_param::<sql_types::Uuid, Uuid>(&self.group.ip_pool_id)?;
-        out.push_sql(" AND ");
-        out.push_identifier(dsl::time_deleted::NAME)?;
-        out.push_sql(" IS NULL");
-        // Filter for multicast address ranges (224.0.0.0/4 for IPv4,
-        // ff00::/8 for IPv6)
-        out.push_sql(" AND (");
-        out.push_identifier(dsl::first_address::NAME)?;
-        out.push_sql(" << '224.0.0.0/4'::inet OR ");
-        out.push_identifier(dsl::first_address::NAME)?;
-        out.push_sql(" << 'ff00::/8'::inet)");
+        out.push_sql(
+            " AND r.time_deleted IS NULL \
+             AND (r.first_address << '224.0.0.0/4'::inet \
+             OR r.first_address << 'ff00::/8'::inet)",
+        );
 
         Ok(())
     }
@@ -298,11 +338,14 @@ mod tests {
     use super::NextExternalMulticastGroup;
 
     use omicron_common::api::external;
+    use omicron_test_utils::dev;
 
+    use crate::db::explain::ExplainableAsync as _;
     use crate::db::model::{
         IncompleteExternalMulticastGroup,
         IncompleteExternalMulticastGroupParams, Name, Vni,
     };
+    use crate::db::pub_test_utils::TestDatabase;
     use crate::db::raw_query_builder::expectorate_query_contents;
 
     const GROUP_ID: uuid::Uuid =
@@ -348,5 +391,35 @@ mod tests {
             "tests/output/next_external_multicast_group_explicit.sql",
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn can_explain_next_external_multicast_group_query() {
+        let logctx = dev::test_setup_log(
+            "can_explain_next_external_multicast_group_query",
+        );
+        let db = TestDatabase::new_with_pool(&logctx.log).await;
+        let conn = db.pool().claim().await.unwrap();
+
+        for explicit_addr in [None, Some("239.1.1.1".parse().unwrap())] {
+            let params = IncompleteExternalMulticastGroupParams {
+                id: GROUP_ID,
+                name: Name("mcast-test".parse().unwrap()),
+                description: String::from("test multicast group"),
+                ip_pool_id: POOL_ID,
+                explicit_address: explicit_addr,
+                vni: Vni(external::Vni::DEFAULT_MULTICAST_VNI),
+            };
+            let group = IncompleteExternalMulticastGroup::new(params);
+            let query = NextExternalMulticastGroup::new(group);
+            let _ = query.explain_async(&conn).await.unwrap_or_else(|e| {
+                panic!(
+                    "Failed to explain query, is it valid \
+                    SQL?\nexplicit_address: {explicit_addr:?}\nerror: {e:#?}"
+                )
+            });
+        }
+        db.terminate().await;
+        logctx.cleanup_successful();
     }
 }

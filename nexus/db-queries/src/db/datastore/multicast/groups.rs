@@ -920,11 +920,11 @@ impl DataStore {
 mod tests {
     use super::*;
 
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     use nexus_types::identity::Resource;
     use nexus_types::multicast::MulticastGroupCreate;
-    use omicron_common::address::{IpRange, Ipv4Range};
+    use omicron_common::address::{IpRange, Ipv4Range, Ipv6Range};
     use omicron_test_utils::dev;
     use omicron_uuid_kinds::{GenericUuid, InstanceUuid};
 
@@ -1082,6 +1082,181 @@ mod tests {
                 group1.id(),
                 reused_group.id(),
                 "Should be different group instances"
+            );
+        }
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    #[tokio::test]
+    async fn test_multicast_group_wide_ipv6_range_lowest_free() {
+        let logctx = dev::test_setup_log(
+            "test_multicast_group_wide_ipv6_range_lowest_free",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+
+        let ip_pool = datastore
+            .ip_pool_create(
+                &opctx,
+                IpPool::new_multicast(
+                    &IdentityMetadataCreateParams {
+                        name: "wide-v6-pool".parse().unwrap(),
+                        description: "Wide IPv6 range".to_string(),
+                    },
+                    IpVersion::V6,
+                    IpPoolAssignment::Silos,
+                ),
+            )
+            .await
+            .expect("Should create multicast IP pool");
+        let authz_pool = authz::IpPool::new(
+            authz::FLEET,
+            ip_pool.id(),
+            LookupType::ById(ip_pool.id()),
+        );
+        let parse = |addr: &str| -> Ipv6Addr {
+            addr.parse().unwrap_or_else(|err| panic!("{addr}: {err}"))
+        };
+        // We use a span larger than i64::MAX, starting at ::fffe to check the
+        // transition from ::ffff to ::1:0 on the third allocation.
+        let range = IpRange::V6(
+            Ipv6Range::new(
+                parse("ff0e::fffe"),
+                parse("ff0e:ffff:ffff:ffff:ffff:ffff:ffff:ffff"),
+            )
+            .unwrap(),
+        );
+        datastore
+            .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &range)
+            .await
+            .expect("Should add wide IPv6 multicast range");
+
+        let lower_range = IpRange::V6(
+            Ipv6Range::new(parse("ff05::1"), parse("ff05::2")).unwrap(),
+        );
+        datastore
+            .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &lower_range)
+            .await
+            .expect("Should add lower IPv6 multicast range");
+
+        let top = parse("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff");
+        let top_range = datastore
+            .ip_pool_add_range(
+                &opctx,
+                &authz_pool,
+                &ip_pool,
+                &IpRange::V6(Ipv6Range::new(top, top).unwrap()),
+            )
+            .await
+            .expect("Should add top IPv6 multicast range");
+
+        datastore
+            .ip_pool_link_silo(
+                &opctx,
+                IncompleteIpPoolResource {
+                    resource_id: opctx
+                        .authn
+                        .silo_required()
+                        .unwrap()
+                        .id()
+                        .into_untyped_uuid(),
+                    resource_type: IpPoolResourceType::Silo,
+                    ip_pool_id: ip_pool.id(),
+                    is_default: false,
+                },
+            )
+            .await
+            .expect("Should link multicast pool to silo");
+
+        let allocate = |name: &'static str| {
+            let params = MulticastGroupCreate {
+                identity: IdentityMetadataCreateParams {
+                    name: name.parse().unwrap(),
+                    description: String::new(),
+                },
+                multicast_ip: None,
+                has_sources: false,
+                ip_version: Some(IpVersion::V6.into()),
+            };
+            async move {
+                datastore
+                    .multicast_group_create(&opctx, &params)
+                    .await
+                    .unwrap_or_else(|err| panic!("{name}: {err}"))
+            }
+        };
+
+        use nexus_db_schema::schema::multicast_group::dsl;
+        let now = Utc::now();
+        // Seed the group directly because the generated tag for the
+        // maximum IPv6 address exceeds the 63-character column limit.
+        diesel::insert_into(dsl::multicast_group)
+            .values((
+                dsl::id.eq(Uuid::new_v4()),
+                dsl::name.eq(Name("top".parse().unwrap())),
+                dsl::description.eq(""),
+                dsl::time_created.eq(now),
+                dsl::time_modified.eq(now),
+                dsl::vni.eq(Vni(external::Vni::DEFAULT_MULTICAST_VNI)),
+                dsl::ip_pool_id.eq(ip_pool.id()),
+                dsl::ip_pool_range_id.eq(top_range.id),
+                dsl::multicast_ip.eq(IpNetwork::from(IpAddr::V6(top))),
+            ))
+            .execute_async(
+                &*datastore.pool_connection_authorized(&opctx).await.unwrap(),
+            )
+            .await
+            .expect("Should seed a group at the last IPv6 address");
+
+        let expected = [
+            "ff05::1",
+            "ff05::2",
+            "ff0e::fffe",
+            "ff0e::ffff",
+            "ff0e::1:0",
+            "ff0e::1:1",
+        ];
+        let names =
+            ["group-0", "group-1", "group-2", "group-3", "group-4", "group-5"];
+        let mut groups = Vec::new();
+        for (name, addr) in names.into_iter().zip(expected) {
+            let group = allocate(name).await;
+            assert_eq!(
+                group.multicast_ip.ip(),
+                IpAddr::V6(parse(addr)),
+                "{name}"
+            );
+            groups.push(group);
+        }
+
+        let freed_addrs = ["ff05::1", "ff0e::ffff"];
+        for addr in freed_addrs {
+            let group = groups
+                .iter()
+                .find(|group| {
+                    group.multicast_ip.ip() == IpAddr::V6(parse(addr))
+                })
+                .unwrap_or_else(|| panic!("no group at {addr}"));
+            let deleted = datastore
+                .deallocate_external_multicast_group(
+                    &opctx,
+                    MulticastGroupUuid::from_untyped_uuid(group.id()),
+                )
+                .await
+                .expect("Should deallocate group");
+            assert!(deleted);
+        }
+
+        for (name, addr) in
+            ["refill-0", "refill-1"].into_iter().zip(freed_addrs)
+        {
+            let refill = allocate(name).await;
+            assert_eq!(
+                refill.multicast_ip.ip(),
+                IpAddr::V6(parse(addr)),
+                "{name}"
             );
         }
 
