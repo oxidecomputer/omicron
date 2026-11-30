@@ -113,7 +113,21 @@ impl super::Nexus {
         // hasn't rebooted, so if this call succeeds but we fail to get a
         // response back and the Nexus request is retried, we can still get a
         // success response back here and continue on:
-        join_service_client.multirack_join_complete().await?;
+        match join_service_client.multirack_join_complete().await {
+            Ok(_) => (),
+            // The join service returns 409 Conflict if it has accepted a new
+            // networking configuration but hasn't finished writing it to the
+            // bootstore yet. This should resolve on its own, so tell the
+            // client to retry later rather than passing the 409 through.
+            Err(sled_agent_client::Error::ErrorResponse(response))
+                if response.status() == http::StatusCode::CONFLICT =>
+            {
+                return Err(Error::unavail(
+                    "Requested rack is busy processing a network config change",
+                ));
+            }
+            Err(err) => return Err(err.into()),
+        }
 
         // If we didn't error out on the call to the join service, we can now go
         // ahead and write a new row to the rack table!
