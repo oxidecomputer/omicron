@@ -23,8 +23,8 @@ use omicron_common::api::external::Error;
 use omicron_common::now_db_precision;
 use omicron_generation_kinds::SledExpungeRequestGeneration;
 use omicron_generation_kinds::SledExpungeRequestGenerationKind;
-use omicron_uuid_kinds::HwBaseboardKind;
-use omicron_uuid_kinds::HwBaseboardUuid;
+use omicron_uuid_kinds::DbBaseboardKind;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::RackKind;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SledExpungeRequestKind;
@@ -261,7 +261,7 @@ pub struct SledExpungeRequest {
     ///
     /// See [`nexus_types::sled_expunge::SledExpungeRequest::hw_baseboard_id`]
     /// for why the baseboard is recorded.
-    pub hw_baseboard_id: DbTypedUuid<HwBaseboardKind>,
+    pub hw_baseboard_id: DbTypedUuid<DbBaseboardKind>,
     /// The sled's last known cubby.
     ///
     /// This is NULL if and only if `sp_slot_source` is NULL. When it's set,
@@ -273,6 +273,8 @@ pub struct SledExpungeRequest {
     pub tq_epoch: i64,
     /// See [`SledExpungeRequestStateKind`] for what each state means.
     pub state: DbSledExpungeRequestState,
+    /// The time [`Self::state`] was last updated.
+    pub time_state_updated: DateTime<Utc>,
     /// Set after the powering-off step settles.
     pub power_off_outcome: Option<DbSledExpungePowerOffOutcome>,
     /// Only set for unfinished requests (`last_error_only_if_unfinished`).
@@ -285,16 +287,13 @@ pub struct SledExpungeRequest {
     /// See [`SledExpungeRequestState::InvariantViolation`] for what this may
     /// contain.
     pub invariant_violation_reason: Option<String>,
-    /// Set if and only if the request is finished
-    /// (`time_completed_iff_finished`).
-    pub time_completed: Option<DateTime<Utc>>,
 }
 
 impl SledExpungeRequest {
     pub fn new(
         rack_id: RackUuid,
         sled_id: SledUuid,
-        hw_baseboard_id: HwBaseboardUuid,
+        hw_baseboard_id: DbBaseboardUuid,
         cubby: Option<SledExpungeRecordedCubby>,
         tq_epoch: Epoch,
     ) -> anyhow::Result<Self> {
@@ -318,10 +317,10 @@ impl SledExpungeRequest {
             sp_slot_source: cubby.map(|cubby| cubby.source.into()),
             tq_epoch,
             state: DbSledExpungeRequestState::WaitingForTrustQuorum,
+            time_state_updated: now,
             power_off_outcome: None,
             last_error: None,
             invariant_violation_reason: None,
-            time_completed: None,
         })
     }
 
@@ -341,7 +340,7 @@ struct SledExpungeRequestStateColumns {
     power_off_outcome: Option<DbSledExpungePowerOffOutcome>,
     last_error: Option<String>,
     invariant_violation_reason: Option<String>,
-    time_completed: Option<DateTime<Utc>>,
+    time_state_updated: DateTime<Utc>,
 }
 
 impl SledExpungeRequestStateColumns {
@@ -374,11 +373,9 @@ impl SledExpungeRequestStateColumns {
         };
         match self.state {
             DbSledExpungeRequestState::WaitingForTrustQuorum => {
-                let (None, None, None) = (
-                    power_off,
-                    &self.invariant_violation_reason,
-                    self.time_completed,
-                ) else {
+                let (None, None) =
+                    (power_off, &self.invariant_violation_reason)
+                else {
                     return None;
                 };
                 Some(SledExpungeRequestState::WaitingForTrustQuorum {
@@ -387,11 +384,9 @@ impl SledExpungeRequestStateColumns {
                 })
             }
             DbSledExpungeRequestState::PoweringOff => {
-                let (None, None, None) = (
-                    power_off,
-                    &self.invariant_violation_reason,
-                    self.time_completed,
-                ) else {
+                let (None, None) =
+                    (power_off, &self.invariant_violation_reason)
+                else {
                     return None;
                 };
                 Some(SledExpungeRequestState::PoweringOff {
@@ -400,11 +395,9 @@ impl SledExpungeRequestStateColumns {
                 })
             }
             DbSledExpungeRequestState::Expunging => {
-                let (Some(power_off), None, None) = (
-                    power_off,
-                    &self.invariant_violation_reason,
-                    self.time_completed,
-                ) else {
+                let (Some(power_off), None) =
+                    (power_off, &self.invariant_violation_reason)
+                else {
                     return None;
                 };
                 Some(SledExpungeRequestState::Expunging {
@@ -413,36 +406,35 @@ impl SledExpungeRequestStateColumns {
                 })
             }
             DbSledExpungeRequestState::Done => {
-                let (Some(power_off), None, None, Some(time_completed)) = (
+                let (Some(power_off), None, None) = (
                     power_off,
                     &self.last_error,
                     &self.invariant_violation_reason,
-                    self.time_completed,
                 ) else {
                     return None;
                 };
                 Some(SledExpungeRequestState::Done {
                     power_off,
-                    time_completed,
+                    time_completed: self.time_state_updated,
                 })
             }
             DbSledExpungeRequestState::Aborted => {
-                let (None, None, None, Some(time_completed)) = (
+                let (None, None, None) = (
                     power_off,
                     &self.last_error,
                     &self.invariant_violation_reason,
-                    self.time_completed,
                 ) else {
                     return None;
                 };
-                Some(SledExpungeRequestState::Aborted { cubby, time_completed })
+                Some(SledExpungeRequestState::Aborted {
+                    cubby,
+                    time_completed: self.time_state_updated,
+                })
             }
             DbSledExpungeRequestState::InvariantViolation => {
-                let (None, Some(reason), Some(time_completed)) = (
-                    &self.last_error,
-                    &self.invariant_violation_reason,
-                    self.time_completed,
-                ) else {
+                let (None, Some(reason)) =
+                    (&self.last_error, &self.invariant_violation_reason)
+                else {
                     return None;
                 };
                 let power_off = match power_off {
@@ -454,7 +446,7 @@ impl SledExpungeRequestStateColumns {
                 Some(SledExpungeRequestState::InvariantViolation {
                     power_off,
                     reason: reason.clone(),
-                    time_completed,
+                    time_completed: self.time_state_updated,
                 })
             }
         }
@@ -483,13 +475,13 @@ impl SledExpungeRequest {
             sp_slot_source,
             tq_epoch,
             state,
+            time_state_updated,
             power_off_outcome,
             last_error,
             invariant_violation_reason,
-            time_completed,
         } = self;
         let id = SledExpungeRequestUuid::from(id);
-        let hw_baseboard_id = HwBaseboardUuid::from(hw_baseboard_id);
+        let hw_baseboard_id = DbBaseboardUuid::from(hw_baseboard_id);
         let baseboard = baseboards.get(&hw_baseboard_id).ok_or_else(|| {
             Error::internal_error(format!(
                 "sled expunge request {id} references hw_baseboard_id \
@@ -509,7 +501,7 @@ impl SledExpungeRequest {
             power_off_outcome,
             last_error,
             invariant_violation_reason,
-            time_completed,
+            time_state_updated,
         };
         let state = columns.decode().ok_or_else(|| {
             Error::internal_error(format!(
@@ -527,6 +519,7 @@ impl SledExpungeRequest {
             state,
             time_created,
             time_modified,
+            time_state_updated,
             generation: generation.into(),
         })
     }

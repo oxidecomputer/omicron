@@ -5,7 +5,7 @@
 use chrono::DateTime;
 use chrono::Utc;
 use omicron_generation_kinds::SledExpungeRequestGeneration;
-use omicron_uuid_kinds::HwBaseboardUuid;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SledExpungeRequestUuid;
 use omicron_uuid_kinds::SledUuid;
@@ -28,7 +28,7 @@ pub struct SledExpungeRequest {
     /// a sled is manually clean slated before its expunge is marked as
     /// completed, we want to ensure that the baseboard can't get re-adopted
     /// until the expunge state machine reaches completion.
-    pub hw_baseboard_id: HwBaseboardUuid,
+    pub hw_baseboard_id: DbBaseboardUuid,
     /// The part and serial numbers of `hw_baseboard_id`.
     ///
     /// The background task uses these to match up this request with data
@@ -39,6 +39,12 @@ pub struct SledExpungeRequest {
     pub state: SledExpungeRequestState,
     pub time_created: DateTime<Utc>,
     pub time_modified: DateTime<Utc>,
+    /// The time [`Self::state`] was last updated.
+    ///
+    /// Unlike `time_modified`, this isn't changed on writes that don't change
+    /// the state, such as recording a cubby or error. Finished states are
+    /// final, so in those cases this is the time at which it was completed.
+    pub time_state_updated: DateTime<Utc>,
     /// The generation number of the request row.
     ///
     /// In general, generation numbers are needed if there are cycles in the

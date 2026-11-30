@@ -13,18 +13,11 @@ CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
     tq_epoch INT8 NOT NULL,
 
     state omicron.public.sled_expunge_request_state NOT NULL,
+    time_state_updated TIMESTAMPTZ NOT NULL,
     power_off_outcome omicron.public.sled_expunge_power_off_outcome,
 
     last_error TEXT,
     invariant_violation_reason TEXT,
-    time_completed TIMESTAMPTZ,
-
-    CONSTRAINT time_completed_iff_finished CHECK (
-        (state != 'done'
-            AND state != 'aborted'
-            AND state != 'invariant_violation')
-        = (time_completed IS NULL)
-    ),
 
     CONSTRAINT invariant_violation_reason_iff_invariant_violation CHECK (
         (state = 'invariant_violation')

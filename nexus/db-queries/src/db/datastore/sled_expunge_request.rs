@@ -31,8 +31,8 @@ use nexus_types::sled_expunge::SledExpungeRequest;
 use omicron_common::api::external::DataPageParams;
 use omicron_common::api::external::ListResultVec;
 use omicron_common::api::external::LookupResult;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::GenericUuid;
-use omicron_uuid_kinds::HwBaseboardUuid;
 use omicron_uuid_kinds::SledExpungeRequestUuid;
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -59,7 +59,7 @@ impl DataStore {
         request.into_sled_expunge_request(&baseboards)
     }
 
-    /// Lists a page of sled expunge requests across all racks.
+    /// Lists a page of sled expunge requests.
     ///
     /// Used by the external API.
     pub async fn sled_expunge_request_list(
@@ -171,7 +171,7 @@ async fn load_baseboards_conn(
     conn: &async_bb8_diesel::Connection<DbConnection>,
     rows: &[DbSledExpungeRequest],
 ) -> Result<IdOrdMap<HwBaseboardId>, DieselError> {
-    let ids: BTreeSet<HwBaseboardUuid> =
+    let ids: BTreeSet<DbBaseboardUuid> =
         rows.iter().map(|row| row.hw_baseboard_id.into()).collect();
     if ids.is_empty() {
         return Ok(IdOrdMap::new());
@@ -179,7 +179,7 @@ async fn load_baseboards_conn(
     let baseboards =
         hw_baseboard_id::table
             .filter(hw_baseboard_id::id.eq_any(
-                ids.into_iter().map(HwBaseboardUuid::into_untyped_uuid),
+                ids.into_iter().map(DbBaseboardUuid::into_untyped_uuid),
             ))
             .select(HwBaseboardId::as_select())
             .load_async(conn)
@@ -204,7 +204,6 @@ mod tests {
     use nexus_types::sled_expunge::SledExpungeRequestState;
     use nexus_types::sled_expunge::SledExpungeRequestStateKind;
     use omicron_common::api::external::Error;
-    use omicron_common::now_db_precision;
     use omicron_test_utils::dev;
     use omicron_uuid_kinds::RackUuid;
     use omicron_uuid_kinds::SledUuid;
@@ -218,7 +217,6 @@ mod tests {
     const SP_SLOT_IS_SLED_CUBBY: &str = "sp_slot_is_sled_cubby";
     const POWER_OFF_OUTCOME_MATCHES_SP_SLOT: &str =
         "power_off_outcome_matches_sp_slot";
-    const TIME_COMPLETED_IFF_FINISHED: &str = "time_completed_iff_finished";
     const INVARIANT_VIOLATION_REASON_IFF_INVARIANT_VIOLATION: &str =
         "invariant_violation_reason_iff_invariant_violation";
     const POWER_OFF_OUTCOME_MATCHES_STATE: &str =
@@ -240,7 +238,7 @@ mod tests {
 
     fn request_in_valid_state(
         sled_id: SledUuid,
-        hw_baseboard_id: HwBaseboardUuid,
+        hw_baseboard_id: DbBaseboardUuid,
         state: SledExpungeRequestStateKind,
     ) -> DbSledExpungeRequest {
         new_sled_expunge_request(
@@ -290,7 +288,7 @@ mod tests {
         let valid = |state| {
             request_in_valid_state(
                 SledUuid::new_v4(),
-                HwBaseboardUuid::new_v4(),
+                DbBaseboardUuid::new_v4(),
                 state,
             )
         };
@@ -298,13 +296,6 @@ mod tests {
         // Each row here breaks exactly one CHECK, so that the constraint the
         // database reports can only be that one.
         let cases = [
-            (
-                TIME_COMPLETED_IFF_FINISHED,
-                DbSledExpungeRequest {
-                    time_completed: Some(now_db_precision()),
-                    ..valid(SledExpungeRequestStateKind::WaitingForTrustQuorum)
-                },
-            ),
             (
                 INVARIANT_VIOLATION_REASON_IFF_INVARIANT_VIOLATION,
                 DbSledExpungeRequest {
@@ -452,7 +443,6 @@ mod tests {
                     .map(Some),
             )
             .collect();
-        let time_completed_values = [None, Some(now_db_precision())];
 
         let mut combination_count = 0;
         let mut decoded_states: Vec<SledExpungeRequestState> = Vec::new();
@@ -462,14 +452,12 @@ mod tests {
             &power_off_outcome,
             last_error,
             invariant_violation_reason,
-            &time_completed,
         ) in iproduct!(
             DbSledExpungeRequestState::VARIANTS,
             &cubby_columns,
             &outcomes,
             [None, Some("test last error".to_string())],
-            [None, Some(TEST_INVARIANT_VIOLATION_REASON.to_string())],
-            &time_completed_values
+            [None, Some(TEST_INVARIANT_VIOLATION_REASON.to_string())]
         ) {
             combination_count += 1;
             // Each row gets its own ID, sled and baseboard so that the unique
@@ -484,7 +472,6 @@ mod tests {
                 power_off_outcome,
                 last_error,
                 invariant_violation_reason,
-                time_completed,
                 ..DbSledExpungeRequest::new(
                     RackUuid::new_v4(),
                     SledUuid::new_v4(),
@@ -545,7 +532,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(combination_count, 1152);
+        assert_eq!(combination_count, 576);
 
         for (index, state) in decoded_states.iter().enumerate() {
             for other in &decoded_states[index + 1..] {
@@ -582,7 +569,7 @@ mod tests {
                 &conn,
                 &request_in_valid_state(
                     sled_id,
-                    HwBaseboardUuid::new_v4(),
+                    DbBaseboardUuid::new_v4(),
                     existing_state,
                 ),
             )
@@ -592,7 +579,7 @@ mod tests {
                 &conn,
                 &request_in_valid_state(
                     sled_id,
-                    HwBaseboardUuid::new_v4(),
+                    DbBaseboardUuid::new_v4(),
                     new_state,
                 ),
             )
@@ -610,7 +597,7 @@ mod tests {
                 });
             }
 
-            let hw_baseboard_id = HwBaseboardUuid::new_v4();
+            let hw_baseboard_id = DbBaseboardUuid::new_v4();
             insert(
                 &conn,
                 &request_in_valid_state(

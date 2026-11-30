@@ -16,7 +16,7 @@ use nexus_types::sled_expunge::SledExpungeRequest;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
 use nexus_types::sled_expunge::SledExpungeSpSlotSource;
 use omicron_common::now_db_precision;
-use omicron_uuid_kinds::HwBaseboardUuid;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SledUuid;
 use sled_hardware_types::BaseboardId;
@@ -60,9 +60,9 @@ fn sled_expunge_request_with_state(
     DbSledExpungeRequest {
         time_modified: now,
         state: state.into(),
+        time_state_updated: now,
         power_off_outcome,
         invariant_violation_reason,
-        time_completed: finished.then_some(now),
         last_error: if finished { None } else { request.last_error },
         ..request
     }
@@ -78,7 +78,7 @@ fn sled_expunge_request_with_state(
 fn new_request_with_inventory_slot(
     rack_id: RackUuid,
     sled_id: SledUuid,
-    hw_baseboard_id: HwBaseboardUuid,
+    hw_baseboard_id: DbBaseboardUuid,
     sp_slot: Option<u16>,
     tq_epoch: Epoch,
 ) -> DbSledExpungeRequest {
@@ -99,7 +99,7 @@ fn new_request_with_inventory_slot(
 pub fn new_sled_expunge_request(
     rack_id: RackUuid,
     sled_id: SledUuid,
-    hw_baseboard_id: HwBaseboardUuid,
+    hw_baseboard_id: DbBaseboardUuid,
     tq_epoch: Epoch,
     state: SledExpungeRequestStateKind,
 ) -> DbSledExpungeRequest {

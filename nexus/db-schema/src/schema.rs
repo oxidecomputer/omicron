@@ -3795,9 +3795,9 @@ table! {
         sp_slot_source -> Nullable<crate::enums::SledExpungeSpSlotSourceEnum>,
         tq_epoch -> Int8,
         state -> crate::enums::SledExpungeRequestStateEnum,
+        time_state_updated -> Timestamptz,
         power_off_outcome -> Nullable<crate::enums::SledExpungePowerOffOutcomeEnum>,
         last_error -> Nullable<Text>,
         invariant_violation_reason -> Nullable<Text>,
-        time_completed -> Nullable<Timestamptz>,
     }
 }

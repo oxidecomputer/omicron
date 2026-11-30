@@ -551,7 +551,7 @@ impl HwBaseboardId {
 }
 
 impl IdOrdItem for HwBaseboardId {
-    type Key<'a> = HwBaseboardUuid;
+    type Key<'a> = DbBaseboardUuid;
 
     fn key(&self) -> Self::Key<'_> {
         self.id()

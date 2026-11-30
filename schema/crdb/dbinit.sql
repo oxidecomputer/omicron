@@ -10376,6 +10376,12 @@ CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
     tq_epoch INT8 NOT NULL,
 
     state omicron.public.sled_expunge_request_state NOT NULL,
+    -- The time `state` was last modified.
+    --
+    -- Unlike `time_modified`, this isn't changed on writes that don't change
+    -- the state, such as recording a cubby or error. Finished states are
+    -- final, so in those cases this is the time at which it was completed.
+    time_state_updated TIMESTAMPTZ NOT NULL,
 
     -- `power_off_outcome` is set once the powering-off step settles.
     power_off_outcome omicron.public.sled_expunge_power_off_outcome,
@@ -10388,18 +10394,6 @@ CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
     -- See `SledExpungeRequestState` in nexus-types for what these may contain.
     last_error TEXT,
     invariant_violation_reason TEXT,
-    time_completed TIMESTAMPTZ,
-
-    -- See the note on `lookup_unfinished_sled_expunge_request_by_sled` below
-    -- for why we use the != syntax over NOT IN. Strictly speaking, != syntax is
-    -- not necessary for CHECK constraints, but we use it anyway for
-    -- consistency.
-    CONSTRAINT time_completed_iff_finished CHECK (
-        (state != 'done'
-            AND state != 'aborted'
-            AND state != 'invariant_violation')
-        = (time_completed IS NULL)
-    ),
 
     CONSTRAINT invariant_violation_reason_iff_invariant_violation CHECK (
         (state = 'invariant_violation')
