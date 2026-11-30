@@ -321,9 +321,8 @@ checksum = "9b34d609dfbaf33d6889b2b7106d3ca345eacad44200913df5ba02bfd31d2ba9"
 [[package]]
 name = "async-bb8-diesel"
 version = "0.3.1"
-source = "git+https://github.com/oxidecomputer/async-bb8-diesel?branch=no-per-closure-futures#0e590e58fb35ffebdca6be834094ed5300b9c370"
+source = "git+https://github.com/oxidecomputer/async-bb8-diesel?branch=remove-async-trait#bc047e1a82cc5fe71f87e0d243f623892ec0ad7b"
 dependencies = [
- "async-trait",
  "bb8",
  "diesel",
  "futures",
