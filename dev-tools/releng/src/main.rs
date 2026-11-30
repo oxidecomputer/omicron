@@ -205,7 +205,7 @@ impl Args {
 
 struct OpteDetails {
     version: String,
-    override_: Option<OpteOverride>,
+    r#override: Option<OpteOverride>,
 }
 
 /// Get a file from the public repo at the provided commit.
@@ -276,6 +276,11 @@ fn parse_commit_count_from_link(link: &str) -> Option<u64> {
         .and_then(|n| n.parse().ok())
 }
 
+fn parse_major_version_string(line: &str) -> Option<u64> {
+    let suffix = line.strip_prefix("pub const MAJOR_VERSION: u64 = ")?;
+    suffix.trim().strip_suffix(";")?.trim().parse().ok()
+}
+
 fn parse_api_version_string(line: &str) -> Option<u64> {
     let suffix = line.strip_prefix("pub const API_VERSION: u64 = ")?;
     suffix.trim().strip_suffix(";")?.trim().parse().ok()
@@ -290,6 +295,10 @@ async fn fetch_opte_override_version(
     const LIB_FILE: &str = "crates/opte-api/src/lib.rs";
     let contents =
         file_at_commit(client, OWNER, REPO, commit, LIB_FILE).await?;
+    let major_version: u64 = contents
+        .lines()
+        .find_map(parse_major_version_string)
+        .context("looking for OPTE MAJOR_VERSION in source file")?;
     let api_version: u64 = contents
         .lines()
         .find_map(parse_api_version_string)
@@ -298,7 +307,7 @@ async fn fetch_opte_override_version(
         .await
         .context("getting OPTE commit count")?
         .context("extracting LINK header from GitHub response")?;
-    Ok(format!("0.{api_version}.{n_commits}"))
+    Ok(format!("{major_version}.{api_version}.{n_commits}"))
 }
 
 async fn fetch_opte_details(
@@ -324,7 +333,7 @@ async fn fetch_opte_details(
             .trim()
             .to_string()
     };
-    Ok(OpteDetails { version, override_ })
+    Ok(OpteDetails { version, r#override: override_ })
 }
 
 #[expect(
@@ -842,7 +851,7 @@ async fn main() -> Result<()> {
 
         // When OPTE_COMMIT is set, download the override p5p from buildomat
         // and add it as a package source for the image build.
-        if let Some(ov) = &opte_details.override_ {
+        if let Some(ov) = &opte_details.r#override {
             let p5p_path = tempdir.path().join(format!("opte-{target}.p5p"));
             jobs.push(
                 format!("{target}-opte-p5p"),
@@ -863,7 +872,7 @@ async fn main() -> Result<()> {
             .after("helios-incorp")
             .after(format!("{target}-proto"));
 
-        if opte_details.override_.is_some() {
+        if opte_details.r#override.is_some() {
             image_job.after(format!("{target}-opte-p5p"));
         }
 
@@ -1444,15 +1453,28 @@ mod test {
         );
     }
 
+    /// The expected format of the MAJOR_VERSION line in OPTE.
+    const MAJOR_VERSION_LINE: &str = "pub const MAJOR_VERSION: u64 = 0;";
+    const EXPECTED_MAJOR_VERSION: u64 = 0;
+
+    #[test]
+    fn extract_correct_opte_major_version() {
+        let version = parse_major_version_string(MAJOR_VERSION_LINE).unwrap();
+        assert_eq!(
+            version, EXPECTED_MAJOR_VERSION,
+            "Parsed incorrect OPTE major version from line"
+        );
+    }
+
     /// The expected format of the API_VERSION line in OPTE.
     const API_VERSION_LINE: &str = "pub const API_VERSION: u64 = 46;";
-    const EXPECTED_VERSION: u64 = 46;
+    const EXPECTED_API_VERSION: u64 = 46;
 
     #[test]
     fn extract_correct_opte_api_version() {
         let version = parse_api_version_string(API_VERSION_LINE).unwrap();
         assert_eq!(
-            version, EXPECTED_VERSION,
+            version, EXPECTED_API_VERSION,
             "Parsed incorrect OPTE API version from line"
         );
     }
@@ -1463,7 +1485,7 @@ mod test {
         // This is `master` as of 13 Nov 2026.
         const SHA: &str = "8e4ceedb27d58a82b7b8e99231c494f44d103f15";
         let expected_version =
-            format!("0.{EXPECTED_VERSION}.{EXPECTED_COMMIT_COUNT}");
+            format!("0.{EXPECTED_API_VERSION}.{EXPECTED_COMMIT_COUNT}");
         let client = reqwest::ClientBuilder::new()
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(120))
