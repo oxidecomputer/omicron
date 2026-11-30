@@ -374,3 +374,114 @@ async fn test_rack_adopt_not_found() {
 
     cptestctx.teardown().await;
 }
+
+#[tokio::test]
+async fn test_rack_adopt_pending_config_update() {
+    // This tests the case where the join service returns a 409 Conflict because
+    // it hasn't finished adopting a network config change. In this case, Nexus
+    // should return a 503 instead of passing the client error through since
+    // this is a retriable condition.
+
+    // Start a fake multirack join service, and pass its port into Nexus via the
+    // fake inventory record
+    let mut join_service = ServerBuilder::new()
+        .bind_addr((Ipv6Addr::LOCALHOST, 0).into())
+        .run()
+        .expect("failed to start fake join service");
+    let join_service_port = join_service.addr().port();
+
+    let cptestctx = nexus_test_utils::ControlPlaneBuilder::new(
+        "test_rack_adopt_pending_config_update",
+    )
+    .customize_nexus_config(&|config| {
+        // Disable the inventory collection background task to avoid a race.
+        config.pkg.background_tasks.inventory.disable_collect = true;
+    })
+    .start::<omicron_nexus::Server>()
+    .await;
+    let client = &cptestctx.external_client;
+    let nexus = &cptestctx.server.server_context().nexus;
+    let datastore = nexus.datastore();
+    let opctx =
+        OpContext::for_tests(cptestctx.logctx.log.clone(), datastore.clone());
+
+    // Put a fake rack into inventory
+    let rack_id = RackUuid::new_v4();
+    let mut builder = CollectionBuilder::new("multirack-test");
+    builder
+        .found_discovered_rack(DiscoveredRack {
+            rack_id,
+            rack_subnet: Ipv6Subnet::new(
+                format!("{REGION_PREFIX}0::").parse().unwrap(),
+            ),
+            join_service_ip: Ipv6Addr::LOCALHOST,
+            join_service_port,
+            discovered_sleds: make_discovered_sleds(0, 2),
+        })
+        .unwrap();
+    datastore
+        .inventory_insert_collection(&opctx, &builder.build())
+        .await
+        .expect("failed to insert inventory collection");
+    nexus_test_utils::background::run_inventory_loader(
+        &cptestctx.lockstep_client,
+    )
+    .await;
+
+    // First try should return a 409 from the join service
+    join_service.expect(
+        Expectation::matching(request::method_path(
+            "PUT",
+            "/multirack-join-complete",
+        ))
+        .times(1)
+        .respond_with(status_code(409).body(
+            serde_json::json!({
+                "request_id": "fake-request-id",
+                "error_code": "MultirackJoinPendingConfigUpdate",
+                "message": "Multirack join network configuration is not yet \
+                            written to the bootstore",
+            })
+            .to_string(),
+        )),
+    );
+
+    // Verify that we get back a 503 when we hit the external rack adopt API
+    let adopt_request = RackToAdopt { rack_id };
+    let error = object_create_error(
+        client,
+        RACKS_URL,
+        &adopt_request,
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    assert_eq!(error.message, "Service Unavailable");
+    join_service.verify_and_clear();
+
+    // The rack should not have been adopted
+    let unadopted = list_unadopted_racks(&cptestctx, 10).await;
+    assert_eq!(
+        unadopted.iter().map(|r| r.rack_id).collect::<Vec<_>>(),
+        vec![rack_id],
+    );
+
+    // Once the join service has written the configuration, retrying the
+    // request should succeed
+    join_service.expect(
+        Expectation::matching(request::method_path(
+            "PUT",
+            "/multirack-join-complete",
+        ))
+        .times(1)
+        .respond_with(json_encoded(MultirackJoinCompleteResponse {
+            bootstore_generation: 2,
+        })),
+    );
+    let adopted: Rack = object_create(client, RACKS_URL, &adopt_request).await;
+    assert_eq!(adopted.identity.id, rack_id.into_untyped_uuid());
+    let unadopted = list_unadopted_racks(&cptestctx, 10).await;
+    assert!(unadopted.is_empty(), "unexpected unadopted racks: {unadopted:#?}");
+
+    join_service.verify_and_clear();
+    cptestctx.teardown().await;
+}
