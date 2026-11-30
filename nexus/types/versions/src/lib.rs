@@ -131,3 +131,5 @@ pub mod v2026_11_30_00;
 pub mod v2026_12_01_00;
 #[path = "add_operator_notes_to_update_status/mod.rs"]
 pub mod v2026_12_02_00;
+#[path = "silo_login_agreement/mod.rs"]
+pub mod v2026_12_02_01;
