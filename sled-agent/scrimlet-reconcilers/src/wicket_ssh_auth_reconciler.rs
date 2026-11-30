@@ -301,11 +301,11 @@ fn write_wicket_sshd_config_snippet(
             WicketSshAuthKind::Unauthenticated => {
                 writeln!(
                     f,
-                    "# wicket ssh auth: generation {} (unauthenticated)
-# Allow `wicket` to log in without a password
-PermitEmptyPasswords yes
-PasswordAuthentication yes
-AuthenticationMethods none",
+                    "# wicket ssh auth: generation {} (unauthenticated)\n\
+                     # Allow `wicket` to log in without a password\n\
+                     PermitEmptyPasswords yes\n\
+                     PasswordAuthentication yes\n\
+                     AuthenticationMethods none",
                     wicket_ssh_auth.generation,
                 )
             }
@@ -323,11 +323,11 @@ AuthenticationMethods none",
 
                 writeln!(
                     f,
-                    "# wicket ssh auth: generation {} (public key auth)
-# Require an authorized key to access `wicket`
-PubkeyAuthentication yes
-AuthenticationMethods publickey
-AuthorizedKeysFile {auth_keys_file}",
+                    "# wicket ssh auth: generation {} (public key auth)\n\
+                     # Require an authorized key to access `wicket`\n\
+                     PubkeyAuthentication yes\n\
+                     AuthenticationMethods publickey\n\
+                     AuthorizedKeysFile {auth_keys_file}",
                     wicket_ssh_auth.generation,
                 )
             }
