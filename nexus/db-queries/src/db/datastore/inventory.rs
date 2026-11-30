@@ -121,9 +121,9 @@ use omicron_common::api::external::ResourceType;
 use omicron_common::bail_unless;
 use omicron_uuid_kinds::CollectionUuid;
 use omicron_uuid_kinds::DatasetUuid;
+use omicron_uuid_kinds::DbBaseboardKind;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::GenericUuid;
-use omicron_uuid_kinds::HwBaseboardKind;
-use omicron_uuid_kinds::HwBaseboardUuid;
 use omicron_uuid_kinds::OmicronSledConfigUuid;
 use omicron_uuid_kinds::OmicronZoneUuid;
 use omicron_uuid_kinds::PhysicalDiskUuid;
@@ -3165,7 +3165,7 @@ impl DataStore {
         &self,
         opctx: &OpContext,
         baseboard_id: &BaseboardId,
-    ) -> Result<HwBaseboardUuid, Error> {
+    ) -> Result<DbBaseboardUuid, Error> {
         opctx.authorize(authz::Action::Read, &authz::INVENTORY).await?;
         let conn = self.pool_connection_authorized(opctx).await?;
         use nexus_db_schema::schema::hw_baseboard_id::dsl;
@@ -3173,9 +3173,9 @@ impl DataStore {
             .filter(dsl::serial_number.eq(baseboard_id.serial_number.clone()))
             .filter(dsl::part_number.eq(baseboard_id.part_number.clone()))
             .select(dsl::id)
-            .first_async::<DbTypedUuid<HwBaseboardKind>>(&*conn)
+            .first_async::<DbTypedUuid<DbBaseboardKind>>(&*conn)
             .await
-            .map(HwBaseboardUuid::from)
+            .map(DbBaseboardUuid::from)
             .map_err(|e| {
                 public_error_from_diesel_lookup(
                     e,

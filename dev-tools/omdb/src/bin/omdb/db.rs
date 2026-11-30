@@ -160,10 +160,10 @@ use omicron_generation_kinds::InstanceUpdaterGeneration;
 use omicron_generation_kinds::UpdateDispositionGeneration;
 use omicron_uuid_kinds::CollectionUuid;
 use omicron_uuid_kinds::DatasetUuid;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::DownstairsRegionUuid;
 use omicron_uuid_kinds::ExternalZpoolUuid;
 use omicron_uuid_kinds::GenericUuid;
-use omicron_uuid_kinds::HwBaseboardUuid;
 use omicron_uuid_kinds::InstanceUuid;
 use omicron_uuid_kinds::ParseError;
 use omicron_uuid_kinds::PhysicalDiskUuid;
@@ -7524,7 +7524,7 @@ async fn cmd_db_inventory_baseboard_ids(
     #[derive(Tabled)]
     #[tabled(rename_all = "SCREAMING_SNAKE_CASE")]
     struct BaseboardRow {
-        id: HwBaseboardUuid,
+        id: DbBaseboardUuid,
         part_number: String,
         serial_number: String,
     }
@@ -8652,7 +8652,7 @@ async fn cmd_db_trust_quorum_list_configs(
         state: String,
         threshold: u8,
         commit_crash_tolerance: u8,
-        coordinator_hardware_baseboard_id: HwBaseboardUuid,
+        coordinator_hardware_baseboard_id: DbBaseboardUuid,
         #[tabled(display_with = "datetime_rfc3339_concise")]
         time_created: DateTime<Utc>,
         #[tabled(display_with = "option_datetime_rfc3339_concise")]

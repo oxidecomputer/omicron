@@ -70,10 +70,10 @@ use omicron_generation_kinds::{
 };
 use omicron_uuid_kinds::DatasetKind;
 use omicron_uuid_kinds::DatasetUuid;
+use omicron_uuid_kinds::DbBaseboardKind;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::FmdHostCaseKind;
 use omicron_uuid_kinds::FmdResourceKind;
-use omicron_uuid_kinds::HwBaseboardKind;
-use omicron_uuid_kinds::HwBaseboardUuid;
 use omicron_uuid_kinds::InternalZpoolKind;
 use omicron_uuid_kinds::MupdateKind;
 use omicron_uuid_kinds::MupdateOverrideKind;
@@ -537,13 +537,13 @@ impl<'a> From<&'a Collection> for InvCollection {
 #[derive(Queryable, Insertable, Clone, Debug, Selectable, PartialEq, Eq)]
 #[diesel(table_name = hw_baseboard_id)]
 pub struct HwBaseboardId {
-    pub id: DbTypedUuid<HwBaseboardKind>,
+    pub id: DbTypedUuid<DbBaseboardKind>,
     pub part_number: String,
     pub serial_number: String,
 }
 
 impl HwBaseboardId {
-    pub fn id(&self) -> HwBaseboardUuid {
+    pub fn id(&self) -> DbBaseboardUuid {
         self.id.into()
     }
 }
@@ -551,7 +551,7 @@ impl HwBaseboardId {
 impl From<BaseboardId> for HwBaseboardId {
     fn from(c: BaseboardId) -> Self {
         HwBaseboardId {
-            id: HwBaseboardUuid::new_v4().into(),
+            id: DbBaseboardUuid::new_v4().into(),
             part_number: c.part_number,
             serial_number: c.serial_number,
         }
@@ -676,7 +676,7 @@ impl InvCollectionError {
 #[diesel(table_name = inv_service_processor)]
 pub struct InvServiceProcessor {
     pub inv_collection_id: DbTypedUuid<CollectionKind>,
-    pub hw_baseboard_id: DbTypedUuid<HwBaseboardKind>,
+    pub hw_baseboard_id: DbTypedUuid<DbBaseboardKind>,
     pub time_collected: DateTime<Utc>,
     pub source: String,
 
@@ -786,7 +786,7 @@ where
 #[diesel(table_name = inv_root_of_trust)]
 pub struct InvRootOfTrust {
     pub inv_collection_id: Uuid,
-    pub hw_baseboard_id: DbTypedUuid<HwBaseboardKind>,
+    pub hw_baseboard_id: DbTypedUuid<DbBaseboardKind>,
     pub time_collected: DateTime<Utc>,
     pub source: String,
 
@@ -846,7 +846,7 @@ impl From<InvRootOfTrust> for nexus_types::inventory::RotState {
 #[diesel(table_name = inv_host_phase_1_active_slot)]
 pub struct InvHostPhase1ActiveSlot {
     pub inv_collection_id: Uuid,
-    pub hw_baseboard_id: DbTypedUuid<HwBaseboardKind>,
+    pub hw_baseboard_id: DbTypedUuid<DbBaseboardKind>,
     pub time_collected: DateTime<Utc>,
     pub source: String,
 
@@ -868,7 +868,7 @@ impl From<InvHostPhase1ActiveSlot> for HostPhase1ActiveSlot {
 #[diesel(table_name = inv_host_phase_1_flash_hash)]
 pub struct InvHostPhase1FlashHash {
     pub inv_collection_id: Uuid,
-    pub hw_baseboard_id: DbTypedUuid<HwBaseboardKind>,
+    pub hw_baseboard_id: DbTypedUuid<DbBaseboardKind>,
     pub time_collected: DateTime<Utc>,
     pub source: String,
 
@@ -881,7 +881,7 @@ pub struct InvHostPhase1FlashHash {
 #[diesel(table_name = inv_caboose)]
 pub struct InvCaboose {
     pub inv_collection_id: Uuid,
-    pub hw_baseboard_id: DbTypedUuid<HwBaseboardKind>,
+    pub hw_baseboard_id: DbTypedUuid<DbBaseboardKind>,
     pub time_collected: DateTime<Utc>,
     pub source: String,
 
@@ -894,7 +894,7 @@ pub struct InvCaboose {
 #[diesel(table_name = inv_root_of_trust_page)]
 pub struct InvRotPage {
     pub inv_collection_id: Uuid,
-    pub hw_baseboard_id: DbTypedUuid<HwBaseboardKind>,
+    pub hw_baseboard_id: DbTypedUuid<DbBaseboardKind>,
     pub time_collected: DateTime<Utc>,
     pub source: String,
 
@@ -954,7 +954,7 @@ pub struct InvSledAgent {
     pub time_collected: DateTime<Utc>,
     pub source: String,
     pub sled_id: DbTypedUuid<SledKind>,
-    pub hw_baseboard_id: Option<DbTypedUuid<HwBaseboardKind>>,
+    pub hw_baseboard_id: Option<DbTypedUuid<DbBaseboardKind>>,
     pub sled_agent_ip: ipv6::Ipv6Addr,
     pub sled_agent_port: SqlU16,
     pub sled_role: SledRole,
@@ -2467,7 +2467,7 @@ pub struct InvPowerShelfPsu {
     pub time_collected: DateTime<Utc>,
     pub source: String,
     /// Baseboard ID of the PSC.
-    pub psc_baseboard_id: DbTypedUuid<HwBaseboardKind>,
+    pub psc_baseboard_id: DbTypedUuid<DbBaseboardKind>,
     pub location: InvPsuSlot,
     pub presence: SpComponentPresence,
     /// The Hubris device type string in the SP's inventory. This identifies

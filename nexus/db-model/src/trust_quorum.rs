@@ -14,8 +14,8 @@ use nexus_db_schema::schema::{
 use nexus_types::trust_quorum::{
     TrustQuorumConfigState, TrustQuorumMemberState,
 };
-use omicron_uuid_kinds::HwBaseboardKind;
-use omicron_uuid_kinds::HwBaseboardUuid;
+use omicron_uuid_kinds::DbBaseboardKind;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::RackKind;
 use serde::{Deserialize, Serialize};
 
@@ -109,7 +109,7 @@ pub struct TrustQuorumConfiguration {
     pub state: DbTrustQuorumConfigurationState,
     pub threshold: SqlU8,
     pub commit_crash_tolerance: SqlU8,
-    pub coordinator: DbTypedUuid<HwBaseboardKind>,
+    pub coordinator: DbTypedUuid<DbBaseboardKind>,
     pub encrypted_rack_secrets_salt: Option<String>,
     pub encrypted_rack_secrets: Option<Vec<u8>>,
     pub time_created: DateTime<Utc>,
@@ -120,7 +120,7 @@ pub struct TrustQuorumConfiguration {
 }
 
 impl TrustQuorumConfiguration {
-    pub fn coordinator(&self) -> HwBaseboardUuid {
+    pub fn coordinator(&self) -> DbBaseboardUuid {
         self.coordinator.into()
     }
 }
@@ -130,7 +130,7 @@ impl TrustQuorumConfiguration {
 pub struct TrustQuorumMember {
     pub rack_id: DbTypedUuid<RackKind>,
     pub epoch: i64,
-    pub hw_baseboard_id: DbTypedUuid<HwBaseboardKind>,
+    pub hw_baseboard_id: DbTypedUuid<DbBaseboardKind>,
     pub state: DbTrustQuorumMemberState,
     pub share_digest: Option<String>,
     pub time_prepared: Option<DateTime<Utc>>,

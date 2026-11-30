@@ -4,7 +4,7 @@
 
 use crate::typed_uuid::DbTypedUuid;
 use nexus_db_schema::schema::sled_underlay_subnet_allocation;
-use omicron_uuid_kinds::HwBaseboardKind;
+use omicron_uuid_kinds::DbBaseboardKind;
 use omicron_uuid_kinds::RackKind;
 use omicron_uuid_kinds::SledKind;
 
@@ -15,5 +15,5 @@ pub struct SledUnderlaySubnetAllocation {
     pub rack_id: DbTypedUuid<RackKind>,
     pub sled_id: DbTypedUuid<SledKind>,
     pub subnet_octet: i16,
-    pub hw_baseboard_id: DbTypedUuid<HwBaseboardKind>,
+    pub hw_baseboard_id: DbTypedUuid<DbBaseboardKind>,
 }
