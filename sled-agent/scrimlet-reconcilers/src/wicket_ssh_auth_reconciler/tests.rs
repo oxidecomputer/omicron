@@ -1130,7 +1130,7 @@ mod smf {
 
     #[test]
     fn smf_refresh_succeeds_against_isolated_configd() {
-        let isolated = IsolatedConfigd::builder(SSHD_SERVICE_NAME)
+        let isolated = IsolatedConfigd::builder(sshd_smf::SERVICE_NAME)
             .unwrap()
             .build()
             .unwrap();
@@ -1149,7 +1149,7 @@ mod smf {
 
         let err = RealSshdRefresher::refresh_via_scf_handle(&scf).unwrap_err();
         assert!(
-            err.to_string().contains(SSHD_SERVICE_NAME),
+            err.to_string().contains(sshd_smf::SERVICE_NAME),
             "unexpected error: {err:#}",
         );
     }
