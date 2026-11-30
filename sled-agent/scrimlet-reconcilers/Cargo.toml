@@ -37,6 +37,7 @@ sled-agent-config-reconciler.workspace = true
 sled-agent-types.workspace = true
 slog.workspace = true
 slog-error-chain.workspace = true
+swrite.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

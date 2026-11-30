@@ -37,6 +37,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
+use swrite::SWrite;
+use swrite::swrite;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
@@ -316,8 +318,7 @@ AuthenticationMethods none",
                 let mut auth_keys_file =
                     format!("/{WICKET_AUTHORIZED_KEYS_PATH}");
                 if *allow_support_keys {
-                    auth_keys_file
-                        .push_str(&format!(" /{SUPPORT_AUTHORIZED_KEYS_PATH}"));
+                    swrite!(auth_keys_file, " /{SUPPORT_AUTHORIZED_KEYS_PATH}");
                 }
 
                 writeln!(
