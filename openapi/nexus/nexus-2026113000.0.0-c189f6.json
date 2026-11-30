@@ -24087,7 +24087,7 @@
             "$ref": "#/components/schemas/InstanceState"
           },
           "stop_timeout_seconds": {
-            "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nIf the timeout period is configured for zero seconds, the instance is stopped as if power was immediately pulled; no notification is sent to the guest.",
+            "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nIf the timeout period is configured for zero seconds, the instance is stopped as if power was immediately pulled; no notification is sent to the guest.\n\nThis timeout period applies when the instance is non-forcefully stopped for any reason, including when waiting for a guest to stop as part of a call to the `instance_reboot` API. A stop or reboot request with `force: true` bypasses this timeout.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/StopTimeoutSeconds"
@@ -24889,7 +24889,7 @@
             ]
           },
           "stop_timeout_seconds": {
-            "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nIf the timeout period is configured for zero seconds, the instance is stopped as if power was immediately pulled; no notification is sent to the guest.\n\nThis timeout applies starting from the next instance stop after the update completes; if a shutdown is in progress when the instance is updated, that in-progress shutdown's timeout (if any) is not altered.",
+            "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nIf the timeout period is configured for zero seconds, the instance is stopped as if power was immediately pulled; no notification is sent to the guest.\n\nThis timeout period applies when the instance is non-forcefully stopped for any reason, including when waiting for a guest to stop as part of a call to the `instance_reboot` API. A stop or reboot request with `force: true` bypasses this timeout.\n\nThis timeout applies starting from the next instance stop after the update completes; if a shutdown is in progress when the instance is updated, that in-progress shutdown's timeout (if any) is not altered.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/StopTimeoutSeconds"

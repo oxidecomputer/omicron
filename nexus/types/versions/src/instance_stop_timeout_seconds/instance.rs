@@ -172,6 +172,11 @@ pub struct Instance {
     /// If the timeout period is configured for zero seconds, the instance is
     /// stopped as if power was immediately pulled; no notification is sent to
     /// the guest.
+    ///
+    /// This timeout period applies when the instance is non-forcefully stopped
+    /// for any reason, including when waiting for a guest to stop as part of a
+    /// call to the `instance_reboot` API. A stop or reboot request with
+    /// `force: true` bypasses this timeout.
     pub stop_timeout_seconds: StopTimeoutSeconds,
 }
 
@@ -409,6 +414,11 @@ pub struct InstanceUpdate {
     /// If the timeout period is configured for zero seconds, the instance is
     /// stopped as if power was immediately pulled; no notification is sent to
     /// the guest.
+    ///
+    /// This timeout period applies when the instance is non-forcefully stopped
+    /// for any reason, including when waiting for a guest to stop as part of a
+    /// call to the `instance_reboot` API. A stop or reboot request with
+    /// `force: true` bypasses this timeout.
     ///
     /// This timeout applies starting from the next instance stop after the
     /// update completes; if a shutdown is in progress when the instance is
