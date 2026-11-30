@@ -110,8 +110,8 @@ use omicron_common::bail_unless;
 use omicron_generation_kinds::Generation;
 use omicron_uuid_kinds::BlueprintKind;
 use omicron_uuid_kinds::BlueprintUuid;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::GenericUuid;
-use omicron_uuid_kinds::HwBaseboardUuid;
 use omicron_uuid_kinds::OmicronZoneUuid;
 use omicron_uuid_kinds::SledUuid;
 use omicron_uuid_kinds::TypedUuid;
@@ -3234,7 +3234,7 @@ async fn insert_pending_mgs_update(
 // Helper to process BpPendingMgsUpdateComponent rows
 fn process_update_row<T>(
     row: T,
-    baseboards_by_id: &BTreeMap<HwBaseboardUuid, Arc<BaseboardId>>,
+    baseboards_by_id: &BTreeMap<DbBaseboardUuid, Arc<BaseboardId>>,
     pending_mgs_updates: &mut PendingMgsUpdates,
     blueprint_id: &TypedUuid<BlueprintKind>,
 ) -> Result<(), Error>

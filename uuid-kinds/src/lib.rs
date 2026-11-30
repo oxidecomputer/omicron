@@ -55,6 +55,7 @@ impl_typed_uuid_kinds! {
         Collection = {},
         ConsoleSession = {},
         Dataset = {},
+        DbBaseboard = {},
         DemoSaga = {},
         // A virtual disk (the customer-facing `disk` resource), as opposed to
         // PhysicalDisk below.
@@ -68,7 +69,6 @@ impl_typed_uuid_kinds! {
         Fact = {},
         FmdHostCase = {},
         FmdResource = {},
-        HwBaseboard = {},
         Instance = {},
         InternalZpool = {},
         IpPool = {},

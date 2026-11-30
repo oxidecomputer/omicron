@@ -69,8 +69,8 @@ use omicron_common::api::external::UpdateResult;
 use omicron_common::api::external::UserId;
 use omicron_common::api::internal::shared::PrivateIpConfig;
 use omicron_common::bail_unless;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::GenericUuid;
-use omicron_uuid_kinds::HwBaseboardUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SiloUserUuid;
 use omicron_uuid_kinds::SledUuid;
@@ -344,7 +344,7 @@ impl DataStore {
         &self,
         opctx: &OpContext,
         rack_id: RackUuid,
-        hw_baseboard_id: HwBaseboardUuid,
+        hw_baseboard_id: DbBaseboardUuid,
     ) -> Result<SledUnderlayAllocationResult, Error> {
         // Fetch all the existing allocations via self.rack_id
         let allocations = self.rack_subnet_allocations(opctx, rack_id).await?;
@@ -2713,7 +2713,7 @@ mod test {
                 rack_id: to_db_typed_uuid(rack_id),
                 sled_id: SledUuid::new_v4().into(),
                 subnet_octet: 33 + i,
-                hw_baseboard_id: HwBaseboardUuid::new_v4().into(),
+                hw_baseboard_id: DbBaseboardUuid::new_v4().into(),
             };
             datastore
                 .sled_subnet_allocation_insert(&opctx, &allocation)
@@ -2733,7 +2733,7 @@ mod test {
             rack_id: to_db_typed_uuid(rack_id),
             sled_id: SledUuid::new_v4().into(),
             subnet_octet: 37,
-            hw_baseboard_id: HwBaseboardUuid::new_v4().into(),
+            hw_baseboard_id: DbBaseboardUuid::new_v4().into(),
         };
         let _err = datastore
             .sled_subnet_allocation_insert(&opctx, &should_fail_allocation)
@@ -2751,7 +2751,7 @@ mod test {
 
         should_fail_allocation.subnet_octet = 39;
         should_fail_allocation.hw_baseboard_id =
-            HwBaseboardUuid::new_v4().into();
+            DbBaseboardUuid::new_v4().into();
         let _err = datastore
             .sled_subnet_allocation_insert(&opctx, &should_fail_allocation)
             .await
@@ -2762,7 +2762,7 @@ mod test {
             rack_id: to_db_typed_uuid(rack_id),
             sled_id: SledUuid::new_v4().into(),
             subnet_octet: 32,
-            hw_baseboard_id: HwBaseboardUuid::new_v4().into(),
+            hw_baseboard_id: DbBaseboardUuid::new_v4().into(),
         };
         let _err = datastore
             .sled_subnet_allocation_insert(&opctx, &should_fail_allocation)
@@ -2799,7 +2799,7 @@ mod test {
         let mut hw_baseboard_ids = vec![];
         let mut allocated_octets = vec![];
         for _ in 0..5 {
-            let hw_baseboard_id = HwBaseboardUuid::new_v4();
+            let hw_baseboard_id = DbBaseboardUuid::new_v4();
             hw_baseboard_ids.push(hw_baseboard_id);
             allocated_octets.push(
                 match datastore
