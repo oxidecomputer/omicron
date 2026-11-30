@@ -1958,6 +1958,7 @@ mod tests {
         IsLrtqUpgrade, TrustQuorumConfigState, TrustQuorumMemberState,
     };
     use omicron_test_utils::dev::test_setup_log;
+    use omicron_uuid_kinds::DbBaseboardUuid;
     use omicron_uuid_kinds::PhysicalDiskUuid;
     use omicron_uuid_kinds::RackUuid;
     use omicron_uuid_kinds::SledUuid;
@@ -1973,7 +1974,7 @@ mod tests {
         use nexus_db_schema::schema::hw_baseboard_id::dsl;
         let mut hw_baseboard_ids: Vec<_> = (0..10)
             .map(|_| HwBaseboardId {
-                id: Uuid::new_v4(),
+                id: DbBaseboardUuid::new_v4().into(),
                 part_number: "test-part".to_string(),
                 serial_number: Uuid::new_v4().to_string(),
             })
@@ -2117,7 +2118,7 @@ mod tests {
         let conn = datastore.pool_connection_for_tests().await.unwrap();
 
         let hw = |part: &str, serial: &str| HwBaseboardId {
-            id: Uuid::new_v4(),
+            id: DbBaseboardUuid::new_v4().into(),
             part_number: part.to_string(),
             serial_number: serial.to_string(),
         };
