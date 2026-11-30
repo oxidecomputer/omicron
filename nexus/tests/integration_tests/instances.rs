@@ -57,7 +57,7 @@ use nexus_types::external_api::instance::IpAssignment;
 use nexus_types::external_api::instance::PrivateIpStackCreate;
 use nexus_types::external_api::instance::PrivateIpv4StackCreate;
 use nexus_types::external_api::instance::PrivateIpv6StackCreate;
-use nexus_types::external_api::instance::StopTimeoutSecs;
+use nexus_types::external_api::instance::StopTimeoutSeconds;
 use nexus_types::external_api::instance::{
     Instance, InstanceAutoRestartPolicy, InstanceCpuCount, InstanceCpuPlatform,
     InstanceState,
@@ -5825,7 +5825,7 @@ async fn test_updating_missing_instance_is_not_found(
             memory: ByteCount::from_gibibytes_u32(0),
             multicast_groups: None,
             enable_jumbo_frames: false,
-            stop_timeout_seconds: instance::StopTimeoutSecs::ZERO,
+            stop_timeout_seconds: instance::StopTimeoutSeconds::ZERO,
         },
         http::StatusCode::NOT_FOUND,
     )
@@ -9537,7 +9537,7 @@ async fn can_create_instance_with_multiple_nics_and_ephemeral_ip(
 async fn setup_shutdown_test_instance_and_mock_propolis(
     cptestctx: &ControlPlaneTestContext,
     instance_name: &str,
-    stop_timeout_seconds: instance::StopTimeoutSecs,
+    stop_timeout_seconds: instance::StopTimeoutSeconds,
 ) -> (Instance, std::net::SocketAddr) {
     let client = &cptestctx.external_client;
     create_project_and_pool(&client).await;
@@ -9631,7 +9631,7 @@ async fn test_instances_stop_timeout_force_hardstop_during_soft(
 
     // Create an instance with soft shutdown policy.
     const TIMEOUT_SECS: u64 = 42;
-    let timeout = StopTimeoutSecs::try_from(TIMEOUT_SECS).unwrap();
+    let timeout = StopTimeoutSeconds::try_from(TIMEOUT_SECS).unwrap();
     let (instance, propolis_addr) =
         setup_shutdown_test_instance_and_mock_propolis(
             &cptestctx,
@@ -9664,7 +9664,7 @@ async fn test_instances_stop_timeout_force_hardstop(
     let client = &cptestctx.external_client;
     let instance_name = "resonance-cascade";
     const TIMEOUT_SECS: u64 = 531;
-    let timeout = StopTimeoutSecs::try_from(TIMEOUT_SECS).unwrap();
+    let timeout = StopTimeoutSeconds::try_from(TIMEOUT_SECS).unwrap();
 
     let (instance, propolis_addr) =
         setup_shutdown_test_instance_and_mock_propolis(
@@ -9692,7 +9692,7 @@ async fn test_instances_stop_timeout_change_policy_and_send_hardstop_during_soft
     let client = &cptestctx.external_client;
     let instance_name = "resonance-cascade";
     const TIMEOUT_SECS: u64 = 42;
-    let timeout = StopTimeoutSecs::try_from(TIMEOUT_SECS).unwrap();
+    let timeout = StopTimeoutSeconds::try_from(TIMEOUT_SECS).unwrap();
 
     let (instance_soft, propolis_addr) =
         setup_shutdown_test_instance_and_mock_propolis(
@@ -9714,13 +9714,13 @@ async fn test_instances_stop_timeout_change_policy_and_send_hardstop_during_soft
         client,
         &instance_soft.identity.id,
         instance_compute_update(&instance_soft, |update| {
-            update.stop_timeout_seconds = instance::StopTimeoutSecs::ZERO;
+            update.stop_timeout_seconds = instance::StopTimeoutSeconds::ZERO;
         }),
     )
     .await;
     assert_eq!(
         instance_hard.stop_timeout_seconds,
-        instance::StopTimeoutSecs::ZERO
+        instance::StopTimeoutSeconds::ZERO
     );
 
     // stop without forcing, still is hard-off due to new policy
@@ -9739,7 +9739,7 @@ async fn test_instances_stop_timeout_change_timeout_and_resend(
     let instance_name = "resonance-cascade";
 
     const TIMEOUT_SECS: u64 = 321;
-    let timeout = StopTimeoutSecs::try_from(TIMEOUT_SECS).unwrap();
+    let timeout = StopTimeoutSeconds::try_from(TIMEOUT_SECS).unwrap();
     let (instance_default, propolis_addr) =
         setup_shutdown_test_instance_and_mock_propolis(
             &cptestctx,
@@ -9757,7 +9757,7 @@ async fn test_instances_stop_timeout_change_timeout_and_resend(
     );
 
     const NEW_TIMEOUT_SECS: u64 = 76;
-    let new_timeout = StopTimeoutSecs::try_from(NEW_TIMEOUT_SECS).unwrap();
+    let new_timeout = StopTimeoutSeconds::try_from(NEW_TIMEOUT_SECS).unwrap();
     let instance_soft = expect_instance_reconfigure_ok(
         client,
         &instance_default.identity.id,
@@ -9784,7 +9784,7 @@ async fn test_instances_stop_timeout_reboot(
     let client = &cptestctx.external_client;
     let instance_name = "resonance-cascade";
     const TIMEOUT_SECS: u64 = 531;
-    let timeout = StopTimeoutSecs::try_from(TIMEOUT_SECS).unwrap();
+    let timeout = StopTimeoutSeconds::try_from(TIMEOUT_SECS).unwrap();
 
     let (instance, propolis_addr) =
         setup_shutdown_test_instance_and_mock_propolis(
@@ -9810,7 +9810,7 @@ async fn test_instances_stop_timeout_reboot_after_stop(
     let client = &cptestctx.external_client;
     let instance_name = "resonance-cascade";
     const TIMEOUT_SECS: u64 = 531;
-    let timeout = StopTimeoutSecs::try_from(TIMEOUT_SECS).unwrap();
+    let timeout = StopTimeoutSeconds::try_from(TIMEOUT_SECS).unwrap();
 
     let (instance, propolis_addr) =
         setup_shutdown_test_instance_and_mock_propolis(

@@ -43,19 +43,19 @@ use crate::v2026_11_11_00::instance::{
     JsonSchema,
 )]
 #[serde(try_from = "u64", into = "u64")]
-pub struct StopTimeoutSecs(#[schemars(range(min = 0, max = 900))] u64);
+pub struct StopTimeoutSeconds(#[schemars(range(min = 0, max = 900))] u64);
 
 // schemars(range(max)) above is required to be a *literal*. this is the same
 // trick as taken with `AcpiTimeoutSecs` in the previous API version. as with
 // there, if you have changed `MAX` and caused this assert to fire, change the
 // schemars() bounds above, and fix the constant here to match.
-const _: () = const { assert!(StopTimeoutSecs::MAX == 900) };
+const _: () = const { assert!(StopTimeoutSeconds::MAX == 900) };
 
-impl StopTimeoutSecs {
+impl StopTimeoutSeconds {
     const MAX: u64 = 900;
 
-    pub const ZERO: StopTimeoutSecs = const {
-        match StopTimeoutSecs::from_u64(0) {
+    pub const ZERO: StopTimeoutSeconds = const {
+        match StopTimeoutSeconds::from_u64(0) {
             Ok(timeout) => timeout,
             Err(_e) => {
                 panic!("zero wasn't a valid stop timeout?");
@@ -64,8 +64,8 @@ impl StopTimeoutSecs {
     };
 }
 
-impl StopTimeoutSecs {
-    // const glue to convert a u64 to StopTimeoutSecs, entirely so `ZERO` above
+impl StopTimeoutSeconds {
+    // const glue to convert a u64 to StopTimeoutSeconds, entirely so `ZERO` above
     // can also be const. This is used in `TryFrom<u64>` below so that there's
     // a normal `TryFrom` to use elsewhere, and to give a slightly better error
     // message.
@@ -78,13 +78,13 @@ impl StopTimeoutSecs {
     }
 }
 
-impl From<StopTimeoutSecs> for u64 {
-    fn from(value: StopTimeoutSecs) -> Self {
+impl From<StopTimeoutSeconds> for u64 {
+    fn from(value: StopTimeoutSeconds) -> Self {
         value.0
     }
 }
 
-impl TryFrom<u64> for StopTimeoutSecs {
+impl TryFrom<u64> for StopTimeoutSeconds {
     type Error = anyhow::Error;
 
     fn try_from(value: u64) -> Result<Self, Self::Error> {
@@ -97,8 +97,8 @@ impl TryFrom<u64> for StopTimeoutSecs {
     }
 }
 
-impl From<StopTimeoutSecs> for InstanceShutdownPolicy {
-    fn from(value: StopTimeoutSecs) -> Self {
+impl From<StopTimeoutSeconds> for InstanceShutdownPolicy {
+    fn from(value: StopTimeoutSeconds) -> Self {
         match value.0 {
             0 => InstanceShutdownPolicy::HardOff,
             n => {
@@ -113,7 +113,7 @@ impl From<StopTimeoutSecs> for InstanceShutdownPolicy {
     }
 }
 
-impl From<InstanceShutdownPolicy> for StopTimeoutSecs {
+impl From<InstanceShutdownPolicy> for StopTimeoutSeconds {
     fn from(value: InstanceShutdownPolicy) -> Self {
         let timeout = match value {
             InstanceShutdownPolicy::HardOff => 0,
@@ -124,7 +124,7 @@ impl From<InstanceShutdownPolicy> for StopTimeoutSecs {
 
         // `stop_timeout_seconds_and_shutdown_policy_are_equivalent`
         // exhaustively covers that these are identically expressive.
-        StopTimeoutSecs::try_from(timeout)
+        StopTimeoutSeconds::try_from(timeout)
             .expect("instance_stop_timeout_seconds tests this cannot fail")
     }
 }
@@ -172,7 +172,7 @@ pub struct Instance {
     /// If the timeout period is configured for zero seconds, the instance is
     /// stopped as if power was immediately pulled; no notification is sent to
     /// the guest.
-    pub stop_timeout_seconds: StopTimeoutSecs,
+    pub stop_timeout_seconds: StopTimeoutSeconds,
 }
 
 impl From<Instance> for v2026_11_11_00::instance::Instance {
@@ -309,7 +309,7 @@ pub struct InstanceCreate {
     /// If not provided, the timeout period will be set to zero, meaning instance
     /// stop will be immediate with no notification.
     #[serde(default)]
-    pub stop_timeout_seconds: StopTimeoutSecs,
+    pub stop_timeout_seconds: StopTimeoutSeconds,
 }
 
 impl From<v2026_11_11_00::instance::InstanceCreate> for InstanceCreate {
@@ -413,7 +413,7 @@ pub struct InstanceUpdate {
     /// This timeout applies starting from the next instance stop after the
     /// update completes; if a shutdown is in progress when the instance is
     /// updated, that in-progress shutdown's timeout (if any) is not altered.
-    pub stop_timeout_seconds: StopTimeoutSecs,
+    pub stop_timeout_seconds: StopTimeoutSeconds,
 }
 
 impl From<v2026_11_11_00::instance::InstanceUpdate> for InstanceUpdate {
@@ -422,8 +422,8 @@ impl From<v2026_11_11_00::instance::InstanceUpdate> for InstanceUpdate {
             // From the old API docs:
             // > If not provided, the current default policy will be selected
             // > (hard power of without an ACPI soft shutdown)
-            None => StopTimeoutSecs::ZERO,
-            Some(policy) => StopTimeoutSecs::from(policy),
+            None => StopTimeoutSeconds::ZERO,
+            Some(policy) => StopTimeoutSeconds::from(policy),
         };
         Self {
             ncpus: old.ncpus,
@@ -444,7 +444,7 @@ mod test {
 
     #[test]
     fn stop_timeout_seconds_and_shutdown_policy_are_equivalent() {
-        assert_eq!(AcpiTimeoutSecs::MAX, StopTimeoutSecs::MAX);
+        assert_eq!(AcpiTimeoutSecs::MAX, StopTimeoutSeconds::MAX);
 
         fn as_shutdown_policy(
             i: u64,
@@ -457,9 +457,9 @@ mod test {
             }
         }
 
-        for i in 0..(StopTimeoutSecs::MAX + 100) {
+        for i in 0..(StopTimeoutSeconds::MAX + 100) {
             let as_shutdown_policy = as_shutdown_policy(i);
-            let as_timeout = StopTimeoutSecs::try_from(i);
+            let as_timeout = StopTimeoutSeconds::try_from(i);
 
             match (as_shutdown_policy, as_timeout) {
                 (Ok(InstanceShutdownPolicy::HardOff), Ok(timeout)) => {
@@ -476,13 +476,13 @@ mod test {
                 (Err(_), Err(_)) => {
                     // If some timeout seconds is unreasonable as the older
                     // InstanceShutdownPolicy, it is also an unreasonable
-                    // StopTimeoutSecs.
+                    // StopTimeoutSeconds.
                 }
                 (as_shutdown_policy, as_timeout) => {
                     panic!(
                         "{} seconds was interpreted incompatibly:
   InstanceShutdownPolicy: {:?}
-  StopTimeoutSecs: {:?}",
+  StopTimeoutSeconds: {:?}",
                         i, as_shutdown_policy, as_timeout,
                     );
                 }

@@ -205,7 +205,7 @@ pub mod instance {
     pub use crate::v2026_11_23_00::instance::Instance;
     pub use crate::v2026_11_23_00::instance::InstanceCreate;
     pub use crate::v2026_11_23_00::instance::InstanceUpdate;
-    pub use crate::v2026_11_23_00::instance::StopTimeoutSecs;
+    pub use crate::v2026_11_23_00::instance::StopTimeoutSeconds;
 }
 
 pub mod internet_gateway {

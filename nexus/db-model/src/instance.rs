@@ -914,7 +914,7 @@ mod tests {
             multicast_groups: Vec::new(),
             enable_jumbo_frames: false,
             // explicitly set hard-off
-            stop_timeout_seconds: instance_types::StopTimeoutSecs::ZERO,
+            stop_timeout_seconds: instance_types::StopTimeoutSeconds::ZERO,
         };
         let instance_id = InstanceUuid::from_untyped_uuid(Uuid::new_v4());
         let project_id = ProjectUuid::from_untyped_uuid(Uuid::new_v4());
