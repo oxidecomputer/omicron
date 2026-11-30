@@ -20,15 +20,11 @@ use nexus_types::internal_api::params::{
 };
 use nexus_types::saga::saga_action_failed;
 use omicron_common::api::external::Error;
-use omicron_common::backoff::{
-    BackoffError, retry_notify_ext, retry_policy_internal_service,
-};
 use omicron_uuid_kinds::{GenericUuid, InstanceUuid, PropolisUuid, SledUuid};
 use serde::Deserialize;
 use serde::Serialize;
 use sled_agent_client::types::InstanceMigrationTargetParams;
 use slog::warn;
-use slog_error_chain::InlineErrorChain;
 use std::net::{Ipv6Addr, SocketAddr};
 use steno::ActionError;
 use steno::Node;
@@ -417,14 +413,23 @@ async fn sim_destroy_vmm_record(
         &params.serialized_authn,
     );
 
+    let instance_id = InstanceUuid::from_untyped_uuid(params.instance.id());
     let propolis_id = sagactx.lookup::<PropolisUuid>("dst_propolis_id")?;
     info!(
         osagactx.log(),
         "destroying vmm record for migration unwind";
         "propolis_id" => %propolis_id,
+        "instance_id" => %instance_id,
     );
 
-    osagactx.datastore().vmm_mark_saga_unwound(&opctx, &propolis_id).await?;
+    super::instance_common::ensure_vmm_record_unwound(
+        &sagactx,
+        &opctx,
+        &instance_id,
+        &propolis_id,
+    )
+    .await;
+
     Ok(())
 }
 
@@ -546,6 +551,7 @@ async fn sim_ensure_destination_propolis_undo(
 ) -> Result<(), anyhow::Error> {
     let params = sagactx.saga_params::<Params>()?;
     let osagactx = sagactx.user_data();
+
     let dst_propolis_id = sagactx.lookup::<PropolisUuid>("dst_propolis_id")?;
     let dst_sled_id = sagactx.lookup::<SledUuid>("dst_sled_id")?;
     let db_instance =
@@ -557,39 +563,14 @@ async fn sim_ensure_destination_propolis_undo(
           "sled_id" => %dst_sled_id,
           "prev_runtime_state" => ?db_instance.runtime());
 
-    // `ensure_vmm_unregistered` will not retry errors checking if the sled is
-    // out of service (which may include potentially transient errors querying
-    // the database), nor will it retry errors from the sled-agent that
-    // progenitor-extras considers "permanent". Therefore, we wrap the entire
-    // thing in a second retry loop, so that the saga doesn't get stuck.
-    retry_notify_ext(
-        retry_policy_internal_service(),
-        || async {
-            super::instance_common::ensure_vmm_unregistered(
-                &sagactx,
-                &params.serialized_authn,
-                instance_id,
-                dst_propolis_id,
-                dst_sled_id,
-            )
-            .await
-            .map_err(BackoffError::transient)
-        },
-        |error, call_count, total_duration| {
-            warn!(
-                osagactx.log(),
-                "migration saga: failed to unregister destination VMM; \
-                 retrying";
-                "instance_id" => %instance_id,
-                "dst_propolis_id" => %dst_propolis_id,
-                "dst_sled_id" => %dst_sled_id,
-                "call_count" => call_count,
-                "total_duration" => ?total_duration,
-                InlineErrorChain::new(&error),
-            );
-        },
+    super::instance_common::ensure_vmm_unregistered(
+        &sagactx,
+        &params.serialized_authn,
+        instance_id,
+        dst_propolis_id,
+        dst_sled_id,
     )
-    .await?;
+    .await;
 
     Ok(())
 }
@@ -604,7 +585,7 @@ async fn sim_instance_migrate(
         &params.serialized_authn,
     );
 
-    let db_instance =
+    let mut db_instance =
         sagactx.lookup::<db::model::Instance>("set_migration_ids")?;
 
     let src_vmm_addr = SocketAddr::new(
@@ -618,6 +599,12 @@ async fn sim_instance_migrate(
           "instance_id" => %db_instance.id(),
           "dst_vmm_record" => ?dst_vmm,
           "src_propolis_id" => %src_propolis_id);
+
+    let (.., authz_instance) = LookupPath::new(&opctx, osagactx.datastore())
+        .instance_id(db_instance.id())
+        .lookup_for(authz::Action::Modify)
+        .await
+        .map_err(saga_action_failed)?;
 
     // TODO-correctness: This needs to be retried if a transient error occurs to
     // avoid a problem like the following:
@@ -637,8 +624,9 @@ async fn sim_instance_migrate(
         .nexus()
         .instance_request_state(
             &opctx,
-            &db_instance,
-            &Some(dst_vmm),
+            &authz_instance,
+            &mut db_instance,
+            &mut Some(dst_vmm),
             InstanceStateChangeRequest::Migrate(
                 InstanceMigrationTargetParams {
                     src_propolis_addr: src_vmm_addr.to_string(),

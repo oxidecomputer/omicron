@@ -5831,7 +5831,7 @@
             "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nIf the timeout period is configured for zero seconds, the instance is stopped as if power was immediately pulled; no notification is sent to the guest.",
             "allOf": [
               {
-                "$ref": "#/components/schemas/StopTimeoutSecs"
+                "$ref": "#/components/schemas/StopTimeoutSeconds"
               }
             ]
           },
@@ -10310,7 +10310,7 @@
           "weight"
         ]
       },
-      "StopTimeoutSecs": {
+      "StopTimeoutSeconds": {
         "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nA timeout period of zero seconds results in no power button signal, instead stopping the instance immediately. This is analogous to simply pulling power from the instance; no notification is sent to the guest.",
         "type": "integer",
         "format": "uint64",
