@@ -311,12 +311,15 @@ AuthenticationMethods none",
                 allow_support_keys,
                 authorized_keys: _,
             } => {
+                // Build up the `AuthorizedKeysFile` value; this is a
+                // space-separated list of `authorized_keys` files.
                 let mut auth_keys_file =
                     format!("/{WICKET_AUTHORIZED_KEYS_PATH}");
                 if *allow_support_keys {
                     auth_keys_file
                         .push_str(&format!(" /{SUPPORT_AUTHORIZED_KEYS_PATH}"));
                 }
+
                 writeln!(
                     f,
                     "# wicket ssh auth: generation {} (public key auth)
@@ -790,6 +793,12 @@ impl WicketSshAuthActor {
                 // config yet - should we try to account for that (presumably by
                 // polling sshd's state somehow before returning?). For now we
                 // don't, and assume that a successful refresh is sufficient.
+                //
+                // Additionally, using `refresh()` as we are means any existing
+                // wicket sessions won't be killed; we assume that's also
+                // acceptable. (If it's not, I think we'd need to do something
+                // more invasive to explicitly kill open sessions; I don't
+                // think a `.restart()` would do it either.)
                 info!(
                     self.log,
                     "successfully refreshed sshd config in running switch zone";
