@@ -385,50 +385,23 @@ impl MulticastGroupReconciler {
 /// [RFC 7346]: https://www.rfc-editor.org/rfc/rfc7346
 /// [binary probing]: https://courses.grainger.illinois.edu/CS473/fa2025/notes/05-hashing.pdf
 fn map_external_to_underlay_ip(external_ip: IpAddr, salt: u8) -> IpAddr {
-    // Derive constants from the default underlay multicast subnet
-    const HOST_BITS: u32 = 128 - UNDERLAY_MULTICAST_SUBNET.width() as u32;
-    let prefix_base =
-        u128::from_be_bytes(UNDERLAY_MULTICAST_SUBNET.addr().octets());
-
-    map_external_to_underlay_ip_impl(prefix_base, HOST_BITS, external_ip, salt)
-}
-
-/// Core implementation: maps external multicast IP to underlay IPv6 address.
-///
-/// Separated for testing purposes.
-///
-/// Parameters:
-/// - `prefix_base`: Network prefix as u128 (e.g., ff04:: → 0xff04_0000_...)
-/// - `host_bits`: Number of host bits (e.g., 64 for a /64 prefix)
-/// - `external_ip`: The external multicast address to map
-/// - `salt`: XOR perturbation for collision avoidance (0-255)
-///
-/// Returns: The mapped underlay IPv6 address
-fn map_external_to_underlay_ip_impl(
-    prefix_base: u128,
-    host_bits: u32,
-    external_ip: IpAddr,
-    salt: u8,
-) -> IpAddr {
-    let host_mask: u128 =
-        if host_bits >= 128 { u128::MAX } else { (1u128 << host_bits) - 1 };
+    // Derive constants from the underlay multicast subnet
+    const HOST_BITS: u32 =
+        u128::BITS - UNDERLAY_MULTICAST_SUBNET.width() as u32;
+    let host_mask = !u128::from(UNDERLAY_MULTICAST_SUBNET.mask_addr());
+    let prefix_base = u128::from(UNDERLAY_MULTICAST_SUBNET.addr());
 
     // Derive host value from external IP
     let host_value: u128 = match external_ip {
         IpAddr::V4(ipv4) => {
             // IPv4 (32 bits) fits directly in host space
-            u128::from(u32::from_be_bytes(ipv4.octets()))
+            u128::from(u32::from(ipv4))
         }
         IpAddr::V6(ipv6) => {
-            // XOR-fold 128 bits → host_bits (upper ^ lower).
-            // This ensures different external addresses (even with identical
-            // lower bits but different scopes) map to different underlay IPs.
-            let full = u128::from_be_bytes(ipv6.octets());
-            if host_bits >= 128 {
-                full
-            } else {
-                (full >> host_bits) ^ (full & host_mask)
-            }
+            // XOR folds the upper half (including scope) into the host bits.
+            // Differences in both halves can cancel.
+            let full = u128::from(ipv6);
+            (full >> HOST_BITS) ^ (full & host_mask)
         }
     };
 
@@ -438,9 +411,7 @@ fn map_external_to_underlay_ip_impl(
     let salted = (host_value ^ u128::from(salt)) & host_mask;
 
     // Combine prefix + host (masking guarantees result stays in prefix)
-    let underlay = prefix_base | salted;
-
-    IpAddr::V6(Ipv6Addr::from(underlay.to_be_bytes()))
+    IpAddr::V6(Ipv6Addr::from(prefix_base | salted))
 }
 
 impl BackgroundTask for MulticastGroupReconciler {
@@ -614,45 +585,13 @@ mod tests {
     use std::collections::HashSet;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
-    use ipnet::Ipv6Net;
     use omicron_common::address::IPV6_ADMIN_SCOPED_MULTICAST_PREFIX;
 
-    /// Test wrapper that accepts `ipnet::Ipv6Net` prefix for algorithm testing.
-    /// Validates input constraints and calls the core `_impl` function.
-    fn map_external_to_underlay_ip_with_prefix(
-        prefix: Ipv6Net,
-        external_ip: IpAddr,
-        salt: u8,
-    ) -> Result<IpAddr, anyhow::Error> {
-        let host_bits = 128u32.saturating_sub(u32::from(prefix.prefix_len()));
-        let prefix_base = u128::from_be_bytes(prefix.network().octets());
-
-        // Validate prefix has enough bits for the input type
-        if matches!(external_ip, IpAddr::V4(_)) && host_bits < 32 {
-            anyhow::bail!(
-                "Prefix {prefix} has only {host_bits} host bits; \
-                 IPv4 requires at least 32 bits"
-            );
+    fn mapped_underlay(external_ip: IpAddr, salt: u8) -> Ipv6Addr {
+        match map_external_to_underlay_ip(external_ip, salt) {
+            IpAddr::V6(addr) => addr,
+            IpAddr::V4(addr) => panic!("Received IPv4 underlay {addr}"),
         }
-
-        // Call the core implementation (imported via `use super::*`)
-        let result = map_external_to_underlay_ip_impl(
-            prefix_base,
-            host_bits,
-            external_ip,
-            salt,
-        );
-
-        // Validate result is within prefix
-        if let IpAddr::V6(underlay_ipv6) = result {
-            if !prefix.contains(&underlay_ipv6) {
-                anyhow::bail!(
-                    "Generated underlay IP {underlay_ipv6} outside prefix {prefix}"
-                );
-            }
-        }
-
-        Ok(result)
     }
 
     /// Test IPv4 multicast mapping to admin-local IPv6 using default
@@ -660,217 +599,59 @@ mod tests {
     #[test]
     fn test_map_ipv4_to_underlay_ipv6() {
         let ipv4 = Ipv4Addr::new(224, 1, 2, 3);
-        let res = map_external_to_underlay_ip(IpAddr::V4(ipv4), 0);
+        let ipv6 = mapped_underlay(IpAddr::V4(ipv4), 0);
 
-        match res {
-            IpAddr::V6(ipv6) => {
-                // Should be ff04::e001:203
-                // (224=0xe0, 1=0x01, 2=0x02, 3=0x03)
-                assert_eq!(
-                    ipv6.segments(),
-                    [
-                        IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
-                        0x0000,
-                        0x0000,
-                        0x0000,
-                        0x0000,
-                        0x0000,
-                        0xe001,
-                        0x0203,
-                    ]
-                );
-            }
-            _ => panic!("Expected IPv6 result"),
-        }
+        // Should be ff04::e001:203
+        // (224=0xe0, 1=0x01, 2=0x02, 3=0x03)
+        assert_eq!(
+            ipv6.segments(),
+            [
+                IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
+                0x0000,
+                0x0000,
+                0x0000,
+                0x0000,
+                0x0000,
+                0xe001,
+                0x0203,
+            ]
+        );
     }
 
     /// Test minimum IPv4 multicast address using production prefix.
     #[test]
     fn test_map_ipv4_edge_cases() {
         let ipv4_min = Ipv4Addr::new(224, 0, 0, 1);
-        let res = map_external_to_underlay_ip(IpAddr::V4(ipv4_min), 0);
-        match res {
-            IpAddr::V6(ipv6) => {
-                assert_eq!(
-                    ipv6.segments(),
-                    [
-                        IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
-                        0x0000,
-                        0x0000,
-                        0x0000,
-                        0x0000,
-                        0x0000,
-                        0xe000,
-                        0x0001,
-                    ]
-                );
-            }
-            _ => panic!("Expected IPv6 result"),
-        }
+        let ipv6 = mapped_underlay(IpAddr::V4(ipv4_min), 0);
+        assert_eq!(
+            ipv6.segments(),
+            [
+                IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
+                0x0000,
+                0x0000,
+                0x0000,
+                0x0000,
+                0x0000,
+                0xe000,
+                0x0001,
+            ]
+        );
 
         // Test maximum IPv4 multicast address using production prefix
         let ipv4_max = Ipv4Addr::new(239, 255, 255, 255);
-        let res = map_external_to_underlay_ip(IpAddr::V4(ipv4_max), 0);
-        match res {
-            IpAddr::V6(ipv6) => {
-                assert_eq!(
-                    ipv6.segments(),
-                    [
-                        IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
-                        0x0000,
-                        0x0000,
-                        0x0000,
-                        0x0000,
-                        0x0000,
-                        0xefff,
-                        0xffff,
-                    ]
-                );
-            }
-            _ => panic!("Expected IPv6 result"),
-        }
-    }
-
-    /// Test algorithm with wider /16 prefix (not used in production).
-    ///
-    /// Tests site-local (ff05::/16) to admin-local (ff04::/16) with XOR folding.
-    /// With /16, we XOR upper 112 bits with lower 112 bits.
-    #[test]
-    fn test_xor_folding_16bit_site_local_to_admin_scoped() {
-        let ipv6_site_local = Ipv6Addr::new(
-            0xff05, 0x1234, 0x5678, 0x9abc, 0xdef0, 0x1234, 0x5678, 0x9abc,
-        );
-        let prefix_16: Ipv6Net = "ff04::/16".parse().unwrap();
-        let res = map_external_to_underlay_ip_with_prefix(
-            prefix_16,
-            IpAddr::V6(ipv6_site_local),
-            0,
-        )
-        .unwrap();
-
-        match res {
-            IpAddr::V6(ipv6) => {
-                // XOR result of 112-bit chunks
-                assert_eq!(
-                    ipv6.segments(),
-                    [
-                        IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
-                        0x1234,
-                        0x5678,
-                        0x9abc,
-                        0xdef0,
-                        0x1234,
-                        0x5678,
-                        0x65b9, // XOR folded last segment
-                    ]
-                );
-            }
-            _ => panic!("Expected IPv6 result"),
-        }
-    }
-
-    /// Test algorithm with wider /16 prefix.
-    ///
-    /// Tests global (ff0e::/16) to admin-local (ff04::/16) with XOR folding.
-    /// With /16, we XOR upper 112 bits with lower 112 bits.
-    #[test]
-    fn test_xor_folding_16bit_global_to_admin_scoped() {
-        let ipv6_global = Ipv6Addr::new(
-            0xff0e, 0xabcd, 0x1234, 0x5678, 0x9abc, 0xdef0, 0x1234, 0x5678,
-        );
-        let prefix_16: Ipv6Net = "ff04::/16".parse().unwrap();
-        let res = map_external_to_underlay_ip_with_prefix(
-            prefix_16,
-            IpAddr::V6(ipv6_global),
-            0,
-        )
-        .unwrap();
-
-        match res {
-            IpAddr::V6(ipv6) => {
-                // XOR result of 112-bit chunks
-                assert_eq!(
-                    ipv6.segments(),
-                    [
-                        IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
-                        0xabcd,
-                        0x1234,
-                        0x5678,
-                        0x9abc,
-                        0xdef0,
-                        0x1234,
-                        0xa976, // XOR folded last segment
-                    ]
-                );
-            }
-            _ => panic!("Expected IPv6 result"),
-        }
-    }
-
-    /// Test algorithm with wider /16 prefix (not used in production).
-    ///
-    /// Admin-local multicast (ff04::/16) gets XOR folded like any other address.
-    /// With /16, we XOR upper 112 bits with lower 112 bits.
-    #[test]
-    fn test_xor_folding_16bit_already_admin_scoped() {
-        let ipv6_admin = Ipv6Addr::new(
-            IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
-            0x1111,
-            0x2222,
-            0x3333,
-            0x4444,
-            0x5555,
-            0x6666,
-            0x7777,
-        );
-        let prefix_16: Ipv6Net = "ff04::/16".parse().unwrap();
-        let res = map_external_to_underlay_ip_with_prefix(
-            prefix_16,
-            IpAddr::V6(ipv6_admin),
-            0,
-        )
-        .unwrap();
-
-        match res {
-            IpAddr::V6(ipv6) => {
-                // XOR result of 112-bit chunks
-                assert_eq!(
-                    ipv6.segments(),
-                    [
-                        IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
-                        0x1111,
-                        0x2222,
-                        0x3333,
-                        0x4444,
-                        0x5555,
-                        0x6666,
-                        0x8873, // XOR folded last segment
-                    ]
-                );
-            }
-            _ => panic!("Expected IPv6 result"),
-        }
-    }
-
-    /// Test that a prefix that's too small for IPv4 mapping is rejected.
-    ///
-    /// ff04::/120 only allows for the last 8 bits to vary, but IPv4 needs 32 bits.
-    #[test]
-    fn test_prefix_validation_ipv4_too_small() {
-        let ipv4 = Ipv4Addr::new(224, 1, 2, 3);
-        let prefix: Ipv6Net = "ff04::/120".parse().unwrap();
-        let res = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V4(ipv4),
-            0,
-        );
-
-        assert!(res.is_err());
-        let err_msg = res.unwrap_err().to_string();
-        assert!(
-            err_msg.contains("has only 8 host bits")
-                && err_msg.contains("IPv4 requires at least 32 bits"),
-            "Expected IPv4 validation error, got: {err_msg}"
+        let ipv6 = mapped_underlay(IpAddr::V4(ipv4_max), 0);
+        assert_eq!(
+            ipv6.segments(),
+            [
+                IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
+                0x0000,
+                0x0000,
+                0x0000,
+                0x0000,
+                0x0000,
+                0xefff,
+                0xffff,
+            ]
         );
     }
 
@@ -879,8 +660,6 @@ mod tests {
     /// addresses. With /64, we preserve segments 4-7, so vary those.
     #[test]
     fn test_prefix_preservation_hash_space_for_large_sets() {
-        let prefix: Ipv6Net = "ff04::/64".parse().unwrap();
-
         let mut set = HashSet::with_capacity(100_000);
         for i in 0..100_000u32 {
             // Construct a family of multicast IPv6 addresses (global scope ff0e)
@@ -895,34 +674,11 @@ mod tests {
                 0x3333,
                 0x4444,
             );
-            let underlay = map_external_to_underlay_ip_with_prefix(
-                prefix,
-                IpAddr::V6(ipv6),
-                0,
-            )
-            .unwrap();
-            if let IpAddr::V6(u6) = underlay {
-                assert!(prefix.contains(&u6));
-                set.insert(u6);
-            } else {
-                panic!("expected IPv6 underlay");
-            }
+            let underlay = mapped_underlay(IpAddr::V6(ipv6), 0);
+            assert!(UNDERLAY_MULTICAST_SUBNET.contains(underlay));
+            set.insert(underlay);
         }
         assert_eq!(set.len(), 100_000);
-    }
-
-    /// Test that a larger prefix (e.g., /48) works correctly.
-    #[test]
-    fn test_prefix_validation_success_larger_prefix() {
-        let ipv4 = Ipv4Addr::new(224, 1, 2, 3);
-        let prefix: Ipv6Net = "ff04::/48".parse().unwrap();
-        let res = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V4(ipv4),
-            0,
-        );
-
-        assert!(res.is_ok());
     }
 
     /// Test XOR folding with /64 prefix: upper and lower 64-bit halves
@@ -932,68 +688,41 @@ mod tests {
         let ipv6 = Ipv6Addr::new(
             0xff0e, 0x1234, 0x5678, 0x9abc, 0x7ef0, 0x1122, 0x3344, 0x5566,
         );
-        let prefix: Ipv6Net = "ff04::/64".parse().unwrap();
-        let res = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V6(ipv6),
-            0,
-        )
-        .unwrap();
+        let underlay = mapped_underlay(IpAddr::V6(ipv6), 0);
 
-        match res {
-            IpAddr::V6(underlay) => {
-                // Expected: XOR of upper 64 bits (ff0e:1234:5678:9abc) and
-                // lower 64 bits (7ef0:1122:3344:5566) = 81fe:0316:653c:cfda
-                let segments = underlay.segments();
-                assert_eq!(segments[0], IPV6_ADMIN_SCOPED_MULTICAST_PREFIX);
-                assert_eq!(segments[1], 0x0000);
-                assert_eq!(segments[2], 0x0000);
-                assert_eq!(segments[3], 0x0000);
-                assert_eq!(segments[4], 0x81fe);
-                assert_eq!(segments[5], 0x0316);
-                assert_eq!(segments[6], 0x653c);
-                assert_eq!(segments[7], 0xcfda);
-            }
-            _ => panic!("Expected IPv6 result"),
-        }
+        // Expected: XOR of upper 64 bits (ff0e:1234:5678:9abc) and
+        // lower 64 bits (7ef0:1122:3344:5566) = 81fe:0316:653c:cfda
+        let segments = underlay.segments();
+        assert_eq!(segments[0], IPV6_ADMIN_SCOPED_MULTICAST_PREFIX);
+        assert_eq!(segments[1], 0x0000);
+        assert_eq!(segments[2], 0x0000);
+        assert_eq!(segments[3], 0x0000);
+        assert_eq!(segments[4], 0x81fe);
+        assert_eq!(segments[5], 0x0316);
+        assert_eq!(segments[6], 0x653c);
+        assert_eq!(segments[7], 0xcfda);
     }
 
     /// Test site-local (ff05) to admin-local (ff04) with production /64 prefix.
-    ///
-    /// Compare to test_map_ipv6_multicast_to_admin_scoped which uses /16.
     #[test]
     fn test_xor_folding_64bit_site_local_to_admin_scoped() {
         let ipv6_site_local = Ipv6Addr::new(
             0xff05, 0x1234, 0x5678, 0x9abc, 0xdef0, 0x1234, 0x5678, 0x9abc,
         );
-        let prefix: Ipv6Net = "ff04::/64".parse().unwrap();
-        let res = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V6(ipv6_site_local),
-            0,
-        )
-        .unwrap();
+        let ipv6 = mapped_underlay(IpAddr::V6(ipv6_site_local), 0);
 
-        match res {
-            IpAddr::V6(ipv6) => {
-                // /64 XOR folds 64-bit upper half (ff05:1234:5678:9abc) with
-                // 64-bit lower half (def0:1234:5678:9abc) into host portion.
-                // Upper XOR = ff05 ^ def0 = 21f5
-                // Remaining = 1234^1234=0, 5678^5678=0, 9abc^9abc=0
-                assert_eq!(
-                    ipv6.segments()[0],
-                    IPV6_ADMIN_SCOPED_MULTICAST_PREFIX
-                );
-                assert_eq!(ipv6.segments()[1], 0x0000);
-                assert_eq!(ipv6.segments()[2], 0x0000);
-                assert_eq!(ipv6.segments()[3], 0x0000);
-                assert_eq!(ipv6.segments()[4], 0x21f5);
-                assert_eq!(ipv6.segments()[5], 0x0000);
-                assert_eq!(ipv6.segments()[6], 0x0000);
-                assert_eq!(ipv6.segments()[7], 0x0000);
-            }
-            _ => panic!("Expected IPv6 result"),
-        }
+        // /64 XOR folds 64-bit upper half (ff05:1234:5678:9abc) with
+        // 64-bit lower half (def0:1234:5678:9abc) into host portion.
+        // Upper XOR = ff05 ^ def0 = 21f5
+        // Remaining = 1234^1234=0, 5678^5678=0, 9abc^9abc=0
+        assert_eq!(ipv6.segments()[0], IPV6_ADMIN_SCOPED_MULTICAST_PREFIX);
+        assert_eq!(ipv6.segments()[1], 0x0000);
+        assert_eq!(ipv6.segments()[2], 0x0000);
+        assert_eq!(ipv6.segments()[3], 0x0000);
+        assert_eq!(ipv6.segments()[4], 0x21f5);
+        assert_eq!(ipv6.segments()[5], 0x0000);
+        assert_eq!(ipv6.segments()[6], 0x0000);
+        assert_eq!(ipv6.segments()[7], 0x0000);
     }
 
     /// Test admin-local (ff04) input with production /64 prefix.
@@ -1009,77 +738,27 @@ mod tests {
             0x6666,
             0x7777,
         );
-        let prefix: Ipv6Net = "ff04::/64".parse().unwrap();
-        let res = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V6(ipv6_admin),
-            0,
-        )
-        .unwrap();
+        let ipv6 = mapped_underlay(IpAddr::V6(ipv6_admin), 0);
 
-        match res {
-            IpAddr::V6(ipv6) => {
-                // /64 XOR folds upper half (ff04:1111:2222:3333) with
-                // lower half (4444:5555:6666:7777) into host portion.
-                // ff04 ^ 4444 = bb40
-                // 1111 ^ 5555 = 4444
-                // 2222 ^ 6666 = 4444
-                // 3333 ^ 7777 = 4444
-                assert_eq!(
-                    ipv6.segments()[0],
-                    IPV6_ADMIN_SCOPED_MULTICAST_PREFIX
-                );
-                assert_eq!(ipv6.segments()[1], 0x0000);
-                assert_eq!(ipv6.segments()[2], 0x0000);
-                assert_eq!(ipv6.segments()[3], 0x0000);
-                assert_eq!(ipv6.segments()[4], 0xbb40);
-                assert_eq!(ipv6.segments()[5], 0x4444);
-                assert_eq!(ipv6.segments()[6], 0x4444);
-                assert_eq!(ipv6.segments()[7], 0x4444);
-            }
-            _ => panic!("Expected IPv6 result"),
-        }
+        // /64 XOR folds upper half (ff04:1111:2222:3333) with
+        // lower half (4444:5555:6666:7777) into host portion.
+        // ff04 ^ 4444 = bb40
+        // 1111 ^ 5555 = 4444
+        // 2222 ^ 6666 = 4444
+        // 3333 ^ 7777 = 4444
+        assert_eq!(ipv6.segments()[0], IPV6_ADMIN_SCOPED_MULTICAST_PREFIX);
+        assert_eq!(ipv6.segments()[1], 0x0000);
+        assert_eq!(ipv6.segments()[2], 0x0000);
+        assert_eq!(ipv6.segments()[3], 0x0000);
+        assert_eq!(ipv6.segments()[4], 0xbb40);
+        assert_eq!(ipv6.segments()[5], 0x4444);
+        assert_eq!(ipv6.segments()[6], 0x4444);
+        assert_eq!(ipv6.segments()[7], 0x4444);
     }
 
-    /// Test XOR folding with /48 prefix (not used in production):
-    /// XORs upper 80 bits with lower 80 bits.
-    #[test]
-    fn test_bounded_preservation_prefix_48() {
-        let ipv6 = Ipv6Addr::new(
-            0xff0e, 0x1234, 0x5678, 0x9abc, 0xdef0, 0x1122, 0x3344, 0x5566,
-        );
-        let prefix: Ipv6Net = "ff04:1000::/48".parse().unwrap();
-        let res = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V6(ipv6),
-            0,
-        )
-        .unwrap();
-
-        match res {
-            IpAddr::V6(underlay) => {
-                // XOR result of 80-bit chunks
-                assert_eq!(
-                    underlay.segments(),
-                    [
-                        IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
-                        0x1000,
-                        0x0000,
-                        0x9abc,
-                        0xdef0,
-                        0xee2c, // XOR folded
-                        0x2170, // XOR folded
-                        0x031e, // XOR folded
-                    ]
-                );
-            }
-            _ => panic!("Expected IPv6 result"),
-        }
-    }
-
-    /// Test that different external addresses with identical lower bits
-    /// but different upper bits (scopes) map to different underlay addresses.
-    /// XOR folding mixes upper and lower halves for better distribution.
+    /// Case: two external addresses with identical lower bits but
+    /// different upper bits (scopes) map to different underlay addresses.
+    /// This checks just one pair. Differences in both halves can cancel out.
     #[test]
     fn test_xor_folding_distinguishes_scopes() {
         let ipv6_site = Ipv6Addr::new(
@@ -1089,20 +768,8 @@ mod tests {
             0xff0e, 0xabcd, 0xef00, 0x0123, 0xdef0, 0x1122, 0x3344, 0x5566,
         );
 
-        let prefix: Ipv6Net = "ff04::/64".parse().unwrap();
-
-        let res_site = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V6(ipv6_site),
-            0,
-        )
-        .unwrap();
-        let res_global = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V6(ipv6_global),
-            0,
-        )
-        .unwrap();
+        let res_site = mapped_underlay(IpAddr::V6(ipv6_site), 0);
+        let res_global = mapped_underlay(IpAddr::V6(ipv6_global), 0);
 
         assert_ne!(res_site, res_global);
     }
@@ -1122,34 +789,24 @@ mod tests {
             0xdef0,
         );
 
-        let prefix: Ipv6Net = "ff04::/64".parse().unwrap();
-        let underlay = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V6(external),
-            0,
-        )
-        .unwrap();
+        let underlay = mapped_underlay(IpAddr::V6(external), 0);
 
-        assert_ne!(IpAddr::V6(external), underlay);
+        assert_ne!(external, underlay);
 
         // Verify XOR result: ff04:0:0:0 XOR 1234:5678:9abc:def0 = ed30:5678:9abc:def0
-        if let IpAddr::V6(u) = underlay {
-            assert_eq!(
-                u.segments(),
-                [
-                    IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
-                    0x0000,
-                    0x0000,
-                    0x0000,
-                    0xed30, // ff04 XOR 1234
-                    0x5678, // 0000 XOR 5678
-                    0x9abc, // 0000 XOR 9abc
-                    0xdef0, // 0000 XOR def0
-                ]
-            );
-        } else {
-            panic!("Expected IPv6 underlay");
-        }
+        assert_eq!(
+            underlay.segments(),
+            [
+                IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
+                0x0000,
+                0x0000,
+                0x0000,
+                0xed30, // ff04 XOR 1234
+                0x5678, // 0000 XOR 5678
+                0x9abc, // 0000 XOR 9abc
+                0xdef0, // 0000 XOR def0
+            ]
+        );
     }
 
     /// Test IPv4 placement in /64: IPv4 address goes in lower 32 bits.
@@ -1158,60 +815,33 @@ mod tests {
     #[test]
     fn test_xor_fold_64bit_ipv4_placement() {
         let ipv4 = Ipv4Addr::new(224, 1, 1, 1);
-        let prefix: Ipv6Net = "ff04::/64".parse().unwrap();
+        let underlay = mapped_underlay(IpAddr::V4(ipv4), 0);
 
-        let res = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V4(ipv4),
-            0,
-        )
-        .unwrap();
-
-        if let IpAddr::V6(u) = res {
-            assert_eq!(
-                u.segments(),
-                [
-                    IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
-                    0x0000,
-                    0x0000,
-                    0x0000,
-                    0x0000,
-                    0x0000,
-                    0xe001, // 224.1 = 0xe001
-                    0x0101, // 1.1 = 0x0101
-                ]
-            );
-            // Verify canonical form from docs
-            assert_eq!(u.to_string(), "ff04::e001:101");
-        } else {
-            panic!("Expected IPv6 result");
-        }
+        assert_eq!(
+            underlay.segments(),
+            [
+                IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
+                0x0000,
+                0x0000,
+                0x0000,
+                0x0000,
+                0x0000,
+                0xe001, // 224.1 = 0xe001
+                0x0101, // 1.1 = 0x0101
+            ]
+        );
+        // Verify canonical form from docs
+        assert_eq!(underlay.to_string(), "ff04::e001:101");
     }
 
     /// Same external IP with different salts should produce different underlay IPs.
     #[test]
     fn test_xor_fold_salt_changes_output() {
         let external = Ipv6Addr::new(0xff05, 0, 0, 0, 0, 0, 0, 0x1234);
-        let prefix: Ipv6Net = "ff04::/64".parse().unwrap();
 
-        let res_salt_0 = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V6(external),
-            0,
-        )
-        .unwrap();
-        let res_salt_1 = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V6(external),
-            1,
-        )
-        .unwrap();
-        let res_salt_255 = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V6(external),
-            255,
-        )
-        .unwrap();
+        let res_salt_0 = mapped_underlay(IpAddr::V6(external), 0);
+        let res_salt_1 = mapped_underlay(IpAddr::V6(external), 1);
+        let res_salt_255 = mapped_underlay(IpAddr::V6(external), 255);
 
         // All results should be different
         assert_ne!(res_salt_0, res_salt_1, "salt 0 vs 1 should differ");
@@ -1225,27 +855,11 @@ mod tests {
         let external = Ipv6Addr::new(
             0xff3e, 0x1234, 0x5678, 0x9abc, 0xdef0, 0x1234, 0x5678, 0x9abc,
         );
-        let prefix: Ipv6Net = "ff04::/64".parse().unwrap();
         let salt = 42u8;
 
-        let res1 = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V6(external),
-            salt,
-        )
-        .unwrap();
-        let res2 = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V6(external),
-            salt,
-        )
-        .unwrap();
-        let res3 = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V6(external),
-            salt,
-        )
-        .unwrap();
+        let res1 = mapped_underlay(IpAddr::V6(external), salt);
+        let res2 = mapped_underlay(IpAddr::V6(external), salt);
+        let res3 = mapped_underlay(IpAddr::V6(external), salt);
 
         assert_eq!(res1, res2);
         assert_eq!(res2, res3);
@@ -1256,32 +870,16 @@ mod tests {
     #[test]
     fn test_xor_fold_salt_stays_within_prefix() {
         let external = Ipv6Addr::new(0xff05, 0, 0, 0, 0, 0, 0, 0x1234);
-        let prefix: Ipv6Net = "ff04::/64".parse().unwrap();
 
         // Test various salt values including edge cases (salt is u8, range 0-255)
         for salt in [0u8, 1, 127, 128, 255] {
-            let res = map_external_to_underlay_ip_with_prefix(
-                prefix,
-                IpAddr::V6(external),
-                salt,
-            )
-            .unwrap();
+            let underlay = mapped_underlay(IpAddr::V6(external), salt);
 
-            if let IpAddr::V6(u) = res {
-                // First segment must be admin-local multicast prefix (ff04)
-                assert_eq!(
-                    u.segments()[0],
-                    IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
-                    "salt {salt} should preserve ff04 prefix"
-                );
-                // Result must be a multicast address
-                assert!(
-                    u.is_multicast(),
-                    "salt {salt} result must be multicast",
-                );
-            } else {
-                panic!("Expected IPv6 result for salt {salt}");
-            }
+            // The salt is XORed into the host bits before we add the prefix.
+            assert!(
+                UNDERLAY_MULTICAST_SUBNET.contains(underlay),
+                "salt {salt} result {underlay} should be in ff04::/64"
+            );
         }
     }
 
@@ -1289,20 +887,9 @@ mod tests {
     #[test]
     fn test_xor_fold_salt_ipv4_changes_output() {
         let ipv4 = Ipv4Addr::new(224, 1, 1, 1);
-        let prefix: Ipv6Net = "ff04::/64".parse().unwrap();
 
-        let res_salt_0 = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V4(ipv4),
-            0,
-        )
-        .unwrap();
-        let res_salt_1 = map_external_to_underlay_ip_with_prefix(
-            prefix,
-            IpAddr::V4(ipv4),
-            1,
-        )
-        .unwrap();
+        let res_salt_0 = mapped_underlay(IpAddr::V4(ipv4), 0);
+        let res_salt_1 = mapped_underlay(IpAddr::V4(ipv4), 1);
 
         assert_ne!(
             res_salt_0, res_salt_1,
@@ -1310,12 +897,14 @@ mod tests {
         );
 
         // Both should still be valid admin-local multicast
-        if let (IpAddr::V6(u0), IpAddr::V6(u1)) = (res_salt_0, res_salt_1) {
-            assert_eq!(u0.segments()[0], IPV6_ADMIN_SCOPED_MULTICAST_PREFIX);
-            assert_eq!(u1.segments()[0], IPV6_ADMIN_SCOPED_MULTICAST_PREFIX);
-        } else {
-            panic!("Expected IPv6 results");
-        }
+        assert_eq!(
+            res_salt_0.segments()[0],
+            IPV6_ADMIN_SCOPED_MULTICAST_PREFIX
+        );
+        assert_eq!(
+            res_salt_1.segments()[0],
+            IPV6_ADMIN_SCOPED_MULTICAST_PREFIX
+        );
     }
 
     /// Binary probing guarantee: for any external IP, 256 salts produce
@@ -1335,8 +924,8 @@ mod tests {
     fn test_xor_fold_salt_full_coverage_within_8bits() {
         let external = Ipv6Addr::new(0xff05, 0, 0, 0, 0, 0, 0, 0x1234);
 
-        let results: HashSet<IpAddr> = (0u8..=255)
-            .map(|salt| map_external_to_underlay_ip(IpAddr::V6(external), salt))
+        let results: HashSet<Ipv6Addr> = (0u8..=255)
+            .map(|salt| mapped_underlay(IpAddr::V6(external), salt))
             .collect();
 
         assert_eq!(
@@ -1375,19 +964,17 @@ mod tests {
 
         // Case: Module doc IPv4 example
         // 224.1.1.1 → ff04::e001:101
-        let ipv4_result = map_external_to_underlay_ip(
-            IpAddr::V4(Ipv4Addr::new(224, 1, 1, 1)),
-            0,
-        );
+        let ipv4_result =
+            mapped_underlay(IpAddr::V4(Ipv4Addr::new(224, 1, 1, 1)), 0);
         assert_eq!(
             ipv4_result,
-            IpAddr::V6("ff04::e001:101".parse().unwrap()),
+            "ff04::e001:101".parse::<Ipv6Addr>().unwrap(),
             "IPv4 224.1.1.1 should map to ff04::e001:101"
         );
 
         // Case: Module doc IPv6 XOR-fold example
         // ff3e:1234:5678:9abc:def0:1234:5678:9abc → ff04::21ce:0:0:0
-        let ipv6_result = map_external_to_underlay_ip(
+        let ipv6_result = mapped_underlay(
             IpAddr::V6(
                 "ff3e:1234:5678:9abc:def0:1234:5678:9abc".parse().unwrap(),
             ),
@@ -1395,7 +982,7 @@ mod tests {
         );
         assert_eq!(
             ipv6_result,
-            IpAddr::V6("ff04::21ce:0:0:0".parse().unwrap()),
+            "ff04::21ce:0:0:0".parse::<Ipv6Addr>().unwrap(),
             "IPv6 XOR-fold: upper_64 XOR lower_64 should give 0x21ce_0000_0000_0000"
         );
     }
@@ -1407,18 +994,12 @@ mod tests {
     #[test]
     fn test_prod_ipv6_scope_differentiation() {
         // Same group ID (::1234) but different scopes should produce different underlays
-        let site_local = map_external_to_underlay_ip(
-            IpAddr::V6("ff05::1234".parse().unwrap()),
-            0,
-        );
-        let org_local = map_external_to_underlay_ip(
-            IpAddr::V6("ff08::1234".parse().unwrap()),
-            0,
-        );
-        let global = map_external_to_underlay_ip(
-            IpAddr::V6("ff0e::1234".parse().unwrap()),
-            0,
-        );
+        let site_local =
+            mapped_underlay(IpAddr::V6("ff05::1234".parse().unwrap()), 0);
+        let org_local =
+            mapped_underlay(IpAddr::V6("ff08::1234".parse().unwrap()), 0);
+        let global =
+            mapped_underlay(IpAddr::V6("ff0e::1234".parse().unwrap()), 0);
 
         // All should be different (XOR-fold incorporates scope bits)
         assert_ne!(site_local, org_local, "ff05 vs ff08 should differ");
@@ -1429,13 +1010,11 @@ mod tests {
         for (name, addr) in
             [("site", site_local), ("org", org_local), ("global", global)]
         {
-            if let IpAddr::V6(v6) = addr {
-                assert_eq!(
-                    v6.segments()[0],
-                    IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
-                    "{name} scope should map to ff04::"
-                );
-            }
+            assert_eq!(
+                addr.segments()[0],
+                IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
+                "{name} scope should map to ff04::"
+            );
         }
     }
 
@@ -1449,18 +1028,16 @@ mod tests {
     #[test]
     fn test_prod_ipv6_xor_fold_math() {
         // ff04:0:0:0 XOR 0:0:0:1234 = ff04:0:0:1234
-        let admin_simple = map_external_to_underlay_ip(
-            IpAddr::V6("ff04::1234".parse().unwrap()),
-            0,
-        );
+        let admin_simple =
+            mapped_underlay(IpAddr::V6("ff04::1234".parse().unwrap()), 0);
         assert_eq!(
             admin_simple,
-            IpAddr::V6("ff04::ff04:0:0:1234".parse().unwrap()),
+            "ff04::ff04:0:0:1234".parse::<Ipv6Addr>().unwrap(),
             "ff04::1234 XOR-fold: upper ff04:0:0:0 XOR lower 0:0:0:1234"
         );
 
         // Symmetric XOR: identical upper and lower halves → zero host bits
-        let symmetric = map_external_to_underlay_ip(
+        let symmetric = mapped_underlay(
             IpAddr::V6(
                 "ff0e:1234:5678:9abc:ff0e:1234:5678:9abc".parse().unwrap(),
             ),
@@ -1468,7 +1045,7 @@ mod tests {
         );
         assert_eq!(
             symmetric,
-            IpAddr::V6("ff04::".parse().unwrap()),
+            "ff04::".parse::<Ipv6Addr>().unwrap(),
             "Symmetric address XOR-folds to zero host bits"
         );
     }
@@ -1482,8 +1059,8 @@ mod tests {
             "ff0e:abcd:1234:5678:9abc:def0:1122:3344".parse().unwrap();
 
         // Collect results for salts 0-15
-        let results: Vec<IpAddr> = (0u8..16)
-            .map(|salt| map_external_to_underlay_ip(IpAddr::V6(external), salt))
+        let results: Vec<Ipv6Addr> = (0u8..16)
+            .map(|salt| mapped_underlay(IpAddr::V6(external), salt))
             .collect();
 
         // All should be unique
@@ -1496,13 +1073,66 @@ mod tests {
 
         // All should be in ff04::/64
         for (i, addr) in results.iter().enumerate() {
-            if let IpAddr::V6(v6) = addr {
-                assert_eq!(
-                    v6.segments()[0],
-                    IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
-                    "Salt {i} result should be in ff04::/64"
-                );
-            }
+            assert_eq!(
+                addr.segments()[0],
+                IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
+                "Salt {i} result should be in ff04::/64"
+            );
+        }
+    }
+
+    #[test]
+    fn test_underlay_mapping_matches_recorded_addrs() {
+        let cases = [
+            ("224.1.2.3", 0, "ff04::e001:203"),
+            ("224.1.2.3", 1, "ff04::e001:202"),
+            ("224.1.2.3", 0x7f, "ff04::e001:27c"),
+            ("224.1.2.3", 0xff, "ff04::e001:2fc"),
+            ("232.1.1.1", 0, "ff04::e801:101"),
+            ("232.1.1.1", 1, "ff04::e801:100"),
+            ("232.1.1.1", 0x7f, "ff04::e801:17e"),
+            ("232.1.1.1", 0xff, "ff04::e801:1fe"),
+            ("239.255.255.255", 0, "ff04::efff:ffff"),
+            ("239.255.255.255", 1, "ff04::efff:fffe"),
+            ("239.255.255.255", 0x7f, "ff04::efff:ff80"),
+            ("239.255.255.255", 0xff, "ff04::efff:ff00"),
+            ("ff04::1", 0, "ff04::ff04:0:0:1"),
+            ("ff04::1", 1, "ff04::ff04:0:0:0"),
+            ("ff04::1", 0x7f, "ff04::ff04:0:0:7e"),
+            ("ff04::1", 0xff, "ff04::ff04:0:0:fe"),
+            ("ff05::1234:5678", 0, "ff04::ff05:0:1234:5678"),
+            ("ff05::1234:5678", 1, "ff04::ff05:0:1234:5679"),
+            ("ff05::1234:5678", 0x7f, "ff04::ff05:0:1234:5607"),
+            ("ff05::1234:5678", 0xff, "ff04::ff05:0:1234:5687"),
+            ("ff0e::1", 0, "ff04::ff0e:0:0:1"),
+            ("ff0e::1", 1, "ff04::ff0e:0:0:0"),
+            ("ff0e::1", 0x7f, "ff04::ff0e:0:0:7e"),
+            ("ff0e::1", 0xff, "ff04::ff0e:0:0:fe"),
+            ("ff3e::8000:1", 0, "ff04::ff3e:0:8000:1"),
+            ("ff3e::8000:1", 1, "ff04::ff3e:0:8000:0"),
+            ("ff3e::8000:1", 0x7f, "ff04::ff3e:0:8000:7e"),
+            ("ff3e::8000:1", 0xff, "ff04::ff3e:0:8000:fe"),
+            ("ff0e:ffff:ffff:ffff:ffff:ffff:ffff:ffff", 0, "ff04::f1:0:0:0"),
+            ("ff0e:ffff:ffff:ffff:ffff:ffff:ffff:ffff", 1, "ff04::f1:0:0:1"),
+            (
+                "ff0e:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+                0x7f,
+                "ff04::f1:0:0:7f",
+            ),
+            (
+                "ff0e:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+                0xff,
+                "ff04::f1:0:0:ff",
+            ),
+        ];
+        for (external, salt, expected) in cases {
+            let external: IpAddr = external.parse().unwrap();
+            let expected: Ipv6Addr = expected.parse().unwrap();
+            assert_eq!(
+                mapped_underlay(external, salt),
+                expected,
+                "{external} with salt {salt}"
+            );
         }
     }
 }
