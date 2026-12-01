@@ -213,6 +213,27 @@ mod tests {
     use strum::VariantArray;
     use trust_quorum_types::types::Epoch;
 
+    // --- Helpers shared by the tests below ---
+
+    fn unique_baseboard() -> BaseboardId {
+        BaseboardId {
+            part_number: "913-0000019".to_string(),
+            serial_number: format!("serial-{}", Uuid::new_v4()),
+        }
+    }
+
+    fn opctx_as(db: &TestDatabase, authn: authn::Context) -> OpContext {
+        let log = db.opctx().log.clone();
+        OpContext::for_background(
+            log.clone(),
+            Arc::new(authz::Authz::new(&log)),
+            authn,
+            Arc::clone(db.datastore()) as Arc<dyn nexus_auth::storage::Storage>,
+        )
+    }
+
+    // --- The table's CHECK constraints and unique indexes ---
+
     // The names of the CHECK constraints on the `sled_expunge_request` table.
     const SP_SLOT_SOURCE_IFF_SP_SLOT: &str = "sp_slot_source_iff_sp_slot";
     const SP_SLOT_IS_SLED_CUBBY: &str = "sp_slot_is_sled_cubby";
@@ -223,19 +244,6 @@ mod tests {
     const POWER_OFF_OUTCOME_MATCHES_STATE: &str =
         "power_off_outcome_matches_state";
     const LAST_ERROR_ONLY_IF_UNFINISHED: &str = "last_error_only_if_unfinished";
-    const UNFINISHED_BY_SLED_INDEX: &str =
-        "lookup_unfinished_sled_expunge_request_by_sled";
-    const UNFINISHED_BY_BASEBOARD_INDEX: &str =
-        "lookup_unfinished_sled_expunge_request_by_baseboard";
-
-    type Conn = async_bb8_diesel::Connection<nexus_db_lookup::DbConnection>;
-
-    fn unique_baseboard() -> BaseboardId {
-        BaseboardId {
-            part_number: "913-0000019".to_string(),
-            serial_number: format!("serial-{}", Uuid::new_v4()),
-        }
-    }
 
     fn request_in_valid_state(
         sled_id: SledUuid,
@@ -548,6 +556,13 @@ mod tests {
         logctx.cleanup_successful();
     }
 
+    const UNFINISHED_BY_SLED_INDEX: &str =
+        "lookup_unfinished_sled_expunge_request_by_sled";
+    const UNFINISHED_BY_BASEBOARD_INDEX: &str =
+        "lookup_unfinished_sled_expunge_request_by_baseboard";
+
+    type Conn = async_bb8_diesel::Connection<nexus_db_lookup::DbConnection>;
+
     /// Ensure that the `sled_expunge_request` unique indexes reject duplicate
     /// rows.
     #[tokio::test]
@@ -634,16 +649,6 @@ mod tests {
 
         db.terminate().await;
         logctx.cleanup_successful();
-    }
-
-    fn opctx_as(db: &TestDatabase, authn: authn::Context) -> OpContext {
-        let log = db.opctx().log.clone();
-        OpContext::for_background(
-            log.clone(),
-            Arc::new(authz::Authz::new(&log)),
-            authn,
-            Arc::clone(db.datastore()) as Arc<dyn nexus_auth::storage::Storage>,
-        )
     }
 
     /// Ensure that pagination on `sled_expunge_request` works correctly.
