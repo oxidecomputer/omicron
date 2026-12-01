@@ -271,7 +271,7 @@ impl CapacityMetrics {
             .iter()
             .map(|dataset| (dataset.pool_id(), dataset.size_used))
             .into_grouping_map()
-            .sum();
+            .fold(0, |acc, _, size| acc.saturating_add(size));
 
         let local_datasets = self
             .datastore
@@ -286,14 +286,14 @@ impl CapacityMetrics {
             .filter(|dataset| !dataset.is_tombstoned())
             .map(|dataset| (dataset.pool_id(), dataset.size_used))
             .into_grouping_map()
-            .sum();
+            .fold(0, |acc, _, size| acc.saturating_add(size));
         let local_unencrypted_pools: HashMap<ZpoolUuid, i64> =
             local_unencrypted_datasets
                 .iter()
                 .filter(|dataset| !dataset.is_tombstoned())
                 .map(|dataset| (dataset.pool_id(), dataset.size_used))
                 .into_grouping_map()
-                .sum();
+                .fold(0, |acc, _, size| acc.saturating_add(size));
 
         for (pool, physical_disk, pool_capacity) in zpools {
             let Some(sled) = sled_ids.get(&pool.sled_id()) else {
@@ -317,7 +317,12 @@ impl CapacityMetrics {
                 .get(&pool.id())
                 .copied()
                 .unwrap_or(0)
-                + local_unencrypted_pools.get(&pool.id()).copied().unwrap_or(0);
+                .saturating_add(
+                    local_unencrypted_pools
+                        .get(&pool.id())
+                        .copied()
+                        .unwrap_or(0),
+                );
 
             // Skip capacity samples for zpools that haven't reported via
             // inventory.
