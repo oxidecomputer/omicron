@@ -78,7 +78,7 @@ where
 
 /// The external API's version policy. It is Dropshot's
 /// `ClientSpecifiesVersionInHeader`, except that it rejects versions the server
-/// doesn't serve with [`version_error`].
+/// doesn't serve with `version_error`'s messages.
 #[derive(Debug)]
 pub struct ExternalVersionPolicy;
 
