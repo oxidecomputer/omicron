@@ -2020,7 +2020,7 @@ dependencies = [
  "omicron-workspace-hack",
  "serde_json",
  "sha2 0.10.9",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "uuid",
 ]
 
@@ -4466,7 +4466,7 @@ dependencies = [
  "termios",
  "tokio",
  "tokio-tungstenite 0.28.0",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "uuid",
 ]
 
@@ -4610,7 +4610,7 @@ dependencies = [
  "serde",
  "test-strategy",
  "thiserror 2.0.18",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "uuid",
 ]
 
@@ -6082,7 +6082,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tokio-stream",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
 ]
 
 [[package]]
@@ -6100,7 +6100,7 @@ dependencies = [
  "schemars 0.8.22",
  "serde",
  "slog",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "uuid",
 ]
 
@@ -6262,7 +6262,7 @@ dependencies = [
  "slog-error-chain 0.1.0 (git+https://github.com/oxidecomputer/slog-error-chain?branch=main)",
  "test-strategy",
  "thiserror 2.0.18",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
 ]
 
 [[package]]
@@ -7750,7 +7750,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "trust-quorum-protocol",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "uuid",
 ]
 
@@ -7853,7 +7853,7 @@ dependencies = [
  "tokio",
  "trust-quorum-protocol",
  "trust-quorum-types",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "url",
  "usdt 0.5.0",
  "uuid",
@@ -8105,7 +8105,7 @@ dependencies = [
  "swrite",
  "thiserror 2.0.18",
  "tokio",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "typed-rng",
  "uuid",
 ]
@@ -8249,7 +8249,7 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "trust-quorum-types",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "uuid",
 ]
 
@@ -8299,7 +8299,7 @@ dependencies = [
  "omicron-workspace-hack",
  "sled-agent-types",
  "strum 0.27.2",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
 ]
 
 [[package]]
@@ -8451,7 +8451,7 @@ dependencies = [
  "toml 0.8.23",
  "transient-dns-server",
  "tufaceous",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "typed-rng",
  "uuid",
 ]
@@ -8533,7 +8533,7 @@ dependencies = [
  "swrite",
  "sync-ptr",
  "thiserror 2.0.18",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "typed-rng",
  "uuid",
 ]
@@ -8777,7 +8777,7 @@ dependencies = [
  "tough 0.22.0",
  "trust-quorum-protocol",
  "trust-quorum-types",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "unicode-width 0.1.14",
  "url",
  "uuid",
@@ -8816,7 +8816,7 @@ dependencies = [
  "strum 0.27.2",
  "thiserror 2.0.18",
  "tough 0.22.0",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "url",
  "uuid",
 ]
@@ -9404,7 +9404,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "toml 0.8.23",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "uuid",
 ]
 
@@ -9574,7 +9574,7 @@ dependencies = [
  "tokio-stream",
  "tokio-tungstenite 0.28.0",
  "toml 0.8.23",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "uuid",
  "zip 4.6.1",
 ]
@@ -9876,7 +9876,7 @@ dependencies = [
  "transient-dns-server",
  "trust-quorum-types",
  "tufaceous",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "url",
  "usdt 0.5.0",
  "uuid",
@@ -10171,7 +10171,7 @@ dependencies = [
  "toml 0.8.23",
  "tufaceous",
  "tufaceous-artifact 0.1.0",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "tufaceous-lib",
 ]
 
@@ -10213,7 +10213,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tufaceous",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
 ]
 
 [[package]]
@@ -10359,7 +10359,7 @@ dependencies = [
  "trust-quorum",
  "trust-quorum-protocol",
  "trust-quorum-types",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "tufaceous-brand-metadata 0.2.0",
  "usdt 0.5.0",
  "uuid",
@@ -10656,7 +10656,7 @@ dependencies = [
  "toml_parser",
  "tough 0.24.0",
  "tracing",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=f3b8f10795aa4865cc63638c03d05a64bd7c105f)",
  "typenum",
  "url",
  "usdt 0.6.0",
@@ -13420,7 +13420,7 @@ dependencies = [
  "tokio",
  "toml 0.8.23",
  "tufaceous",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "uuid",
 ]
 
@@ -13450,7 +13450,7 @@ dependencies = [
  "slog",
  "swrite",
  "tokio",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
 ]
 
 [[package]]
@@ -13630,7 +13630,7 @@ dependencies = [
  "omicron-workspace-hack",
  "schemars 0.8.22",
  "serde",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
 ]
 
 [[package]]
@@ -15225,7 +15225,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "trust-quorum-types",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "walkdir",
  "xshell",
  "zone",
@@ -15395,7 +15395,7 @@ dependencies = [
  "slog",
  "slog-error-chain 0.1.0 (git+https://github.com/oxidecomputer/slog-error-chain?branch=main)",
  "thiserror 2.0.18",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
 ]
 
 [[package]]
@@ -15412,7 +15412,7 @@ dependencies = [
  "sha2 0.10.9",
  "sled-agent-types",
  "sled-storage",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
 ]
 
 [[package]]
@@ -15493,7 +15493,7 @@ dependencies = [
  "swrite",
  "test-strategy",
  "thiserror 2.0.18",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "uuid",
 ]
 
@@ -15538,7 +15538,7 @@ dependencies = [
  "thiserror 2.0.18",
  "toml 0.8.23",
  "trust-quorum-types-versions",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "uuid",
 ]
 
@@ -17914,7 +17914,7 @@ dependencies = [
 [[package]]
 name = "tufaceous"
 version = "0.2.0"
-source = "git+https://github.com/oxidecomputer/tufaceous?rev=f3b8f10795aa4865cc63638c03d05a64bd7c105f#f3b8f10795aa4865cc63638c03d05a64bd7c105f"
+source = "git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56#b77fe3e0a23f4af617a23cd16a184abc9ab5ab56"
 dependencies = [
  "atomicwrites",
  "aws-lc-rs",
@@ -17941,7 +17941,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tough 0.24.0",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "tufaceous-brand-metadata 0.2.0",
  "url",
 ]
@@ -17959,6 +17959,22 @@ dependencies = [
  "serde",
  "serde_human_bytes",
  "strum 0.26.3",
+ "test-strategy",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "tufaceous-artifact"
+version = "0.2.0"
+source = "git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56#b77fe3e0a23f4af617a23cd16a184abc9ab5ab56"
+dependencies = [
+ "byte-wrapper",
+ "daft",
+ "hubtools 0.4.9",
+ "proptest",
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
  "test-strategy",
  "thiserror 2.0.18",
 ]
@@ -17994,12 +18010,12 @@ dependencies = [
 [[package]]
 name = "tufaceous-brand-metadata"
 version = "0.2.0"
-source = "git+https://github.com/oxidecomputer/tufaceous?rev=f3b8f10795aa4865cc63638c03d05a64bd7c105f#f3b8f10795aa4865cc63638c03d05a64bd7c105f"
+source = "git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56#b77fe3e0a23f4af617a23cd16a184abc9ab5ab56"
 dependencies = [
  "serde",
  "serde_json",
  "tar",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
 ]
 
 [[package]]
@@ -18898,7 +18914,7 @@ dependencies = [
  "toml 0.8.23",
  "toml_edit 0.22.27",
  "transceiver-controller 0.1.1 (git+https://github.com/oxidecomputer/transceiver-control)",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "tui-tree-widget",
  "unicode-width 0.1.14",
  "wicket-cli-types",
@@ -18950,7 +18966,7 @@ dependencies = [
  "tokio",
  "toml 0.8.23",
  "transceiver-controller 0.1.1 (git+https://github.com/oxidecomputer/transceiver-control)",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "wicketd-commission-types",
 ]
 
@@ -19064,7 +19080,7 @@ dependencies = [
  "transceiver-controller 0.1.1 (git+https://github.com/oxidecomputer/transceiver-control)",
  "trust-quorum-types",
  "tufaceous",
- "tufaceous-artifact 0.2.0",
+ "tufaceous-artifact 0.2.0 (git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56)",
  "uuid",
  "wicket",
  "wicket-cli-types",
