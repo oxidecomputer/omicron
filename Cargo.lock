@@ -1782,27 +1782,6 @@ dependencies = [
 [[package]]
 name = "common"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/dendrite?branch=main#cc0c307c617f2988aafdca4e3bd35ea178b64801"
-dependencies = [
- "anyhow",
- "chrono",
- "oxnet",
- "rand 0.9.2",
- "schemars 0.8.22",
- "serde",
- "serde_json",
- "slog",
- "slog-async",
- "slog-bunyan",
- "slog-term",
- "smf 0.10.0",
- "thiserror 1.0.69",
- "tokio",
-]
-
-[[package]]
-name = "common"
-version = "0.1.0"
 source = "git+https://github.com/oxidecomputer/dendrite?rev=0f581e3c2fdb17553ea4b702d2fffe1251bcf245#0f581e3c2fdb17553ea4b702d2fffe1251bcf245"
 dependencies = [
  "anyhow",
@@ -2077,12 +2056,6 @@ checksum = "9481c1c90cbf2ac953f07c8d4a58aa3945c425b7185c9154d67a65e4230da511"
 dependencies = [
  "cfg-if",
 ]
-
-[[package]]
-name = "crc8"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b31d2174830f395fd7e413c2f8a119252de36356982f805f495269331e97559e"
 
 [[package]]
 name = "crdb-seed"
@@ -3369,35 +3342,11 @@ checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
 [[package]]
 name = "dpd-client"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/dendrite?branch=main#cc0c307c617f2988aafdca4e3bd35ea178b64801"
-dependencies = [
- "async-trait",
- "chrono",
- "common 0.1.0 (git+https://github.com/oxidecomputer/dendrite?branch=main)",
- "crc8",
- "futures",
- "http",
- "oxnet",
- "progenitor 0.13.0",
- "regress 0.10.5",
- "reqwest",
- "schemars 0.8.22",
- "serde",
- "serde_json",
- "slog",
- "tokio",
- "transceiver-controller 0.1.1 (git+https://github.com/oxidecomputer/transceiver-control?branch=main)",
- "uuid",
-]
-
-[[package]]
-name = "dpd-client"
-version = "0.1.0"
 source = "git+https://github.com/oxidecomputer/dendrite?rev=0f581e3c2fdb17553ea4b702d2fffe1251bcf245#0f581e3c2fdb17553ea4b702d2fffe1251bcf245"
 dependencies = [
  "async-trait",
  "chrono",
- "common 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=0f581e3c2fdb17553ea4b702d2fffe1251bcf245)",
+ "common",
  "futures",
  "http",
  "oxnet",
@@ -6943,13 +6892,14 @@ dependencies = [
 [[package]]
 name = "lldpd-client"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/lldp?rev=54b266174d4de9628bca9c97b0db176e16f12154#54b266174d4de9628bca9c97b0db176e16f12154"
+source = "git+https://github.com/oxidecomputer/lldp?rev=10f5fc8ba985bd23f7698d09222eb2923bb40863#10f5fc8ba985bd23f7698d09222eb2923bb40863"
 dependencies = [
  "chrono",
  "futures",
  "lldpd-common",
  "lldpd-types-versions",
- "progenitor 0.13.0",
+ "progenitor 0.15.1",
+ "progenitor-extras 0.3.0",
  "protocol",
  "reqwest",
  "schemars 0.8.22",
@@ -6962,10 +6912,10 @@ dependencies = [
 [[package]]
 name = "lldpd-common"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/lldp?rev=54b266174d4de9628bca9c97b0db176e16f12154#54b266174d4de9628bca9c97b0db176e16f12154"
+source = "git+https://github.com/oxidecomputer/lldp?rev=10f5fc8ba985bd23f7698d09222eb2923bb40863#10f5fc8ba985bd23f7698d09222eb2923bb40863"
 dependencies = [
  "anyhow",
- "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?branch=main)",
+ "dpd-client",
  "schemars 0.8.22",
  "serde",
  "serde_json",
@@ -6979,7 +6929,7 @@ dependencies = [
 [[package]]
 name = "lldpd-types-versions"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/lldp?rev=54b266174d4de9628bca9c97b0db176e16f12154#54b266174d4de9628bca9c97b0db176e16f12154"
+source = "git+https://github.com/oxidecomputer/lldp?rev=10f5fc8ba985bd23f7698d09222eb2923bb40863#10f5fc8ba985bd23f7698d09222eb2923bb40863"
 dependencies = [
  "chrono",
  "protocol",
@@ -8621,7 +8571,7 @@ dependencies = [
  "chrono",
  "crucible-agent-client",
  "dns-service-client",
- "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=0f581e3c2fdb17553ea4b702d2fffe1251bcf245)",
+ "dpd-client",
  "dropshot",
  "fmd-adm-sys",
  "futures",
@@ -9703,7 +9653,7 @@ dependencies = [
  "display-error-chain",
  "dns-server",
  "dns-service-client",
- "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=0f581e3c2fdb17553ea4b702d2fffe1251bcf245)",
+ "dpd-client",
  "dropshot",
  "ereport-types",
  "expectorate",
@@ -12514,17 +12464,6 @@ dependencies = [
 
 [[package]]
 name = "progenitor"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d36315275b213c64c68dff684477ea7118a0f630832f737b550796a368f9962c"
-dependencies = [
- "progenitor-client 0.13.0",
- "progenitor-impl 0.13.0",
- "progenitor-macro 0.13.0",
-]
-
-[[package]]
-name = "progenitor"
 version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "15bd395aa613c6491be9233fae4a870a35cd611655c0ef1cbaae7aa9e1c4c0e6"
@@ -12543,21 +12482,6 @@ dependencies = [
  "progenitor-client 0.16.1",
  "progenitor-impl 0.16.1",
  "progenitor-macro 0.16.1",
-]
-
-[[package]]
-name = "progenitor-client"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3999c302f5f2a42b7ca1cc39ad9e612c74cf2910ef6e58f869e45f3068b9659f"
-dependencies = [
- "bytes",
- "futures-core",
- "percent-encoding",
- "reqwest",
- "serde",
- "serde_json",
- "serde_urlencoded",
 ]
 
 [[package]]
@@ -12617,28 +12541,6 @@ dependencies = [
 
 [[package]]
 name = "progenitor-impl"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de362a0477182f45accdbad4d43cd89a95a1db0a518a7c1ddf3e525e6896f0f0"
-dependencies = [
- "heck 0.5.0",
- "http",
- "indexmap 2.14.0",
- "openapiv3",
- "proc-macro2",
- "quote",
- "regex",
- "schemars 0.8.22",
- "serde",
- "serde_json",
- "syn 2.0.117",
- "thiserror 2.0.18",
- "typify 0.6.2",
- "unicode-ident",
-]
-
-[[package]]
-name = "progenitor-impl"
 version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d9fbe5a1aa114c6c7c507a30ebeb0b12de383edab951ea27300210a3841917c"
@@ -12655,7 +12557,7 @@ dependencies = [
  "serde_json",
  "syn 3.0.10",
  "thiserror 2.0.18",
- "typify 0.8.0",
+ "typify",
  "unicode-ident",
 ]
 
@@ -12677,26 +12579,8 @@ dependencies = [
  "serde_json",
  "syn 3.0.10",
  "thiserror 2.0.18",
- "typify 0.8.0",
+ "typify",
  "unicode-ident",
-]
-
-[[package]]
-name = "progenitor-macro"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c98aeaaab266bf848a602c78e039e7d62c80ba36303ae4092ec65f17e7fd0eaa"
-dependencies = [
- "openapiv3",
- "proc-macro2",
- "progenitor-impl 0.13.0",
- "quote",
- "schemars 0.8.22",
- "serde",
- "serde_json",
- "serde_tokenstream 0.2.3",
- "serde_yaml",
- "syn 2.0.117",
 ]
 
 [[package]]
@@ -12844,7 +12728,7 @@ dependencies = [
 [[package]]
 name = "protocol"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/lldp?rev=54b266174d4de9628bca9c97b0db176e16f12154#54b266174d4de9628bca9c97b0db176e16f12154"
+source = "git+https://github.com/oxidecomputer/lldp?rev=10f5fc8ba985bd23f7698d09222eb2923bb40863#10f5fc8ba985bd23f7698d09222eb2923bb40863"
 dependencies = [
  "anyhow",
  "schemars 0.8.22",
@@ -15351,7 +15235,7 @@ dependencies = [
  "daft",
  "ddm-admin-client",
  "ddm-api-types",
- "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=0f581e3c2fdb17553ea4b702d2fffe1251bcf245)",
+ "dpd-client",
  "dropshot",
  "either",
  "futures",
@@ -18053,42 +17937,12 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "typify"
-version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc0b89f47309feaeb23c4509c15c9a04234f7deccef6f96c3bfe95319819a304"
-dependencies = [
- "typify-impl 0.6.2",
- "typify-macro 0.6.2",
-]
-
-[[package]]
-name = "typify"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "71187d2e983363e9a6ca884f7b061620bc6da4316902058e74bbc9d61c347696"
 dependencies = [
- "typify-impl 0.8.0",
- "typify-macro 0.8.0",
-]
-
-[[package]]
-name = "typify-impl"
-version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fa7b026f540b148b81043c720889dbb942b08659aa8a43f624ac4f04dbfc1861"
-dependencies = [
- "heck 0.5.0",
- "log",
- "proc-macro2",
- "quote",
- "regress 0.11.1",
- "schemars 0.8.22",
- "semver 1.0.28",
- "serde",
- "serde_json",
- "syn 2.0.117",
- "thiserror 2.0.18",
- "unicode-ident",
+ "typify-impl",
+ "typify-macro",
 ]
 
 [[package]]
@@ -18113,23 +17967,6 @@ dependencies = [
 
 [[package]]
 name = "typify-macro"
-version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39ed96c57f06ae0839416b986921a98f18b220da63bbb243a8570a00c8492183"
-dependencies = [
- "proc-macro2",
- "quote",
- "schemars 0.8.22",
- "semver 1.0.28",
- "serde",
- "serde_json",
- "serde_tokenstream 0.2.3",
- "syn 2.0.117",
- "typify-impl 0.6.2",
-]
-
-[[package]]
-name = "typify-macro"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b3a7f8d08ec85254fb8b383a6c66fe43b81f7f6b288fa71eb365f0867fc8f3a6"
@@ -18142,7 +17979,7 @@ dependencies = [
  "serde_json",
  "serde_tokenstream 0.3.0",
  "syn 3.0.10",
- "typify-impl 0.8.0",
+ "typify-impl",
 ]
 
 [[package]]
@@ -18849,7 +18686,7 @@ name = "wicket-common"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=0f581e3c2fdb17553ea4b702d2fffe1251bcf245)",
+ "dpd-client",
  "dropshot",
  "gateway-client",
  "gateway-types",
@@ -18916,7 +18753,7 @@ dependencies = [
  "clap",
  "debug-ignore",
  "display-error-chain",
- "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=0f581e3c2fdb17553ea4b702d2fffe1251bcf245)",
+ "dpd-client",
  "dropshot",
  "either",
  "expectorate",
