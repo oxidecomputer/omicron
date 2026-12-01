@@ -1327,15 +1327,20 @@ async fn test_pool_range_allocation(cptestctx: &ControlPlaneTestContext) {
     )
     .await;
 
-    // Create 4 instances for testing
-    let instance_names =
-        ["range-inst-1", "range-inst-2", "range-inst-3", "range-inst-4"];
+    // Create 5 instances for testing
+    let instance_names = [
+        "range-inst-1",
+        "range-inst-2",
+        "range-inst-3",
+        "range-inst-4",
+        "range-inst-5",
+    ];
     for name in &instance_names {
         create_instance(client, project_name, name).await;
     }
 
-    // Case: Create 3 groups - should succeed (uses all IPs in range)
-    for i in 0..3 {
+    // Case: Create 2 groups - should succeed (keeps 1 IP for the join race)
+    for i in 0..2 {
         let group_name = format!("range-group-{i}");
         let instance_name = instance_names[i];
         multicast_group_attach(
@@ -1347,9 +1352,26 @@ async fn test_pool_range_allocation(cptestctx: &ControlPlaneTestContext) {
         .await;
     }
 
+    let last_group = "range-group-2";
+    multicast_group_attach_bulk(
+        cptestctx,
+        project_name,
+        &instance_names[2..4],
+        last_group,
+    )
+    .await;
+    let last_group_members =
+        list_multicast_group_members(client, last_group).await;
+    assert_eq!(
+        last_group_members.len(),
+        2,
+        "Expected both racing joins in {last_group}, received: \
+         {last_group_members:?}"
+    );
+
     // Case: Try to create 4th group - should fail (range exhausted)
     let group_name4 = "range-group-3";
-    let instance_name4 = instance_names[3];
+    let instance_name4 = instance_names[4];
     let join_url4 = format!(
         "/v1/instances/{instance_name4}/multicast-groups/{group_name4}?project={project_name}"
     );
@@ -1385,13 +1407,8 @@ async fn test_pool_range_allocation(cptestctx: &ControlPlaneTestContext) {
     .await;
 
     // Cleanup
-    cleanup_instances(
-        cptestctx,
-        client,
-        project_name,
-        &[instance_names[1], instance_names[2], instance_names[3]],
-    )
-    .await;
+    cleanup_instances(cptestctx, client, project_name, &instance_names[1..])
+        .await;
 }
 
 /// Test multicast pool selection with custom ASM range.

@@ -557,10 +557,19 @@ impl super::Nexus {
 
                 Ok(group_id)
             }
-            Err(external::Error::ObjectAlreadyExists { .. }) => {
+            Err(
+                create_err @ (external::Error::ObjectAlreadyExists { .. }
+                | external::Error::InsufficientCapacity { .. }),
+            ) => {
                 // Another request created it first -> re-lookup
-                let (.., db_group) =
-                    group_lookup.fetch_for(authz::Action::Read).await?;
+                let db_group =
+                    match group_lookup.fetch_for(authz::Action::Read).await {
+                        Ok((.., db_group)) => db_group,
+                        Err(external::Error::ObjectNotFound { .. }) => {
+                            return Err(create_err);
+                        }
+                        Err(e) => return Err(e),
+                    };
                 let group_ip = db_group.multicast_ip.ip();
                 validate_source_address_family(group_ip, source_ips)?;
                 validate_ssm_sources(group_ip, source_ips)?;
