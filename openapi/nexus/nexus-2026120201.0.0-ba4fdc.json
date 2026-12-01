@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "2026120200.0.0"
+    "version": "2026120201.0.0"
   },
   "paths": {
     "/device/auth": {
@@ -14611,6 +14611,138 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SiloUtilization"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/system/wicket-ssh-auth": {
+      "get": {
+        "tags": [
+          "system/update"
+        ],
+        "summary": "View the details of the latest `wicket` SSH setting",
+        "description": "This setting may not yet be in effect. Use the `wicket` SSH auth status endpoint to view the status of applying this setting to the system.",
+        "operationId": "wicket_ssh_auth_view_latest",
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WicketSshAuth"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "system/update"
+        ],
+        "summary": "Add an SSH authentication setting for access to `wicket`",
+        "description": "This setting is applied system-wide to SSH connections to `wicket` via the technician port. Application of the requested setting happens asynchronously in the background. Use the `wicket` SSH auth status endpoint to view the setting in effect on all sleds.",
+        "operationId": "wicket_ssh_auth_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WicketSshAuthCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "successful creation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WicketSshAuth"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/system/wicket-ssh-auth/generation/{generation}": {
+      "get": {
+        "tags": [
+          "system/update"
+        ],
+        "summary": "View the details of a specific `wicket` SSH setting",
+        "operationId": "wicket_ssh_auth_view_generation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "generation",
+            "description": "Generation of the `wicket` SSH authentication setting",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WicketSshAuth"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/system/wicket-ssh-auth/status": {
+      "get": {
+        "tags": [
+          "system/update"
+        ],
+        "summary": "View the status of `wicket` SSH authentication across the system",
+        "description": "The returned status includes four levels of generation number, each of which uniquely identifies a setting:\n\n1. The latest setting known to the control plane. This will always match the most recent setting sent to the `wicket` SSH auth create endpoint. 2. Per-sled (all sleds): the generation the control plane is attempting to configure for that sled. 3. Per-sled (all sleds): the generation the sled has locally persisted. 4. Per-sled (only sleds connected to switches): the generation number in effect for new SSH connections to `wicket`.",
+        "operationId": "wicket_ssh_auth_status",
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WicketSshAuthStatus"
                 }
               }
             }
@@ -33874,6 +34006,386 @@
         },
         "required": [
           "secrets"
+        ]
+      },
+      "WicketSshAuth": {
+        "description": "Description of a `wicket` SSH authentication setting",
+        "type": "object",
+        "properties": {
+          "description": {
+            "description": "Human-readable free-form text for this setting",
+            "type": "string"
+          },
+          "generation": {
+            "description": "Generation that uniquely identifies this setting",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "kind": {
+            "description": "The kind of authentication applied to SSH into `wicket`",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WicketSshAuthKind"
+              }
+            ]
+          },
+          "time_created": {
+            "description": "Time the setting was created",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "description",
+          "generation",
+          "kind",
+          "time_created"
+        ]
+      },
+      "WicketSshAuthCreate": {
+        "description": "Specification of how SSH access to `wicket` on the rack technician port is authenticated",
+        "type": "object",
+        "properties": {
+          "description": {
+            "description": "Human-readable free-form text for this setting",
+            "type": "string"
+          },
+          "kind": {
+            "description": "The kind of authentication to be applied",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WicketSshAuthKindCreate"
+              }
+            ]
+          }
+        },
+        "required": [
+          "description",
+          "kind"
+        ]
+      },
+      "WicketSshAuthKeysCreate": {
+        "description": "Set of operator-specified keys allowed to access `wicket`",
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/WicketSshKeyCreate"
+        },
+        "maxItems": 32
+      },
+      "WicketSshAuthKind": {
+        "description": "All supported kinds of `wicket` SSH authentication",
+        "oneOf": [
+          {
+            "description": "`wicket` is accessible without any particular key",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "unauthenticated"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "description": "`wicket` is only accessible to clients supplying one of the specified SSH keys",
+            "type": "object",
+            "properties": {
+              "allow_support_keys": {
+                "description": "Whether to allow the built-in support keys shipped with the release access to `wicket`\n\nThis setting only controls the support keys' access to `wicket`; even if this is false, the support keys can still be used for general support operations (support access is strictly more powerful than access to `wicket`; we recommend leaving this set to `true`).",
+                "type": "boolean"
+              },
+              "authorized_keys": {
+                "description": "Set of operator-specified keys allowed to access `wicket`\n\nThis set may be empty. If it is empty and `allow_support_keys` is `false`, no SSH connections to `wicket` will succeed.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WicketSshKey"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "public_keys"
+                ]
+              }
+            },
+            "required": [
+              "allow_support_keys",
+              "authorized_keys",
+              "type"
+            ]
+          }
+        ]
+      },
+      "WicketSshAuthKindCreate": {
+        "description": "All supported kinds of `wicket` SSH authentication",
+        "oneOf": [
+          {
+            "description": "`wicket` is accessible without any particular key",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "unauthenticated"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "description": "`wicket` is only accessible to clients supplying one of the specified SSH keys",
+            "type": "object",
+            "properties": {
+              "allow_support_keys": {
+                "description": "Whether to allow the built-in support keys shipped with the release access to `wicket`\n\nThis setting only controls the support keys' access to `wicket`; even if this is false, the support keys can still be used for general support operations (support access is strictly more powerful than access to `wicket`; we recommend leaving this set to `true`).",
+                "type": "boolean"
+              },
+              "authorized_keys": {
+                "description": "Set of operator-specified keys allowed to access `wicket`\n\nThis set may be empty. If it is empty and `allow_support_keys` is `false`, no SSH connections to `wicket` will succeed.",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/WicketSshAuthKeysCreate"
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "public_keys"
+                ]
+              }
+            },
+            "required": [
+              "allow_support_keys",
+              "authorized_keys",
+              "type"
+            ]
+          }
+        ]
+      },
+      "WicketSshAuthStatus": {
+        "description": "Overall status of `wicket` SSH authentication on this system",
+        "type": "object",
+        "properties": {
+          "current_generation": {
+            "description": "Generation of the current (i.e., latest) setting\n\nThe setting identified by this generation may not yet be in effect; to confirm the in-effect setting, inspect the remaining fields of this status.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "sleds": {
+            "description": "Status collected from each sled",
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/WicketSshAuthStatusSled"
+            }
+          },
+          "status_time_collected": {
+            "description": "Time at which the status was collected from each sled",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WicketSshAuthStatusTimeCollected"
+              }
+            ]
+          }
+        },
+        "required": [
+          "current_generation",
+          "sleds",
+          "status_time_collected"
+        ]
+      },
+      "WicketSshAuthStatusSled": {
+        "description": "Status of `wicket` SSH authentication for a single sled",
+        "type": "object",
+        "properties": {
+          "configured_generation": {
+            "description": "The generation that the control plane has configured for this sled\n\nThis generation may be behind the overall system generation if the control plane has not yet acted on a recently-created `wicket` SSH setting.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "latest": {
+            "description": "The status collected from the sled",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WicketSshAuthStatusSledLatest"
+              }
+            ]
+          }
+        },
+        "required": [
+          "configured_generation",
+          "latest"
+        ]
+      },
+      "WicketSshAuthStatusSledLatest": {
+        "description": "Status of `wicket` SSH authentication collected from a single sled",
+        "oneOf": [
+          {
+            "description": "Status could not be collected from this sled",
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "unknown"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "description": "Status collected from this sled",
+            "type": "object",
+            "properties": {
+              "persisted_generation": {
+                "nullable": true,
+                "description": "The generation that this sled has written to its internal storage\n\nThis generation will be applied to `wicket` if this sled were to reboot while attached to a switch. It may be behind the `configured_generation` of this sled if the control plane has not yet distributed the configured generation.\n\nIf not present, this sled has not yet persisted any configuration.",
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "known"
+                ]
+              },
+              "switch_zone_status": {
+                "description": "Status of the switch zone on this sled",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/WicketSshAuthSwitchZoneStatus"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "status",
+              "switch_zone_status"
+            ]
+          }
+        ]
+      },
+      "WicketSshAuthStatusTimeCollected": {
+        "description": "Time range covering the collection of statuses from all sleds",
+        "type": "object",
+        "properties": {
+          "time_done": {
+            "description": "Time status collection finished",
+            "type": "string",
+            "format": "date-time"
+          },
+          "time_started": {
+            "description": "Time status collection started",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "time_done",
+          "time_started"
+        ]
+      },
+      "WicketSshAuthSwitchZoneStatus": {
+        "description": "Status of `wicket`'s SSH auth settings in a sled's switch zone, if it has one",
+        "oneOf": [
+          {
+            "description": "This sled has no active switch zone",
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "no_switch_zone"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "description": "This sled has an active switch zone",
+            "type": "object",
+            "properties": {
+              "effective_generation": {
+                "description": "The current auth generation setting in effect in this sled's switch zone\n\nThis generation may be behind the `persisted_generation` generation of this sled if the sled started the switch zone with an older generation and has not yet successfully reconfigured it with the newer generation.",
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "last_error": {
+                "nullable": true,
+                "description": "If the most recent attempt to apply a new generation failed, contains the error",
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "switch_zone"
+                ]
+              }
+            },
+            "required": [
+              "effective_generation",
+              "status"
+            ]
+          }
+        ]
+      },
+      "WicketSshAuthorizedKey": {
+        "description": "SSH key eligible to access `wicket`\n\nThis is a single line of an OpenSSH `authorized_keys` file. Options are not allowed. Supported key algorithms are:\n\n* `ecdsa-sha2-nistp256` * `ecdsa-sha2-nistp384` * `ecdsa-sha2-nistp521` * `sk-ssh-ed25519@openssh.com` * `sk-ecdsa-sha2-nistp256@openssh.com` * `ssh-ed25519` * `ssh-rsa`",
+        "type": "string"
+      },
+      "WicketSshKey": {
+        "description": "A single SSH key that allows access to `wicket`",
+        "type": "object",
+        "properties": {
+          "description": {
+            "description": "Human-readable free-form text for this key\n\nThis is separate from any comment embedded in the key itself (e.g., the associated account name).",
+            "type": "string"
+          },
+          "key": {
+            "description": "The public key\n\nThis is a single line of an SSH `authorized_keys` file.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "description",
+          "key"
+        ]
+      },
+      "WicketSshKeyCreate": {
+        "description": "A single SSH key that allows access to `wicket`",
+        "type": "object",
+        "properties": {
+          "description": {
+            "description": "Human-readable free-form text for this key",
+            "type": "string"
+          },
+          "key": {
+            "description": "The public key",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WicketSshAuthorizedKey"
+              }
+            ]
+          }
+        },
+        "required": [
+          "description",
+          "key"
         ]
       },
       "NameOrIdSortMode": {
