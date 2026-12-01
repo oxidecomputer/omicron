@@ -725,7 +725,7 @@ async fn test_update_status() -> Result<()> {
     // initial status
     let status: update::UpdateStatus =
         object_get(client, "/v1/system/update/status").await;
-    assert_eq!(status.target_release.0, None);
+    assert_eq!(status.target_release, None);
     // does not start suspended because the DB migration initialized the
     // target_release table with a row with gen 1, and the initial target
     // blueprint also has gen 1
@@ -765,7 +765,7 @@ async fn test_update_status() -> Result<()> {
         "Unknown: automatic system changes are disabled"
     );
     assert_eq!(
-        status.notes.status_support_details.0.as_deref(),
+        status.notes.status_support_details.as_deref(),
         Some("blueprint planning is disabled")
     );
 
@@ -788,7 +788,7 @@ async fn test_update_status() -> Result<()> {
 
     let status: update::UpdateStatus =
         object_get(client, "/v1/system/update/status").await;
-    assert_eq!(status.target_release.0.unwrap().version, v1);
+    assert_eq!(status.target_release.unwrap().version, v1);
     assert!(!status.suspended, "should not be suspended after setting v1");
 
     // blueprint time doesn't change
@@ -817,7 +817,7 @@ async fn test_update_status() -> Result<()> {
     let status: update::UpdateStatus =
         object_get(client, "/v1/system/update/status").await;
 
-    assert_eq!(status.target_release.0.unwrap().version, v2);
+    assert_eq!(status.target_release.unwrap().version, v2);
     assert!(!status.suspended, "should not be suspended after setting v2");
 
     // blueprint time doesn't change
@@ -1178,7 +1178,7 @@ async fn test_request_without_api_version(cptestctx: &ControlPlaneTestContext) {
     let req =
         NexusRequest::new(req_builder).authn_as(AuthnMode::PrivilegedUser);
     let status: update::UpdateStatus = req.execute_and_parse_unwrap().await;
-    assert_eq!(status.target_release.0, None);
+    assert_eq!(status.target_release, None);
 }
 
 /// Tests creation of debug files by the autoplanner and blueprint APIs
