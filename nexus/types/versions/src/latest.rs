@@ -467,7 +467,15 @@ pub mod support_bundle {
 
 pub mod switch {
     pub use crate::v2025_11_20_00::switch::Switch;
-    pub use crate::v2025_11_20_00::switch::SwitchLinkState;
+
+    pub use crate::v2026_12_11_01::switch::LinkFec;
+    pub use crate::v2026_12_11_01::switch::LinkSpeed;
+    pub use crate::v2026_12_11_01::switch::LinkState;
+    pub use crate::v2026_12_11_01::switch::LinkView;
+    pub use crate::v2026_12_11_01::switch::PortMedia;
+    pub use crate::v2026_12_11_01::switch::ReceiverPower;
+    pub use crate::v2026_12_11_01::switch::SwitchLinkState;
+    pub use crate::v2026_12_11_01::switch::XcvrMonitors;
 }
 
 pub mod system {

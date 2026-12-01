@@ -6347,13 +6347,38 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/system/hardware/switch-port/{port}/status",
         tags = ["system/hardware"],
-        versions = VERSION_SWITCH_SLOT_ENUM..,
+        versions = VERSION_STABILIZE_LLDP_AND_LINK_STATE_TYPES..,
     }]
     async fn networking_switch_port_status(
         rqctx: RequestContext<Self::Context>,
         path_params: Path<latest::networking::SwitchPortPathSelector>,
         query_params: Query<latest::networking::SwitchPortSelector>,
     ) -> Result<HttpResponseOk<latest::switch::SwitchLinkState>, HttpError>;
+
+    /// Get switch port status
+    #[endpoint {
+        method = GET,
+        operation_id = "networking_switch_port_status",
+        path = "/v1/system/hardware/switch-port/{port}/status",
+        tags = ["system/hardware"],
+        versions = VERSION_SWITCH_SLOT_ENUM..VERSION_STABILIZE_LLDP_AND_LINK_STATE_TYPES,
+    }]
+    async fn networking_switch_port_status_v2026_03_06_01(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<latest::networking::SwitchPortPathSelector>,
+        query_params: Query<latest::networking::SwitchPortSelector>,
+    ) -> Result<
+        HttpResponseOk<v2025_11_20_00::switch::SwitchLinkState>,
+        HttpError,
+    > {
+        let state = Self::networking_switch_port_status(
+            rqctx,
+            path_params,
+            query_params,
+        )
+        .await?;
+        Ok(HttpResponseOk(state.0.into()))
+    }
 
     /// Get switch port status
     #[endpoint {
@@ -6367,11 +6392,17 @@ pub trait NexusExternalApi {
         rqctx: RequestContext<Self::Context>,
         path_params: Path<latest::networking::SwitchPortPathSelector>,
         query_params: Query<v2025_11_20_00::networking::SwitchPortSelector>,
-    ) -> Result<HttpResponseOk<latest::switch::SwitchLinkState>, HttpError>
-    {
+    ) -> Result<
+        HttpResponseOk<v2025_11_20_00::switch::SwitchLinkState>,
+        HttpError,
+    > {
         let query_params = query_params.try_map(TryInto::try_into)?;
-        Self::networking_switch_port_status(rqctx, path_params, query_params)
-            .await
+        Self::networking_switch_port_status_v2026_03_06_01(
+            rqctx,
+            path_params,
+            query_params,
+        )
+        .await
     }
 
     /// Apply switch port settings

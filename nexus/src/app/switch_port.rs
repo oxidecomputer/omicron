@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use db::datastore::SwitchPortSettingsCombinedResult;
+use dpd_client::types::Fault;
 use dpd_client::types::LinkId;
 use dpd_client::types::PortId;
 use http::StatusCode;
@@ -13,7 +14,14 @@ use nexus_db_queries::db::DataStore;
 use nexus_db_queries::db::datastore::UpdatePrecondition;
 use nexus_db_queries::db::model::{SwitchPort, SwitchPortSettings};
 use nexus_types::external_api::networking;
+use nexus_types::external_api::switch::LinkFec;
+use nexus_types::external_api::switch::LinkSpeed;
+use nexus_types::external_api::switch::LinkState;
+use nexus_types::external_api::switch::LinkView;
+use nexus_types::external_api::switch::PortMedia;
+use nexus_types::external_api::switch::ReceiverPower;
 use nexus_types::external_api::switch::SwitchLinkState;
+use nexus_types::external_api::switch::XcvrMonitors;
 use omicron_common::api::external::http_pagination::PaginatedBy;
 use omicron_common::api::external::{
     CreateResult, DataPageParams, DeleteResult, Error, ListResultVec,
@@ -324,31 +332,15 @@ impl super::Nexus {
 
         let monitors = match dpd.transceiver_monitors_get(&port_id).await {
             Ok(resp) => Some(resp.into_inner()),
+            Err(e) if Some(StatusCode::NOT_FOUND) == e.status() => None,
             Err(e) => {
-                if let Some(StatusCode::NOT_FOUND) = e.status() {
-                    None
-                } else {
-                    return Err(Error::internal_error(&format!(
-                        "failed to get txr monitors for {port} {e}"
-                    )));
-                }
+                return Err(Error::internal_error(&format!(
+                    "failed to get txr monitors for {port} {e}"
+                )));
             }
         };
 
-        let link_json = serde_json::to_value(status).map_err(|e| {
-            Error::internal_error(&format!(
-                "failed to marshal link info to json: {e}"
-            ))
-        })?;
-        let monitors_json = match monitors {
-            Some(x) => Some(serde_json::to_value(x).map_err(|e| {
-                Error::internal_error(&format!(
-                    "failed to marshal monitors to json: {e}"
-                ))
-            })?),
-            None => None,
-        };
-        Ok(SwitchLinkState::new(link_json, monitors_json))
+        Ok(self::new_switch_link_state(status, monitors))
     }
 }
 
@@ -358,4 +350,96 @@ pub(crate) async fn list_switch_ports_with_uplinks(
 ) -> ListResultVec<SwitchPort> {
     opctx.authorize(authz::Action::Read, &authz::FLEET).await?;
     datastore.switch_ports_with_uplinks(opctx).await
+}
+
+/// Constructs a new nexus [`SwitchLinkState`] from [`dpd_client`] inputs.
+fn new_switch_link_state(
+    link: dpd_client::types::Link,
+    monitors: Option<dpd_client::types::Monitors>,
+) -> SwitchLinkState {
+    let mac = {
+        let [a, b, c, d, e, f] = link.address.a;
+        omicron_common::api::external::MacAddr::from_i64(i64::from_be_bytes([
+            0, 0, a, b, c, d, e, f,
+        ]))
+    };
+
+    let link_status = match link.link_state {
+        dpd_client::types::LinkState::Up => LinkState::Up,
+        dpd_client::types::LinkState::Down => LinkState::Down,
+        dpd_client::types::LinkState::Unknown => LinkState::Unknown,
+        dpd_client::types::LinkState::ConfigError(err) => {
+            LinkState::ConfigError(err)
+        }
+        dpd_client::types::LinkState::Faulted(Fault::LinkFlap(err)) => {
+            LinkState::Faulted(format!("Link flap: {err}"))
+        }
+        dpd_client::types::LinkState::Faulted(Fault::Autoneg(err)) => {
+            LinkState::Faulted(format!("Autonegotiation: {err}"))
+        }
+        dpd_client::types::LinkState::Faulted(Fault::Injected(err)) => {
+            // "Injected" should only come from the test-only chaos asic.
+            LinkState::Faulted(format!("Unexpected failure: {err}"))
+        }
+    };
+
+    let media = match link.media {
+        dpd_client::types::PortMedia::Copper => PortMedia::Copper,
+        dpd_client::types::PortMedia::Optical => PortMedia::Optical,
+        dpd_client::types::PortMedia::None => PortMedia::None,
+        dpd_client::types::PortMedia::Cpu => PortMedia::Cpu,
+        dpd_client::types::PortMedia::Unknown => PortMedia::Unknown,
+    };
+
+    let speed = match link.speed {
+        dpd_client::types::PortSpeed::Speed0G => LinkSpeed::Speed0G,
+        dpd_client::types::PortSpeed::Speed1G => LinkSpeed::Speed1G,
+        dpd_client::types::PortSpeed::Speed10G => LinkSpeed::Speed10G,
+        dpd_client::types::PortSpeed::Speed25G => LinkSpeed::Speed25G,
+        dpd_client::types::PortSpeed::Speed40G => LinkSpeed::Speed40G,
+        dpd_client::types::PortSpeed::Speed50G => LinkSpeed::Speed50G,
+        dpd_client::types::PortSpeed::Speed100G => LinkSpeed::Speed100G,
+        dpd_client::types::PortSpeed::Speed200G => LinkSpeed::Speed200G,
+        dpd_client::types::PortSpeed::Speed400G => LinkSpeed::Speed400G,
+    };
+
+    let fec = link.fec.map(|fec| match fec {
+        dpd_client::types::PortFec::None => LinkFec::None,
+        dpd_client::types::PortFec::Rs => LinkFec::Rs,
+        dpd_client::types::PortFec::Firecode => LinkFec::Firecode,
+    });
+
+    SwitchLinkState {
+        link: LinkView {
+            mac,
+            link_state: link_status,
+            enabled: link.enabled,
+            presence: link.presence,
+            kr: link.kr,
+            autoneg: link.autoneg,
+            fsm_state: link.fsm_state,
+            speed,
+            fec,
+            media,
+        },
+        monitors: monitors.map(|m| XcvrMonitors {
+            receiver_power: m
+                .receiver_power
+                .unwrap_or_default()
+                .into_iter()
+                .map(|pow| match pow {
+                    dpd_client::types::ReceiverPower::Average(avg) => {
+                        ReceiverPower::Average(avg)
+                    }
+                    dpd_client::types::ReceiverPower::PeakToPeak(peak) => {
+                        ReceiverPower::PeakToPeak(peak)
+                    }
+                })
+                .collect(),
+            transmitter_bias_current: m
+                .transmitter_bias_current
+                .unwrap_or_default(),
+            transmitter_power: m.transmitter_power.unwrap_or_default(),
+        }),
+    }
 }

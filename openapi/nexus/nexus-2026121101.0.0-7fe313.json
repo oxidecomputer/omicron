@@ -26225,6 +26225,172 @@
           }
         ]
       },
+      "LinkState": {
+        "description": "The state of a data link with a peer.",
+        "oneOf": [
+          {
+            "description": "An error was encountered while trying to configure the link in the switch hardware.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "config_error"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "description": "The link is up.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "up"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "description": "The link is down.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "down"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "description": "The Link is offline due to a fault.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "faulted"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "description": "The link's state is not known.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "unknown"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          }
+        ]
+      },
+      "LinkView": {
+        "description": "Summarizes properties of an ethernet-capable link within a switch port.",
+        "type": "object",
+        "properties": {
+          "autoneg": {
+            "description": "True if this link is configured to autonegotiate with its peer.",
+            "type": "boolean"
+          },
+          "enabled": {
+            "description": "True if this link is enabled.",
+            "type": "boolean"
+          },
+          "fec": {
+            "nullable": true,
+            "description": "The error-correction scheme for this link.\n\nAbsent if a default scheme was requested, but that default has not yet been determined for the link.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LinkFec"
+              }
+            ]
+          },
+          "fsm_state": {
+            "description": "Current state in the autonegotiation/link-training finite state machine.",
+            "type": "string"
+          },
+          "kr": {
+            "description": "True if this link is in KR mode, i.e., is on a cabled backplane.",
+            "type": "boolean"
+          },
+          "link_state": {
+            "description": "The link's current operational status.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LinkState"
+              }
+            ]
+          },
+          "mac": {
+            "description": "The link's MAC address.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MacAddr"
+              }
+            ]
+          },
+          "media": {
+            "description": "The physical media underlying this link.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PortMedia"
+              }
+            ]
+          },
+          "presence": {
+            "description": "True if the transceiver module has detected a media presence.",
+            "type": "boolean"
+          },
+          "speed": {
+            "description": "The speed of the link.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LinkSpeed"
+              }
+            ]
+          }
+        },
+        "required": [
+          "autoneg",
+          "enabled",
+          "fsm_state",
+          "kr",
+          "link_state",
+          "mac",
+          "media",
+          "presence",
+          "speed"
+        ]
+      },
       "LldpInterfaceNum": {
         "description": "The port or interface through which an LLDP neighbor's address may be reached.",
         "oneOf": [
@@ -27523,6 +27689,17 @@
           }
         ]
       },
+      "PortMedia": {
+        "description": "Physical medium for the link.",
+        "type": "string",
+        "enum": [
+          "copper",
+          "optical",
+          "cpu",
+          "none",
+          "unknown"
+        ]
+      },
       "PrivateIpConfig": {
         "description": "VPC-private IP address configuration for a network interface.",
         "oneOf": [
@@ -28656,6 +28833,39 @@
         },
         "type": "string",
         "format": "uuid"
+      },
+      "ReceiverPower": {
+        "description": "A transceiver power measurement.",
+        "oneOf": [
+          {
+            "description": "Average optical power in milliwatts.",
+            "type": "object",
+            "properties": {
+              "average": {
+                "type": "number",
+                "format": "float"
+              }
+            },
+            "required": [
+              "average"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Peak-to-peak measurement in milliwatts.",
+            "type": "object",
+            "properties": {
+              "peak_to_peak": {
+                "type": "number",
+                "format": "float"
+              }
+            },
+            "required": [
+              "peak_to_peak"
+            ],
+            "additionalProperties": false
+          }
+        ]
       },
       "RelatedProblem": {
         "description": "A problem that is a cause or consequence of another problem",
@@ -31807,7 +32017,32 @@
           }
         ]
       },
-      "SwitchLinkState": {},
+      "SwitchLinkState": {
+        "description": "Summarizes the current configuration and state of a switch data link.",
+        "type": "object",
+        "properties": {
+          "link": {
+            "description": "Link summary info.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LinkView"
+              }
+            ]
+          },
+          "monitors": {
+            "nullable": true,
+            "description": "Transceiver summary info.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/XcvrMonitors"
+              }
+            ]
+          }
+        },
+        "required": [
+          "link"
+        ]
+      },
       "SwitchPort": {
         "description": "A switch port represents a physical external port on a rack switch.",
         "type": "object",
@@ -35067,6 +35302,40 @@
         "required": [
           "description",
           "public_key"
+        ]
+      },
+      "XcvrMonitors": {
+        "description": "Transceiver monitor information.",
+        "type": "object",
+        "properties": {
+          "receiver_power": {
+            "description": "The measured input optical power in milliwatts.\n\nNote that due to a limitation in the SFF-8636 specification, it's possible for receiver power to be zero.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReceiverPower"
+            }
+          },
+          "transmitter_bias_current": {
+            "description": "The output laser bias current in milliamps.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            }
+          },
+          "transmitter_power": {
+            "description": "The measured output optical power in milliwatts.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            }
+          }
+        },
+        "required": [
+          "receiver_power",
+          "transmitter_bias_current",
+          "transmitter_power"
         ]
       },
       "NameOrIdSortMode": {
