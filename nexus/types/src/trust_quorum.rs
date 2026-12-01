@@ -444,6 +444,35 @@ pub fn check_trust_quorum_allows_expunge(
     }
 }
 
+/// Whether the trust quorum configuration that removes a sled
+/// has taken effect.
+///
+/// Once it is past `Preparing` it can't abort, and the sled can't be added back
+/// while its expunge request is unfinished. So if the TQ config is past
+/// `Preparing`, the sled has been irrevocably removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum SledTqRemovalStatus {
+    RemovalPreparing,
+    RemovalAborted,
+    SledRemoved,
+}
+
+impl SledTqRemovalStatus {
+    pub fn from_removal_config(removal_config: &TrustQuorumConfig) -> Self {
+        match removal_config.state {
+            TrustQuorumConfigState::Preparing
+            | TrustQuorumConfigState::PreparingLrtqUpgrade => {
+                Self::RemovalPreparing
+            }
+            TrustQuorumConfigState::Committing
+            | TrustQuorumConfigState::Committed
+            | TrustQuorumConfigState::CommittedPartially => Self::SledRemoved,
+            TrustQuorumConfigState::Aborted => Self::RemovalAborted,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

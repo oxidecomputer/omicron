@@ -53,6 +53,7 @@ use nexus_types::sled_expunge::check_sled_expunge_serial_acknowledged;
 use nexus_types::sled_expunge::is_sled_expungeable;
 use nexus_types::trust_quorum::ProposedTrustQuorumConfig;
 use nexus_types::trust_quorum::RemoveSledError;
+use nexus_types::trust_quorum::SledTqRemovalStatus;
 use nexus_types::trust_quorum::TrustQuorumConfig;
 use omicron_common::api::external::DataPageParams;
 use omicron_common::api::external::Error;
@@ -101,6 +102,16 @@ pub enum SledExpungeRequestUpdateOutcome {
     Updated { request: SledExpungeRequest },
     /// The data was stale -- likely updated by a different Nexus.
     Stale { current: SledExpungeRequest },
+}
+
+/// The result of [`DataStore::sled_expunge_request_tq_removal_status`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum SledTqRemovalStatusOutcome {
+    /// The TQ removal is in progress or has completed.
+    Status(SledTqRemovalStatus),
+    /// The TQ removal configuration is missing. This is an invariant violation.
+    RemovalConfigMissing,
 }
 
 /// The result of creation checks that don't need to know the location of the
@@ -791,6 +802,34 @@ impl DataStore {
             updated,
         )
         .await
+    }
+
+    /// Checks whether the trust quorum config that removes a request's sled has
+    /// taken effect.
+    pub async fn sled_expunge_request_tq_removal_status(
+        &self,
+        opctx: &OpContext,
+        request: &SledExpungeRequest,
+    ) -> Result<SledTqRemovalStatusOutcome, Error> {
+        let authz_request = authz::SledExpungeRequest::new(
+            authz::FLEET,
+            request.id,
+            LookupType::by_id(request.id),
+        );
+        opctx.authorize(authz::Action::Read, &authz_request).await?;
+        let removal_config = self
+            .tq_get_config(
+                opctx,
+                authz::TrustQuorumConfig::for_rack_id(request.rack_id),
+                request.tq_epoch,
+            )
+            .await?;
+        Ok(match removal_config {
+            Some(config) => SledTqRemovalStatusOutcome::Status(
+                SledTqRemovalStatus::from_removal_config(&config),
+            ),
+            None => SledTqRemovalStatusOutcome::RemovalConfigMissing,
+        })
     }
 
     /// For an unfinished sled expunge request, sets the last error.
@@ -1682,6 +1721,13 @@ mod tests {
                 .await
                 .expect_err("a fleet viewer is denied record_sp_slot"),
             Error::Forbidden,
+        );
+        assert_eq!(
+            datastore
+                .sled_expunge_request_tq_removal_status(&opctx, &request)
+                .await
+                .expect("a fleet viewer can check a sled's removal status"),
+            SledTqRemovalStatusOutcome::RemovalConfigMissing,
         );
         assert_eq!(
             datastore
@@ -3289,6 +3335,101 @@ mod tests {
                 .expect("got the request"),
             request,
         );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    // --- TQ removal status ---
+
+    #[derive(Debug)]
+    enum TqRemovalStatusCase {
+        RemovalPreparing,
+        RemovalAborted,
+        RemovalConfigMissing,
+        SledRemoved,
+    }
+
+    #[tokio::test]
+    async fn test_sled_expunge_request_tq_removal_status() {
+        let logctx =
+            dev::test_setup_log("test_sled_expunge_request_tq_removal_status");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let datastore = db.datastore();
+        let opctx = &opctx_as(&db, authn::Context::internal_api());
+
+        for case in [
+            TqRemovalStatusCase::RemovalPreparing,
+            TqRemovalStatusCase::RemovalAborted,
+            TqRemovalStatusCase::RemovalConfigMissing,
+            TqRemovalStatusCase::SledRemoved,
+        ] {
+            let fixture = RackFixture::new(&db).await;
+            fixture.propose_removal(&db).await;
+            let (tq_epoch, expected) = match case {
+                TqRemovalStatusCase::RemovalPreparing => (
+                    2,
+                    SledTqRemovalStatusOutcome::Status(
+                        SledTqRemovalStatus::RemovalPreparing,
+                    ),
+                ),
+                TqRemovalStatusCase::RemovalAborted => {
+                    datastore
+                        .tq_abort_config(
+                            db.opctx(),
+                            make_authz_tq(fixture.rack_id),
+                            Epoch(2),
+                            "test".to_string(),
+                        )
+                        .await
+                        .expect("aborted the removal");
+                    (
+                        2,
+                        SledTqRemovalStatusOutcome::Status(
+                            SledTqRemovalStatus::RemovalAborted,
+                        ),
+                    )
+                }
+                TqRemovalStatusCase::RemovalConfigMissing => {
+                    (9, SledTqRemovalStatusOutcome::RemovalConfigMissing)
+                }
+                TqRemovalStatusCase::SledRemoved => {
+                    fixture.tq(&db).commit(2).await;
+                    (
+                        2,
+                        SledTqRemovalStatusOutcome::Status(
+                            SledTqRemovalStatus::SledRemoved,
+                        ),
+                    )
+                }
+            };
+            let request = fixture
+                .insert_request(
+                    &db,
+                    tq_epoch,
+                    SledExpungeRequestStateKind::WaitingForTrustQuorum,
+                )
+                .await;
+
+            assert_eq!(
+                datastore
+                    .sled_expunge_request_tq_removal_status(opctx, &request)
+                    .await
+                    .unwrap_or_else(|error| {
+                        panic!("{case:?}: checked the removal status: {error}")
+                    }),
+                expected,
+                "{case:?}",
+            );
+            assert_eq!(
+                datastore
+                    .sled_expunge_request_get(opctx, request.id)
+                    .await
+                    .expect("got the request"),
+                request,
+                "{case:?}",
+            );
+        }
 
         db.terminate().await;
         logctx.cleanup_successful();
