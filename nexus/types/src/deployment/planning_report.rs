@@ -15,6 +15,12 @@ use crate::deployment::MgsUpdateComponent;
 use crate::inventory::CabooseVersionError;
 use crate::inventory::CabooseWhich;
 
+use crate::deployment::OperatorStatus;
+use crate::deployment::OperatorStatusDescription;
+use crate::deployment::QuiesceInfo;
+use crate::deployment::SledEvacuationProgress;
+use crate::deployment::UpdateWait;
+use crate::internal_api::views::QuiesceState;
 use daft::Diffable;
 use iddqd::IdOrdItem;
 use iddqd::IdOrdMap;
@@ -116,6 +122,15 @@ impl PlanningReport {
 
 impl fmt::Display for PlanningReport {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        // This generic printer cannot know the specific quiesce status, so the
+        // output here will not reflect the details of any pending handoff.
+        let OperatorStatusDescription { summary, support_details } =
+            self.operator_status(QuiesceInfo::Unknown).describe();
+        writeln!(f, "operator status: summary: {summary}")?;
+        if let Some(support_details) = support_details {
+            writeln!(f, "operator status: support details: {support_details}")?;
+        }
+
         if self.is_empty() {
             writeln!(f, "empty planning report")?;
         } else {
@@ -614,6 +629,18 @@ pub enum FailedRotBootloaderUpdateReason {
     TargetArtifact(#[from] TargetArtifactError),
 }
 
+impl FailedRotBootloaderUpdateReason {
+    /// Returns what an automated update is waiting for, if this failure means
+    /// that it's waiting for something specific
+    pub fn indicates_update_waiting(&self) -> Option<UpdateWait> {
+        match self {
+            FailedRotBootloaderUpdateReason::Caboose(_)
+            | FailedRotBootloaderUpdateReason::SpNotInInventory
+            | FailedRotBootloaderUpdateReason::TargetArtifact(_) => None,
+        }
+    }
+}
+
 /// Describes the reason why an RoT failed to update
 #[derive(
     Error,
@@ -647,6 +674,19 @@ pub enum FailedRotUpdateReason {
     TargetArtifact(#[from] TargetArtifactError),
 }
 
+impl FailedRotUpdateReason {
+    /// Returns what an automated update is waiting for, if this failure means
+    /// that it's waiting for something specific
+    pub fn indicates_update_waiting(&self) -> Option<UpdateWait> {
+        match self {
+            FailedRotUpdateReason::Caboose(_)
+            | FailedRotUpdateReason::RotStateNotInInventory
+            | FailedRotUpdateReason::SpNotInInventory
+            | FailedRotUpdateReason::TargetArtifact(_) => None,
+        }
+    }
+}
+
 /// Describes the reason why an SP failed to update
 #[derive(
     Error,
@@ -677,8 +717,23 @@ pub enum FailedSpUpdateReason {
     TargetArtifact(#[from] TargetArtifactError),
     /// The component's corresponding sled contains zones that are unsafe to
     /// shut down
-    #[error("sled contains zones that are unsafe to shut down: {0:?}")]
-    UnsafeZoneFound(String),
+    #[error("sled contains zones that are unsafe to shut down: {0}")]
+    UnsafeZoneFound(UnsafeZones),
+}
+
+impl FailedSpUpdateReason {
+    /// Returns what an automated update is waiting for, if this failure means
+    /// that it's waiting for something specific
+    pub fn indicates_update_waiting(&self) -> Option<UpdateWait> {
+        match self {
+            FailedSpUpdateReason::UnsafeZoneFound(zones) => {
+                Some(zones.to_update_wait())
+            }
+            FailedSpUpdateReason::Caboose(_)
+            | FailedSpUpdateReason::SpNotInInventory
+            | FailedSpUpdateReason::TargetArtifact(_) => None,
+        }
+    }
 }
 
 /// Describes the reason why the artifact that an SP, RoT, or RoT bootloader
@@ -710,6 +765,54 @@ pub enum TargetArtifactError {
     /// found
     #[error("too many artifacts matching {0} were found")]
     TooManyMatchingArtifacts(String),
+}
+
+/// Zones on one sled that are unsafe to shut down, with the reason for each
+#[derive(
+    Clone,
+    Debug,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    JsonSchema,
+)]
+#[serde(transparent)]
+#[cfg_attr(test, derive(test_strategy::Arbitrary))]
+pub struct UnsafeZones(BTreeMap<OmicronZoneUuid, ZoneUnsafeToShutdown>);
+
+impl UnsafeZones {
+    pub fn new(zones: BTreeMap<OmicronZoneUuid, ZoneUnsafeToShutdown>) -> Self {
+        UnsafeZones(zones)
+    }
+
+    /// Returns the zones that are unsafe to shut down, with the reason for each
+    pub fn zones(&self) -> &BTreeMap<OmicronZoneUuid, ZoneUnsafeToShutdown> {
+        &self.0
+    }
+
+    /// Returns what an automated update is waiting for because of these zones
+    ///
+    /// The update is waiting for the services provided by these zones to
+    /// recover.
+    pub fn to_update_wait(&self) -> UpdateWait {
+        UpdateWait::for_service_recovery(
+            self.0.values().map(ZoneUnsafeToShutdown::zone_kind),
+        )
+    }
+}
+
+impl fmt::Display for UnsafeZones {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let mut prefix = "";
+        for (zone_id, reason) in &self.0 {
+            write!(f, "{prefix}{zone_id}: {reason}")?;
+            prefix = ", ";
+        }
+        Ok(())
+    }
 }
 
 /// Describes the reason why a Host OS failed to update
@@ -764,8 +867,36 @@ pub enum FailedHostOsUpdateReason {
     UnableToRetrieveBootDiskPhase2Image(String),
     /// The component's corresponding sled contains zones that are unsafe to
     /// shut down
-    #[error("sled contains zones that are unsafe to shut down: {0:?}")]
-    UnsafeZoneFound(String),
+    #[error("sled contains zones that are unsafe to shut down: {0}")]
+    UnsafeZoneFound(UnsafeZones),
+}
+
+impl FailedHostOsUpdateReason {
+    /// Returns what an automated update is waiting for, if this failure means
+    /// that it's waiting for something specific
+    pub fn indicates_update_waiting(&self) -> Option<UpdateWait> {
+        match self {
+            FailedHostOsUpdateReason::UnsafeZoneFound(zones) => {
+                Some(zones.to_update_wait())
+            }
+            FailedHostOsUpdateReason::ActiveHostPhase1SlotBootDiskMismatch(
+                _,
+            )
+            | FailedHostOsUpdateReason::ActiveHostPhase1HashNotInInventory(_)
+            | FailedHostOsUpdateReason::ActiveHostPhase1SlotNotInInventory
+            | FailedHostOsUpdateReason::InactiveHostPhase1HashNotInInventory(
+                _,
+            )
+            | FailedHostOsUpdateReason::LastReconciliationNotInInventory
+            | FailedHostOsUpdateReason::SledAgentInfoNotInInventory
+            | FailedHostOsUpdateReason::SpNotInInventory
+            | FailedHostOsUpdateReason::TargetArtifact(_)
+            | FailedHostOsUpdateReason::UnableToDetermineBootDisk(_)
+            | FailedHostOsUpdateReason::UnableToRetrieveBootDiskPhase2Image(
+                _,
+            ) => None,
+        }
+    }
 }
 
 /// Describes the reason why the host OS artifacts that a sled ought to be
@@ -823,6 +954,11 @@ pub enum HostOsTargetArtifactError {
 #[serde(rename_all = "snake_case")]
 #[serde(tag = "type", content = "value")]
 #[cfg_attr(test, derive(test_strategy::Arbitrary))]
+#[cfg_attr(
+    test,
+    derive(strum::EnumDiscriminants),
+    strum_discriminants(derive(strum::EnumIter))
+)]
 pub enum WaitingOnSledEvacuationDetails {
     #[error("sled is missing from inventory")]
     MissingFromInventory,
@@ -862,6 +998,36 @@ pub struct BlockedMgsUpdate {
     pub baseboard_id: Arc<BaseboardId>,
     /// reason why the update failed
     pub reason: FailedMgsUpdateReason,
+}
+
+impl BlockedMgsUpdate {
+    /// Returns what an automated update is waiting for, if this blocked update
+    /// means that it's waiting for something specific
+    pub fn indicates_update_waiting(&self) -> Option<UpdateWait> {
+        match &self.reason {
+            FailedMgsUpdateReason::WaitingOnSledEvacuation {
+                sled_id,
+                component: _,
+                details,
+            } => Some(UpdateWait::SledEvacuation {
+                sled_id: *sled_id,
+                baseboard_id: (*self.baseboard_id).clone(),
+                progress: SledEvacuationProgress::Waiting(details.clone()),
+            }),
+            FailedMgsUpdateReason::HostOs(reason) => {
+                reason.indicates_update_waiting()
+            }
+            FailedMgsUpdateReason::Rot(reason) => {
+                reason.indicates_update_waiting()
+            }
+            FailedMgsUpdateReason::RotBootloader(reason) => {
+                reason.indicates_update_waiting()
+            }
+            FailedMgsUpdateReason::Sp(reason) => {
+                reason.indicates_update_waiting()
+            }
+        }
+    }
 }
 
 impl IdOrdItem for BlockedMgsUpdate {
@@ -1004,6 +1170,106 @@ impl PlanningMgsUpdatesStepReport {
         pending_mgs_updates.is_empty()
             && blocked_mgs_updates.is_empty()
             && update_disposition_changes.is_empty()
+    }
+
+    /// Returns what an automated update is waiting for, if this step is
+    /// waiting on anything
+    pub fn indicates_update_waiting(&self) -> Option<UpdateWait> {
+        // This planning step report can indicate a lot of different things:
+        //
+        // - we're waiting for a sled to be evacuated for an update
+        // - we're waiting for a board update (MGS-driven update) to finish
+        // - we're waiting for control plane services to recover after an update
+        // - we're waiting to bring a sled back into service after an update
+        //
+        // Some of these can be going on concurrently and we want to prioritize
+        // what's most relevant to the user.  For clarity, we'll assemble the
+        // full list of things we might be waiting on and then choose what's
+        // most important.
+        //
+        // Start by looking at changes to a sled's update disposition.  These
+        // reflect that the sled is either being evacuated or being brought back
+        // into service.  This is an edge-triggered check: we'll only see this
+        // in the blueprint that changes the disposition.  (Below, we'll check
+        // for sleds that are being evacuated without an update disposition
+        // change.  There is no analog for a sled that's waiting to become
+        // available without an update disposition change because the planner
+        // doesn't really wait for this per se.)
+        let mut blocked_on_evacuation = None;
+        let mut blocked_on_available = None;
+        for change in self.update_disposition_changes.iter() {
+            match change.kind {
+                BlueprintSledUpdateDispositionKind::Evacuating { .. } => {
+                    blocked_on_evacuation.get_or_insert_with(|| {
+                        UpdateWait::SledEvacuation {
+                            sled_id: change.sled_id,
+                            baseboard_id: (*change.baseboard_id).clone(),
+                            progress: SledEvacuationProgress::Starting,
+                        }
+                    });
+                }
+                BlueprintSledUpdateDispositionKind::Available => {
+                    blocked_on_available.get_or_insert_with(|| {
+                        UpdateWait::SledAvailable {
+                            sled_id: change.sled_id,
+                            baseboard_id: (*change.baseboard_id).clone(),
+                        }
+                    });
+                }
+            }
+        }
+
+        // Next, look for any reasons why an MGS update might be blocked.
+        let mut blocked_on_other = None;
+        for wait in self
+            .blocked_mgs_updates
+            .iter()
+            .filter_map(BlockedMgsUpdate::indicates_update_waiting)
+        {
+            match wait {
+                UpdateWait::SledEvacuation { .. } => {
+                    blocked_on_evacuation.get_or_insert(wait);
+                }
+                UpdateWait::ServiceRecovery { .. }
+                | UpdateWait::SledAvailable { .. }
+                | UpdateWait::Mgs { .. }
+                | UpdateWait::Zones { .. }
+                | UpdateWait::HandoffSagas
+                | UpdateWait::HandoffFinal => {
+                    blocked_on_other.get_or_insert(wait);
+                }
+            }
+        }
+
+        // Next, check if we're waiting for a pending MGS update.
+        let blocked_on_update =
+            self.pending_mgs_updates.iter().next().map(|update| {
+                UpdateWait::Mgs {
+                    baseboard_id: (*update.baseboard_id).clone(),
+                    component: MgsUpdateComponent::from(&update.details),
+                }
+            });
+
+        // We've now assembled all the reasons that we could report.  Report the
+        // most salient one.  This order is somewhat arbitrary.  We prioritize
+        // an ongoing update, then a sled evacuation, then any other reason why
+        // an update is blocked.  We deprioritize reporting that we're waiting
+        // for a sled to return to service (`blocked_on_available`) because the
+        // planner doesn't wait for this per se.  (If you re-ran the planner
+        // immediately, it would plan the next thing.)
+        [
+            blocked_on_update,
+            blocked_on_evacuation,
+            // The "other" category includes other reasons why an MGS update
+            // might be blocked, like that it's unsafe to shut down internal DNS
+            // or CockroachDB right now (usually because they're recovering from
+            // a previous update that took out one of their instances).
+            blocked_on_other,
+            blocked_on_available,
+        ]
+        .into_iter()
+        .flatten()
+        .next()
     }
 }
 
@@ -1267,6 +1533,12 @@ impl PlanningAddStepReport {
                 }]
             });
     }
+
+    pub fn is_blocked_on_mupdate(&self) -> bool {
+        self.add_update_blocked_reasons
+            .iter()
+            .any(|reason| reason.is_mupdate_related())
+    }
 }
 
 impl fmt::Display for PlanningAddStepReport {
@@ -1444,6 +1716,29 @@ pub enum AddUpdateBlockedReason {
         #[cfg_attr(test, any(((0, 16).into(), Default::default())))]
         sled_ids: BTreeSet<SledUuid>,
     },
+}
+
+impl AddUpdateBlockedReason {
+    /// Returns true if this reason results from a MUPdate.
+    // This is used in messaging to the user about what the system is waiting
+    // on.  Currently, all `AddUpdateBlockedReason`s are MUPdate-related.  This
+    // helper exists so that callers don't have to assume that.  Instead, if you
+    // add a new reason, you need to determine if it's MUPdate-related.
+    fn is_mupdate_related(&self) -> bool {
+        match self {
+            AddUpdateBlockedReason::TargetReleaseGenerationTooLow {
+                ..
+            }
+            | AddUpdateBlockedReason::SledsWithMupdateOverride { .. }
+            | AddUpdateBlockedReason::SledsWithMupdateOverrideErrors {
+                ..
+            }
+            | AddUpdateBlockedReason::ZonesNotFromArtifacts { .. }
+            | AddUpdateBlockedReason::MeasurementsNotFromArtifacts { .. } => {
+                true
+            }
+        }
+    }
 }
 
 impl fmt::Display for AddUpdateBlockedReason {
@@ -1654,6 +1949,47 @@ impl PlanningZoneUpdatesStepReport {
     ) {
         self.waiting_zones.insert(zone.id, reason);
     }
+
+    /// Returns what an automated update is waiting for, if this step is
+    /// waiting on anything
+    pub fn indicates_update_waiting(&self) -> Option<UpdateWait> {
+        // Check for pending zone updates and expungements.
+        let mut changed_zone_kinds = self
+            .updated_zones
+            .values()
+            .flatten()
+            .map(|z| z.kind)
+            .chain(self.expunged_zones.values().flatten().map(|z| z.kind))
+            .peekable();
+        if changed_zone_kinds.peek().is_some() {
+            return Some(UpdateWait::for_zones(changed_zone_kinds));
+        }
+
+        if let Some(waiting) = &self.waiting_on {
+            match waiting {
+                ZoneUpdatesWaitingOn::InventoryPropagation { kinds } => {
+                    // Note that we can see this during an update or when zones
+                    // are being added or expunged for other reasons (e.g., when
+                    // a sled has been expunged).
+                    return Some(UpdateWait::for_zones(kinds.iter().copied()));
+                }
+                ZoneUpdatesWaitingOn::PendingMgsUpdates
+                | ZoneUpdatesWaitingOn::BlockedMgsUpdates
+                | ZoneUpdatesWaitingOn::DiscretionaryZones
+                | ZoneUpdatesWaitingOn::SledUpdateDispositionChanges
+                | ZoneUpdatesWaitingOn::ZoneAddBlockers
+                | ZoneUpdatesWaitingOn::Measurements => (),
+            }
+        }
+
+        if !self.unsafe_zones.is_empty() {
+            return Some(UpdateWait::for_service_recovery(
+                self.unsafe_zones.values().map(ZoneUnsafeToShutdown::zone_kind),
+            ));
+        }
+
+        None
+    }
 }
 
 impl fmt::Display for PlanningZoneUpdatesStepReport {
@@ -1802,7 +2138,16 @@ impl ZoneUpdatesWaitingOn {
 /// Zones which should not be shut down, because their lack of availability
 /// could be problematic for the successful functioning of the deployed system.
 #[derive(
-    Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Diffable, JsonSchema,
+    Clone,
+    Debug,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Diffable,
+    JsonSchema,
 )]
 #[serde(rename_all = "snake_case", tag = "type")]
 #[cfg_attr(test, derive(test_strategy::Arbitrary))]
@@ -1971,7 +2316,16 @@ impl NexusGenerationBumpWaitingOn {
 }
 
 #[derive(
-    Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Diffable, JsonSchema,
+    Clone,
+    Debug,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Diffable,
+    JsonSchema,
 )]
 #[serde(rename_all = "snake_case", tag = "type")]
 #[cfg_attr(test, derive(test_strategy::Arbitrary))]
@@ -2062,12 +2416,68 @@ fn plural_map_of_vec<K, V>(map: &BTreeMap<K, Vec<V>>) -> (usize, &'static str) {
     (n, plural(n))
 }
 
+impl PlanningReport {
+    /// Returns a summary of what the system is doing, intended for operators
+    pub fn operator_status(&self, quiesce: QuiesceInfo<'_>) -> OperatorStatus {
+        if self.add.is_blocked_on_mupdate() {
+            return OperatorStatus::WaitingForMupdateResolution;
+        }
+
+        if let Some(wait) = self.mgs_updates.indicates_update_waiting() {
+            return OperatorStatus::WaitingForUpdate(wait);
+        }
+
+        // Check for pending zone updates.
+        if let Some(wait) = self.zone_updates.indicates_update_waiting() {
+            return OperatorStatus::WaitingForUpdate(wait);
+        }
+
+        // Check if we're in the middle of handoff.  If we don't know the
+        // quiesce state, we can't tell, so we skip this check.
+        match quiesce {
+            QuiesceInfo::Known(QuiesceState::DrainingSagas { .. }) => {
+                return OperatorStatus::WaitingForUpdate(
+                    UpdateWait::HandoffSagas,
+                );
+            }
+            QuiesceInfo::Known(
+                QuiesceState::DrainingDb { .. }
+                | QuiesceState::RecordingQuiesce { .. }
+                | QuiesceState::Quiesced { .. },
+            ) => {
+                return OperatorStatus::WaitingForUpdate(
+                    UpdateWait::HandoffFinal,
+                );
+            }
+            QuiesceInfo::Known(
+                QuiesceState::Undetermined | QuiesceState::Running,
+            )
+            | QuiesceInfo::Unknown => (),
+        };
+
+        // At this point, we've determined that we're not doing any of the
+        // things that we've explicitly broken out a status variant for.  It's
+        // possible that we're doing something else.
+        if self.is_empty() {
+            OperatorStatus::AtRest
+        } else {
+            OperatorStatus::Busy
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use crate::deployment::ReconfiguratorDisruptionPolicy;
+    use chrono::Utc;
+    use omicron_uuid_kinds::GenericUuid;
     use proptest::prelude::*;
+    use std::time::Duration;
+    use std::time::Instant;
     use test_strategy::proptest;
+    use uuid::Uuid;
 
     // Test that planning reports can be serialized and deserialized.
     #[proptest]
@@ -2079,5 +2489,210 @@ mod tests {
             deserialized,
             "input and output are equal"
         );
+    }
+
+    // When one blueprint both marks a sled for evacuation and brings another
+    // sled back into service, the operator status should describe the
+    // evacuation, regardless of which sled id sorts first.
+    #[test]
+    fn evacuation_takes_priority_over_return_to_service() {
+        let available_board = Arc::new(BaseboardId {
+            part_number: String::from("913-0000019"),
+            serial_number: String::from("serial0"),
+        });
+        let evacuating_board = Arc::new(BaseboardId {
+            part_number: String::from("913-0000019"),
+            serial_number: String::from("serial1"),
+        });
+
+        // Give the sled returning to service the lower sled id so that it
+        // comes first when iterating over the changes.
+        let evacuating_sled_id =
+            SledUuid::from_untyped_uuid(Uuid::from_u128(2));
+        let mut report = PlanningMgsUpdatesStepReport::new();
+        report
+            .update_disposition_changes
+            .insert_unique(SledUpdateDispositionChange {
+                sled_id: SledUuid::from_untyped_uuid(Uuid::from_u128(1)),
+                baseboard_id: Arc::clone(&available_board),
+                kind: BlueprintSledUpdateDispositionKind::Available,
+            })
+            .expect("sled ids are unique");
+        report
+            .update_disposition_changes
+            .insert_unique(SledUpdateDispositionChange {
+                sled_id: evacuating_sled_id,
+                baseboard_id: Arc::clone(&evacuating_board),
+                kind: BlueprintSledUpdateDispositionKind::Evacuating {
+                    policy: ReconfiguratorDisruptionPolicy::default(),
+                },
+            })
+            .expect("sled ids are unique");
+
+        match report.indicates_update_waiting() {
+            Some(UpdateWait::SledEvacuation {
+                sled_id,
+                baseboard_id,
+                progress,
+            }) => {
+                assert_eq!(sled_id, evacuating_sled_id);
+                assert_eq!(baseboard_id, *evacuating_board);
+                assert!(matches!(progress, SledEvacuationProgress::Starting));
+            }
+            Some(other) => panic!("unexpected update wait: {other:?}"),
+            None => panic!("expected an operator status, found none"),
+        }
+    }
+
+    // When an MGS update is blocked because a sled hosts zones that are unsafe
+    // to shut down, the operator status should report that the system is
+    // waiting for the service to recover.  That takes priority over a sled
+    // returning to service, but not over a sled evacuation.
+    #[test]
+    fn unsafe_zones_report_service_recovery() {
+        let board = |serial: &str| {
+            Arc::new(BaseboardId {
+                part_number: String::from("913-0000019"),
+                serial_number: String::from(serial),
+            })
+        };
+        let unsafe_zones = UnsafeZones::new(BTreeMap::from([(
+            OmicronZoneUuid::from_untyped_uuid(Uuid::from_u128(1)),
+            ZoneUnsafeToShutdown::InternalDns {
+                total_internal_dns_zones: 3,
+                synchronized_count: 2,
+            },
+        )]));
+        let expected_wait = UpdateWait::ServiceRecovery {
+            services: BTreeSet::from([ZoneKind::InternalDns]),
+        };
+
+        // Check both kinds of updates that can be blocked this way.
+        let blocked_reasons = [
+            FailedMgsUpdateReason::Sp(FailedSpUpdateReason::UnsafeZoneFound(
+                unsafe_zones.clone(),
+            )),
+            FailedMgsUpdateReason::HostOs(
+                FailedHostOsUpdateReason::UnsafeZoneFound(unsafe_zones),
+            ),
+        ];
+        for reason in blocked_reasons {
+            let mut report = PlanningMgsUpdatesStepReport::new();
+            report.blocked_mgs_updates.push(BlockedMgsUpdate {
+                baseboard_id: board("serial0"),
+                reason: reason.clone(),
+            });
+            assert_eq!(
+                report.indicates_update_waiting(),
+                Some(expected_wait.clone()),
+                "blocked reason: {reason:?}",
+            );
+
+            // A sled returning to service does not change the result.
+            report
+                .update_disposition_changes
+                .insert_unique(SledUpdateDispositionChange {
+                    sled_id: SledUuid::from_untyped_uuid(Uuid::from_u128(1)),
+                    baseboard_id: board("serial1"),
+                    kind: BlueprintSledUpdateDispositionKind::Available,
+                })
+                .expect("sled ids are unique");
+            assert_eq!(
+                report.indicates_update_waiting(),
+                Some(expected_wait.clone()),
+                "blocked reason: {reason:?}",
+            );
+
+            // A sled evacuation does change the result.
+            let evacuating_sled_id =
+                SledUuid::from_untyped_uuid(Uuid::from_u128(2));
+            report
+                .update_disposition_changes
+                .insert_unique(SledUpdateDispositionChange {
+                    sled_id: evacuating_sled_id,
+                    baseboard_id: board("serial2"),
+                    kind: BlueprintSledUpdateDispositionKind::Evacuating {
+                        policy: ReconfiguratorDisruptionPolicy::default(),
+                    },
+                })
+                .expect("sled ids are unique");
+            assert_eq!(
+                report.indicates_update_waiting(),
+                Some(UpdateWait::SledEvacuation {
+                    sled_id: evacuating_sled_id,
+                    baseboard_id: (*board("serial2")).clone(),
+                    progress: SledEvacuationProgress::Starting,
+                }),
+                "blocked reason: {reason:?}",
+            );
+        }
+    }
+
+    // The operator status reports a handoff only when the caller knows that
+    // Nexus is quiescing.  This uses a report like the one from the planning
+    // run that bumps the Nexus generation, after all other zones are updated.
+    #[test]
+    fn operator_status_during_handoff() {
+        let mut report = PlanningReport::new();
+        report
+            .nexus_generation_bump
+            .set_next_generation(NexusGeneration::new().next());
+
+        // Without knowing the quiesce state, the status can't mention the
+        // handoff.
+        let without_handoff = report.operator_status(QuiesceInfo::Unknown);
+        assert_eq!(without_handoff, OperatorStatus::Busy);
+
+        let time_requested = Utc::now();
+        let instant = Instant::now();
+        let duration = Duration::from_secs(1);
+        let cases = [
+            (QuiesceState::Undetermined, without_handoff.clone()),
+            (QuiesceState::Running, without_handoff.clone()),
+            (
+                QuiesceState::DrainingSagas {
+                    time_requested,
+                    time_draining_sagas: instant,
+                },
+                OperatorStatus::WaitingForUpdate(UpdateWait::HandoffSagas),
+            ),
+            (
+                QuiesceState::DrainingDb {
+                    time_requested,
+                    time_draining_sagas: instant,
+                    duration_draining_sagas: duration,
+                    time_draining_db: instant,
+                },
+                OperatorStatus::WaitingForUpdate(UpdateWait::HandoffFinal),
+            ),
+            (
+                QuiesceState::RecordingQuiesce {
+                    time_requested,
+                    time_draining_sagas: instant,
+                    duration_draining_sagas: duration,
+                    duration_draining_db: duration,
+                    time_recording_quiesce: instant,
+                },
+                OperatorStatus::WaitingForUpdate(UpdateWait::HandoffFinal),
+            ),
+            (
+                QuiesceState::Quiesced {
+                    time_requested,
+                    time_quiesced: time_requested,
+                    duration_draining_sagas: duration,
+                    duration_draining_db: duration,
+                    duration_recording_quiesce: duration,
+                    duration_total: duration,
+                },
+                OperatorStatus::WaitingForUpdate(UpdateWait::HandoffFinal),
+            ),
+        ];
+        for (quiesce_state, expected) in cases {
+            assert_eq!(
+                report.operator_status(QuiesceInfo::Known(&quiesce_state)),
+                expected,
+                "quiesce state: {quiesce_state:?}"
+            );
+        }
     }
 }

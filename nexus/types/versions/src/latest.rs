@@ -194,12 +194,18 @@ pub mod instance {
 
     pub use crate::v2026_06_08_00::instance::InstanceCpuPlatform;
 
+    // `AcpiTimeoutSecs` and `InstanceShutdownPolicy` are no longer part of the
+    // external API, but (for now) are still used to communicate shutdown
+    // parameters to sled-agent.
     pub use crate::v2026_11_11_00::instance::AcpiTimeoutSecs;
-    pub use crate::v2026_11_11_00::instance::Instance;
-    pub use crate::v2026_11_11_00::instance::InstanceCreate;
     pub use crate::v2026_11_11_00::instance::InstanceShutdownPolicy;
+
     pub use crate::v2026_11_11_00::instance::InstanceStopOrRebootParams;
-    pub use crate::v2026_11_11_00::instance::InstanceUpdate;
+
+    pub use crate::v2026_11_30_00::instance::Instance;
+    pub use crate::v2026_11_30_00::instance::InstanceCreate;
+    pub use crate::v2026_11_30_00::instance::InstanceUpdate;
+    pub use crate::v2026_11_30_00::instance::StopTimeoutSeconds;
 }
 
 pub mod internet_gateway {
@@ -399,6 +405,11 @@ pub mod project {
     pub use crate::v2026_09_08_00::project::ProjectCreateDefaults;
 }
 
+pub mod expunge_precheck {
+    pub use crate::v2026_11_24_00::expunge_precheck::DistributedStoragePrecheck;
+    pub use crate::v2026_11_24_00::expunge_precheck::ExpungePrecheck;
+}
+
 pub mod saml {
     pub use crate::v2025_11_20_00::saml::RelativeUri;
     pub use crate::v2025_11_20_00::saml::RelayState;
@@ -547,6 +558,8 @@ pub mod rack {
 
     pub use crate::v2026_10_29_00::rack::RackMembershipAddSledsRequest;
     pub use crate::v2026_10_29_00::rack::SledAddPrecheckOverrides;
+
+    pub use crate::v2026_12_01_00::rack::RackToAdopt;
 }
 
 pub mod subnet_pool {
