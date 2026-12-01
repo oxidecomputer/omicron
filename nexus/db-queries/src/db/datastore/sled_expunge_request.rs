@@ -668,6 +668,49 @@ mod tests {
     use trust_quorum_types::membership::TrustQuorumMembers;
     use trust_quorum_types::types::Epoch;
 
+    // --- Helpers shared by the tests below ---
+
+    fn unique_baseboard() -> BaseboardId {
+        BaseboardId {
+            part_number: "913-0000019".to_string(),
+            serial_number: format!("serial-{}", Uuid::new_v4()),
+        }
+    }
+
+    fn opctx_as(db: &TestDatabase, authn: authn::Context) -> OpContext {
+        let log = db.opctx().log.clone();
+        OpContext::for_background(
+            log.clone(),
+            Arc::new(authz::Authz::new(&log)),
+            authn,
+            Arc::clone(db.datastore()) as Arc<dyn nexus_auth::storage::Storage>,
+        )
+    }
+
+    /// Returns an [`authz::Sled`] for the given sled ID.
+    ///
+    /// This is built directly instead of through a lookup so that tests can
+    /// pass in the ID of a sled that doesn't exist.
+    fn authz_sled(sled_id: SledUuid) -> authz::Sled {
+        authz::Sled::new(authz::FLEET, sled_id, LookupType::by_id(sled_id))
+    }
+
+    async fn read(
+        datastore: &DataStore,
+        request: &SledExpungeRequest,
+    ) -> SledExpungeRequest {
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        let row = read_back(&conn, to_db_typed_uuid(request.id)).await;
+        let baseboards =
+            load_baseboards_conn(&conn, std::slice::from_ref(&row))
+                .await
+                .expect("loaded the request's baseboard");
+        row.into_sled_expunge_request(&baseboards)
+            .expect("decoded the request row")
+    }
+
+    // --- The table's CHECK constraints and unique indexes ---
+
     // The names of the CHECK constraints on the `sled_expunge_request` table.
     const SP_SLOT_SOURCE_IFF_SP_SLOT: &str = "sp_slot_source_iff_sp_slot";
     const SP_SLOT_IS_SLED_CUBBY: &str = "sp_slot_is_sled_cubby";
@@ -679,13 +722,6 @@ mod tests {
         "power_off_outcome_matches_state";
     const LAST_ERROR_ONLY_IF_UNFINISHED: &str = "last_error_only_if_unfinished";
     type Conn = async_bb8_diesel::Connection<nexus_db_lookup::DbConnection>;
-
-    fn unique_baseboard() -> BaseboardId {
-        BaseboardId {
-            part_number: "913-0000019".to_string(),
-            serial_number: format!("serial-{}", Uuid::new_v4()),
-        }
-    }
 
     fn request_in_valid_state(
         sled_id: SledUuid,
@@ -1103,16 +1139,6 @@ mod tests {
         logctx.cleanup_successful();
     }
 
-    fn opctx_as(db: &TestDatabase, authn: authn::Context) -> OpContext {
-        let log = db.opctx().log.clone();
-        OpContext::for_background(
-            log.clone(),
-            Arc::new(authz::Authz::new(&log)),
-            authn,
-            Arc::clone(db.datastore()) as Arc<dyn nexus_auth::storage::Storage>,
-        )
-    }
-
     /// Ensure that pagination on `sled_expunge_request` works correctly.
     #[tokio::test]
     async fn test_sled_expunge_request_list_unfinished() {
@@ -1273,19 +1299,7 @@ mod tests {
         logctx.cleanup_successful();
     }
 
-    async fn read(
-        datastore: &DataStore,
-        request: &SledExpungeRequest,
-    ) -> SledExpungeRequest {
-        let conn = datastore.pool_connection_for_tests().await.unwrap();
-        let row = read_back(&conn, to_db_typed_uuid(request.id)).await;
-        let baseboards =
-            load_baseboards_conn(&conn, std::slice::from_ref(&row))
-                .await
-                .expect("loaded the request's baseboard");
-        row.into_sled_expunge_request(&baseboards)
-            .expect("decoded the request row")
-    }
+    // --- Request creation ---
 
     #[derive(Clone, Copy, Debug)]
     enum FixtureTrustQuorum {
@@ -1563,14 +1577,6 @@ mod tests {
             );
             request
         }
-    }
-
-    /// Returns an [`authz::Sled`] for the given sled ID.
-    ///
-    /// This is built directly instead of through a lookup so that tests can
-    /// pass in the ID of a sled that doesn't exist.
-    fn authz_sled(sled_id: SledUuid) -> authz::Sled {
-        authz::Sled::new(authz::FLEET, sled_id, LookupType::by_id(sled_id))
     }
 
     #[derive(Clone)]
@@ -1906,13 +1912,12 @@ mod tests {
 
     impl CaseSetup {
         async fn new(db: &TestDatabase, conditions: &[Condition]) -> Self {
-            use Condition::*;
             let (opctx, datastore) = (db.opctx(), db.datastore());
 
-            let fixture = if conditions.contains(&Lrtq) {
+            let fixture = if conditions.contains(&Condition::Lrtq) {
                 RackFixture::with_members(db, 10, FixtureTrustQuorum::Lrtq)
                     .await
-            } else if conditions.contains(&MinimumMembers) {
+            } else if conditions.contains(&Condition::MinimumMembers) {
                 RackFixture::with_members(
                     db,
                     TRUST_QUORUM_MIN_MEMBERS,
@@ -1923,24 +1928,24 @@ mod tests {
                 RackFixture::new(db).await
             };
 
-            let (base_epoch, base_members) = if conditions.contains(&NotMember)
-            {
-                let without = fixture.members_without(&[&fixture.target]);
-                fixture.tq(db).propose(2, 1, &without).await;
-                fixture.tq(db).commit(2).await;
-                (2, without)
-            } else {
-                (1, fixture.members.clone())
-            };
+            let (base_epoch, base_members) =
+                if conditions.contains(&Condition::NotMember) {
+                    let without = fixture.members_without(&[&fixture.target]);
+                    fixture.tq(db).propose(2, 1, &without).await;
+                    fixture.tq(db).commit(2).await;
+                    (2, without)
+                } else {
+                    (1, fixture.members.clone())
+                };
             let in_flight_epoch = base_epoch + 1;
-            let in_flight = if conditions.contains(&StillPreparing)
-                || conditions.contains(&TooFewCommitAcks)
+            let in_flight = if conditions.contains(&Condition::StillPreparing)
+                || conditions.contains(&Condition::TooFewCommitAcks)
             {
                 fixture
                     .tq(db)
                     .propose(in_flight_epoch, base_epoch, &base_members)
                     .await;
-                if conditions.contains(&TooFewCommitAcks) {
+                if conditions.contains(&Condition::TooFewCommitAcks) {
                     fixture.tq(db).ack_all_prepares(in_flight_epoch).await;
                 }
                 Some(fixture.tq(db).config(in_flight_epoch).await)
@@ -1948,7 +1953,7 @@ mod tests {
                 None
             };
 
-            if conditions.contains(&NonProvisionable) {
+            if conditions.contains(&Condition::NonProvisionable) {
                 datastore
                     .sled_set_provision_policy(
                         opctx,
@@ -1958,7 +1963,7 @@ mod tests {
                     .await
                     .expect("made the sled non-provisionable");
             }
-            let done = if conditions.contains(&Expunged) {
+            let done = if conditions.contains(&Condition::Expunged) {
                 let done = fixture
                     .insert_request(db, 98, SledExpungeRequestStateKind::Done)
                     .await;
@@ -1967,7 +1972,7 @@ mod tests {
             } else {
                 None
             };
-            let unfinished = if conditions.contains(&Unfinished) {
+            let unfinished = if conditions.contains(&Condition::Unfinished) {
                 Some(
                     fixture
                         .insert_request(
@@ -1980,21 +1985,22 @@ mod tests {
             } else {
                 None
             };
-            let blocking =
-                if conditions.contains(&BaseboardHasUnfinishedRequest) {
-                    Some(
-                        insert_sled_expunge_request(
-                            datastore,
-                            RackUuid::new_v4(),
-                            fixture.target.clone(),
-                            Epoch(99),
-                            SledExpungeRequestStateKind::PoweringOff,
-                        )
-                        .await,
+            let blocking = if conditions
+                .contains(&Condition::BaseboardHasUnfinishedRequest)
+            {
+                Some(
+                    insert_sled_expunge_request(
+                        datastore,
+                        RackUuid::new_v4(),
+                        fixture.target.clone(),
+                        Epoch(99),
+                        SledExpungeRequestStateKind::PoweringOff,
                     )
-                } else {
-                    None
-                };
+                    .await,
+                )
+            } else {
+                None
+            };
 
             Self {
                 fixture,
@@ -2164,40 +2170,66 @@ mod tests {
     /// messages. See inline comments for details.
     #[tokio::test]
     async fn test_sled_expunge_request_create_refusals() {
-        use Condition::*;
         let logctx =
             dev::test_setup_log("test_sled_expunge_request_create_refusals");
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
 
         let cases: &[(&[Condition], Expect)] = &[
             (&[], Expect::Created),
-            (&[NonProvisionable], Expect::Created),
+            (&[Condition::NonProvisionable], Expect::Created),
             // Each condition on its own.
-            (&[MissingSled], Expect::OutcomeOf(MissingSled)),
-            (&[WrongSerial], Expect::OutcomeOf(WrongSerial)),
-            (&[Unfinished], Expect::OutcomeOf(Unfinished)),
-            (&[Expunged], Expect::OutcomeOf(Expunged)),
-            (&[Scrimlet], Expect::OutcomeOf(Scrimlet)),
             (
-                &[BaseboardHasUnfinishedRequest],
-                Expect::OutcomeOf(BaseboardHasUnfinishedRequest),
+                &[Condition::MissingSled],
+                Expect::OutcomeOf(Condition::MissingSled),
             ),
-            (&[Lrtq], Expect::OutcomeOf(Lrtq)),
-            (&[StillPreparing], Expect::OutcomeOf(StillPreparing)),
-            (&[TooFewCommitAcks], Expect::OutcomeOf(TooFewCommitAcks)),
-            (&[NotMember], Expect::OutcomeOf(NotMember)),
-            (&[MinimumMembers], Expect::OutcomeOf(MinimumMembers)),
+            (
+                &[Condition::WrongSerial],
+                Expect::OutcomeOf(Condition::WrongSerial),
+            ),
+            (
+                &[Condition::Unfinished],
+                Expect::OutcomeOf(Condition::Unfinished),
+            ),
+            (&[Condition::Expunged], Expect::OutcomeOf(Condition::Expunged)),
+            (&[Condition::Scrimlet], Expect::OutcomeOf(Condition::Scrimlet)),
+            (
+                &[Condition::BaseboardHasUnfinishedRequest],
+                Expect::OutcomeOf(Condition::BaseboardHasUnfinishedRequest),
+            ),
+            (&[Condition::Lrtq], Expect::OutcomeOf(Condition::Lrtq)),
+            (
+                &[Condition::StillPreparing],
+                Expect::OutcomeOf(Condition::StillPreparing),
+            ),
+            (
+                &[Condition::TooFewCommitAcks],
+                Expect::OutcomeOf(Condition::TooFewCommitAcks),
+            ),
+            (&[Condition::NotMember], Expect::OutcomeOf(Condition::NotMember)),
+            (
+                &[Condition::MinimumMembers],
+                Expect::OutcomeOf(Condition::MinimumMembers),
+            ),
             // Combinations where the order of checks changes behavior.
             //
             // - An incorrect serial number is refused even when the sled has an
             //   unfinished request.
-            (&[WrongSerial, Unfinished], Expect::OutcomeOf(WrongSerial)),
+            (
+                &[Condition::WrongSerial, Condition::Unfinished],
+                Expect::OutcomeOf(Condition::WrongSerial),
+            ),
             // - Retrying a request returns the existing one even if expungement
             //   has completed.
-            (&[Unfinished, Expunged], Expect::OutcomeOf(Unfinished)),
+            (
+                &[Condition::Unfinished, Condition::Expunged],
+                Expect::OutcomeOf(Condition::Unfinished),
+            ),
             // - Retrying a request returns the existing one even if the sled is
             //   not a TQ member.
-            (&[Unfinished, NotMember], Expect::OutcomeOf(Unfinished)),
+            (
+                &[Condition::Unfinished, Condition::NotMember],
+                Expect::OutcomeOf(Condition::Unfinished),
+            ),
         ];
 
         for &(conditions, expect) in cases {

@@ -712,28 +712,27 @@ mod tests {
     use super::*;
     use crate::external_api::sled::SledProvisionPolicy;
     use strum::VariantArray;
+    use swrite::SWrite;
+    use swrite::swriteln;
 
-    #[test]
-    fn test_sled_expunge_error_messages() {
-        use swrite::SWrite;
-        use swrite::swriteln;
+    // --- Error message snapshots ---
 
-        let mut out = String::new();
-        swriteln!(out, "# SledExpungeRefusal");
-        for refusal in
-            checked_examples::<SledExpungeRefusalKind, _, _>(refusal_examples)
-        {
-            let http = dropshot::HttpError::from(refusal.clone().into_error());
-            swriteln!(out);
-            swriteln!(out, "{refusal:?}");
-            swriteln!(out, "  status: {}", http.status_code.as_u16());
-            swriteln!(out, "  message: {}", http.external_message);
-        }
-
-        expectorate::assert_contents(
-            "output/sled_expunge_error_messages.txt",
-            &out,
+    const EXAMPLE_SLED_ID: SledUuid =
+        SledUuid::from_u128(0x5d1a3c1e_0b6e_4f43_9a3b_1f0d5e6c7a81);
+    const EXAMPLE_OTHER_SLED_ID: SledUuid =
+        SledUuid::from_u128(0x7e2b4d2f_1c7f_4054_8b4c_2a1e6f7d8b92);
+    const EXAMPLE_RACK_ID: RackUuid =
+        RackUuid::from_u128(0x9f3c5e30_2d80_4165_9c5d_3b2f7a8e9ca3);
+    const EXAMPLE_REQUEST_ID: SledExpungeRequestUuid =
+        SledExpungeRequestUuid::from_u128(
+            0xb15e7052_4fa2_4387_9e7f_5d4b9cab0ec5,
         );
+
+    fn example_baseboard() -> BaseboardId {
+        BaseboardId {
+            part_number: "913-0000019".to_string(),
+            serial_number: "BRM42220001".to_string(),
+        }
     }
 
     fn checked_examples<K, T, F>(examples: F) -> Vec<T>
@@ -756,24 +755,6 @@ mod tests {
             }
         }
         all
-    }
-
-    const EXAMPLE_SLED_ID: SledUuid =
-        SledUuid::from_u128(0x5d1a3c1e_0b6e_4f43_9a3b_1f0d5e6c7a81);
-    const EXAMPLE_OTHER_SLED_ID: SledUuid =
-        SledUuid::from_u128(0x7e2b4d2f_1c7f_4054_8b4c_2a1e6f7d8b92);
-    const EXAMPLE_RACK_ID: RackUuid =
-        RackUuid::from_u128(0x9f3c5e30_2d80_4165_9c5d_3b2f7a8e9ca3);
-    const EXAMPLE_REQUEST_ID: SledExpungeRequestUuid =
-        SledExpungeRequestUuid::from_u128(
-            0xb15e7052_4fa2_4387_9e7f_5d4b9cab0ec5,
-        );
-
-    fn example_baseboard() -> BaseboardId {
-        BaseboardId {
-            part_number: "913-0000019".to_string(),
-            serial_number: "BRM42220001".to_string(),
-        }
     }
 
     fn refusal_examples(
@@ -875,10 +856,29 @@ mod tests {
     }
 
     #[test]
-    fn test_check_sled_expunge_not_scrimlet() {
-        use SledExpungeScrimletReason as Reason;
-        use SledRole::{Gimlet, Scrimlet};
+    fn test_sled_expunge_error_messages() {
+        let mut out = String::new();
+        swriteln!(out, "# SledExpungeRefusal");
+        for refusal in
+            checked_examples::<SledExpungeRefusalKind, _, _>(refusal_examples)
+        {
+            let http = dropshot::HttpError::from(refusal.clone().into_error());
+            swriteln!(out);
+            swriteln!(out, "{refusal:?}");
+            swriteln!(out, "  status: {}", http.status_code.as_u16());
+            swriteln!(out, "  message: {}", http.external_message);
+        }
 
+        expectorate::assert_contents(
+            "output/sled_expunge_error_messages.txt",
+            &out,
+        );
+    }
+
+    // --- Creation checks ---
+
+    #[test]
+    fn test_check_sled_expunge_not_scrimlet() {
         let sled_id = SledUuid::new_v4();
         let present = |sp_slot| SledExpungeCreationPresence::Present {
             sp_slot,
@@ -886,12 +886,28 @@ mod tests {
         };
         let gone = SledExpungeCreationPresence::Gone;
         let cases = [
-            (present(14), Gimlet, Some(Reason::Cubby { slot: 14 })),
-            (present(16), Scrimlet, Some(Reason::Cubby { slot: 16 })),
-            (present(3), Gimlet, None),
-            (present(3), Scrimlet, Some(Reason::SledRow)),
-            (gone, Gimlet, None),
-            (gone, Scrimlet, Some(Reason::SledRow)),
+            (
+                present(14),
+                SledRole::Gimlet,
+                Some(SledExpungeScrimletReason::Cubby { slot: 14 }),
+            ),
+            (
+                present(16),
+                SledRole::Scrimlet,
+                Some(SledExpungeScrimletReason::Cubby { slot: 16 }),
+            ),
+            (present(3), SledRole::Gimlet, None),
+            (
+                present(3),
+                SledRole::Scrimlet,
+                Some(SledExpungeScrimletReason::SledRow),
+            ),
+            (gone, SledRole::Gimlet, None),
+            (
+                gone,
+                SledRole::Scrimlet,
+                Some(SledExpungeScrimletReason::SledRow),
+            ),
         ];
 
         for (presence, sled_row_role, reason) in cases {
