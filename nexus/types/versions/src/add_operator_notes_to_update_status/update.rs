@@ -87,6 +87,11 @@ impl From<UpdateStatus> for v2026_05_20_00::update::UpdateStatus {
 }
 
 /// Summary of what the system is doing, intended for operators
+///
+/// This is a best-effort debugging aid that may be incomplete or even
+/// misleading. (It should not be incorrect. However, the system is often
+/// waiting for multiple things to happen and the one reported here may not
+/// always be the most salient.)
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 pub struct OperatorNotes {
     /// Time when these notes were last updated
@@ -97,19 +102,9 @@ pub struct OperatorNotes {
     pub time_updated: DateTime<Utc>,
 
     /// What the system is doing at a high level
-    ///
-    /// This is a best-effort debugging aid that may be incomplete or even
-    /// misleading. (It should not be incorrect. However, the system is often
-    /// waiting for more than one different thing to happen and the one reported
-    /// here may not always be the most salient.)
     pub status: OperatorStatus,
 
     /// Human-readable summary of what the system is doing
-    ///
-    /// This is a best-effort debugging aid that may be incomplete or even
-    /// misleading. (It should not be incorrect. However, the system is often
-    /// waiting for more than one different thing to happen and the one reported
-    /// here may not always be the most salient.)
     pub status_summary: String,
 
     /// Additional details about `status` that may refer to undocumented system
@@ -118,10 +113,7 @@ pub struct OperatorNotes {
     /// This information is not expected to be useful for most operators aside
     /// from passing it along to Oxide support, but it may be useful for those
     /// familiar with system internals.
-    ///
-    /// Like `status` and `status_summary`, this is a best-effort debugging aid
-    /// that may be incomplete or misleading.
-    pub status_support_details: Nullable<String>,
+    pub status_support_details: Option<String>,
 }
 
 /// What the system is doing at a high level, as summarized for operators
