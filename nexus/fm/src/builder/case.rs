@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use super::ProblemSetBuilder;
 use super::rng;
 use anyhow::Context;
 use fm::analysis_reports;
@@ -243,7 +244,10 @@ impl CaseBuilder {
     /// the debug log.
     ///
     /// The problem being linked to the case must exist in the current sitrep.
-    /// This function does not check that it exists.
+    /// If it does not, no link is created, and a warning will be logged when
+    /// this sitrep is built. This is necessary in order to ensure that
+    /// diagnosis engines can rely on the non-existence of a linked problem in a
+    /// future sitrep as an indication that the problem has been resolved.
     pub fn link_active_problem(
         &mut self,
         problem_id: ProblemUuid,
@@ -397,6 +401,45 @@ impl CaseBuilder {
         event: impl ToString,
     ) -> fm::analysis_reports::LogEntryBuilder<'_> {
         self.report_log.warning(&self.log, event)
+    }
+
+    /// Ensures that any problem links being added to the case in this sitrep
+    /// reference problems that actually exist in this sitrep. Any links to
+    /// problems that do not exist are removed and a warning is logged.
+    ///
+    /// This should be called only when building the sitrep, so that no new
+    /// problems will be added to the problem set builder after this check is
+    /// performed.
+    pub(in crate::builder) fn ensure_new_problem_links_exist(
+        &mut self,
+        problems: &ProblemSetBuilder,
+    ) {
+        let report_log = &mut self.report_log;
+        self.case.problems.retain(|link| {
+            // If the problem was linked in a previous sitrep, it's okay for the
+            // problem to no longer exist. This would just indicate that it was
+            // resolved several sitreps ago and is no longer being copied
+            // forward.
+            if link.linked_sitrep_id != self.sitrep_id {
+                return true;
+            }
+
+            // Otherwise, if the link was added in this sitrep, the problem
+            // should also exist in this sitrep! If it doesn't, remove it and
+            // log a warning.
+            if !problems.contains(&link.problem_id) {
+                report_log
+                    .warning(
+                        &self.log,
+                        "a problem link added in this sitrep references \
+                        a problem that does not exist, removing it!",
+                    )
+                    .kv("problem_id", &link.problem_id);
+                false
+            } else {
+                true
+            }
+        })
     }
 
     pub(crate) fn build(self) -> (fm::Case, fm::analysis_reports::CaseReport) {

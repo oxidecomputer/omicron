@@ -301,6 +301,11 @@ impl AllProblems {
         Ok(self)
     }
 
+    /// Returns `true` if the problem set contains a problem with the given ID.
+    pub fn contains(&self, problem_id: &ProblemUuid) -> bool {
+        self.by_id.contains_key(problem_id)
+    }
+
     pub fn by_id(&self) -> &IdOrdMap<Arc<SitrepProblem>> {
         &self.by_id
     }

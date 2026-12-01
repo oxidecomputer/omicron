@@ -557,6 +557,15 @@ impl<'parent> ProblemSetBuilder<'parent> {
         self.new_active_problems_requested
     }
 
+    /// Returns `true` if the problem set being constructed contains a problem
+    /// with the given ID. This is true if there is a new active problem request
+    /// with that ID, *or* if the parent sitrep contains an active problem with
+    /// that ID.
+    pub fn contains(&self, id: &ProblemUuid) -> bool {
+        self.pending_revisions.contains_key(id)
+            || self.parent_problems.as_ref().map_or(false, |p| p.contains(id))
+    }
+
     /// Builds the set of problems for the new sitrep, along with a report for
     /// each problem with activity in this sitrep.
     ///

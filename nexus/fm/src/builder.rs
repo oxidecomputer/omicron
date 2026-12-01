@@ -212,7 +212,11 @@ impl<'a> SitrepBuilder<'a> {
             // builder API. Thus, we really don't have anything new to say about
             // them that's worth including in the report, as the fact that they
             // were copied forward will be recorded in the input report.
-            .map(|case_builder| {
+            .map(|mut case_builder| {
+                // Before building the case, make sure it does not add any links
+                // to problems that do not exist in this sitrep.
+                case_builder
+                    .ensure_new_problem_links_exist(&self.active_problems);
                 let (case, report) = case_builder.build();
                 report_cases.insert_unique(report).expect(
                     "we are iterating over an IdOrdMap, so the entries \
