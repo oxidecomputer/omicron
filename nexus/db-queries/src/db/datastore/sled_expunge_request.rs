@@ -40,7 +40,6 @@ use nexus_types::sled_expunge::SledExpungeRefusal;
 use nexus_types::sled_expunge::SledExpungeRequest;
 use nexus_types::sled_expunge::SledExpungeRequestCreateError;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
-use nexus_types::sled_expunge::check_sled_expunge_not_scrimlet;
 use nexus_types::sled_expunge::check_sled_expunge_serial_acknowledged;
 use nexus_types::sled_expunge::is_sled_expungeable;
 use nexus_types::trust_quorum::ProposedTrustQuorumConfig;
@@ -316,11 +315,6 @@ impl DataStore {
             SledExpungeValidation::Proceed { sled } => sled,
         };
         let baseboard_id = sled.baseboard_id();
-
-        check_sled_expunge_not_scrimlet(sled_id, presence, sled.role())
-            .map_err(|refusal| {
-                err.bail(SledExpungeRequestCreateError::Refused(refusal))
-            })?;
 
         // Check for an unfinished request for this baseboard ID.
         let hw_baseboard = hw_baseboard_id::table
@@ -646,12 +640,10 @@ mod tests {
     use nexus_db_model::SpMgsSlot;
     use nexus_types::external_api::sled::SledPolicy;
     use nexus_types::external_api::sled::SledProvisionPolicy;
-    use nexus_types::sled_expunge::SWITCH_ATTACHED_SLED_CUBBIES;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
     use nexus_types::sled_expunge::SledExpungeRecordedCubby;
     use nexus_types::sled_expunge::SledExpungeRequestFinishedState;
     use nexus_types::sled_expunge::SledExpungeRequestState;
-    use nexus_types::sled_expunge::SledExpungeScrimletReason;
     use nexus_types::sled_expunge::SledExpungeSpSlotSource;
     use nexus_types::trust_quorum::TrustQuorumConfigState;
     use omicron_common::api::external::LookupType;
@@ -1653,32 +1645,6 @@ mod tests {
             assert_eq!(fixture.create_writes(&db).await, writes);
         }
 
-        // A sled found in cubby 14 or 16 is refused, even though its sled row
-        // says that it's a gimlet. (This can happen if the switch hardware is
-        // flapping -- this is arguably a bug in Sled Agent but not one we're
-        // trying to fix right now.)
-        let fixture = RackFixture::new(&db).await;
-        let slot = SWITCH_ATTACHED_SLED_CUBBIES[0];
-        let input = CreateInput {
-            presence: SledExpungeCreationPresence::Present {
-                sp_slot: slot,
-                source: SledExpungeCreationSpSlotSource::LiveScan,
-            },
-            ..fixture.create_input(opctx)
-        };
-        fixture
-            .expect_create_refused(
-                &db,
-                &input,
-                SledExpungeRequestCreateError::Refused(
-                    SledExpungeRefusal::Scrimlet {
-                        sled_id: fixture.sled_id,
-                        reason: SledExpungeScrimletReason::Cubby { slot },
-                    },
-                ),
-            )
-            .await;
-
         // An earlier aborted request or removal don't block new requests from
         // occurring.
         let fixture = RackFixture::new(&db).await;
@@ -1842,8 +1808,6 @@ mod tests {
         Unfinished,
         /// The sled is expunged. (This also inserts a finished request.)
         Expunged,
-        /// The sled is a scrimlet.
-        Scrimlet,
         /// There's an unfinished request for the baseboard.
         BaseboardHasUnfinishedRequest,
         /// The rack is still on LRTQ.
@@ -1871,18 +1835,6 @@ mod tests {
         done: Option<SledExpungeRequest>,
         blocking: Option<SledExpungeRequest>,
         in_flight: Option<TrustQuorumConfig>,
-    }
-
-    fn presence_for(conditions: &[Condition]) -> SledExpungeCreationPresence {
-        let sp_slot = if conditions.contains(&Condition::Scrimlet) {
-            SWITCH_ATTACHED_SLED_CUBBIES[0]
-        } else {
-            TEST_SP_SLOT
-        };
-        SledExpungeCreationPresence::Present {
-            sp_slot,
-            source: SledExpungeCreationSpSlotSource::Inventory,
-        }
     }
 
     impl CaseSetup {
@@ -2007,7 +1959,9 @@ mod tests {
                 } else {
                     fixture.target.serial_number.clone()
                 },
-                presence: presence_for(conditions),
+                presence: test_presence(
+                    SledExpungeCreationSpSlotSource::Inventory,
+                ),
             }
         }
 
@@ -2066,12 +2020,6 @@ mod tests {
                         ),
                     })
                 }
-                Condition::Scrimlet => refused(SledExpungeRefusal::Scrimlet {
-                    sled_id,
-                    reason: SledExpungeScrimletReason::Cubby {
-                        slot: SWITCH_ATTACHED_SLED_CUBBIES[0],
-                    },
-                }),
                 Condition::BaseboardHasUnfinishedRequest => {
                     let blocking = self
                         .blocking
@@ -2166,7 +2114,6 @@ mod tests {
                 Expect::OutcomeOf(Condition::Unfinished),
             ),
             (&[Condition::Expunged], Expect::OutcomeOf(Condition::Expunged)),
-            (&[Condition::Scrimlet], Expect::OutcomeOf(Condition::Scrimlet)),
             (
                 &[Condition::BaseboardHasUnfinishedRequest],
                 Expect::OutcomeOf(Condition::BaseboardHasUnfinishedRequest),
@@ -2219,7 +2166,9 @@ mod tests {
                         .assert_created(
                             &db,
                             outcome.expect("created a request"),
-                            presence_for(conditions),
+                            test_presence(
+                                SledExpungeCreationSpSlotSource::Inventory,
+                            ),
                             before,
                         )
                         .await;

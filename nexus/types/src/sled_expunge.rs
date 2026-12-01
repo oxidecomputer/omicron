@@ -13,29 +13,10 @@ use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SledExpungeRequestUuid;
 use omicron_uuid_kinds::SledUuid;
-use sled_agent_types::inventory::SledRole;
 use sled_hardware_types::BaseboardId;
 use std::fmt;
 use trust_quorum_types::membership::TRUST_QUORUM_MIN_MEMBERS;
 use trust_quorum_types::types::Epoch;
-
-/// Cubby numbers which indicate the sled is a scrimlet.
-///
-/// These match the `local_sled` values in `smf/mgs/config.toml`.
-///
-/// Note that sp-sim racks are set up differently: for them, the respective MGS
-/// configs specify that the the two scrimlets are in cubbies 0 and 1
-/// respectively. So in those racks, this list doesn't identify the scrimlets,
-/// and expunge creation checks rely on the sled row's role instead.
-///
-/// TODO: This is dubious in a couple of ways:
-///
-/// 1. The sled row should surely be authoritative here. But we have to do this
-///    additional check because a switch hardware failure can cause the sled role
-///    to flap between Scrimlet and Gimlet. That seems wrong to me?
-/// 2. Why do simulated racks use a different numbering scheme? We should resolve
-///    this.
-pub const SWITCH_ATTACHED_SLED_CUBBIES: [u16; 2] = [14, 16];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(test, derive(strum::VariantArray))]
@@ -94,10 +75,6 @@ pub enum SledExpungeRefusal {
     SerialMismatch {
         sled_id: SledUuid,
         acknowledged_serial: String,
-    },
-    Scrimlet {
-        sled_id: SledUuid,
-        reason: SledExpungeScrimletReason,
     },
     NotTrustQuorumMember {
         sled_id: SledUuid,
@@ -189,11 +166,6 @@ impl SledExpungeRefusal {
                      view), then retry with that serial number."
                 ))
             }
-            Self::Scrimlet { sled_id, reason } => Error::conflict(format!(
-                "Cannot expunge sled {sled_id}: it is a scrimlet (it manages a \
-                 switch), since {reason}. Expunging a scrimlet through this \
-                 API is not supported. Contact Oxide support."
-            )),
             Self::NotTrustQuorumMember {
                 sled_id,
                 baseboard_id: sled,
@@ -222,38 +194,6 @@ impl SledExpungeRefusal {
                  one. Retry the request; if this persists, contact Oxide \
                  support."
             )),
-        }
-    }
-}
-
-/// Why [`check_sled_expunge_not_scrimlet`] determined that a sled
-/// is a scrimlet.
-///
-/// The variants are in the same order as the rules on that function.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(test, derive(strum::EnumDiscriminants))]
-#[cfg_attr(
-    test,
-    strum_discriminants(
-        name(SledExpungeScrimletReasonKind),
-        derive(strum::VariantArray)
-    )
-)]
-pub enum SledExpungeScrimletReason {
-    Cubby { slot: u16 },
-    SledRow,
-}
-
-impl fmt::Display for SledExpungeScrimletReason {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Cubby { slot } => {
-                write!(
-                    f,
-                    "it is in cubby {slot}, which is attached to a switch",
-                )
-            }
-            Self::SledRow => f.write_str("it is recorded as a scrimlet"),
         }
     }
 }
@@ -298,34 +238,6 @@ pub fn check_sled_expunge_serial_acknowledged(
         sled_id,
         acknowledged_serial: acknowledged_serial.to_string(),
     })
-}
-
-/// Refuses a sled that is a scrimlet, because front-door sled expunge (RFD 747)
-/// doesn't yet handle scrimlets.
-///
-/// - If the sled was found in a switch-attached cubby
-///   ([`SWITCH_ATTACHED_SLED_CUBBIES`]), refuse.
-/// - If the sled row says that it's a scrimlet, refuse.
-///
-/// See the doc comment on [`SWITCH_ATTACHED_SLED_CUBBIES`] for more about why
-/// we do both checks (and why it's somewhat dubious).
-pub fn check_sled_expunge_not_scrimlet(
-    sled_id: SledUuid,
-    presence: SledExpungeCreationPresence,
-    sled_row_role: SledRole,
-) -> Result<(), SledExpungeRefusal> {
-    let switch_attached_slot = match presence {
-        SledExpungeCreationPresence::Present { sp_slot, source: _ } => {
-            SWITCH_ATTACHED_SLED_CUBBIES.contains(&sp_slot).then_some(sp_slot)
-        }
-        SledExpungeCreationPresence::Absent => None,
-    };
-    let reason = match (switch_attached_slot, sled_row_role) {
-        (Some(slot), _) => SledExpungeScrimletReason::Cubby { slot },
-        (None, SledRole::Scrimlet) => SledExpungeScrimletReason::SledRow,
-        (None, SledRole::Gimlet) => return Ok(()),
-    };
-    Err(SledExpungeRefusal::Scrimlet { sled_id, reason })
 }
 
 /// A request to power off and expunge a sled (RFD 747).
@@ -794,14 +706,6 @@ mod tests {
                     acknowledged_serial: "BRM42220002".to_string(),
                 }]
             }
-            SledExpungeRefusalKind::Scrimlet => {
-                checked_examples::<SledExpungeScrimletReasonKind, _, _>(
-                    scrimlet_reason_examples,
-                )
-                .into_iter()
-                .map(|reason| SledExpungeRefusal::Scrimlet { sled_id, reason })
-                .collect()
-            }
             SledExpungeRefusalKind::NotTrustQuorumMember => {
                 vec![SledExpungeRefusal::NotTrustQuorumMember {
                     sled_id,
@@ -819,19 +723,6 @@ mod tests {
             }
             SledExpungeRefusalKind::Raced => {
                 vec![SledExpungeRefusal::Raced { sled_id }]
-            }
-        }
-    }
-
-    fn scrimlet_reason_examples(
-        kind: SledExpungeScrimletReasonKind,
-    ) -> Vec<SledExpungeScrimletReason> {
-        match kind {
-            SledExpungeScrimletReasonKind::Cubby => {
-                vec![SledExpungeScrimletReason::Cubby { slot: 14 }]
-            }
-            SledExpungeScrimletReasonKind::SledRow => {
-                vec![SledExpungeScrimletReason::SledRow]
             }
         }
     }
@@ -854,59 +745,5 @@ mod tests {
             "output/sled_expunge_error_messages.txt",
             &out,
         );
-    }
-
-    // --- Creation checks ---
-
-    #[test]
-    fn test_check_sled_expunge_not_scrimlet() {
-        let sled_id = SledUuid::new_v4();
-        let present = |sp_slot| SledExpungeCreationPresence::Present {
-            sp_slot,
-            source: SledExpungeCreationSpSlotSource::Inventory,
-        };
-        let absent = SledExpungeCreationPresence::Absent;
-        let cases = [
-            (
-                present(14),
-                SledRole::Gimlet,
-                Some(SledExpungeScrimletReason::Cubby { slot: 14 }),
-            ),
-            (
-                present(16),
-                SledRole::Scrimlet,
-                Some(SledExpungeScrimletReason::Cubby { slot: 16 }),
-            ),
-            (present(3), SledRole::Gimlet, None),
-            (
-                present(3),
-                SledRole::Scrimlet,
-                Some(SledExpungeScrimletReason::SledRow),
-            ),
-            (absent, SledRole::Gimlet, None),
-            (
-                absent,
-                SledRole::Scrimlet,
-                Some(SledExpungeScrimletReason::SledRow),
-            ),
-        ];
-
-        for (presence, sled_row_role, reason) in cases {
-            let expected = match reason {
-                None => Ok(()),
-                Some(reason) => {
-                    Err(SledExpungeRefusal::Scrimlet { sled_id, reason })
-                }
-            };
-            assert_eq!(
-                check_sled_expunge_not_scrimlet(
-                    sled_id,
-                    presence,
-                    sled_row_role,
-                ),
-                expected,
-                "{presence:?}, sled row {sled_row_role:?}",
-            );
-        }
     }
 }
