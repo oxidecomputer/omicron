@@ -148,6 +148,7 @@ pub fn dpd_client<N: NexusServer>(
 
     let addr = Ipv6Addr::LOCALHOST;
     dpd_client::Client::new(&format!("http://[{addr}]:{port}"), client_state)
+        .expect("built dpd client")
 }
 
 /// Build a dpd client for the given switch slot, going through its proxy.
@@ -174,6 +175,7 @@ pub fn dpd_client_for_switch<N: NexusServer>(
 
     let addr = Ipv6Addr::LOCALHOST;
     dpd_client::Client::new(&format!("http://[{addr}]:{port}"), client_state)
+        .expect("built dpd client")
 }
 
 /// Build a dpd client for the given switch slot that bypasses its proxy.
@@ -206,6 +208,7 @@ pub fn dpd_backend_client_for_switch<N: NexusServer>(
     };
 
     dpd_client::Client::new(&format!("http://{addr}"), client_state)
+        .expect("built dpd client")
 }
 
 #[cfg(test)]
