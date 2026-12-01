@@ -695,20 +695,6 @@ mod tests {
         authz::Sled::new(authz::FLEET, sled_id, LookupType::by_id(sled_id))
     }
 
-    async fn read(
-        datastore: &DataStore,
-        request: &SledExpungeRequest,
-    ) -> SledExpungeRequest {
-        let conn = datastore.pool_connection_for_tests().await.unwrap();
-        let row = read_back(&conn, to_db_typed_uuid(request.id)).await;
-        let baseboards =
-            load_baseboards_conn(&conn, std::slice::from_ref(&row))
-                .await
-                .expect("loaded the request's baseboard");
-        row.into_sled_expunge_request(&baseboards)
-            .expect("decoded the request row")
-    }
-
     // --- The table's CHECK constraints and unique indexes ---
 
     // The names of the CHECK constraints on the `sled_expunge_request` table.
@@ -745,18 +731,6 @@ mod tests {
             .values(request.clone())
             .execute_async(conn)
             .await
-    }
-
-    async fn read_back(
-        conn: &Conn,
-        id: DbTypedUuid<SledExpungeRequestKind>,
-    ) -> DbSledExpungeRequest {
-        dsl::sled_expunge_request
-            .filter(dsl::id.eq(id))
-            .select(DbSledExpungeRequest::as_select())
-            .get_result_async(conn)
-            .await
-            .expect("read back the inserted row")
     }
 
     fn expect_violation<T: std::fmt::Debug>(
@@ -1553,7 +1527,13 @@ mod tests {
                     generation: SledExpungeRequestGeneration::new(),
                 },
             );
-            assert_eq!(read(db.datastore(), &request).await, request);
+            assert_eq!(
+                db.datastore()
+                    .sled_expunge_request_get(db.opctx(), request.id)
+                    .await
+                    .expect("got the request"),
+                request,
+            );
 
             assert_eq!(removal_config.rack_id, self.rack_id);
             assert_eq!(removal_config.epoch, Epoch(2));
