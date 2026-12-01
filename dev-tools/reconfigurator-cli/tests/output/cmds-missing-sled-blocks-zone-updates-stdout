@@ -757,7 +757,7 @@ INFO marking sled for evacuation, sled_id: 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6,
 INFO reached maximum number of pending MGS-driven updates, max: 1
 generated blueprint d60afc57-f15d-476c-bd0f-b1071e2bb976 based on parent blueprint 9034c710-3e57-45f3-99e5-4316145e87ac
 blueprint source: planner with report:
-operator status: summary: Evacuating instances from sled in preparation for update (sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6, baseboard 913-0000019:serial0)
+operator status: summary: Evacuating instances from sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (baseboard 913-0000019:serial0) in preparation for update
 operator status: support details: marking sled for evacuation
 planning report:
 planner config:

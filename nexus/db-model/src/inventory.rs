@@ -4171,6 +4171,7 @@ pub struct InvDiscoveredRack {
     pub rack_id: DbTypedUuid<RackKind>,
     pub rack_subnet: IpNetwork,
     pub join_service_ip: ipv6::Ipv6Addr,
+    pub join_service_port: SqlU16,
 }
 
 impl InvDiscoveredRack {
@@ -4183,6 +4184,7 @@ impl InvDiscoveredRack {
             rack_id: rack.rack_id.into(),
             rack_subnet: IpNetwork::V6(rack.rack_subnet.into()),
             join_service_ip: ipv6::Ipv6Addr::from(&rack.join_service_ip),
+            join_service_port: rack.join_service_port.into(),
         }
     }
 
@@ -4214,6 +4216,7 @@ impl InvDiscoveredRack {
             rack_id,
             rack_subnet,
             join_service_ip: self.join_service_ip.into(),
+            join_service_port: self.join_service_port.into(),
             discovered_sleds,
         })
     }
@@ -4341,35 +4344,19 @@ impl From<InvInternalDns> for InternalDnsGenerationStatus {
 
 #[cfg(test)]
 mod test {
-    use iddqd::IdOrdMap;
-    use nexus_types::inventory::{
-        DiscoveredRack, DiscoveredSled, NvmeFirmware,
-    };
-    use omicron_common::address::Ipv6Subnet;
-    use omicron_uuid_kinds::RackUuid;
-    use omicron_uuid_kinds::{CollectionKind, SledUuid, TypedUuid};
-    use sled_agent_types::multirack::SledAgentStartState;
-    use sled_hardware_types::BaseboardId;
+    use super::*;
 
     use crate::{InvDiscoveredRack, InvDiscoveredSled};
 
     use crate::InvOmicronSledConfigZoneNic;
-    use crate::{InvNvmeDiskFirmware, InvNvmeDiskFirmwareError, typed_uuid};
+    use crate::typed_uuid;
+    use omicron_common::address::SLED_AGENT_PORT;
     use omicron_common::api::external::Vni;
     use omicron_common::api::internal::shared::PrivateIpConfig;
     use omicron_common::api::internal::shared::PrivateIpv4Config;
     use omicron_common::api::internal::shared::PrivateIpv6Config;
-    use omicron_uuid_kinds::CollectionUuid;
-    use omicron_uuid_kinds::GenericUuid;
-    use omicron_uuid_kinds::OmicronSledConfigUuid;
-    use omicron_uuid_kinds::OmicronZoneUuid;
-    use sled_agent_types::inventory::NetworkInterface;
+    use omicron_uuid_kinds::{GenericUuid, TypedUuid};
     use sled_agent_types::inventory::NetworkInterfaceKind;
-    use sled_agent_types::inventory::NexusExternalIps;
-    use sled_agent_types::inventory::OmicronZoneConfig;
-    use sled_agent_types::inventory::OmicronZoneImageSource;
-    use sled_agent_types::inventory::OmicronZoneType;
-    use uuid::Uuid;
 
     #[test]
     fn test_inv_nvme_disk_firmware() {
@@ -4657,6 +4644,7 @@ mod test {
             rack_id: RackUuid::new_v4(),
             rack_subnet: Ipv6Subnet::new("fd00:1122:3344::".parse().unwrap()),
             join_service_ip: "fd00:1122:3344:101::1".parse().unwrap(),
+            join_service_port: SLED_AGENT_PORT,
             discovered_sleds: IdOrdMap::from_iter_unique(sleds)
                 .expect("sled IDs are unique"),
         }

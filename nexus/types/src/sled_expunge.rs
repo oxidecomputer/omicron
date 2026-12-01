@@ -318,7 +318,7 @@ pub fn check_sled_expunge_not_scrimlet(
         SledExpungeCreationPresence::Present { sp_slot, source: _ } => {
             SWITCH_ATTACHED_SLED_CUBBIES.contains(&sp_slot).then_some(sp_slot)
         }
-        SledExpungeCreationPresence::Gone => None,
+        SledExpungeCreationPresence::Absent => None,
     };
     let reason = match (switch_attached_slot, sled_row_role) {
         (Some(slot), _) => SledExpungeScrimletReason::Cubby { slot },
@@ -671,7 +671,7 @@ pub enum SledExpungeCreationPresence {
         source: SledExpungeCreationSpSlotSource,
     },
     /// The sled was not found in any cubby.
-    Gone,
+    Absent,
 }
 
 impl SledExpungeCreationPresence {
@@ -683,7 +683,7 @@ impl SledExpungeCreationPresence {
                     source: SledExpungeSpSlotSource::AtCreation(*source),
                 })
             }
-            Self::Gone => None,
+            Self::Absent => None,
         }
     }
 }
@@ -932,7 +932,7 @@ mod tests {
             sp_slot,
             source: SledExpungeCreationSpSlotSource::Inventory,
         };
-        let gone = SledExpungeCreationPresence::Gone;
+        let absent = SledExpungeCreationPresence::Absent;
         let cases = [
             (
                 present(14),
@@ -950,9 +950,9 @@ mod tests {
                 SledRole::Scrimlet,
                 Some(SledExpungeScrimletReason::SledRow),
             ),
-            (gone, SledRole::Gimlet, None),
+            (absent, SledRole::Gimlet, None),
             (
-                gone,
+                absent,
                 SledRole::Scrimlet,
                 Some(SledExpungeScrimletReason::SledRow),
             ),
