@@ -32,6 +32,7 @@ use nexus_types::inventory::ZpoolName;
 use omicron_cockroach_metrics::MetricValue;
 use omicron_cockroach_metrics::PrometheusMetrics;
 use omicron_common::address::Ipv6Subnet;
+use omicron_common::address::SLED_AGENT_PORT;
 use omicron_common::api::external::ByteCount;
 use omicron_common::disk::DatasetKind;
 use omicron_common::disk::DatasetName;
@@ -833,6 +834,7 @@ pub fn representative() -> Representative {
             rack_id: RackUuid::new_v4(),
             rack_subnet: Ipv6Subnet::new("fd00:5566:7788::".parse().unwrap()),
             join_service_ip: "fd00:5566:7788:101::1".parse().unwrap(),
+            join_service_port: SLED_AGENT_PORT,
             discovered_sleds: id_ord_map! {
                 discovered_sled(
                     "discovered-sled-started",
@@ -861,6 +863,7 @@ pub fn representative() -> Representative {
             rack_id: RackUuid::new_v4(),
             rack_subnet: Ipv6Subnet::new("fd00:99aa:bbcc::".parse().unwrap()),
             join_service_ip: "fd00:99aa:bbcc:101::1".parse().unwrap(),
+            join_service_port: SLED_AGENT_PORT,
             discovered_sleds: id_ord_map! {},
         })
         .unwrap();

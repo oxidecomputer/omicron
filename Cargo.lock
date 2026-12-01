@@ -399,13 +399,13 @@ dependencies = [
 
 [[package]]
 name = "async-trait"
-version = "0.1.89"
+version = "0.1.92"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9035ad2d096bed7955a320ee7e2230574d28fd3c3a0f186cbea1ff3c7eed5dbb"
+checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.117",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -487,17 +487,6 @@ dependencies = [
  "slog",
  "slog-error-chain 0.1.0 (git+https://github.com/oxidecomputer/slog-error-chain?rev=15f69041f45774602108e47fb25e705dc23acfb2)",
  "thiserror 2.0.18",
-]
-
-[[package]]
-name = "atty"
-version = "0.2.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9b39be18770d11421cdb1b9947a45dd3f37e93092cbf377614828a319d5fee8"
-dependencies = [
- "hermit-abi 0.1.19",
- "libc",
- "winapi",
 ]
 
 [[package]]
@@ -682,7 +671,7 @@ dependencies = [
 [[package]]
 name = "bhyve_api"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=9ebcf04a1aef8f6f7b8f468f28b2f8158e3cb50c#9ebcf04a1aef8f6f7b8f468f28b2f8158e3cb50c"
+source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce46529681e18452f9b6c7b9cd4c8#926606e05a4ce46529681e18452f9b6c7b9cd4c8"
 dependencies = [
  "bhyve_api_sys",
  "libc",
@@ -692,7 +681,7 @@ dependencies = [
 [[package]]
 name = "bhyve_api_sys"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=9ebcf04a1aef8f6f7b8f468f28b2f8158e3cb50c#9ebcf04a1aef8f6f7b8f468f28b2f8158e3cb50c"
+source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce46529681e18452f9b6c7b9cd4c8#926606e05a4ce46529681e18452f9b6c7b9cd4c8"
 dependencies = [
  "libc",
  "strum 0.26.3",
@@ -943,8 +932,8 @@ dependencies = [
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
  "oxnet",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "regress 0.10.5",
  "reqwest",
  "schemars 0.8.22",
@@ -1523,8 +1512,8 @@ dependencies = [
  "clickhouse-admin-types-versions",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "reqwest",
  "schemars 0.8.22",
  "serde",
@@ -1540,8 +1529,8 @@ dependencies = [
  "iddqd",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "reqwest",
  "schemars 0.8.22",
  "serde",
@@ -1557,8 +1546,8 @@ dependencies = [
  "iddqd",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "reqwest",
  "schemars 0.8.22",
  "serde",
@@ -1722,8 +1711,8 @@ dependencies = [
  "chrono",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "reqwest",
  "schemars 0.8.22",
  "serde",
@@ -2242,13 +2231,13 @@ dependencies = [
 [[package]]
 name = "crucible-agent-client"
 version = "0.0.1"
-source = "git+https://github.com/oxidecomputer/crucible?rev=f85cf0dc3631e2f0c13384787efb0efc1b642162#f85cf0dc3631e2f0c13384787efb0efc1b642162"
+source = "git+https://github.com/oxidecomputer/crucible?rev=ab60c84355b9f2a8f83f3938d9395e636421a1f9#ab60c84355b9f2a8f83f3938d9395e636421a1f9"
 dependencies = [
  "anyhow",
  "chrono",
  "crucible-workspace-hack",
  "percent-encoding",
- "progenitor 0.15.1",
+ "progenitor 0.16.1",
  "reqwest",
  "schemars 0.8.22",
  "serde",
@@ -2258,20 +2247,7 @@ dependencies = [
 [[package]]
 name = "crucible-client-types"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/crucible?rev=bd62980710dd3d6d3524aa7f6617127942b75002#bd62980710dd3d6d3524aa7f6617127942b75002"
-dependencies = [
- "base64 0.22.1",
- "crucible-workspace-hack",
- "schemars 0.8.22",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "crucible-client-types"
-version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/crucible?rev=f85cf0dc3631e2f0c13384787efb0efc1b642162#f85cf0dc3631e2f0c13384787efb0efc1b642162"
+source = "git+https://github.com/oxidecomputer/crucible?rev=ab60c84355b9f2a8f83f3938d9395e636421a1f9#ab60c84355b9f2a8f83f3938d9395e636421a1f9"
 dependencies = [
  "base64 0.23.1",
  "crucible-workspace-hack",
@@ -2284,12 +2260,11 @@ dependencies = [
 [[package]]
 name = "crucible-common"
 version = "0.0.1"
-source = "git+https://github.com/oxidecomputer/crucible?rev=f85cf0dc3631e2f0c13384787efb0efc1b642162#f85cf0dc3631e2f0c13384787efb0efc1b642162"
+source = "git+https://github.com/oxidecomputer/crucible?rev=ab60c84355b9f2a8f83f3938d9395e636421a1f9#ab60c84355b9f2a8f83f3938d9395e636421a1f9"
 dependencies = [
  "anyhow",
- "atty",
  "crucible-workspace-hack",
- "dropshot 0.17.1",
+ "dropshot 0.18.0",
  "nix 0.31.2",
  "rustls-pemfile",
  "schemars 0.8.22",
@@ -2314,13 +2289,13 @@ dependencies = [
 [[package]]
 name = "crucible-pantry-client"
 version = "0.0.1"
-source = "git+https://github.com/oxidecomputer/crucible?rev=f85cf0dc3631e2f0c13384787efb0efc1b642162#f85cf0dc3631e2f0c13384787efb0efc1b642162"
+source = "git+https://github.com/oxidecomputer/crucible?rev=ab60c84355b9f2a8f83f3938d9395e636421a1f9#ab60c84355b9f2a8f83f3938d9395e636421a1f9"
 dependencies = [
  "anyhow",
  "chrono",
  "crucible-workspace-hack",
  "percent-encoding",
- "progenitor 0.15.1",
+ "progenitor 0.16.1",
  "reqwest",
  "schemars 0.8.22",
  "serde",
@@ -2331,11 +2306,11 @@ dependencies = [
 [[package]]
 name = "crucible-smf"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/crucible?rev=f85cf0dc3631e2f0c13384787efb0efc1b642162#f85cf0dc3631e2f0c13384787efb0efc1b642162"
+source = "git+https://github.com/oxidecomputer/crucible?rev=ab60c84355b9f2a8f83f3938d9395e636421a1f9#ab60c84355b9f2a8f83f3938d9395e636421a1f9"
 dependencies = [
  "crucible-workspace-hack",
  "libc",
- "num-derive 0.4.2",
+ "num-derive 0.5.1",
  "num-traits",
  "thiserror 2.0.18",
 ]
@@ -2734,7 +2709,7 @@ dependencies = [
  "ddm-api-types-versions",
  "oxnet",
  "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor-extras 0.3.0",
  "reqwest",
  "serde",
  "slog",
@@ -3278,8 +3253,8 @@ dependencies = [
  "omicron-workspace-hack",
  "oxide-tokio-rt",
  "pretty-hex",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "reqwest",
  "schemars 0.8.22",
  "serde",
@@ -3316,8 +3291,8 @@ dependencies = [
  "http",
  "internal-dns-types-versions",
  "omicron-workspace-hack",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "reqwest",
  "schemars 0.8.22",
  "serde",
@@ -3524,7 +3499,6 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "toml 1.1.2+spec-1.1.0",
- "usdt 0.6.0",
  "uuid",
  "version_check",
  "waitgroup",
@@ -4509,8 +4483,8 @@ dependencies = [
  "gateway-types",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "rand 0.9.2",
  "regress 0.10.5",
  "reqwest",
@@ -5077,15 +5051,6 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "x509-cert",
-]
-
-[[package]]
-name = "hermit-abi"
-version = "0.1.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62b467343b94ba476dcb2500d242dadbb39557df889310ac77c5d99100aaac33"
-dependencies = [
- "libc",
 ]
 
 [[package]]
@@ -6146,8 +6111,8 @@ dependencies = [
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
  "oxide-update-engine-types",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "regress 0.10.5",
  "reqwest",
  "schemars 0.8.22",
@@ -6235,8 +6200,8 @@ dependencies = [
  "omicron-test-utils",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "qorb",
  "reqwest",
  "semver 1.0.28",
@@ -6347,7 +6312,7 @@ version = "0.4.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
- "hermit-abi 0.5.2",
+ "hermit-abi",
  "libc",
  "windows-sys 0.61.2",
 ]
@@ -7282,7 +7247,7 @@ dependencies = [
  "mg-api-types-versions",
  "oxnet",
  "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor-extras 0.3.0",
  "reqwest",
  "schemars 0.8.22",
  "serde",
@@ -7636,8 +7601,8 @@ dependencies = [
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
  "oxnet",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "regress 0.10.5",
  "reqwest",
  "schemars 0.8.22",
@@ -8180,8 +8145,8 @@ dependencies = [
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
  "oxnet",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "regress 0.10.5",
  "reqwest",
  "schemars 0.8.22",
@@ -8961,8 +8926,8 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "omicron-workspace-hack",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "reqwest",
  "schemars 0.8.22",
  "serde",
@@ -9072,6 +9037,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "num-derive"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4e98dc3b890f6c23a0f9d3d491a2823d0dea0fa656302a13dd225fa924112a8"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -9410,8 +9386,8 @@ dependencies = [
  "omicron-workspace-hack",
  "oxnet",
  "parse-display",
- "progenitor-client 0.15.1",
- "progenitor-extras",
+ "progenitor-client 0.16.1",
+ "progenitor-extras 0.4.0",
  "proptest",
  "rand 0.9.2",
  "regress 0.10.5",
@@ -9442,7 +9418,7 @@ dependencies = [
  "omicron-common",
  "omicron-workspace-hack",
  "oxnet",
- "progenitor-client 0.15.1",
+ "progenitor-client 0.16.1",
  "reqwest",
  "serde",
  "sled-hardware-types",
@@ -9850,8 +9826,8 @@ dependencies = [
  "petgraph 0.8.3",
  "pq-sys",
  "pretty_assertions",
- "progenitor-client 0.15.1",
- "progenitor-extras",
+ "progenitor-client 0.16.1",
+ "progenitor-extras 0.4.0",
  "propolis-client",
  "qorb",
  "rand 0.9.2",
@@ -10270,7 +10246,7 @@ dependencies = [
  "clap",
  "clickhouse-admin-types",
  "crucible-agent-client",
- "crucible-client-types 0.1.0 (git+https://github.com/oxidecomputer/crucible?rev=f85cf0dc3631e2f0c13384787efb0efc1b642162)",
+ "crucible-client-types",
  "derive_more 0.99.20",
  "dice-verifier 0.3.0-pre0 (git+https://github.com/oxidecomputer/dice-util?rev=994c3fcdb7e3897283f5082a892b67db397c0738)",
  "display-error-chain",
@@ -10324,7 +10300,7 @@ dependencies = [
  "oximeter-producer",
  "oxnet",
  "pretty_assertions",
- "progenitor 0.15.1",
+ "progenitor 0.16.1",
  "propolis-client",
  "propolis-mock-server",
  "propolis_api_types",
@@ -10533,7 +10509,6 @@ dependencies = [
  "digest 0.11.3",
  "dof 0.3.0",
  "dof 0.4.0",
- "dropshot 0.17.1",
  "ecdsa 0.16.9",
  "ecdsa 0.17.0",
  "ed25519 2.2.3",
@@ -10621,7 +10596,7 @@ dependencies = [
  "preinstantiate",
  "primeorder 0.14.0",
  "proc-macro2",
- "progenitor-extras",
+ "progenitor-extras 0.4.0",
  "quote",
  "rand 0.10.1",
  "rand 0.8.6",
@@ -10941,8 +10916,8 @@ dependencies = [
  "hyper",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
- "progenitor 0.15.1",
- "progenitor-client 0.15.1",
+ "progenitor 0.16.1",
+ "progenitor-client 0.16.1",
  "rand 0.9.2",
  "regress 0.10.5",
  "reqwest",
@@ -11133,8 +11108,8 @@ dependencies = [
  "futures",
  "omicron-common",
  "omicron-workspace-hack",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "reqwest",
  "serde",
  "slog",
@@ -12660,9 +12635,20 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2fea8ab690a2c33f34256e93127c01803c3db4bdd6533572b5d68b937b973068"
 dependencies = [
+ "progenitor-client 0.15.1",
+ "reqwest",
+ "slog",
+]
+
+[[package]]
+name = "progenitor-extras"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf70fd39ab9e9cbf6cfddcd7da96f36aed98c0ef85226d9a0b7d369f7f1f3472"
+dependencies = [
  "backon",
  "http",
- "progenitor-client 0.15.1",
+ "progenitor-client 0.16.1",
  "reqwest",
  "slog",
  "tokio",
@@ -12831,9 +12817,9 @@ dependencies = [
 [[package]]
 name = "propolis-api-types-versions"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=9ebcf04a1aef8f6f7b8f468f28b2f8158e3cb50c#9ebcf04a1aef8f6f7b8f468f28b2f8158e3cb50c"
+source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce46529681e18452f9b6c7b9cd4c8#926606e05a4ce46529681e18452f9b6c7b9cd4c8"
 dependencies = [
- "crucible-client-types 0.1.0 (git+https://github.com/oxidecomputer/crucible?rev=bd62980710dd3d6d3524aa7f6617127942b75002)",
+ "crucible-client-types",
  "propolis_types",
  "schemars 0.8.22",
  "serde",
@@ -12844,11 +12830,11 @@ dependencies = [
 [[package]]
 name = "propolis-client"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=9ebcf04a1aef8f6f7b8f468f28b2f8158e3cb50c#9ebcf04a1aef8f6f7b8f468f28b2f8158e3cb50c"
+source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce46529681e18452f9b6c7b9cd4c8#926606e05a4ce46529681e18452f9b6c7b9cd4c8"
 dependencies = [
  "async-trait",
  "base64 0.21.7",
- "crucible-client-types 0.1.0 (git+https://github.com/oxidecomputer/crucible?rev=bd62980710dd3d6d3524aa7f6617127942b75002)",
+ "crucible-client-types",
  "futures",
  "progenitor 0.16.1",
  "progenitor-client 0.16.1",
@@ -12868,7 +12854,7 @@ dependencies = [
 [[package]]
 name = "propolis-mock-server"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=9ebcf04a1aef8f6f7b8f468f28b2f8158e3cb50c#9ebcf04a1aef8f6f7b8f468f28b2f8158e3cb50c"
+source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce46529681e18452f9b6c7b9cd4c8#926606e05a4ce46529681e18452f9b6c7b9cd4c8"
 dependencies = [
  "anyhow",
  "base64 0.21.7",
@@ -12900,16 +12886,16 @@ dependencies = [
 [[package]]
 name = "propolis_api_types"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=9ebcf04a1aef8f6f7b8f468f28b2f8158e3cb50c#9ebcf04a1aef8f6f7b8f468f28b2f8158e3cb50c"
+source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce46529681e18452f9b6c7b9cd4c8#926606e05a4ce46529681e18452f9b6c7b9cd4c8"
 dependencies = [
- "crucible-client-types 0.1.0 (git+https://github.com/oxidecomputer/crucible?rev=bd62980710dd3d6d3524aa7f6617127942b75002)",
+ "crucible-client-types",
  "propolis-api-types-versions",
 ]
 
 [[package]]
 name = "propolis_types"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=9ebcf04a1aef8f6f7b8f468f28b2f8158e3cb50c#9ebcf04a1aef8f6f7b8f468f28b2f8158e3cb50c"
+source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce46529681e18452f9b6c7b9cd4c8#926606e05a4ce46529681e18452f9b6c7b9cd4c8"
 dependencies = [
  "schemars 0.8.22",
  "serde",
@@ -13653,8 +13639,8 @@ name = "repo-depot-client"
 version = "0.1.0"
 dependencies = [
  "omicron-workspace-hack",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "reqwest",
  "schemars 0.8.22",
  "serde",
@@ -15167,8 +15153,8 @@ dependencies = [
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
  "oxnet",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "propolis-client",
  "regress 0.10.5",
  "reqwest",
@@ -15436,7 +15422,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "assert_matches",
+ "atomicwrites",
  "bootstrap-agent-lockstep-types",
+ "camino",
+ "camino-tempfile",
  "chrono",
  "daft",
  "ddm-admin-client",
@@ -15457,6 +15446,7 @@ dependencies = [
  "mg-admin-client",
  "mg-api-types",
  "omicron-common",
+ "omicron-generation-kinds",
  "omicron-test-utils",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
@@ -15465,12 +15455,15 @@ dependencies = [
  "reqwest",
  "scuffle",
  "serde_json",
+ "sled-agent-config-reconciler",
  "sled-agent-types",
  "slog",
  "slog-error-chain 0.1.0 (git+https://github.com/oxidecomputer/slog-error-chain?branch=main)",
+ "swrite",
  "test-strategy",
  "thiserror 2.0.18",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -17257,9 +17250,9 @@ dependencies = [
 
 [[package]]
 name = "tokio-rustls"
-version = "0.26.4"
+version = "0.26.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1729aa945f29d91ba541258c8df89027d5792d85a8841fb65e8bf0f4ede4ef61"
+checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
 dependencies = [
  "rustls",
  "tokio",
@@ -18100,11 +18093,11 @@ dependencies = [
 
 [[package]]
 name = "twox-hash"
-version = "2.1.2"
+version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ea3136b675547379c4bd395ca6b938e5ad3c3d20fad76e7fe85f9e0d011419c"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 dependencies = [
- "rand 0.9.2",
+ "rand 0.10.1",
 ]
 
 [[package]]
@@ -19117,8 +19110,8 @@ dependencies = [
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
  "oxide-update-engine-types",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "regress 0.10.5",
  "reqwest",
  "schemars 0.8.22",
@@ -19155,8 +19148,8 @@ dependencies = [
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
  "oxnet",
- "progenitor 0.15.1",
- "progenitor-extras",
+ "progenitor 0.16.1",
+ "progenitor-extras 0.4.0",
  "regress 0.10.5",
  "reqwest",
  "schemars 0.8.22",

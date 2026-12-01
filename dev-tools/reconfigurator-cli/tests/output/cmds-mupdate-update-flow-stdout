@@ -2962,7 +2962,7 @@ INFO skipping board for MGS-driven update (no update necessary), serial_number: 
 INFO ran out of boards for MGS-driven update
 generated blueprint 27e755bc-dc10-4647-853c-f89bb3a15a2c based on parent blueprint 61a93ea3-c872-48e0-aace-e86b0c52b839
 blueprint source: planner with report:
-operator status: summary: Waiting for a control plane zone to start
+operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: internal_dns
 planning report:
 * noop converting host phase 2 slot B to Artifact on sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c
