@@ -268,13 +268,18 @@ impl super::Nexus {
         // separate permission
         let (.., authz_silo) =
             silo_lookup.lookup_for(authz::Action::Modify).await?;
-        self.db_datastore
+        let result = self
+            .db_datastore
             .silo_auth_settings_update(
                 opctx,
                 &authz_silo,
                 settings.clone().into(),
             )
-            .await
+            .await?;
+
+        self.background_tasks
+            .activate(&self.background_tasks.task_external_endpoints);
+        Ok(result)
     }
 
     // Users

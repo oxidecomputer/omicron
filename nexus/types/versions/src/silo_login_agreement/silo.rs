@@ -58,3 +58,12 @@ impl From<v2025_11_20_00::silo::SiloAuthSettingsUpdate>
         }
     }
 }
+
+/// Login agreement for a silo.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SiloLoginAgreement {
+    /// Agreement text to display on local login pages. Users must agree before
+    /// proceeding. Not intended to be shown on SAML login pages, as we expect
+    /// the identity provider's login page to provide this text.
+    pub agreement_text: Option<String>,
+}

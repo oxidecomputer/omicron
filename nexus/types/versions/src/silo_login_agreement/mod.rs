@@ -4,6 +4,7 @@
 
 //! Version `SILO_LOGIN_AGREEMENT` of the Nexus external API.
 //!
-//! Adds an optional agreement text to a silo's auth settings.
+//! Adds an optional agreement text to a silo's auth settings, to make available
+//! to all unauthenticated requests.
 
 pub mod silo;
