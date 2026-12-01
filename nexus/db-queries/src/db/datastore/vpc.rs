@@ -2705,11 +2705,12 @@ impl DataStore {
             // `subnet_names` is already unique, some lookups may have been
             // performed using `subnet_ids`.
             //
-            // This shouldn't *practically* occur today, but may be useful for
-            // route resolution in future if we handle routers in batches.
-            // Routes with a `vpc_subnet_id` defined belong to a *system*
-            // router, and those referenced purely by name belong to a
-            // user-defined *custom* router.
+            // This shouldn't *practically* occur today outside of system
+            // routers, where this prevents us from repeating lookups by name,
+            // but may be more useful for route resolution in future if we
+            // handle routers in batches. Routes with a `vpc_subnet_id` defined
+            // belong only to a *system* router, and those referenced purely by
+            // name belong to a user-defined *custom* router.
             if subnets_by_name.contains_key(name) {
                 continue;
             }
