@@ -1,0 +1,61 @@
+# SledExpungeRefusal
+
+BaseboardHasUnfinishedRequest { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), baseboard_id: BaseboardId { part_number: "913-0000019", serial_number: "BRM42220001" }, request_id: b15e7052-4fa2-4387-9e7f-5d4b9cab0ec5 (sled_expunge_request), request_sled_id: 7e2b4d2f-1c7f-4054-8b4c-2a1e6f7d8b92 (sled), request_state: PoweringOff }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: its baseboard 913-0000019:BRM42220001 already has an unfinished expunge request, b15e7052-4fa2-4387-9e7f-5d4b9cab0ec5, for sled 7e2b4d2f-1c7f-4054-8b4c-2a1e6f7d8b92 (state powering_off). Wait for that request to finish, then retry. Use sled_expunge_request_view to follow its progress; its last_error says what, if anything, needs attention. If it is not making progress, contact Oxide support.
+
+NotExpungeable { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), policy: InService { provision_policy: NonProvisionable }, state: Decommissioned, latest_finished_request: None }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: its policy is not provisionable and its state is decommissioned, but only a sled that is in service and active can be expunged.
+
+NotExpungeable { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), policy: InService { provision_policy: NonProvisionable }, state: Decommissioned, latest_finished_request: Some(FinishedSledExpungeRequest { id: b15e7052-4fa2-4387-9e7f-5d4b9cab0ec5 (sled_expunge_request), state: Done }) }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: its policy is not provisionable and its state is decommissioned, but only a sled that is in service and active can be expunged. The sled's most recent expunge request, b15e7052-4fa2-4387-9e7f-5d4b9cab0ec5, is done; use sled_expunge_request_view to see its details.
+
+NotExpungeable { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), policy: InService { provision_policy: NonProvisionable }, state: Decommissioned, latest_finished_request: Some(FinishedSledExpungeRequest { id: b15e7052-4fa2-4387-9e7f-5d4b9cab0ec5 (sled_expunge_request), state: Aborted }) }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: its policy is not provisionable and its state is decommissioned, but only a sled that is in service and active can be expunged. The sled's most recent expunge request, b15e7052-4fa2-4387-9e7f-5d4b9cab0ec5, is aborted; use sled_expunge_request_view to see its details.
+
+NotExpungeable { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), policy: InService { provision_policy: NonProvisionable }, state: Decommissioned, latest_finished_request: Some(FinishedSledExpungeRequest { id: b15e7052-4fa2-4387-9e7f-5d4b9cab0ec5 (sled_expunge_request), state: InvariantViolation }) }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: its policy is not provisionable and its state is decommissioned, but only a sled that is in service and active can be expunged. The sled's most recent expunge request, b15e7052-4fa2-4387-9e7f-5d4b9cab0ec5, failed; contact Oxide support.
+
+NotExpungeable { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), policy: Expunged, state: Active, latest_finished_request: None }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: it is already expunged (its state is active).
+
+NotExpungeable { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), policy: Expunged, state: Active, latest_finished_request: Some(FinishedSledExpungeRequest { id: b15e7052-4fa2-4387-9e7f-5d4b9cab0ec5 (sled_expunge_request), state: Done }) }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: it is already expunged (its state is active). The sled's most recent expunge request, b15e7052-4fa2-4387-9e7f-5d4b9cab0ec5, is done; use sled_expunge_request_view to see its details.
+
+NotExpungeable { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), policy: Expunged, state: Active, latest_finished_request: Some(FinishedSledExpungeRequest { id: b15e7052-4fa2-4387-9e7f-5d4b9cab0ec5 (sled_expunge_request), state: Aborted }) }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: it is already expunged (its state is active). The sled's most recent expunge request, b15e7052-4fa2-4387-9e7f-5d4b9cab0ec5, is aborted; use sled_expunge_request_view to see its details.
+
+NotExpungeable { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), policy: Expunged, state: Active, latest_finished_request: Some(FinishedSledExpungeRequest { id: b15e7052-4fa2-4387-9e7f-5d4b9cab0ec5 (sled_expunge_request), state: InvariantViolation }) }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: it is already expunged (its state is active). The sled's most recent expunge request, b15e7052-4fa2-4387-9e7f-5d4b9cab0ec5, failed; contact Oxide support.
+
+SerialMismatch { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), acknowledged_serial: "BRM42220002" }
+  status: 400
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: the serial number given to confirm the request ("BRM42220002") does not match the sled's serial number. Check that this is the sled you mean to expunge (its serial number is in the sled's baseboard details, e.g. oxide system hardware sled view), then retry with that serial number.
+
+Scrimlet { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), reason: Cubby { slot: 14 } }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: it is a scrimlet (it manages a switch), since it is in cubby 14, which is attached to a switch. Expunging a scrimlet through this API is not supported. Contact Oxide support.
+
+Scrimlet { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), reason: SledRow }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: it is a scrimlet (it manages a switch), since it is recorded as a scrimlet. Expunging a scrimlet through this API is not supported. Contact Oxide support.
+
+NotTrustQuorumMember { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), baseboard_id: BaseboardId { part_number: "913-0000019", serial_number: "BRM42220001" }, rack_id: 9f3c5e30-2d80-4165-9c5d-3b2f7a8e9ca3 (rack), epoch: Epoch(4) }
+  status: 400
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: its baseboard 913-0000019:BRM42220001 is not a member of the last committed trust quorum configuration for rack 9f3c5e30-2d80-4165-9c5d-3b2f7a8e9ca3 (epoch 4). This API only expunges sleds that are trust quorum members. If this sled has already left the trust quorum, contact Oxide support to expunge it.
+
+TooFewTrustQuorumMembers { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), rack_id: 9f3c5e30-2d80-4165-9c5d-3b2f7a8e9ca3 (rack), num_members: 3 }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: the trust quorum for rack 9f3c5e30-2d80-4165-9c5d-3b2f7a8e9ca3 has 3 sleds and must keep at least 3, so this sled can't be removed from it. Contact Oxide support.
+
+Raced { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled) }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: a concurrent trust quorum reconfiguration or sled expunge request conflicted with this one. Retry the request; if this persists, contact Oxide support.

@@ -5,8 +5,11 @@
 use super::DataStore;
 use super::SQL_BATCH_SIZE;
 use crate::authz;
+use crate::authz::ApiResource;
 use crate::context::OpContext;
 use crate::db::datastore::RunnableQuery;
+use crate::db::model::Sled;
+use crate::db::model::to_db_typed_uuid;
 use crate::db::pagination::Paginator;
 use crate::db::pagination::paginated;
 use crate::db::pagination::paginated_multicolumn;
@@ -16,9 +19,13 @@ use chrono::Utc;
 use diesel::dsl::And;
 use diesel::dsl::NotEq;
 use diesel::prelude::*;
+use diesel::result::DatabaseErrorKind;
 use diesel::result::Error as DieselError;
 use iddqd::IdOrdMap;
+use iddqd::id_ord_map;
 use nexus_db_errors::ErrorHandler;
+use nexus_db_errors::OptionalError;
+use nexus_db_errors::TransactionError;
 use nexus_db_errors::public_error_from_diesel;
 use nexus_db_lookup::DbConnection;
 use nexus_db_lookup::LookupPath;
@@ -27,16 +34,60 @@ use nexus_db_model::HwBaseboardId;
 use nexus_db_model::SledExpungeRequest as DbSledExpungeRequest;
 use nexus_db_schema::schema::hw_baseboard_id;
 use nexus_db_schema::schema::sled_expunge_request::dsl;
+use nexus_types::sled_expunge::FinishedSledExpungeRequest;
+use nexus_types::sled_expunge::SledExpungeCreationPresence;
+use nexus_types::sled_expunge::SledExpungeRefusal;
 use nexus_types::sled_expunge::SledExpungeRequest;
+use nexus_types::sled_expunge::SledExpungeRequestCreateError;
+use nexus_types::sled_expunge::SledExpungeRequestStateKind;
+use nexus_types::sled_expunge::check_sled_expunge_not_scrimlet;
+use nexus_types::sled_expunge::check_sled_expunge_serial_acknowledged;
+use nexus_types::sled_expunge::is_sled_expungeable;
+use nexus_types::trust_quorum::ProposedTrustQuorumConfig;
+use nexus_types::trust_quorum::RemoveSledError;
+use nexus_types::trust_quorum::TrustQuorumConfig;
 use omicron_common::api::external::DataPageParams;
+use omicron_common::api::external::Error;
 use omicron_common::api::external::ListResultVec;
 use omicron_common::api::external::LookupResult;
 use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::SledExpungeRequestUuid;
+use omicron_uuid_kinds::SledUuid;
+use slog_error_chain::InlineErrorChain;
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
+use trust_quorum_types::membership::TrustQuorumMembersError;
 use uuid::Uuid;
+
+/// The result of [`DataStore::sled_expunge_request_create`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum SledExpungeRequestCreateOutcome {
+    /// The request was successfully created.
+    Created {
+        /// The request that was created.
+        request: SledExpungeRequest,
+        /// The removal configuration to send to the TQ coordinator.
+        removal_config: Box<TrustQuorumConfig>,
+    },
+    /// The sled already had an unfinished request, which is returned
+    /// unchanged.
+    Existing {
+        /// The existing request.
+        request: SledExpungeRequest,
+    },
+}
+
+/// The result of creation checks that don't need to know the location of the
+/// sled.
+enum SledExpungeValidation {
+    /// The sled already has an unfinished request.
+    Existing(SledExpungeRequest),
+    /// The sled passed all validation checks, and its location can now be
+    /// determined.
+    Proceed { sled: Sled },
+}
 
 impl DataStore {
     /// Retrieves a single sled expunge request by its UUID.
@@ -154,6 +205,384 @@ impl DataStore {
         .filter(unfinished_state())
         .select(DbSledExpungeRequest::as_select())
     }
+
+    /// Creates a sled expunge request (RFD 747), or returns the
+    /// sled's unfinished request if it already has one.
+    ///
+    /// This performs a series of checks to ensure the request is valid, then:
+    ///
+    /// * Adds the sled to the list of unfinished expunge requests.
+    /// * Starts preparing a trust quorum reconfiguration.
+    pub async fn sled_expunge_request_create(
+        &self,
+        opctx: &OpContext,
+        authz_sled: &authz::Sled,
+        authz_tq: &authz::TrustQuorumConfig,
+        acknowledged_serial: &str,
+        presence: SledExpungeCreationPresence,
+    ) -> Result<SledExpungeRequestCreateOutcome, SledExpungeRequestCreateError>
+    {
+        opctx
+            .authorize(authz::Action::Modify, authz_sled)
+            .await
+            .map_err(SledExpungeRequestCreateError::Other)?;
+        opctx
+            .authorize(authz::Action::Modify, authz_tq)
+            .await
+            .map_err(SledExpungeRequestCreateError::Other)?;
+        let conn = self
+            .pool_connection_authorized(opctx)
+            .await
+            .map_err(SledExpungeRequestCreateError::Other)?;
+        let sled_id = authz_sled.id();
+
+        let err = OptionalError::new();
+        let result = self
+            .transaction_retry_wrapper("sled_expunge_request_create")
+            .transaction(&conn, |conn| {
+                let err = err.clone();
+                async move {
+                    Self::sled_expunge_request_create_conn(
+                        &conn,
+                        authz_sled,
+                        authz_tq,
+                        acknowledged_serial,
+                        presence,
+                        &err,
+                    )
+                    .await
+                }
+            })
+            .await;
+        let error = match result {
+            Ok(outcome) => return Ok(outcome),
+            Err(error) => error,
+        };
+        if let Some(error) = err.take() {
+            return Err(error);
+        }
+
+        // In some rare cases (e.g. a concurrent TQ reconfiguration) one could
+        // imagine a TOCTOU race occurring. We protect against that in the
+        // database but don't bother producing the best possible error messages.
+        if let DieselError::DatabaseError(
+            DatabaseErrorKind::UniqueViolation,
+            info,
+        ) = &error
+        {
+            warn!(
+                opctx.log,
+                "unique violation creating a sled expunge request";
+                "sled_id" => %sled_id,
+                "constraint" => ?info.constraint_name(),
+            );
+            return Err(SledExpungeRequestCreateError::Refused(
+                SledExpungeRefusal::Raced { sled_id },
+            ));
+        }
+        Err(SledExpungeRequestCreateError::Other(public_error_from_diesel(
+            error,
+            ErrorHandler::Server,
+        )))
+    }
+
+    /// The main logic for creating a sled expunge request.
+    async fn sled_expunge_request_create_conn(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        authz_sled: &authz::Sled,
+        authz_tq: &authz::TrustQuorumConfig,
+        acknowledged_serial: &str,
+        presence: SledExpungeCreationPresence,
+        err: &OptionalError<SledExpungeRequestCreateError>,
+    ) -> Result<SledExpungeRequestCreateOutcome, DieselError> {
+        let sled_id = authz_sled.id();
+        let rack_id = authz_tq.rack().id();
+
+        // Rerun the validation checks, since their results might have changed
+        // after the initial determination.
+        let sled = match Self::sled_expunge_request_validate_conn(
+            conn,
+            authz_sled,
+            acknowledged_serial,
+            err,
+        )
+        .await?
+        {
+            SledExpungeValidation::Existing(request) => {
+                return Ok(SledExpungeRequestCreateOutcome::Existing {
+                    request,
+                });
+            }
+            SledExpungeValidation::Proceed { sled } => sled,
+        };
+        let baseboard_id = sled.baseboard_id();
+
+        check_sled_expunge_not_scrimlet(sled_id, presence, sled.role())
+            .map_err(|refusal| {
+                err.bail(SledExpungeRequestCreateError::Refused(refusal))
+            })?;
+
+        // Check for an unfinished request for this baseboard ID.
+        let hw_baseboard = hw_baseboard_id::table
+            .filter(
+                hw_baseboard_id::part_number
+                    .eq(baseboard_id.part_number.clone()),
+            )
+            .filter(
+                hw_baseboard_id::serial_number
+                    .eq(baseboard_id.serial_number.clone()),
+            )
+            .select(HwBaseboardId::as_select())
+            .get_result_async(conn)
+            .await
+            .optional()?;
+        if let Some(hw_baseboard) = &hw_baseboard
+            && let Some(blocking) =
+                Self::sled_expunge_request_unfinished_for_baseboard_conn(
+                    conn,
+                    hw_baseboard.id(),
+                )
+                .await?
+        {
+            return Err(err.bail(SledExpungeRequestCreateError::Refused(
+                SledExpungeRefusal::BaseboardHasUnfinishedRequest {
+                    sled_id,
+                    baseboard_id: baseboard_id.clone(),
+                    request_id: blocking.id(),
+                    request_sled_id: blocking.sled_id.into(),
+                    request_state: SledExpungeRequestStateKind::from(
+                        blocking.state,
+                    ),
+                },
+            )));
+        }
+
+        // The initial checks are done. Start preparing for TQ reconfiguration.
+        let base = Self::tq_load_reconfiguration_base_conn(conn, rack_id)
+            .await
+            .map_err(|error| match error {
+                TransactionError::Database(error) => error,
+                TransactionError::CustomError(error) => {
+                    err.bail(SledExpungeRequestCreateError::Other(error))
+                }
+            })?;
+        let (last_committed_config, latest_epoch) =
+            base.base_for_next_config().map_err(|error| {
+                err.bail(SledExpungeRequestCreateError::Other(error))
+            })?;
+
+        // Prepare a new TQ config with the sled removed.
+        let proposed = ProposedTrustQuorumConfig::remove_sled(
+            last_committed_config,
+            latest_epoch.next(),
+            &baseboard_id,
+        )
+        .map_err(|error| {
+            err.bail(match error {
+                RemoveSledError::NotMember { sled } => {
+                    SledExpungeRequestCreateError::Refused(
+                        SledExpungeRefusal::NotTrustQuorumMember {
+                            sled_id,
+                            baseboard_id: sled,
+                            rack_id: last_committed_config.rack_id,
+                            epoch: last_committed_config.epoch,
+                        },
+                    )
+                }
+                RemoveSledError::InvalidMembership {
+                    rack_id,
+                    sled: _,
+                    error: TrustQuorumMembersError::TooFew { num_members },
+                } => SledExpungeRequestCreateError::Refused(
+                    SledExpungeRefusal::TooFewTrustQuorumMembers {
+                        sled_id,
+                        rack_id,
+                        // `num_members` is what would remain after removing
+                        // this sled.
+                        num_members: num_members + 1,
+                    },
+                ),
+                // Nothing can write a config this large, so this is a bug.
+                RemoveSledError::InvalidMembership {
+                    rack_id: _,
+                    sled: _,
+                    error: error @ TrustQuorumMembersError::TooMany { .. },
+                } => SledExpungeRequestCreateError::Other(
+                    Error::internal_error(&format!(
+                        "creating an expunge request for sled {sled_id}: {}",
+                        InlineErrorChain::new(&error),
+                    )),
+                ),
+            })
+        })?;
+        let Some(hw_baseboard) = hw_baseboard else {
+            return Err(err.bail(SledExpungeRequestCreateError::Other(
+                Error::internal_error(&format!(
+                    "creating an expunge request for sled {sled_id}: its \
+                     baseboard {baseboard_id} is a member of the last \
+                     committed trust quorum config (epoch {}), but has no \
+                     hw_baseboard_id row",
+                    last_committed_config.epoch,
+                )),
+            )));
+        };
+        let hw_baseboard_id = hw_baseboard.id();
+        // Insert the new TQ config into the database. (We're in the middle of a
+        // DB transaction right now!)
+        let removal_config =
+            Self::tq_insert_config_on_base_conn(conn, authz_tq, base, proposed)
+                .await
+                .map_err(|error| match error {
+                    TransactionError::Database(error) => error,
+                    TransactionError::CustomError(error) => {
+                        err.bail(SledExpungeRequestCreateError::Other(error))
+                    }
+                })?;
+
+        // Prepare the new expunge request in the db.
+        let new_request = DbSledExpungeRequest::new(
+            rack_id,
+            sled_id,
+            hw_baseboard_id,
+            presence.recorded_cubby(),
+            removal_config.epoch,
+        )
+        .map_err(|error| {
+            err.bail(SledExpungeRequestCreateError::Other(
+                Error::internal_error(&format!(
+                    "creating an expunge request for sled {sled_id}: \
+                     {error:#}"
+                )),
+            ))
+        })?;
+        let request = diesel::insert_into(dsl::sled_expunge_request)
+            .values(new_request)
+            .returning(DbSledExpungeRequest::as_returning())
+            .get_result_async(conn)
+            .await?;
+        let request = request
+            .into_sled_expunge_request(&id_ord_map! { hw_baseboard })
+            .map_err(|error| {
+                // This can only happen if the row we just inserted is rejected
+                // during conversion to the domain type.
+                err.bail(SledExpungeRequestCreateError::Other(error))
+            })?;
+
+        Ok(SledExpungeRequestCreateOutcome::Created {
+            request,
+            removal_config: Box::new(removal_config),
+        })
+    }
+
+    /// Runs the sled expunge request creation checks that don't need to know
+    /// the location of the sled.
+    ///
+    /// Separating these checks out allows the caller to do these checks before
+    /// potentially probing MGS for the location. After the location is
+    /// determined, checks are performed again inside a transaction.
+    async fn sled_expunge_request_validate_conn(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        authz_sled: &authz::Sled,
+        acknowledged_serial: &str,
+        err: &OptionalError<SledExpungeRequestCreateError>,
+    ) -> Result<SledExpungeValidation, DieselError> {
+        let sled_id = authz_sled.id();
+
+        let sled = Self::sled_get_live_conn(conn, sled_id).await?;
+        let Some(sled) = sled else {
+            return Err(err.bail(SledExpungeRequestCreateError::Other(
+                authz_sled.not_found(),
+            )));
+        };
+
+        // Check that the sled's serial number was acknowledged.
+        check_sled_expunge_serial_acknowledged(
+            sled_id,
+            sled.serial_number(),
+            acknowledged_serial,
+        )
+        .map_err(|refusal| {
+            err.bail(SledExpungeRequestCreateError::Refused(refusal))
+        })?;
+
+        // Check for an unfinished request for this sled ID.
+        if let Some(row) =
+            Self::sled_expunge_request_unfinished_for_sled_conn(conn, sled_id)
+                .await?
+        {
+            let request =
+                load_and_decode_conn(conn, row).await?.map_err(|error| {
+                    err.bail(SledExpungeRequestCreateError::Other(error))
+                })?;
+            return Ok(SledExpungeValidation::Existing(request));
+        }
+
+        // Check that the sled is in service and active.
+        let (policy, state) = (sled.policy(), sled.state().into());
+        if !is_sled_expungeable(policy, state) {
+            let latest_finished =
+                Self::sled_expunge_request_latest_finished_for_sled_conn(
+                    conn, sled_id,
+                )
+                .await?
+                .and_then(|request| {
+                    let state =
+                        SledExpungeRequestStateKind::from(request.state)
+                            .as_finished()?;
+                    Some(FinishedSledExpungeRequest { id: request.id(), state })
+                });
+            return Err(err.bail(SledExpungeRequestCreateError::Refused(
+                SledExpungeRefusal::NotExpungeable {
+                    sled_id,
+                    policy,
+                    state,
+                    latest_finished_request: latest_finished,
+                },
+            )));
+        }
+
+        Ok(SledExpungeValidation::Proceed { sled })
+    }
+
+    async fn sled_expunge_request_unfinished_for_sled_conn(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        sled_id: SledUuid,
+    ) -> Result<Option<DbSledExpungeRequest>, DieselError> {
+        dsl::sled_expunge_request
+            .filter(dsl::sled_id.eq(to_db_typed_uuid(sled_id)))
+            .filter(unfinished_state())
+            .select(DbSledExpungeRequest::as_select())
+            .get_result_async(conn)
+            .await
+            .optional()
+    }
+
+    async fn sled_expunge_request_unfinished_for_baseboard_conn(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        hw_baseboard_id: DbBaseboardUuid,
+    ) -> Result<Option<DbSledExpungeRequest>, DieselError> {
+        dsl::sled_expunge_request
+            .filter(dsl::hw_baseboard_id.eq(to_db_typed_uuid(hw_baseboard_id)))
+            .filter(unfinished_state())
+            .select(DbSledExpungeRequest::as_select())
+            .get_result_async(conn)
+            .await
+            .optional()
+    }
+
+    async fn sled_expunge_request_latest_finished_for_sled_conn(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        sled_id: SledUuid,
+    ) -> Result<Option<DbSledExpungeRequest>, DieselError> {
+        dsl::sled_expunge_request
+            .filter(dsl::sled_id.eq(to_db_typed_uuid(sled_id)))
+            .filter(dsl::state.eq_any(DbSledExpungeRequestState::FINISHED))
+            .order_by((dsl::time_created.desc(), dsl::id.desc()))
+            .select(DbSledExpungeRequest::as_select())
+            .first_async(conn)
+            .await
+            .optional()
+    }
 }
 
 type StateNe = NotEq<dsl::state, DbSledExpungeRequestState>;
@@ -187,30 +616,56 @@ async fn load_baseboards_conn(
     Ok(baseboards.into_iter().collect())
 }
 
+async fn load_and_decode_conn(
+    conn: &async_bb8_diesel::Connection<DbConnection>,
+    row: DbSledExpungeRequest,
+) -> Result<Result<SledExpungeRequest, Error>, DieselError> {
+    let baseboards =
+        load_baseboards_conn(conn, std::slice::from_ref(&row)).await?;
+    Ok(row.into_sled_expunge_request(&baseboards))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::authn;
     use crate::db::pub_test_utils::TestDatabase;
     use crate::db::pub_test_utils::sled_expunge_request::TEST_INVARIANT_VIOLATION_REASON;
+    use crate::db::pub_test_utils::sled_expunge_request::TEST_SP_SLOT;
     use crate::db::pub_test_utils::sled_expunge_request::insert_hw_baseboard_id;
     use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request;
+    use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request_for_sled;
     use crate::db::pub_test_utils::sled_expunge_request::new_sled_expunge_request;
-    use diesel::result::DatabaseErrorKind;
-    use iddqd::id_ord_map;
+    use crate::db::pub_test_utils::trust_quorum::TrustQuorumConfigDriver;
+    use crate::db::pub_test_utils::trust_quorum::insert_hw_baseboard_ids;
+    use crate::db::pub_test_utils::trust_quorum::insert_sled_for_baseboard;
+    use crate::db::pub_test_utils::trust_quorum::make_authz_tq;
     use itertools::iproduct;
     use nexus_db_model::DbSledExpungePowerOffOutcome;
     use nexus_db_model::DbSledExpungeSpSlotSource;
+    use nexus_db_model::DbTypedUuid;
     use nexus_db_model::SpMgsSlot;
+    use nexus_types::external_api::sled::SledPolicy;
+    use nexus_types::external_api::sled::SledProvisionPolicy;
+    use nexus_types::sled_expunge::SWITCH_ATTACHED_SLED_CUBBIES;
+    use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
+    use nexus_types::sled_expunge::SledExpungeRecordedCubby;
+    use nexus_types::sled_expunge::SledExpungeRequestFinishedState;
     use nexus_types::sled_expunge::SledExpungeRequestState;
-    use nexus_types::sled_expunge::SledExpungeRequestStateKind;
-    use omicron_common::api::external::Error;
+    use nexus_types::sled_expunge::SledExpungeScrimletReason;
+    use nexus_types::sled_expunge::SledExpungeSpSlotSource;
+    use nexus_types::trust_quorum::TrustQuorumConfigState;
+    use omicron_common::api::external::LookupType;
+    use omicron_common::api::external::ResourceType;
+    use omicron_generation_kinds::SledExpungeRequestGeneration;
     use omicron_test_utils::dev;
     use omicron_uuid_kinds::RackUuid;
-    use omicron_uuid_kinds::SledUuid;
+    use omicron_uuid_kinds::SledExpungeRequestKind;
     use sled_hardware_types::BaseboardId;
     use std::sync::Arc;
     use strum::VariantArray;
+    use trust_quorum_types::membership::TRUST_QUORUM_MIN_MEMBERS;
+    use trust_quorum_types::membership::TrustQuorumMembers;
     use trust_quorum_types::types::Epoch;
 
     // The names of the CHECK constraints on the `sled_expunge_request` table.
@@ -223,11 +678,6 @@ mod tests {
     const POWER_OFF_OUTCOME_MATCHES_STATE: &str =
         "power_off_outcome_matches_state";
     const LAST_ERROR_ONLY_IF_UNFINISHED: &str = "last_error_only_if_unfinished";
-    const UNFINISHED_BY_SLED_INDEX: &str =
-        "lookup_unfinished_sled_expunge_request_by_sled";
-    const UNFINISHED_BY_BASEBOARD_INDEX: &str =
-        "lookup_unfinished_sled_expunge_request_by_baseboard";
-
     type Conn = async_bb8_diesel::Connection<nexus_db_lookup::DbConnection>;
 
     fn unique_baseboard() -> BaseboardId {
@@ -259,6 +709,18 @@ mod tests {
             .values(request.clone())
             .execute_async(conn)
             .await
+    }
+
+    async fn read_back(
+        conn: &Conn,
+        id: DbTypedUuid<SledExpungeRequestKind>,
+    ) -> DbSledExpungeRequest {
+        dsl::sled_expunge_request
+            .filter(dsl::id.eq(id))
+            .select(DbSledExpungeRequest::as_select())
+            .get_result_async(conn)
+            .await
+            .expect("read back the inserted row")
     }
 
     fn expect_violation<T: std::fmt::Debug>(
@@ -548,6 +1010,11 @@ mod tests {
         logctx.cleanup_successful();
     }
 
+    const UNFINISHED_BY_SLED_INDEX: &str =
+        "lookup_unfinished_sled_expunge_request_by_sled";
+    const UNFINISHED_BY_BASEBOARD_INDEX: &str =
+        "lookup_unfinished_sled_expunge_request_by_baseboard";
+
     /// Ensure that the `sled_expunge_request` unique indexes reject duplicate
     /// rows.
     #[tokio::test]
@@ -784,6 +1251,986 @@ mod tests {
                 .expect("a fleet viewer can list unfinished requests"),
             vec![request],
         );
+        assert_eq!(
+            create(
+                &db,
+                &CreateInput {
+                    opctx: &opctx,
+                    sled_id: SledUuid::new_v4(),
+                    rack_id: RackUuid::new_v4(),
+                    serial: "serial".to_string(),
+                    presence: test_presence(
+                        SledExpungeCreationSpSlotSource::Inventory
+                    ),
+                },
+            )
+            .await
+            .expect_err("a fleet viewer is denied create"),
+            SledExpungeRequestCreateError::Other(Error::Forbidden),
+        );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    async fn read(
+        datastore: &DataStore,
+        request: &SledExpungeRequest,
+    ) -> SledExpungeRequest {
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        let row = read_back(&conn, to_db_typed_uuid(request.id)).await;
+        let baseboards =
+            load_baseboards_conn(&conn, std::slice::from_ref(&row))
+                .await
+                .expect("loaded the request's baseboard");
+        row.into_sled_expunge_request(&baseboards)
+            .expect("decoded the request row")
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum FixtureTrustQuorum {
+        Rss,
+        Lrtq,
+    }
+
+    struct RackFixture {
+        rack_id: RackUuid,
+        hw_ids: Vec<HwBaseboardId>,
+        members: BTreeSet<BaseboardId>,
+        target: BaseboardId,
+        sled_id: SledUuid,
+    }
+
+    impl RackFixture {
+        /// Builds a rack whose epoch 1 trust quorum has 10 members.
+        ///
+        /// * The first baseboard is the coordinator.
+        /// * The last baseboard is the expunge target.
+        async fn new(db: &TestDatabase) -> Self {
+            Self::with_members(db, 10, FixtureTrustQuorum::Rss).await
+        }
+
+        async fn with_members(
+            db: &TestDatabase,
+            members: usize,
+            trust_quorum: FixtureTrustQuorum,
+        ) -> Self {
+            let (opctx, datastore) = (db.opctx(), db.datastore());
+            let mut hw_ids = insert_hw_baseboard_ids(db).await;
+            hw_ids.truncate(members);
+            let rack_id = RackUuid::new_v4();
+            let target_hw = hw_ids.last().expect("at least one baseboard");
+            let sled_id =
+                insert_sled_for_baseboard(datastore, rack_id, target_hw).await;
+            insert_sled_for_baseboard(datastore, rack_id, &hw_ids[0]).await;
+
+            let members: BTreeSet<BaseboardId> =
+                hw_ids.iter().cloned().map(BaseboardId::from).collect();
+            match trust_quorum {
+                FixtureTrustQuorum::Rss => {
+                    let conn =
+                        datastore.pool_connection_for_tests().await.unwrap();
+                    DataStore::tq_insert_rss_config_after_handoff(
+                        opctx,
+                        &conn,
+                        make_authz_tq(rack_id),
+                        TrustQuorumMembers::new(members.clone()).expect(
+                            "test membership is within the size bounds",
+                        ),
+                        members.first().expect("at least one member").clone(),
+                    )
+                    .await
+                    .expect("inserted the epoch 1 trust quorum config");
+                }
+                FixtureTrustQuorum::Lrtq => {}
+            }
+
+            Self {
+                rack_id,
+                target: BaseboardId::from(target_hw.clone()),
+                hw_ids,
+                members,
+                sled_id,
+            }
+        }
+
+        fn target_hw(&self) -> &HwBaseboardId {
+            self.hw_ids.last().expect("at least one baseboard")
+        }
+
+        fn members_without(
+            &self,
+            removed: &[&BaseboardId],
+        ) -> BTreeSet<BaseboardId> {
+            self.members
+                .iter()
+                .filter(|member| !removed.contains(member))
+                .cloned()
+                .collect()
+        }
+
+        fn tq<'a>(&self, db: &'a TestDatabase) -> TrustQuorumConfigDriver<'a> {
+            TrustQuorumConfigDriver {
+                opctx: db.opctx(),
+                datastore: db.datastore(),
+                rack_id: self.rack_id,
+            }
+        }
+
+        async fn propose_removal(&self, db: &TestDatabase) {
+            self.tq(db)
+                .propose(2, 1, &self.members_without(&[&self.target]))
+                .await;
+        }
+
+        async fn insert_request(
+            &self,
+            db: &TestDatabase,
+            tq_epoch: u64,
+            state: SledExpungeRequestStateKind,
+        ) -> SledExpungeRequest {
+            self.insert_request_for_sled(db, self.sled_id, tq_epoch, state)
+                .await
+        }
+
+        async fn insert_request_for_sled(
+            &self,
+            db: &TestDatabase,
+            sled_id: SledUuid,
+            tq_epoch: u64,
+            state: SledExpungeRequestStateKind,
+        ) -> SledExpungeRequest {
+            insert_sled_expunge_request_for_sled(
+                db.datastore(),
+                self.rack_id,
+                sled_id,
+                &self.target,
+                Epoch(tq_epoch),
+                state,
+            )
+            .await
+        }
+
+        fn create_input<'a>(&self, opctx: &'a OpContext) -> CreateInput<'a> {
+            self.create_input_for(opctx, self.sled_id, &self.target)
+        }
+
+        fn create_input_for<'a>(
+            &self,
+            opctx: &'a OpContext,
+            sled_id: SledUuid,
+            baseboard_id: &BaseboardId,
+        ) -> CreateInput<'a> {
+            CreateInput {
+                opctx,
+                sled_id,
+                rack_id: self.rack_id,
+                serial: baseboard_id.serial_number.clone(),
+                presence: test_presence(
+                    SledExpungeCreationSpSlotSource::Inventory,
+                ),
+            }
+        }
+
+        async fn create_as_admin(
+            &self,
+            db: &TestDatabase,
+        ) -> Result<
+            SledExpungeRequestCreateOutcome,
+            SledExpungeRequestCreateError,
+        > {
+            create(db, &self.create_input(db.opctx())).await
+        }
+
+        async fn create_writes(&self, db: &TestDatabase) -> CreateWrites {
+            let sled_id = self.sled_id;
+            let (opctx, datastore) = (db.opctx(), db.datastore());
+            let conn = datastore.pool_connection_for_tests().await.unwrap();
+            let rows = dsl::sled_expunge_request
+                .filter(dsl::sled_id.eq(to_db_typed_uuid(sled_id)))
+                .order_by(dsl::id)
+                .select(DbSledExpungeRequest::as_select())
+                .load_async(&*conn)
+                .await
+                .expect("listed the sled's requests");
+            let baseboards = load_baseboards_conn(&conn, &rows)
+                .await
+                .expect("loaded the requests' baseboards");
+            let requests = rows
+                .into_iter()
+                .map(|row| {
+                    row.into_sled_expunge_request(&baseboards)
+                        .expect("decoded a request row")
+                })
+                .collect();
+            let configs = datastore
+                .tq_list_config(
+                    opctx,
+                    make_authz_tq(self.rack_id),
+                    &DataPageParams::max_page(),
+                )
+                .await
+                .expect("listed the trust quorum configs")
+                .into_iter()
+                .map(|config| {
+                    (config.epoch, TrustQuorumConfigState::from(config.state))
+                })
+                .collect();
+            CreateWrites { requests, configs }
+        }
+
+        async fn expect_create_refused(
+            &self,
+            db: &TestDatabase,
+            input: &CreateInput<'_>,
+            expected: SledExpungeRequestCreateError,
+        ) {
+            let before = self.create_writes(db).await;
+            assert_eq!(
+                create(db, input).await.expect_err("creation is refused"),
+                expected,
+            );
+            assert_eq!(self.create_writes(db).await, before, "{expected:?}");
+        }
+
+        async fn expunge_sled(&self, db: &TestDatabase) {
+            db.datastore()
+                .sled_set_policy_to_expunged(
+                    db.opctx(),
+                    &authz_sled(self.sled_id),
+                )
+                .await
+                .expect("expunged the sled");
+        }
+
+        async fn assert_created(
+            &self,
+            db: &TestDatabase,
+            outcome: SledExpungeRequestCreateOutcome,
+            presence: SledExpungeCreationPresence,
+            before: CreateWrites,
+        ) -> SledExpungeRequest {
+            let (request, removal_config) = expect_created(outcome);
+            let cubby = match presence {
+                SledExpungeCreationPresence::Present { sp_slot, source } => {
+                    Some(SledExpungeRecordedCubby {
+                        slot: sp_slot,
+                        source: SledExpungeSpSlotSource::AtCreation(source),
+                    })
+                }
+                SledExpungeCreationPresence::Gone => None,
+            };
+            assert_eq!(
+                request,
+                SledExpungeRequest {
+                    id: request.id,
+                    time_created: request.time_created,
+                    time_modified: request.time_created,
+                    time_state_updated: request.time_created,
+                    rack_id: self.rack_id,
+                    sled_id: self.sled_id,
+                    hw_baseboard_id: self.target_hw().id(),
+                    baseboard_id: self.target.clone(),
+                    tq_epoch: Epoch(2),
+                    state: SledExpungeRequestState::WaitingForTrustQuorum {
+                        cubby,
+                        last_error: None,
+                    },
+                    generation: SledExpungeRequestGeneration::new(),
+                },
+            );
+            assert_eq!(read(db.datastore(), &request).await, request);
+
+            assert_eq!(removal_config.rack_id, self.rack_id);
+            assert_eq!(removal_config.epoch, Epoch(2));
+            assert_eq!(removal_config.last_committed_epoch, Some(Epoch(1)));
+            assert_eq!(removal_config.state, TrustQuorumConfigState::Preparing);
+            assert_eq!(
+                removal_config.members.keys().cloned().collect::<BTreeSet<_>>(),
+                self.members_without(&[&self.target]),
+            );
+            let mut stored = self.tq(db).config(2).await;
+            stored.time_created = removal_config.time_created;
+            assert_eq!(stored, removal_config);
+
+            let CreateWrites { mut requests, mut configs } = before;
+            requests.push(request.clone());
+            requests.sort_by_key(|request| request.id);
+            configs.push((2, TrustQuorumConfigState::Preparing));
+            assert_eq!(
+                self.create_writes(db).await,
+                CreateWrites { requests, configs },
+            );
+            request
+        }
+    }
+
+    /// Returns an [`authz::Sled`] for the given sled ID.
+    ///
+    /// This is built directly instead of through a lookup so that tests can
+    /// pass in the ID of a sled that doesn't exist.
+    fn authz_sled(sled_id: SledUuid) -> authz::Sled {
+        authz::Sled::new(authz::FLEET, sled_id, LookupType::by_id(sled_id))
+    }
+
+    #[derive(Clone)]
+    struct CreateInput<'a> {
+        opctx: &'a OpContext,
+        sled_id: SledUuid,
+        rack_id: RackUuid,
+        serial: String,
+        presence: SledExpungeCreationPresence,
+    }
+
+    fn test_presence(
+        source: SledExpungeCreationSpSlotSource,
+    ) -> SledExpungeCreationPresence {
+        SledExpungeCreationPresence::Present { sp_slot: TEST_SP_SLOT, source }
+    }
+
+    async fn create(
+        db: &TestDatabase,
+        input: &CreateInput<'_>,
+    ) -> Result<SledExpungeRequestCreateOutcome, SledExpungeRequestCreateError>
+    {
+        db.datastore()
+            .sled_expunge_request_create(
+                input.opctx,
+                &authz_sled(input.sled_id),
+                &make_authz_tq(input.rack_id),
+                &input.serial,
+                input.presence,
+            )
+            .await
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct CreateWrites {
+        requests: Vec<SledExpungeRequest>,
+        configs: Vec<(i64, TrustQuorumConfigState)>,
+    }
+
+    #[track_caller]
+    fn expect_created(
+        outcome: SledExpungeRequestCreateOutcome,
+    ) -> (SledExpungeRequest, TrustQuorumConfig) {
+        match outcome {
+            SledExpungeRequestCreateOutcome::Created {
+                request,
+                removal_config,
+            } => (request, *removal_config),
+            SledExpungeRequestCreateOutcome::Existing { request } => {
+                panic!("expected a new request, found existing {request:?}")
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_sled_expunge_request_create() {
+        let logctx = dev::test_setup_log("test_sled_expunge_request_create");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+
+        // If the same request is sent again, we don't write anything even if
+        // the probe indicates something is different.
+        {
+            let fixture = RackFixture::new(&db).await;
+            let presence =
+                test_presence(SledExpungeCreationSpSlotSource::LiveScan);
+            let input = CreateInput { presence, ..fixture.create_input(opctx) };
+            let before = fixture.create_writes(&db).await;
+            let request = fixture
+                .assert_created(
+                    &db,
+                    create(&db, &input).await.expect("created a request"),
+                    presence,
+                    before,
+                )
+                .await;
+
+            let retry_input = CreateInput {
+                presence: SledExpungeCreationPresence::Gone,
+                ..fixture.create_input(opctx)
+            };
+            let writes = fixture.create_writes(&db).await;
+            assert_eq!(
+                create(&db, &retry_input).await.expect("retry succeeds"),
+                SledExpungeRequestCreateOutcome::Existing {
+                    request: request.clone(),
+                },
+            );
+            assert_eq!(fixture.create_writes(&db).await, writes);
+
+            fixture.tq(&db).commit(2).await;
+            let writes = fixture.create_writes(&db).await;
+            assert_eq!(
+                create(&db, &input)
+                    .await
+                    .expect("retry succeeds once the sled is not a member"),
+                SledExpungeRequestCreateOutcome::Existing { request },
+            );
+            assert_eq!(fixture.create_writes(&db).await, writes);
+        }
+
+        // A sled found in cubby 14 or 16 is refused, even though its sled row
+        // says that it's a gimlet. (This can happen if the switch hardware is
+        // flapping -- this is arguably a bug in Sled Agent but not one we're
+        // trying to fix right now.)
+        let fixture = RackFixture::new(&db).await;
+        let slot = SWITCH_ATTACHED_SLED_CUBBIES[0];
+        let input = CreateInput {
+            presence: SledExpungeCreationPresence::Present {
+                sp_slot: slot,
+                source: SledExpungeCreationSpSlotSource::LiveScan,
+            },
+            ..fixture.create_input(opctx)
+        };
+        fixture
+            .expect_create_refused(
+                &db,
+                &input,
+                SledExpungeRequestCreateError::Refused(
+                    SledExpungeRefusal::Scrimlet {
+                        sled_id: fixture.sled_id,
+                        reason: SledExpungeScrimletReason::Cubby { slot },
+                    },
+                ),
+            )
+            .await;
+
+        // An earlier aborted request or removal don't block new requests from
+        // occurring.
+        let fixture = RackFixture::new(&db).await;
+        fixture.propose_removal(&db).await;
+        datastore
+            .tq_abort_config(
+                opctx,
+                make_authz_tq(fixture.rack_id),
+                Epoch(2),
+                "test abort".to_string(),
+            )
+            .await
+            .expect("aborted epoch 2");
+        let aborted = fixture
+            .insert_request(&db, 2, SledExpungeRequestStateKind::Aborted)
+            .await;
+        let (request, removal_config) = expect_created(
+            fixture
+                .create_as_admin(&db)
+                .await
+                .expect("created after an aborted request and removal"),
+        );
+        assert_ne!(request.id, aborted.id);
+        assert_eq!(request.tq_epoch, Epoch(3));
+        assert_eq!(removal_config.epoch, Epoch(3));
+        assert_eq!(removal_config.last_committed_epoch, Some(Epoch(1)));
+        let writes = fixture.create_writes(&db).await;
+        assert_eq!(
+            writes.requests.len(),
+            2,
+            "the aborted request and the new one",
+        );
+        assert_eq!(
+            writes.configs,
+            vec![
+                (1, TrustQuorumConfigState::Committed),
+                (2, TrustQuorumConfigState::Aborted),
+                (3, TrustQuorumConfigState::Preparing),
+            ],
+        );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// The name of a unique index that
+    /// `test_sled_expunge_request_create_commits_base_partially` adds to the
+    /// request table, to make expunge request creation's insert of the request
+    /// row fail.
+    ///
+    /// In production, once creation's checks have passed, that insert can only
+    /// fail for very unlikely TOCTOU reasons.
+    const TEST_REJECT_INDEX: &str = "test_reject_sled_expunge_request_epoch";
+
+    #[tokio::test]
+    async fn test_sled_expunge_request_create_commits_base_partially() {
+        let logctx = dev::test_setup_log(
+            "test_sled_expunge_request_create_commits_base_partially",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        let fixture = RackFixture::new(&db).await;
+        let other = BaseboardId::from(fixture.hw_ids[1].clone());
+        fixture
+            .tq(&db)
+            .propose(2, 1, &fixture.members_without(&[&other]))
+            .await;
+        fixture.tq(&db).ack_all_prepares(2).await;
+        let committing = fixture.tq(&db).config(2).await;
+        let min_acks = usize::from(committing.threshold.0)
+            + usize::from(committing.commit_crash_tolerance);
+        assert!(min_acks < committing.members.len());
+        assert_eq!(
+            datastore
+                .tq_update_commit_status(
+                    opctx,
+                    make_authz_tq(fixture.rack_id),
+                    Epoch(2),
+                    committing.members.keys().take(min_acks).cloned().collect(),
+                )
+                .await
+                .expect("acked K+Z commits"),
+            TrustQuorumConfigState::Committing,
+        );
+
+        // Make the insert of the request row fail, and ensure that all of this
+        // work is occurring in a transaction, i.e. that the following are
+        // rolled back:
+        //
+        // * The move of TQ epoch 2 to `CommittedPartially`.
+        // * The new TQ config.
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        diesel::sql_query(format!(
+            "CREATE UNIQUE INDEX {TEST_REJECT_INDEX} \
+             ON omicron.public.sled_expunge_request (rack_id, tq_epoch)"
+        ))
+        .execute_async(&*conn)
+        .await
+        .expect("created the test-only unique index");
+        let at_epoch = insert_sled_expunge_request(
+            datastore,
+            fixture.rack_id,
+            unique_baseboard(),
+            Epoch(3),
+            SledExpungeRequestStateKind::Done,
+        )
+        .await;
+        fixture
+            .expect_create_refused(
+                &db,
+                &fixture.create_input(opctx),
+                SledExpungeRequestCreateError::Refused(
+                    SledExpungeRefusal::Raced { sled_id: fixture.sled_id },
+                ),
+            )
+            .await;
+        assert_eq!(
+            fixture.create_writes(&db).await.configs,
+            vec![
+                (1, TrustQuorumConfigState::Committed),
+                (2, TrustQuorumConfigState::Committing),
+            ],
+        );
+        diesel::delete(dsl::sled_expunge_request)
+            .filter(dsl::id.eq(to_db_typed_uuid(at_epoch.id)))
+            .execute_async(&*conn)
+            .await
+            .expect("deleted the request at the removal epoch");
+
+        let (request, removal_config) = expect_created(
+            fixture.create_as_admin(&db).await.expect("created a request"),
+        );
+        assert_eq!(request.tq_epoch, Epoch(3));
+        assert_eq!(removal_config.last_committed_epoch, Some(Epoch(2)));
+        assert_eq!(
+            fixture.create_writes(&db).await.configs,
+            vec![
+                (1, TrustQuorumConfigState::Committed),
+                (2, TrustQuorumConfigState::CommittedPartially),
+                (3, TrustQuorumConfigState::Preparing),
+            ],
+        );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    const WRONG_SERIAL: &str = "not-the-serial";
+
+    /// A way in which a test scenario differs from the default
+    /// fixture.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Condition {
+        /// The sled is marked non-provisionable. (This has no impact.)
+        NonProvisionable,
+        /// The sled is missing from the database.
+        MissingSled,
+        /// The sled has the wrong serial.
+        WrongSerial,
+        /// The sled already has an unfinished request.
+        Unfinished,
+        /// The sled is expunged. (This also inserts a finished request.)
+        Expunged,
+        /// The sled is a scrimlet.
+        Scrimlet,
+        /// There's an unfinished request for the baseboard.
+        BaseboardHasUnfinishedRequest,
+        /// The rack is still on LRTQ.
+        Lrtq,
+        /// The TQ configuration is still Preparing.
+        StillPreparing,
+        /// There are too few TQ commit acks for us to move forward.
+        TooFewCommitAcks,
+        /// The sled is not a member of the TQ.
+        NotMember,
+        /// Expunging this sled would drop TQ below the minimum size.
+        MinimumMembers,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Expect {
+        Created,
+        OutcomeOf(Condition),
+    }
+
+    struct CaseSetup {
+        fixture: RackFixture,
+        missing_sled_id: SledUuid,
+        unfinished: Option<SledExpungeRequest>,
+        done: Option<SledExpungeRequest>,
+        blocking: Option<SledExpungeRequest>,
+        in_flight: Option<TrustQuorumConfig>,
+    }
+
+    fn presence_for(conditions: &[Condition]) -> SledExpungeCreationPresence {
+        let sp_slot = if conditions.contains(&Condition::Scrimlet) {
+            SWITCH_ATTACHED_SLED_CUBBIES[0]
+        } else {
+            TEST_SP_SLOT
+        };
+        SledExpungeCreationPresence::Present {
+            sp_slot,
+            source: SledExpungeCreationSpSlotSource::Inventory,
+        }
+    }
+
+    impl CaseSetup {
+        async fn new(db: &TestDatabase, conditions: &[Condition]) -> Self {
+            use Condition::*;
+            let (opctx, datastore) = (db.opctx(), db.datastore());
+
+            let fixture = if conditions.contains(&Lrtq) {
+                RackFixture::with_members(db, 10, FixtureTrustQuorum::Lrtq)
+                    .await
+            } else if conditions.contains(&MinimumMembers) {
+                RackFixture::with_members(
+                    db,
+                    TRUST_QUORUM_MIN_MEMBERS,
+                    FixtureTrustQuorum::Rss,
+                )
+                .await
+            } else {
+                RackFixture::new(db).await
+            };
+
+            let (base_epoch, base_members) = if conditions.contains(&NotMember)
+            {
+                let without = fixture.members_without(&[&fixture.target]);
+                fixture.tq(db).propose(2, 1, &without).await;
+                fixture.tq(db).commit(2).await;
+                (2, without)
+            } else {
+                (1, fixture.members.clone())
+            };
+            let in_flight_epoch = base_epoch + 1;
+            let in_flight = if conditions.contains(&StillPreparing)
+                || conditions.contains(&TooFewCommitAcks)
+            {
+                fixture
+                    .tq(db)
+                    .propose(in_flight_epoch, base_epoch, &base_members)
+                    .await;
+                if conditions.contains(&TooFewCommitAcks) {
+                    fixture.tq(db).ack_all_prepares(in_flight_epoch).await;
+                }
+                Some(fixture.tq(db).config(in_flight_epoch).await)
+            } else {
+                None
+            };
+
+            if conditions.contains(&NonProvisionable) {
+                datastore
+                    .sled_set_provision_policy(
+                        opctx,
+                        &authz_sled(fixture.sled_id),
+                        SledProvisionPolicy::NonProvisionable,
+                    )
+                    .await
+                    .expect("made the sled non-provisionable");
+            }
+            let done = if conditions.contains(&Expunged) {
+                let done = fixture
+                    .insert_request(db, 98, SledExpungeRequestStateKind::Done)
+                    .await;
+                fixture.expunge_sled(db).await;
+                Some(done)
+            } else {
+                None
+            };
+            let unfinished = if conditions.contains(&Unfinished) {
+                Some(
+                    fixture
+                        .insert_request(
+                            db,
+                            99,
+                            SledExpungeRequestStateKind::WaitingForTrustQuorum,
+                        )
+                        .await,
+                )
+            } else {
+                None
+            };
+            let blocking =
+                if conditions.contains(&BaseboardHasUnfinishedRequest) {
+                    Some(
+                        insert_sled_expunge_request(
+                            datastore,
+                            RackUuid::new_v4(),
+                            fixture.target.clone(),
+                            Epoch(99),
+                            SledExpungeRequestStateKind::PoweringOff,
+                        )
+                        .await,
+                    )
+                } else {
+                    None
+                };
+
+            Self {
+                fixture,
+                missing_sled_id: SledUuid::new_v4(),
+                unfinished,
+                done,
+                blocking,
+                in_flight,
+            }
+        }
+
+        fn input<'a>(
+            &self,
+            opctx: &'a OpContext,
+            conditions: &[Condition],
+        ) -> CreateInput<'a> {
+            let fixture = &self.fixture;
+
+            CreateInput {
+                opctx,
+                sled_id: if conditions.contains(&Condition::MissingSled) {
+                    self.missing_sled_id
+                } else {
+                    fixture.sled_id
+                },
+                rack_id: fixture.rack_id,
+                serial: if conditions.contains(&Condition::WrongSerial) {
+                    WRONG_SERIAL.to_string()
+                } else {
+                    fixture.target.serial_number.clone()
+                },
+                presence: presence_for(conditions),
+            }
+        }
+
+        /// Returns the outcome that `condition` produces when it's the first
+        /// check that fails.
+        fn outcome_of(
+            &self,
+            condition: Condition,
+        ) -> Result<
+            SledExpungeRequestCreateOutcome,
+            SledExpungeRequestCreateError,
+        > {
+            let fixture = &self.fixture;
+            let sled_id = fixture.sled_id;
+            let refused =
+                |refusal| Err(SledExpungeRequestCreateError::Refused(refusal));
+            let other =
+                |error| Err(SledExpungeRequestCreateError::Other(error));
+            match condition {
+                Condition::NonProvisionable => {
+                    panic!("a non-provisionable sled is accepted")
+                }
+                Condition::MissingSled => other(Error::ObjectNotFound {
+                    type_name: ResourceType::Sled,
+                    lookup_type: LookupType::ById(
+                        self.missing_sled_id.into_untyped_uuid(),
+                    ),
+                }),
+                Condition::WrongSerial => {
+                    refused(SledExpungeRefusal::SerialMismatch {
+                        sled_id,
+                        acknowledged_serial: WRONG_SERIAL.to_string(),
+                    })
+                }
+                Condition::Unfinished => {
+                    Ok(SledExpungeRequestCreateOutcome::Existing {
+                        request: self
+                            .unfinished
+                            .clone()
+                            .expect("an unfinished request was set up"),
+                    })
+                }
+                Condition::Expunged => {
+                    let done =
+                        self.done.as_ref().expect("a done request was set up");
+                    refused(SledExpungeRefusal::NotExpungeable {
+                        sled_id,
+                        policy: SledPolicy::Expunged,
+                        state:
+                            nexus_types::external_api::sled::SledState::Active,
+                        latest_finished_request: Some(
+                            FinishedSledExpungeRequest {
+                                id: done.id,
+                                state: SledExpungeRequestFinishedState::Done,
+                            },
+                        ),
+                    })
+                }
+                Condition::Scrimlet => refused(SledExpungeRefusal::Scrimlet {
+                    sled_id,
+                    reason: SledExpungeScrimletReason::Cubby {
+                        slot: SWITCH_ATTACHED_SLED_CUBBIES[0],
+                    },
+                }),
+                Condition::BaseboardHasUnfinishedRequest => {
+                    let blocking = self
+                        .blocking
+                        .as_ref()
+                        .expect("a blocking request was set up");
+                    refused(SledExpungeRefusal::BaseboardHasUnfinishedRequest {
+                        sled_id,
+                        baseboard_id: blocking.baseboard_id.clone(),
+                        request_id: blocking.id,
+                        request_sled_id: blocking.sled_id,
+                        request_state: blocking.state.kind(),
+                    })
+                }
+                Condition::Lrtq => other(Error::conflict(format!(
+                    "Missing trust quorum configurations for rack {}. \
+                     Upgrade to trust quorum required.",
+                    fixture.rack_id,
+                ))),
+                Condition::StillPreparing => {
+                    let in_flight = self
+                        .in_flight
+                        .as_ref()
+                        .expect("an in-flight config was set up");
+                    other(Error::conflict(format!(
+                        "Trust quorum reconfiguration in progress: still \
+                         preparing in epoch {}. Wait for it to finish and \
+                         retry, or abort it to reconfigure now.",
+                        in_flight.epoch,
+                    )))
+                }
+                Condition::TooFewCommitAcks => {
+                    let in_flight = self
+                        .in_flight
+                        .as_ref()
+                        .expect("an in-flight config was set up");
+                    other(Error::conflict(format!(
+                        "Trust quorum reconfiguration in progress: not \
+                         enough nodes have acked commit in epoch {}. \
+                         Expected at least {} acks, Got {} acks. If this \
+                         persists please contact Oxide support.",
+                        in_flight.epoch,
+                        usize::from(in_flight.threshold.0)
+                            + usize::from(in_flight.commit_crash_tolerance),
+                        in_flight.acked_commits(),
+                    )))
+                }
+                Condition::NotMember => {
+                    refused(SledExpungeRefusal::NotTrustQuorumMember {
+                        sled_id,
+                        baseboard_id: fixture.target.clone(),
+                        rack_id: fixture.rack_id,
+                        epoch: Epoch(2),
+                    })
+                }
+                Condition::MinimumMembers => {
+                    refused(SledExpungeRefusal::TooFewTrustQuorumMembers {
+                        sled_id,
+                        rack_id: fixture.rack_id,
+                        num_members: TRUST_QUORUM_MIN_MEMBERS,
+                    })
+                }
+            }
+        }
+    }
+
+    /// Test refusal conditions for expunging a sled.
+    ///
+    /// For the most part we don't test the actual order of refusal checks
+    /// because it's not hugely relevant. But in a few cases we do, in
+    /// particular when there are behavior changes and not just different
+    /// messages. See inline comments for details.
+    #[tokio::test]
+    async fn test_sled_expunge_request_create_refusals() {
+        use Condition::*;
+        let logctx =
+            dev::test_setup_log("test_sled_expunge_request_create_refusals");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+
+        let cases: &[(&[Condition], Expect)] = &[
+            (&[], Expect::Created),
+            (&[NonProvisionable], Expect::Created),
+            // Each condition on its own.
+            (&[MissingSled], Expect::OutcomeOf(MissingSled)),
+            (&[WrongSerial], Expect::OutcomeOf(WrongSerial)),
+            (&[Unfinished], Expect::OutcomeOf(Unfinished)),
+            (&[Expunged], Expect::OutcomeOf(Expunged)),
+            (&[Scrimlet], Expect::OutcomeOf(Scrimlet)),
+            (
+                &[BaseboardHasUnfinishedRequest],
+                Expect::OutcomeOf(BaseboardHasUnfinishedRequest),
+            ),
+            (&[Lrtq], Expect::OutcomeOf(Lrtq)),
+            (&[StillPreparing], Expect::OutcomeOf(StillPreparing)),
+            (&[TooFewCommitAcks], Expect::OutcomeOf(TooFewCommitAcks)),
+            (&[NotMember], Expect::OutcomeOf(NotMember)),
+            (&[MinimumMembers], Expect::OutcomeOf(MinimumMembers)),
+            // Combinations where the order of checks changes behavior.
+            //
+            // - An incorrect serial number is refused even when the sled has an
+            //   unfinished request.
+            (&[WrongSerial, Unfinished], Expect::OutcomeOf(WrongSerial)),
+            // - Retrying a request returns the existing one even if expungement
+            //   has completed.
+            (&[Unfinished, Expunged], Expect::OutcomeOf(Unfinished)),
+            // - Retrying a request returns the existing one even if the sled is
+            //   not a TQ member.
+            (&[Unfinished, NotMember], Expect::OutcomeOf(Unfinished)),
+        ];
+
+        for &(conditions, expect) in cases {
+            let setup = CaseSetup::new(&db, conditions).await;
+            let fixture = &setup.fixture;
+            let input = setup.input(db.opctx(), conditions);
+            let before = fixture.create_writes(&db).await;
+            let outcome = create(&db, &input).await;
+            match expect {
+                Expect::Created => {
+                    fixture
+                        .assert_created(
+                            &db,
+                            outcome.expect("created a request"),
+                            presence_for(conditions),
+                            before,
+                        )
+                        .await;
+                }
+                Expect::OutcomeOf(condition) => {
+                    assert_eq!(
+                        outcome,
+                        setup.outcome_of(condition),
+                        "conditions {conditions:?}",
+                    );
+                    assert_eq!(
+                        fixture.create_writes(&db).await,
+                        before,
+                        "conditions {conditions:?}",
+                    );
+                }
+            }
+        }
 
         db.terminate().await;
         logctx.cleanup_successful();

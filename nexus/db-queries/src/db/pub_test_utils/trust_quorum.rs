@@ -6,17 +6,25 @@ use crate::authz;
 use crate::context::OpContext;
 use crate::db::DataStore;
 use crate::db::datastore::TqPrepareStatusOutcome;
+use crate::db::pub_test_utils::TestDatabase;
+use crate::db::pub_test_utils::helpers::sled_upsert_for_baseboard;
+use async_bb8_diesel::AsyncRunQueryDsl;
+use nexus_db_model::HwBaseboardId;
+use nexus_types::identity::Asset;
 use nexus_types::trust_quorum::IsLrtqUpgrade;
 use nexus_types::trust_quorum::ProposedTrustQuorumConfig;
 use nexus_types::trust_quorum::TrustQuorumConfig;
 use nexus_types::trust_quorum::TrustQuorumConfigState;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::RackUuid;
+use omicron_uuid_kinds::SledUuid;
 use sled_hardware_types::BaseboardId;
 use std::collections::BTreeSet;
 use trust_quorum_types::configuration::Configuration;
 use trust_quorum_types::crypto::Sha3_256Digest;
 use trust_quorum_types::membership::TrustQuorumMembers;
 use trust_quorum_types::types::Epoch;
+use uuid::Uuid;
 
 /// A helper to drive a trust quorum reconfiguration state machine.
 ///
@@ -165,4 +173,51 @@ impl TrustQuorumConfigDriver<'_> {
             });
         assert_eq!(aborted.state, TrustQuorumConfigState::Aborted);
     }
+}
+
+pub fn make_authz_tq(rack_id: RackUuid) -> authz::TrustQuorumConfig {
+    authz::TrustQuorumConfig::for_rack_id(rack_id)
+}
+
+pub async fn insert_hw_baseboard_ids(db: &TestDatabase) -> Vec<HwBaseboardId> {
+    let (_, datastore) = (db.opctx(), db.datastore());
+    let conn = datastore.pool_connection_for_tests().await.unwrap();
+    use nexus_db_schema::schema::hw_baseboard_id::dsl;
+    let mut hw_baseboard_ids: Vec<_> = (0..10)
+        .map(|_| HwBaseboardId {
+            id: DbBaseboardUuid::new_v4().into(),
+            part_number: "test-part".to_string(),
+            serial_number: Uuid::new_v4().to_string(),
+        })
+        .collect();
+
+    // Sort in `BaseboardId` order. This allows us to use the coordinator as
+    // first entry in the set for our tests.
+    hw_baseboard_ids.sort_by(|a, b| {
+        (&a.part_number, &a.serial_number)
+            .cmp(&(&b.part_number, &b.serial_number))
+    });
+
+    diesel::insert_into(dsl::hw_baseboard_id)
+        .values(hw_baseboard_ids.clone())
+        .execute_async(&*conn)
+        .await
+        .unwrap();
+
+    hw_baseboard_ids
+}
+
+/// Insert a sled whose baseboard matches `hw`.
+pub async fn insert_sled_for_baseboard(
+    datastore: &DataStore,
+    rack_id: RackUuid,
+    hw: &HwBaseboardId,
+) -> SledUuid {
+    sled_upsert_for_baseboard(
+        datastore,
+        rack_id,
+        &BaseboardId::from(hw.clone()),
+    )
+    .await
+    .id()
 }

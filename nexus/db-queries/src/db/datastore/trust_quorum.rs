@@ -230,6 +230,37 @@ impl ReconfigurationBase {
             }) => Some(config),
         }
     }
+
+    /// Returns the last committed config and the next epoch to use.
+    ///
+    /// Returns a 409 error if the rack doesn't have a committed config. (This
+    /// should only happen with LRTQ upgrades, which we are long overdue for
+    /// cleaning up.)
+    pub(super) fn base_for_next_config(
+        &self,
+    ) -> Result<(&TrustQuorumConfig, Epoch), Error> {
+        let rack_id = self.rack_id;
+        match &self.latest {
+            None => Err(Error::conflict(format!(
+                "Missing trust quorum configurations for rack {rack_id}. \
+                 Upgrade to trust quorum required."
+            ))),
+            Some(LatestConfig::Aborted { epoch, last_committed: None }) => {
+                Err(Error::conflict(format!(
+                    "No committed trust quorum configuration for rack \
+                     {rack_id}: the upgrade from LRTQ at epoch {epoch} was \
+                     aborted. Retry the upgrade from LRTQ."
+                )))
+            }
+            Some(LatestConfig::LastCommitted(config)) => {
+                Ok((config, config.epoch))
+            }
+            Some(LatestConfig::Aborted {
+                epoch,
+                last_committed: Some(config),
+            }) => Ok((config, *epoch)),
+        }
+    }
 }
 
 /// The latest trust quorum configuration for a rack, once we've verified that a
@@ -1943,7 +1974,9 @@ mod tests {
     use crate::db::datastore::sled::TransitionError;
     use crate::db::model::to_db_typed_uuid;
     use crate::db::pub_test_utils::TestDatabase;
-    use crate::db::pub_test_utils::helpers::sled_upsert_for_baseboard;
+    use crate::db::pub_test_utils::trust_quorum::insert_hw_baseboard_ids;
+    use crate::db::pub_test_utils::trust_quorum::insert_sled_for_baseboard;
+    use crate::db::pub_test_utils::trust_quorum::make_authz_tq;
     use async_bb8_diesel::AsyncSimpleConnection;
     use diesel::result::Error as DieselError;
     use nexus_db_lookup::LookupPath;
@@ -1953,7 +1986,6 @@ mod tests {
     use nexus_db_model::PhysicalDiskPolicy;
     use nexus_db_model::SledState;
     use nexus_types::external_api::sled::SledProvisionPolicy;
-    use nexus_types::identity::Asset;
     use nexus_types::trust_quorum::{
         IsLrtqUpgrade, TrustQuorumConfigState, TrustQuorumMemberState,
     };
@@ -1962,55 +1994,6 @@ mod tests {
     use omicron_uuid_kinds::PhysicalDiskUuid;
     use omicron_uuid_kinds::RackUuid;
     use omicron_uuid_kinds::SledUuid;
-    use uuid::Uuid;
-
-    fn make_authz_tq(rack_id: RackUuid) -> authz::TrustQuorumConfig {
-        authz::TrustQuorumConfig::for_rack_id(rack_id)
-    }
-
-    async fn insert_hw_baseboard_ids(db: &TestDatabase) -> Vec<HwBaseboardId> {
-        let (_, datastore) = (db.opctx(), db.datastore());
-        let conn = datastore.pool_connection_for_tests().await.unwrap();
-        use nexus_db_schema::schema::hw_baseboard_id::dsl;
-        let mut hw_baseboard_ids: Vec<_> = (0..10)
-            .map(|_| HwBaseboardId {
-                id: DbBaseboardUuid::new_v4().into(),
-                part_number: "test-part".to_string(),
-                serial_number: Uuid::new_v4().to_string(),
-            })
-            .collect();
-
-        // Sort like a `BaseboardId` would be sorted in a `BTreeSet`. This
-        // allows us to use the coordinator as first entry in the set for our
-        // tests.
-        hw_baseboard_ids.sort_by(|a, b| {
-            (&a.part_number, &a.serial_number)
-                .cmp(&(&b.part_number, &b.serial_number))
-        });
-
-        diesel::insert_into(dsl::hw_baseboard_id)
-            .values(hw_baseboard_ids.clone())
-            .execute_async(&*conn)
-            .await
-            .unwrap();
-
-        hw_baseboard_ids
-    }
-
-    /// Insert a sled whose baseboard matches `hw`.
-    async fn insert_sled_for_baseboard(
-        datastore: &DataStore,
-        rack_id: RackUuid,
-        hw: &HwBaseboardId,
-    ) -> SledUuid {
-        sled_upsert_for_baseboard(
-            datastore,
-            rack_id,
-            &BaseboardId::from(hw.clone()),
-        )
-        .await
-        .id()
-    }
 
     async fn insert_sleds_for_baseboards(
         datastore: &DataStore,

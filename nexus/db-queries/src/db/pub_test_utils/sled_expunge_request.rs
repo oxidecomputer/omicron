@@ -118,7 +118,7 @@ pub fn new_sled_expunge_request(
     )
 }
 
-fn decode(
+pub(crate) fn decode(
     request: DbSledExpungeRequest,
     baseboard: HwBaseboardId,
 ) -> SledExpungeRequest {
@@ -158,13 +158,49 @@ pub async fn insert_sled_expunge_request(
     state: SledExpungeRequestStateKind,
 ) -> SledExpungeRequest {
     let baseboard = insert_hw_baseboard_id(datastore, baseboard_id).await;
-    let request = new_sled_expunge_request(
-        rack_id,
-        SledUuid::new_v4(),
-        baseboard.id(),
-        tq_epoch,
-        state,
-    );
+    insert_request(
+        datastore,
+        new_sled_expunge_request(
+            rack_id,
+            SledUuid::new_v4(),
+            baseboard.id(),
+            tq_epoch,
+            state,
+        ),
+        baseboard,
+    )
+    .await
+}
+
+pub async fn insert_sled_expunge_request_for_sled(
+    datastore: &DataStore,
+    rack_id: RackUuid,
+    sled_id: SledUuid,
+    baseboard_id: &BaseboardId,
+    tq_epoch: Epoch,
+    state: SledExpungeRequestStateKind,
+) -> SledExpungeRequest {
+    let baseboard =
+        insert_hw_baseboard_id(datastore, baseboard_id.clone()).await;
+    insert_request(
+        datastore,
+        new_sled_expunge_request(
+            rack_id,
+            sled_id,
+            baseboard.id(),
+            tq_epoch,
+            state,
+        ),
+        baseboard,
+    )
+    .await
+}
+
+async fn insert_request(
+    datastore: &DataStore,
+    request: DbSledExpungeRequest,
+    baseboard: HwBaseboardId,
+) -> SledExpungeRequest {
     let conn = datastore
         .pool_connection_for_tests()
         .await
