@@ -1328,7 +1328,7 @@ mod tests {
 
     /// Tests that re-attaching alerts that are already attached does not insert
     /// them again or modify the existing attachments, even if the requested
-    /// revision differs. while any new alerts in the same batch are attached.
+    /// revision differs while any new alerts in the same batch are attached.
     #[tokio::test]
     async fn test_problem_attach_alerts_is_idempotent() {
         let logctx =
