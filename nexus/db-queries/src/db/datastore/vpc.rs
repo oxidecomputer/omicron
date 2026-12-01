@@ -3933,10 +3933,12 @@ mod tests {
 
             // Because this is a VpcSubnet route in a system router, this route
             // must internally reference its named subnet by ID.
-            let expt_id = ids_by_name
-                .get(found_name)
-                .unwrap_or_else(|| panic!("Found subnet route for \
-                    {found_name} not present in expected list."));
+            let expt_id = ids_by_name.get(found_name).unwrap_or_else(|| {
+                panic!(
+                    "Found subnet route for \
+                    {found_name} not present in expected list."
+                )
+            });
             assert_eq!(route.vpc_subnet_id.as_ref(), Some(expt_id));
 
             *names.get_mut(found_name).unwrap() += 1;
