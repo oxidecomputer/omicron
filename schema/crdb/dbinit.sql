@@ -5811,6 +5811,10 @@ CREATE TABLE IF NOT EXISTS omicron.public.inv_discovered_rack (
     -- Underlay address of the sled running the multirack join service:
     join_service_ip INET NOT NULL,
 
+    -- Port the sled agent running the multirack join service is listening on:
+    join_service_port INT4 NOT NULL
+        CHECK (join_service_port BETWEEN 0 AND 65535) DEFAULT 12345,
+
     -- Only allow IPv6 INET values for rack_subnet:
     CONSTRAINT rack_subnet_family CHECK (
         family(rack_subnet) = 6
@@ -10315,7 +10319,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '325.0.0', NULL)
+    (TRUE, NOW(), NOW(), '326.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;
