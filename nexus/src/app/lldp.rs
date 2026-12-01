@@ -11,6 +11,7 @@ use lldpd_client::types::Neighbor;
 use lldpd_client::types::PortId;
 use nexus_db_queries::context::OpContext;
 use nexus_types::external_api::networking::LldpLinkConfig;
+use nexus_types::external_api::networking::LldpManagementAddress;
 use nexus_types::external_api::networking::LldpNeighbor;
 use omicron_common::api::external::Error;
 use omicron_common::api::external::LookupResult;
@@ -120,35 +121,35 @@ impl super::Nexus {
             .take(limit)
             .map(|n| LldpNeighbor {
                 id: n.id,
-                local_port: n.port.to_string(),
+                local_port: n.port,
                 first_seen: n.first_seen,
                 last_seen: n.last_seen,
-                link_name: match &n.system_info.port_id {
-                    PortId::InterfaceAlias(s) => s.to_string(),
+                link_name: match n.system_info.port_id {
+                    PortId::InterfaceAlias(s) => s,
                     PortId::MacAddress(mac) => mac.to_string(),
                     PortId::NetworkAddress(ip) => ip.to_string(),
-                    PortId::InterfaceName(s) => s.to_string(),
-                    PortId::PortComponent(s) => s.to_string(),
-                    PortId::AgentCircuitId(s) => s.to_string(),
-                    PortId::LocallyAssigned(s) => s.to_string(),
+                    PortId::InterfaceName(s) => s,
+                    PortId::PortComponent(s) => s,
+                    PortId::AgentCircuitId(s) => s,
+                    PortId::LocallyAssigned(s) => s,
                 },
-                link_description: n.system_info.port_description.clone(),
-                chassis_id: match &n.system_info.chassis_id {
-                    ChassisId::ChassisComponent(s) => s.to_string(),
-                    ChassisId::InterfaceAlias(s) => s.to_string(),
-                    ChassisId::PortComponent(s) => s.to_string(),
+                link_description: n.system_info.port_description,
+                chassis_id: match n.system_info.chassis_id {
+                    ChassisId::ChassisComponent(s) => s,
+                    ChassisId::InterfaceAlias(s) => s,
+                    ChassisId::PortComponent(s) => s,
                     ChassisId::MacAddress(mac) => mac.to_string(),
                     ChassisId::NetworkAddress(ip) => ip.to_string(),
-                    ChassisId::InterfaceName(s) => s.to_string(),
-                    ChassisId::LocallyAssigned(s) => s.to_string(),
+                    ChassisId::InterfaceName(s) => s,
+                    ChassisId::LocallyAssigned(s) => s,
                 },
-                system_name: n.system_info.system_name.clone(),
-                system_description: n.system_info.system_description.clone(),
+                system_name: n.system_info.system_name,
+                system_description: n.system_info.system_description,
                 management_ip: n
                     .system_info
                     .management_addresses
                     .into_iter()
-                    .map(Into::into)
+                    .map(LldpManagementAddress::from)
                     .collect(),
             })
             .collect())
