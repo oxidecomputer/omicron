@@ -14,10 +14,13 @@ use iddqd::IdOrdMap;
 use nexus_db_schema::schema::sled_expunge_request;
 use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
 use nexus_types::sled_expunge::SledExpungePowerOff;
+use nexus_types::sled_expunge::SledExpungePowerOffOutcome;
 use nexus_types::sled_expunge::SledExpungePowerOffProgress;
 use nexus_types::sled_expunge::SledExpungeRecordedCubby;
+use nexus_types::sled_expunge::SledExpungeRequestAdvance;
 use nexus_types::sled_expunge::SledExpungeRequestState;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
+use nexus_types::sled_expunge::SledExpungeRequestTransition;
 use nexus_types::sled_expunge::SledExpungeSpSlotSource;
 use omicron_common::api::external::Error;
 use omicron_common::now_db_precision;
@@ -215,6 +218,89 @@ impl From<SledExpungePowerOff> for DbSledExpungePowerOffOutcome {
             SledExpungePowerOff::NotFound { last_known_cubby: _ } => {
                 Self::NotFound
             }
+        }
+    }
+}
+
+impl From<SledExpungePowerOffOutcome> for DbSledExpungePowerOffOutcome {
+    fn from(outcome: SledExpungePowerOffOutcome) -> Self {
+        match outcome {
+            SledExpungePowerOffOutcome::PoweredOff => Self::PoweredOff,
+            SledExpungePowerOffOutcome::AlreadyOff => Self::AlreadyOff,
+            SledExpungePowerOffOutcome::NotFound => Self::NotFound,
+        }
+    }
+}
+
+/// The columns changed by an update to a request row other than `time_modified`
+/// and `generation`.
+///
+/// For each field, `None` means the respective column is unchanged. For fields
+/// which support it, `Some(None)` means the column is set to NULL.
+///
+/// See `update_at_generation_read` in nexus-db-queries for where `time_modified`
+/// and `generation` are updated.
+#[derive(AsChangeset, Clone, Debug, Default, PartialEq, Eq)]
+#[diesel(table_name = sled_expunge_request)]
+pub struct SledExpungeRequestChanges {
+    pub state: Option<DbSledExpungeRequestState>,
+    pub power_off_outcome: Option<DbSledExpungePowerOffOutcome>,
+    pub invariant_violation_reason: Option<Option<String>>,
+    pub last_error: Option<Option<String>>,
+    pub time_state_updated: Option<DateTime<Utc>>,
+    pub sp_slot: Option<Option<SpMgsSlot>>,
+    pub sp_slot_source: Option<Option<DbSledExpungeSpSlotSource>>,
+}
+
+impl SledExpungeRequestChanges {
+    /// Creates a new instance from the provided transition.
+    ///
+    /// All transitions:
+    ///
+    /// * Clear `last_error`.
+    /// * Set `time_state_updated` to `now` (which is also what `time_modified`
+    ///   is set to).
+    ///
+    /// Writes that aren't transitions, such as recording an error or a cubby,
+    /// do not update `time_state_updated` alone.
+    pub fn for_transition(
+        transition: SledExpungeRequestTransition,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let (state, power_off_outcome, invariant_violation_reason) =
+            match transition {
+                SledExpungeRequestTransition::Advance(
+                    SledExpungeRequestAdvance::ToPoweringOff,
+                ) => (DbSledExpungeRequestState::PoweringOff, None, None),
+                SledExpungeRequestTransition::Advance(
+                    SledExpungeRequestAdvance::ToExpunging { outcome },
+                ) => (
+                    DbSledExpungeRequestState::Expunging,
+                    Some(DbSledExpungePowerOffOutcome::from(outcome)),
+                    None,
+                ),
+                SledExpungeRequestTransition::Done => {
+                    (DbSledExpungeRequestState::Done, None, None)
+                }
+                SledExpungeRequestTransition::Abort => {
+                    (DbSledExpungeRequestState::Aborted, None, None)
+                }
+                SledExpungeRequestTransition::InvariantViolation { reason } => {
+                    (
+                        DbSledExpungeRequestState::InvariantViolation,
+                        None,
+                        Some(reason),
+                    )
+                }
+            };
+        Self {
+            state: Some(state),
+            power_off_outcome,
+            invariant_violation_reason: Some(invariant_violation_reason),
+            last_error: Some(None),
+            time_state_updated: Some(now),
+            sp_slot: None,
+            sp_slot_source: None,
         }
     }
 }

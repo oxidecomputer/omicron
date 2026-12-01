@@ -216,6 +216,9 @@ pub use silo_user::SiloUserScim;
 pub use sled::SledTransition;
 pub use sled::TransitionError;
 pub use sled_expunge_request::SledExpungeRequestCreateOutcome;
+pub use sled_expunge_request::SledExpungeRequestUpdateOutcome;
+#[cfg(any(test, feature = "testing"))]
+pub(crate) use sled_expunge_request::update_at_generation_read;
 pub use support_bundle::FmSupportBundleCreateError;
 pub use support_bundle::SupportBundleCreateParams;
 pub use support_bundle::SupportBundleExpungementReport;

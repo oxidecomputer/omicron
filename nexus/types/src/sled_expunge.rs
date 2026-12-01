@@ -688,6 +688,73 @@ impl SledExpungeCreationPresence {
     }
 }
 
+/// [`SledExpungePowerOff`] without associated data.
+///
+/// The associated data is supplied by the caller. For more information, see
+/// [`SledExpungePowerOff`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SledExpungePowerOffOutcome {
+    /// The sled was powered off via Ignition.
+    PoweredOff,
+    /// The sled was already off (in A2).
+    AlreadyOff,
+    /// The sled was not found.
+    NotFound,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SledExpungeRequestAdvance {
+    ToPoweringOff,
+    ToExpunging { outcome: SledExpungePowerOffOutcome },
+}
+
+impl SledExpungeRequestAdvance {
+    pub fn from_state(&self) -> SledExpungeRequestUnfinishedState {
+        match self {
+            Self::ToPoweringOff => {
+                SledExpungeRequestUnfinishedState::WaitingForTrustQuorum
+            }
+            Self::ToExpunging { .. } => {
+                SledExpungeRequestUnfinishedState::PoweringOff
+            }
+        }
+    }
+}
+
+/// A change of a sled expunge request's state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SledExpungeRequestTransition {
+    /// Advance to the next state.
+    Advance(SledExpungeRequestAdvance),
+    /// Complete the request successfully.
+    ///
+    /// This is only valid if the current state is `expunging`.
+    Done,
+    /// Abort the request.
+    ///
+    /// This is only valid if the current state is `waiting_for_trust_quorum`.
+    Abort,
+    /// Record an invariant violation.
+    ///
+    /// This is valid from any unfinished state.
+    InvariantViolation { reason: String },
+}
+
+impl SledExpungeRequestTransition {
+    /// Returns true if this transition can be written to a request in `state`.
+    pub fn applies_to(&self, state: &SledExpungeRequestState) -> bool {
+        let kind = state.kind();
+        match self {
+            Self::Advance(advance) => kind == advance.from_state().kind(),
+            Self::Done => kind == SledExpungeRequestStateKind::Expunging,
+            Self::Abort => {
+                kind == SledExpungeRequestStateKind::WaitingForTrustQuorum
+            }
+            Self::InvariantViolation { reason: _ } => !kind.is_finished(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -907,6 +974,88 @@ mod tests {
                 expected,
                 "{presence:?}, sled row {sled_row_role:?}",
             );
+        }
+    }
+
+    // --- State transitions ---
+
+    #[test]
+    fn test_sled_expunge_request_transition_applies_to() {
+        let now = Utc::now();
+        let states = [
+            SledExpungeRequestState::WaitingForTrustQuorum {
+                cubby: None,
+                last_error: None,
+            },
+            SledExpungeRequestState::PoweringOff {
+                cubby: None,
+                last_error: None,
+            },
+            SledExpungeRequestState::Expunging {
+                power_off: SledExpungePowerOff::NotFound {
+                    last_known_cubby: None,
+                },
+                last_error: None,
+            },
+            SledExpungeRequestState::Done {
+                power_off: SledExpungePowerOff::NotFound {
+                    last_known_cubby: None,
+                },
+                time_completed: now,
+            },
+            SledExpungeRequestState::Aborted {
+                cubby: None,
+                time_completed: now,
+            },
+            SledExpungeRequestState::InvariantViolation {
+                power_off: SledExpungePowerOffProgress::Pending { cubby: None },
+                reason: "reason".to_string(),
+                time_completed: now,
+            },
+        ];
+        let cases = [
+            (
+                SledExpungeRequestTransition::Advance(
+                    SledExpungeRequestAdvance::ToPoweringOff,
+                ),
+                vec![SledExpungeRequestStateKind::WaitingForTrustQuorum],
+            ),
+            (
+                SledExpungeRequestTransition::Advance(
+                    SledExpungeRequestAdvance::ToExpunging {
+                        outcome: SledExpungePowerOffOutcome::NotFound,
+                    },
+                ),
+                vec![SledExpungeRequestStateKind::PoweringOff],
+            ),
+            (
+                SledExpungeRequestTransition::Done,
+                vec![SledExpungeRequestStateKind::Expunging],
+            ),
+            (
+                SledExpungeRequestTransition::Abort,
+                vec![SledExpungeRequestStateKind::WaitingForTrustQuorum],
+            ),
+            (
+                SledExpungeRequestTransition::InvariantViolation {
+                    reason: "reason".to_string(),
+                },
+                vec![
+                    SledExpungeRequestStateKind::WaitingForTrustQuorum,
+                    SledExpungeRequestStateKind::PoweringOff,
+                    SledExpungeRequestStateKind::Expunging,
+                ],
+            ),
+        ];
+        for (transition, legal_from) in cases {
+            for state in &states {
+                assert_eq!(
+                    transition.applies_to(state),
+                    legal_from.contains(&state.kind()),
+                    "{transition:?} from {}",
+                    state.kind(),
+                );
+            }
         }
     }
 }

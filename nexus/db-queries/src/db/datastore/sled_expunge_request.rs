@@ -30,16 +30,24 @@ use nexus_db_errors::public_error_from_diesel;
 use nexus_db_lookup::DbConnection;
 use nexus_db_lookup::LookupPath;
 use nexus_db_model::DbSledExpungeRequestState;
+use nexus_db_model::DbSledExpungeSpSlotSource;
+use nexus_db_model::DbTypedGeneration;
 use nexus_db_model::HwBaseboardId;
 use nexus_db_model::SledExpungeRequest as DbSledExpungeRequest;
+use nexus_db_model::SledExpungeRequestChanges;
+use nexus_db_model::SpMgsSlot;
 use nexus_db_schema::schema::hw_baseboard_id;
 use nexus_db_schema::schema::sled_expunge_request::dsl;
 use nexus_types::sled_expunge::FinishedSledExpungeRequest;
+use nexus_types::sled_expunge::SWITCH_ATTACHED_SLED_CUBBIES;
 use nexus_types::sled_expunge::SledExpungeCreationPresence;
 use nexus_types::sled_expunge::SledExpungeRefusal;
 use nexus_types::sled_expunge::SledExpungeRequest;
+use nexus_types::sled_expunge::SledExpungeRequestAdvance;
 use nexus_types::sled_expunge::SledExpungeRequestCreateError;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
+use nexus_types::sled_expunge::SledExpungeRequestTransition;
+use nexus_types::sled_expunge::SledExpungeSpSlotSource;
 use nexus_types::sled_expunge::check_sled_expunge_not_scrimlet;
 use nexus_types::sled_expunge::check_sled_expunge_serial_acknowledged;
 use nexus_types::sled_expunge::is_sled_expungeable;
@@ -50,6 +58,8 @@ use omicron_common::api::external::DataPageParams;
 use omicron_common::api::external::Error;
 use omicron_common::api::external::ListResultVec;
 use omicron_common::api::external::LookupResult;
+use omicron_common::api::external::LookupType;
+use omicron_common::now_db_precision;
 use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::SledExpungeRequestUuid;
@@ -77,6 +87,20 @@ pub enum SledExpungeRequestCreateOutcome {
         /// The existing request.
         request: SledExpungeRequest,
     },
+}
+
+/// The result of [`DataStore::sled_expunge_request_advance`],
+/// [`DataStore::sled_expunge_request_record_sp_slot`],
+/// [`DataStore::sled_expunge_request_set_last_error`],
+/// [`DataStore::sled_expunge_request_abort`], or
+/// [`DataStore::sled_expunge_request_record_invariant_violation`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum SledExpungeRequestUpdateOutcome {
+    /// The request was successfully updated.
+    Updated { request: SledExpungeRequest },
+    /// The data was stale -- likely updated by a different Nexus.
+    Stale { current: SledExpungeRequest },
 }
 
 /// The result of creation checks that don't need to know the location of the
@@ -144,8 +168,8 @@ impl DataStore {
     /// racks, for the `sled_expunge` background task.
     ///
     /// The read is paginated and not inside a transaction so it isn't
-    /// necessarily a consistent snapshot. Callers must always compare-and-set
-    /// against the current values.
+    /// necessarily a consistent snapshot. This is fine because every write
+    /// to a request is a compare-and-swap on the generation number.
     pub async fn sled_expunge_request_list_unfinished_batched(
         &self,
         opctx: &OpContext,
@@ -583,6 +607,287 @@ impl DataStore {
             .await
             .optional()
     }
+
+    /// Advances a sled expunge request to the next state.
+    pub async fn sled_expunge_request_advance(
+        &self,
+        opctx: &OpContext,
+        request: &SledExpungeRequest,
+        advance: SledExpungeRequestAdvance,
+    ) -> Result<SledExpungeRequestUpdateOutcome, Error> {
+        self.sled_expunge_request_transition(
+            opctx,
+            request,
+            SledExpungeRequestTransition::Advance(advance),
+        )
+        .await
+    }
+
+    /// Moves a sled expunge request from `waiting_for_trust_quorum` to
+    /// `aborted`.
+    ///
+    /// The caller does this when the trust quorum configuration that removes
+    /// the sled was aborted, so Nexus never did anything to the sled.
+    pub async fn sled_expunge_request_abort(
+        &self,
+        opctx: &OpContext,
+        request: &SledExpungeRequest,
+    ) -> Result<SledExpungeRequestUpdateOutcome, Error> {
+        self.sled_expunge_request_transition(
+            opctx,
+            request,
+            SledExpungeRequestTransition::Abort,
+        )
+        .await
+    }
+
+    /// Moves an unfinished sled expunge request to `invariant_violation`.
+    pub async fn sled_expunge_request_record_invariant_violation(
+        &self,
+        opctx: &OpContext,
+        request: &SledExpungeRequest,
+        reason: String,
+    ) -> Result<SledExpungeRequestUpdateOutcome, Error> {
+        self.sled_expunge_request_transition(
+            opctx,
+            request,
+            SledExpungeRequestTransition::InvariantViolation { reason },
+        )
+        .await
+    }
+
+    /// Core logic for in-progress sled expunge request state transitions.
+    ///
+    /// This is never called with [`SledExpungeRequestTransition::Done`].
+    async fn sled_expunge_request_transition(
+        &self,
+        opctx: &OpContext,
+        request: &SledExpungeRequest,
+        transition: SledExpungeRequestTransition,
+    ) -> Result<SledExpungeRequestUpdateOutcome, Error> {
+        let authz_request = authz::SledExpungeRequest::new(
+            authz::FLEET,
+            request.id,
+            LookupType::by_id(request.id),
+        );
+        opctx.authorize(authz::Action::Modify, &authz_request).await?;
+        let conn = self.pool_connection_authorized(opctx).await?;
+        if !transition.applies_to(&request.state) {
+            return Err(Error::internal_error(&format!(
+                "{}: {transition:?} doesn't apply to the caller's copy, which \
+                 is {}",
+                sled_expunge_request_context(request),
+                request.state.kind(),
+            )));
+        }
+        let updated = Self::sled_expunge_request_transition_conn(
+            &conn,
+            request,
+            transition,
+            now_db_precision(),
+        )
+        .await;
+        Self::sled_expunge_request_update_outcome(
+            &conn,
+            &authz_request,
+            request,
+            updated,
+        )
+        .await
+    }
+
+    /// Writes `transition` to the row if the row is still at the generation of
+    /// `request`.
+    ///
+    /// Returns the updated row, or `None` if another writer got there first or
+    /// the transition isn't legal from the copy's state.
+    async fn sled_expunge_request_transition_conn(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        request: &SledExpungeRequest,
+        transition: SledExpungeRequestTransition,
+        now: DateTime<Utc>,
+    ) -> Result<Option<DbSledExpungeRequest>, DieselError> {
+        if !transition.applies_to(&request.state) {
+            return Ok(None);
+        }
+        let changes =
+            SledExpungeRequestChanges::for_transition(transition, now);
+        update_at_generation_read(conn, request, now, changes).await
+    }
+
+    /// For a sled expunge request, updates the cubby at which the sled was found.
+    ///
+    /// * If we were previously unable to determine the request's cubby, the source
+    ///   is `found_after_absent`.
+    /// * If the cubby is now different, the source is `relocated`.
+    ///
+    /// Returns an error if:
+    ///
+    /// * The request is not in the `powering_off` state.
+    /// * The new cubby is the same as the previous one.
+    /// * The cubby is 14 or 16.
+    pub async fn sled_expunge_request_record_sp_slot(
+        &self,
+        opctx: &OpContext,
+        request: &SledExpungeRequest,
+        found: u16,
+    ) -> Result<SledExpungeRequestUpdateOutcome, Error> {
+        let authz_request = authz::SledExpungeRequest::new(
+            authz::FLEET,
+            request.id,
+            LookupType::by_id(request.id),
+        );
+        opctx.authorize(authz::Action::Modify, &authz_request).await?;
+        if SWITCH_ATTACHED_SLED_CUBBIES.contains(&found) {
+            return Err(Error::internal_error(&format!(
+                "recording cubby {found} for {}: the cubby is switch-attached",
+                sled_expunge_request_context(request),
+            )));
+        }
+        let source = match request.state.kind() {
+            SledExpungeRequestStateKind::PoweringOff => {
+                match request.state.recorded_cubby().map(|cubby| cubby.slot) {
+                    None => SledExpungeSpSlotSource::FoundAfterAbsent,
+                    Some(previous) if previous == found => {
+                        return Err(Error::internal_error(&format!(
+                            "recording cubby {found} for {}: the request \
+                             already records that cubby",
+                            sled_expunge_request_context(request),
+                        )));
+                    }
+                    Some(_) => SledExpungeSpSlotSource::Relocated,
+                }
+            }
+            kind @ (SledExpungeRequestStateKind::WaitingForTrustQuorum
+            | SledExpungeRequestStateKind::Expunging
+            | SledExpungeRequestStateKind::Done
+            | SledExpungeRequestStateKind::Aborted
+            | SledExpungeRequestStateKind::InvariantViolation) => {
+                return Err(Error::internal_error(&format!(
+                    "recording cubby {found} for {}: the caller's copy is \
+                     {kind}, not powering_off",
+                    sled_expunge_request_context(request),
+                )));
+            }
+        };
+        let conn = self.pool_connection_authorized(opctx).await?;
+        let updated = update_at_generation_read(
+            &conn,
+            request,
+            now_db_precision(),
+            SledExpungeRequestChanges {
+                sp_slot: Some(Some(SpMgsSlot::from(found))),
+                sp_slot_source: Some(Some(DbSledExpungeSpSlotSource::from(
+                    source,
+                ))),
+                ..SledExpungeRequestChanges::default()
+            },
+        )
+        .await;
+        Self::sled_expunge_request_update_outcome(
+            &conn,
+            &authz_request,
+            request,
+            updated,
+        )
+        .await
+    }
+
+    /// For an unfinished sled expunge request, sets the last error.
+    pub async fn sled_expunge_request_set_last_error(
+        &self,
+        opctx: &OpContext,
+        request: &SledExpungeRequest,
+        last_error: String,
+    ) -> Result<SledExpungeRequestUpdateOutcome, Error> {
+        let authz_request = authz::SledExpungeRequest::new(
+            authz::FLEET,
+            request.id,
+            LookupType::by_id(request.id),
+        );
+        opctx.authorize(authz::Action::Modify, &authz_request).await?;
+        let conn = self.pool_connection_authorized(opctx).await?;
+        let kind = request.state.kind();
+        if kind.is_finished() {
+            return Err(Error::internal_error(&format!(
+                "setting last_error for {}: the caller's copy is {kind}, which \
+                 is finished",
+                sled_expunge_request_context(request),
+            )));
+        }
+        let updated = update_at_generation_read(
+            &conn,
+            request,
+            now_db_precision(),
+            SledExpungeRequestChanges {
+                last_error: Some(Some(last_error)),
+                ..SledExpungeRequestChanges::default()
+            },
+        )
+        .await;
+        Self::sled_expunge_request_update_outcome(
+            &conn,
+            &authz_request,
+            request,
+            updated,
+        )
+        .await
+    }
+
+    /// Turns the result of a conditional update into a
+    /// [`SledExpungeRequestUpdateOutcome`].
+    ///
+    /// If `updated` is `Ok(None)`, the row is re-read and returned as
+    /// [`SledExpungeRequestUpdateOutcome::Stale`].
+    async fn sled_expunge_request_update_outcome(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        authz_request: &authz::SledExpungeRequest,
+        request: &SledExpungeRequest,
+        updated: Result<Option<DbSledExpungeRequest>, DieselError>,
+    ) -> Result<SledExpungeRequestUpdateOutcome, Error> {
+        let to_public = |error| {
+            public_error_from_diesel(
+                error,
+                ErrorHandler::NotFoundByResource(authz_request),
+            )
+        };
+        match updated.map_err(to_public)? {
+            Some(updated) => Ok(SledExpungeRequestUpdateOutcome::Updated {
+                request: updated.into_sled_expunge_request(
+                    &id_ord_map! { HwBaseboardId {
+                        id: request.hw_baseboard_id.into(),
+                        part_number: request.baseboard_id.part_number.clone(),
+                        serial_number: request
+                            .baseboard_id
+                            .serial_number
+                            .clone(),
+                    } },
+                )?,
+            }),
+            None => {
+                let current =
+                    Self::sled_expunge_request_get_conn(conn, authz_request)
+                        .await
+                        .map_err(to_public)?;
+                Ok(SledExpungeRequestUpdateOutcome::Stale {
+                    current: load_and_decode_conn(conn, current)
+                        .await
+                        .map_err(to_public)??,
+                })
+            }
+        }
+    }
+
+    async fn sled_expunge_request_get_conn(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        authz_request: &authz::SledExpungeRequest,
+    ) -> Result<DbSledExpungeRequest, diesel::result::Error> {
+        dsl::sled_expunge_request
+            .filter(dsl::id.eq(to_db_typed_uuid(authz_request.id())))
+            .select(DbSledExpungeRequest::as_select())
+            .get_result_async(conn)
+            .await
+    }
 }
 
 type StateNe = NotEq<dsl::state, DbSledExpungeRequestState>;
@@ -616,6 +921,55 @@ async fn load_baseboards_conn(
     Ok(baseboards.into_iter().collect())
 }
 
+/// Writes `changes` and `time_modified` to a request row as a CAS on the
+/// generation number.
+///
+/// Returns the updated row, or `None` if the row didn't match.
+///
+/// Why use generation numbers at all? Most of the sled expunge state machine is
+/// linear so it doesn't need a generation number. But there are a few cases
+/// where duelling Nexuses can trample over each other. For example:
+///
+/// 1. Nexus 1 reads the request with cubby (A, relocated). The sled has actually
+///    moved to cubby B, so Nexus 1 finds cubby A empty and decides on
+///    `not_present` for A.
+/// 2. Meanwhile, Nexus 2 records (B, relocated). Then the sled moves back to
+///    cubby A, and Nexus 2 records (A, relocated).
+/// 3. Nexus 1 advances the request to `expunging` with `not_present` for A. The
+///    row has the slot and source that Nexus 1 read, so the write is accepted,
+///    even though the sled is back in cubby A and hasn't been powered off.
+///
+/// We could either dismiss these cases (they are largely theoretical) or always
+/// use a generation number. We choose the latter for ease of reasoning.
+pub(crate) async fn update_at_generation_read(
+    conn: &async_bb8_diesel::Connection<DbConnection>,
+    request: &SledExpungeRequest,
+    time_modified: DateTime<Utc>,
+    changes: SledExpungeRequestChanges,
+) -> Result<Option<DbSledExpungeRequest>, DieselError> {
+    let matches_generation_read = dsl::id
+        .eq(to_db_typed_uuid(request.id))
+        .and(dsl::generation.eq(DbTypedGeneration::from(request.generation)));
+    let bookkeeping = (
+        dsl::time_modified.eq(time_modified),
+        dsl::generation.eq(DbTypedGeneration::from(request.generation.next())),
+    );
+    diesel::update(dsl::sled_expunge_request)
+        .filter(matches_generation_read)
+        .set((changes, bookkeeping))
+        .returning(DbSledExpungeRequest::as_returning())
+        .get_result_async(conn)
+        .await
+        .optional()
+}
+
+fn sled_expunge_request_context(request: &SledExpungeRequest) -> String {
+    format!(
+        "sled expunge request {} for {} (rack {}, removal epoch {})",
+        request.id, request.baseboard_id, request.rack_id, request.tq_epoch,
+    )
+}
+
 async fn load_and_decode_conn(
     conn: &async_bb8_diesel::Connection<DbConnection>,
     row: DbSledExpungeRequest,
@@ -632,9 +986,13 @@ mod tests {
     use crate::db::pub_test_utils::TestDatabase;
     use crate::db::pub_test_utils::sled_expunge_request::TEST_INVARIANT_VIOLATION_REASON;
     use crate::db::pub_test_utils::sled_expunge_request::TEST_SP_SLOT;
+    use crate::db::pub_test_utils::sled_expunge_request::backdate_sled_expunge_request;
+    use crate::db::pub_test_utils::sled_expunge_request::decode;
+    use crate::db::pub_test_utils::sled_expunge_request::decode_with_baseboard_of;
     use crate::db::pub_test_utils::sled_expunge_request::insert_hw_baseboard_id;
     use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request;
     use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request_for_sled;
+    use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request_with_sp_slot;
     use crate::db::pub_test_utils::sled_expunge_request::new_sled_expunge_request;
     use crate::db::pub_test_utils::trust_quorum::TrustQuorumConfigDriver;
     use crate::db::pub_test_utils::trust_quorum::insert_hw_baseboard_ids;
@@ -642,12 +1000,14 @@ mod tests {
     use crate::db::pub_test_utils::trust_quorum::make_authz_tq;
     use itertools::iproduct;
     use nexus_db_model::DbSledExpungePowerOffOutcome;
-    use nexus_db_model::DbSledExpungeSpSlotSource;
     use nexus_db_model::SpMgsSlot;
     use nexus_types::external_api::sled::SledPolicy;
     use nexus_types::external_api::sled::SledProvisionPolicy;
     use nexus_types::sled_expunge::SWITCH_ATTACHED_SLED_CUBBIES;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
+    use nexus_types::sled_expunge::SledExpungePowerOff;
+    use nexus_types::sled_expunge::SledExpungePowerOffOutcome;
+    use nexus_types::sled_expunge::SledExpungePowerOffProgress;
     use nexus_types::sled_expunge::SledExpungeRecordedCubby;
     use nexus_types::sled_expunge::SledExpungeRequestFinishedState;
     use nexus_types::sled_expunge::SledExpungeRequestState;
@@ -691,6 +1051,41 @@ mod tests {
     /// pass in the ID of a sled that doesn't exist.
     fn authz_sled(sled_id: SledUuid) -> authz::Sled {
         authz::Sled::new(authz::FLEET, sled_id, LookupType::by_id(sled_id))
+    }
+
+    async fn fetch_row(
+        datastore: &DataStore,
+        request: &SledExpungeRequest,
+    ) -> DbSledExpungeRequest {
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        dsl::sled_expunge_request
+            .filter(dsl::id.eq(to_db_typed_uuid(request.id)))
+            .select(DbSledExpungeRequest::as_select())
+            .get_result_async(&*conn)
+            .await
+            .expect("read the request's row")
+    }
+
+    async fn set_last_error(
+        db: &TestDatabase,
+        opctx: &OpContext,
+        request: &SledExpungeRequest,
+        message: &str,
+    ) -> SledExpungeRequest {
+        let outcome = db
+            .datastore()
+            .sled_expunge_request_set_last_error(
+                opctx,
+                request,
+                message.to_string(),
+            )
+            .await
+            .expect("set last_error");
+        let SledExpungeRequestUpdateOutcome::Updated { request } = outcome
+        else {
+            panic!("set last_error on a current copy: {outcome:?}");
+        };
+        request
     }
 
     // --- The table's CHECK constraints and unique indexes ---
@@ -1245,7 +1640,55 @@ mod tests {
                 .sled_expunge_request_list_unfinished_batched(&opctx)
                 .await
                 .expect("a fleet viewer can list unfinished requests"),
-            vec![request],
+            vec![request.clone()],
+        );
+        let denied = [
+            datastore
+                .sled_expunge_request_advance(
+                    &opctx,
+                    &request,
+                    SledExpungeRequestAdvance::ToPoweringOff,
+                )
+                .await,
+            datastore.sled_expunge_request_abort(&opctx, &request).await,
+            datastore
+                .sled_expunge_request_record_invariant_violation(
+                    &opctx,
+                    &request,
+                    TEST_INVARIANT_VIOLATION_REASON.to_string(),
+                )
+                .await,
+            datastore
+                .sled_expunge_request_set_last_error(
+                    &opctx,
+                    &request,
+                    NEW_LAST_ERROR.to_string(),
+                )
+                .await,
+        ];
+        for result in denied {
+            assert_eq!(
+                result.expect_err("a fleet viewer is denied writes"),
+                Error::Forbidden,
+            );
+        }
+        assert_eq!(
+            datastore
+                .sled_expunge_request_record_sp_slot(
+                    &opctx,
+                    &request,
+                    OTHER_SP_SLOT,
+                )
+                .await
+                .expect_err("a fleet viewer is denied record_sp_slot"),
+            Error::Forbidden,
+        );
+        assert_eq!(
+            datastore
+                .sled_expunge_request_get(&opctx, request.id)
+                .await
+                .expect("got the request"),
+            request,
         );
         assert_eq!(
             create(
@@ -2239,6 +2682,613 @@ mod tests {
                 }
             }
         }
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    // --- Updates to existing requests ---
+
+    const PREVIOUS_LAST_ERROR: &str = "previous last error";
+    const NEW_LAST_ERROR: &str = "new last error";
+    const OTHER_SP_SLOT: u16 = TEST_SP_SLOT + 1;
+
+    fn inventory_cubby() -> SledExpungeRecordedCubby {
+        SledExpungeRecordedCubby {
+            slot: TEST_SP_SLOT,
+            source: SledExpungeSpSlotSource::AtCreation(
+                SledExpungeCreationSpSlotSource::Inventory,
+            ),
+        }
+    }
+
+    /// Inserts a request in `state`, gives it a previous `last_error`, and
+    /// backdates it so that a write's new `time_modified` is later. Returns
+    /// the current copy.
+    async fn insert_for_update(
+        db: &TestDatabase,
+        opctx: &OpContext,
+        state: SledExpungeRequestStateKind,
+        sp_slot: Option<u16>,
+    ) -> SledExpungeRequest {
+        let datastore = db.datastore();
+        let request = insert_sled_expunge_request_with_sp_slot(
+            datastore,
+            RackUuid::new_v4(),
+            &unique_baseboard(),
+            sp_slot,
+            Epoch(1),
+            state,
+        )
+        .await;
+        let request =
+            set_last_error(db, opctx, &request, PREVIOUS_LAST_ERROR).await;
+        backdate_sled_expunge_request(datastore, &request).await
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum UpdateKind {
+        Transition,
+        SetLastError,
+    }
+
+    /// Checks that an existing request was successfully updated.
+    ///
+    /// - The datastore returned the stored row as `Updated`.
+    /// - The row has the expected state.
+    /// - The generation went up by one, and `time_modified` moved forward.
+    /// - A transition moved `time_state_updated` to the new `time_modified`.
+    ///   Setting `last_error` left `time_state_updated` alone.
+    async fn assert_updated<F>(
+        datastore: &DataStore,
+        opctx: &OpContext,
+        outcome: SledExpungeRequestUpdateOutcome,
+        before: &SledExpungeRequest,
+        expected_state: F,
+        update: UpdateKind,
+        context: &str,
+    ) where
+        F: FnOnce(DateTime<Utc>) -> SledExpungeRequestState,
+    {
+        let after = datastore
+            .sled_expunge_request_get(opctx, before.id)
+            .await
+            .expect("got the request");
+        assert_eq!(
+            outcome,
+            SledExpungeRequestUpdateOutcome::Updated { request: after.clone() },
+            "{context}",
+        );
+        assert_eq!(after.generation, before.generation.next(), "{context}");
+        assert!(after.time_modified > before.time_modified, "{context}");
+        assert_eq!(
+            after.state,
+            expected_state(after.time_modified),
+            "{context}"
+        );
+        let expected_time_state_updated = match update {
+            UpdateKind::Transition => after.time_modified,
+            UpdateKind::SetLastError => before.time_state_updated,
+        };
+        assert_eq!(
+            after.time_state_updated, expected_time_state_updated,
+            "{context}",
+        );
+    }
+
+    /// Runs tests for each kind of update:
+    ///
+    /// - advance to a new state
+    /// - abort
+    /// - record invariant violation
+    /// - set last error
+    ///
+    /// Each update is performed on a request in a state where that call is
+    /// allowed, and the stored row is checked afterwards.
+    #[tokio::test]
+    async fn test_sled_expunge_request_updates() {
+        let logctx = dev::test_setup_log("test_sled_expunge_request_updates");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let datastore = db.datastore();
+        let opctx = &opctx_as(&db, authn::Context::internal_api());
+        let cubby = Some(inventory_cubby());
+
+        let before = insert_for_update(
+            &db,
+            opctx,
+            SledExpungeRequestStateKind::WaitingForTrustQuorum,
+            Some(TEST_SP_SLOT),
+        )
+        .await;
+        let outcome = datastore
+            .sled_expunge_request_advance(
+                opctx,
+                &before,
+                SledExpungeRequestAdvance::ToPoweringOff,
+            )
+            .await
+            .expect("advanced to powering_off");
+        assert_updated(
+            datastore,
+            opctx,
+            outcome,
+            &before,
+            |_| SledExpungeRequestState::PoweringOff {
+                cubby,
+                last_error: None,
+            },
+            UpdateKind::Transition,
+            "advance to powering_off",
+        )
+        .await;
+
+        let before = insert_for_update(
+            &db,
+            opctx,
+            SledExpungeRequestStateKind::PoweringOff,
+            Some(TEST_SP_SLOT),
+        )
+        .await;
+        let outcome = datastore
+            .sled_expunge_request_advance(
+                opctx,
+                &before,
+                SledExpungeRequestAdvance::ToExpunging {
+                    outcome: SledExpungePowerOffOutcome::PoweredOff,
+                },
+            )
+            .await
+            .expect("advanced to expunging");
+        assert_updated(
+            datastore,
+            opctx,
+            outcome,
+            &before,
+            |_| SledExpungeRequestState::Expunging {
+                power_off: SledExpungePowerOff::PoweredOff {
+                    cubby: inventory_cubby(),
+                },
+                last_error: None,
+            },
+            UpdateKind::Transition,
+            "advance to expunging in a cubby",
+        )
+        .await;
+
+        let before = insert_for_update(
+            &db,
+            opctx,
+            SledExpungeRequestStateKind::PoweringOff,
+            None,
+        )
+        .await;
+        let outcome = datastore
+            .sled_expunge_request_advance(
+                opctx,
+                &before,
+                SledExpungeRequestAdvance::ToExpunging {
+                    outcome: SledExpungePowerOffOutcome::NotFound,
+                },
+            )
+            .await
+            .expect("advanced to expunging");
+        assert_updated(
+            datastore,
+            opctx,
+            outcome,
+            &before,
+            |_| SledExpungeRequestState::Expunging {
+                power_off: SledExpungePowerOff::NotFound {
+                    last_known_cubby: None,
+                },
+                last_error: None,
+            },
+            UpdateKind::Transition,
+            "advance to expunging, not found",
+        )
+        .await;
+
+        let before = insert_for_update(
+            &db,
+            opctx,
+            SledExpungeRequestStateKind::WaitingForTrustQuorum,
+            Some(TEST_SP_SLOT),
+        )
+        .await;
+        let outcome = datastore
+            .sled_expunge_request_abort(opctx, &before)
+            .await
+            .expect("aborted");
+        assert_updated(
+            datastore,
+            opctx,
+            outcome,
+            &before,
+            |time_completed| SledExpungeRequestState::Aborted {
+                cubby,
+                time_completed,
+            },
+            UpdateKind::Transition,
+            "abort",
+        )
+        .await;
+
+        let before = insert_for_update(
+            &db,
+            opctx,
+            SledExpungeRequestStateKind::PoweringOff,
+            Some(TEST_SP_SLOT),
+        )
+        .await;
+        let outcome = datastore
+            .sled_expunge_request_record_invariant_violation(
+                opctx,
+                &before,
+                TEST_INVARIANT_VIOLATION_REASON.to_string(),
+            )
+            .await
+            .expect("recorded an invariant violation");
+        assert_updated(
+            datastore,
+            opctx,
+            outcome,
+            &before,
+            |time_completed| SledExpungeRequestState::InvariantViolation {
+                power_off: SledExpungePowerOffProgress::Pending { cubby },
+                reason: TEST_INVARIANT_VIOLATION_REASON.to_string(),
+                time_completed,
+            },
+            UpdateKind::Transition,
+            "invariant violation while powering off",
+        )
+        .await;
+
+        let before = insert_for_update(
+            &db,
+            opctx,
+            SledExpungeRequestStateKind::Expunging,
+            Some(TEST_SP_SLOT),
+        )
+        .await;
+        let SledExpungeRequestState::Expunging { power_off, .. } = before.state
+        else {
+            panic!("inserted an expunging request: {before:?}");
+        };
+        let outcome = datastore
+            .sled_expunge_request_record_invariant_violation(
+                opctx,
+                &before,
+                TEST_INVARIANT_VIOLATION_REASON.to_string(),
+            )
+            .await
+            .expect("recorded an invariant violation");
+        assert_updated(
+            datastore,
+            opctx,
+            outcome,
+            &before,
+            |time_completed| SledExpungeRequestState::InvariantViolation {
+                power_off: SledExpungePowerOffProgress::Settled(power_off),
+                reason: TEST_INVARIANT_VIOLATION_REASON.to_string(),
+                time_completed,
+            },
+            UpdateKind::Transition,
+            "invariant violation while expunging",
+        )
+        .await;
+
+        let before = insert_for_update(
+            &db,
+            opctx,
+            SledExpungeRequestStateKind::PoweringOff,
+            Some(TEST_SP_SLOT),
+        )
+        .await;
+        let outcome = datastore
+            .sled_expunge_request_set_last_error(
+                opctx,
+                &before,
+                NEW_LAST_ERROR.to_string(),
+            )
+            .await
+            .expect("set last_error");
+        assert_updated(
+            datastore,
+            opctx,
+            outcome,
+            &before,
+            |_| SledExpungeRequestState::PoweringOff {
+                cubby,
+                last_error: Some(NEW_LAST_ERROR.to_string()),
+            },
+            UpdateKind::SetLastError,
+            "set last_error",
+        )
+        .await;
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// Tests the ways in which updates are refused.
+    #[tokio::test]
+    async fn test_sled_expunge_request_update_refusals() {
+        let logctx =
+            dev::test_setup_log("test_sled_expunge_request_update_refusals");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let datastore = db.datastore();
+        let opctx = &opctx_as(&db, authn::Context::internal_api());
+
+        // The request is updated after we read it (e.g. by another Nexus
+        // instance).
+        let stale = insert_for_update(
+            &db,
+            opctx,
+            SledExpungeRequestStateKind::WaitingForTrustQuorum,
+            Some(TEST_SP_SLOT),
+        )
+        .await;
+        // (Simulate a stale read by writing to the row again -- we choose
+        // backdating for convenience but any other generation bump would also
+        // work.)
+        let current = backdate_sled_expunge_request(datastore, &stale).await;
+        let current_row = fetch_row(datastore, &current).await;
+        assert_eq!(
+            datastore
+                .sled_expunge_request_advance(
+                    opctx,
+                    &stale,
+                    SledExpungeRequestAdvance::ToPoweringOff,
+                )
+                .await
+                .expect("a stale write returns Ok"),
+            SledExpungeRequestUpdateOutcome::Stale { current: current.clone() },
+        );
+        assert_eq!(fetch_row(datastore, &current).await, current_row);
+
+        let powering_off = insert_for_update(
+            &db,
+            opctx,
+            SledExpungeRequestStateKind::PoweringOff,
+            Some(TEST_SP_SLOT),
+        )
+        .await;
+        let powering_off_row = fetch_row(datastore, &powering_off).await;
+        // Abort isn't legal from `powering_off`, so this is a programming error.
+        let result =
+            datastore.sled_expunge_request_abort(opctx, &powering_off).await;
+        let Err(Error::InternalError { .. }) = result else {
+            panic!("aborting a powering_off copy: {result:?}");
+        };
+        assert_eq!(fetch_row(datastore, &powering_off).await, powering_off_row);
+
+        // `powered_off` on a request with no recorded cubby is refused by a
+        // CHECK constraint.
+        let no_cubby = insert_for_update(
+            &db,
+            opctx,
+            SledExpungeRequestStateKind::PoweringOff,
+            None,
+        )
+        .await;
+        let no_cubby_row = fetch_row(datastore, &no_cubby).await;
+        let result = datastore
+            .sled_expunge_request_advance(
+                opctx,
+                &no_cubby,
+                SledExpungeRequestAdvance::ToExpunging {
+                    outcome: SledExpungePowerOffOutcome::PoweredOff,
+                },
+            )
+            .await;
+        let Err(Error::InternalError { .. }) = result else {
+            panic!("powered_off with no recorded cubby: {result:?}");
+        };
+        assert_eq!(fetch_row(datastore, &no_cubby).await, no_cubby_row);
+
+        // A request that doesn't exist.
+        let missing_baseboard = HwBaseboardId::from(unique_baseboard());
+        let missing = decode(
+            new_sled_expunge_request(
+                RackUuid::new_v4(),
+                SledUuid::new_v4(),
+                missing_baseboard.id(),
+                Epoch(2),
+                SledExpungeRequestStateKind::PoweringOff,
+            ),
+            missing_baseboard,
+        );
+        let not_found = Error::ObjectNotFound {
+            type_name: ResourceType::SledExpungeRequest,
+            lookup_type: LookupType::ById(missing.id.into_untyped_uuid()),
+        };
+        assert_eq!(
+            datastore
+                .sled_expunge_request_record_invariant_violation(
+                    opctx,
+                    &missing,
+                    TEST_INVARIANT_VIOLATION_REASON.to_string(),
+                )
+                .await
+                .expect_err("a write to a missing request fails"),
+            not_found,
+        );
+        assert_eq!(
+            datastore
+                .sled_expunge_request_record_sp_slot(
+                    opctx,
+                    &missing,
+                    OTHER_SP_SLOT
+                )
+                .await
+                .expect_err("recording a cubby on a missing request fails"),
+            not_found,
+        );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    #[tokio::test]
+    async fn test_sled_expunge_request_record_sp_slot() {
+        let logctx =
+            dev::test_setup_log("test_sled_expunge_request_record_sp_slot");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let datastore = db.datastore();
+        let opctx = &opctx_as(&db, authn::Context::internal_api());
+        let recorded = OTHER_SP_SLOT;
+
+        for (&state, sp_slot) in iproduct!(
+            SledExpungeRequestStateKind::ALL,
+            [None, Some(TEST_SP_SLOT)]
+        ) {
+            let request = insert_sled_expunge_request_with_sp_slot(
+                datastore,
+                RackUuid::new_v4(),
+                &unique_baseboard(),
+                sp_slot,
+                Epoch(1),
+                state,
+            )
+            .await;
+            let request = match state.as_unfinished() {
+                Some(_) => {
+                    set_last_error(&db, opctx, &request, NEW_LAST_ERROR).await
+                }
+                None => request,
+            };
+            let before =
+                backdate_sled_expunge_request(datastore, &request).await;
+            let before_row = fetch_row(datastore, &before).await;
+            let context = format!("{state} with sp_slot {sp_slot:?}");
+            let expected_source = match sp_slot {
+                None => SledExpungeSpSlotSource::FoundAfterAbsent,
+                Some(_) => SledExpungeSpSlotSource::Relocated,
+            };
+            let result = datastore
+                .sled_expunge_request_record_sp_slot(opctx, &before, recorded)
+                .await;
+            let records = match state {
+                SledExpungeRequestStateKind::PoweringOff => true,
+                SledExpungeRequestStateKind::WaitingForTrustQuorum
+                | SledExpungeRequestStateKind::Expunging
+                | SledExpungeRequestStateKind::Done
+                | SledExpungeRequestStateKind::Aborted
+                | SledExpungeRequestStateKind::InvariantViolation => false,
+            };
+            // A new SP slot can only be recorded in the `powering_off` state.
+            if !records {
+                let Err(Error::InternalError { .. }) = result else {
+                    panic!(
+                        "{context}: expected an internal error, got {result:?}"
+                    );
+                };
+                assert_eq!(
+                    datastore
+                        .sled_expunge_request_get(opctx, before.id)
+                        .await
+                        .expect("got the request"),
+                    before,
+                    "{context}",
+                );
+                continue;
+            }
+            let outcome =
+                result.unwrap_or_else(|error| panic!("{context}: {error}"));
+            let after_row = fetch_row(datastore, &before).await;
+            let after = decode_with_baseboard_of(after_row.clone(), &before);
+            assert_eq!(
+                outcome,
+                SledExpungeRequestUpdateOutcome::Updated {
+                    request: after.clone()
+                },
+                "{context}",
+            );
+            assert!(
+                after.time_modified > before.time_modified,
+                "{context}: recording sp_slot moves time_modified forward",
+            );
+            assert_eq!(
+                after.time_state_updated, before.time_state_updated,
+                "{context}: recording sp_slot leaves time_state_updated alone",
+            );
+            assert_eq!(
+                after_row,
+                DbSledExpungeRequest {
+                    sp_slot: Some(SpMgsSlot::from(recorded)),
+                    sp_slot_source: Some(DbSledExpungeSpSlotSource::from(
+                        expected_source
+                    )),
+                    time_modified: after_row.time_modified,
+                    generation: after_row.generation,
+                    ..before_row
+                },
+                "{context}",
+            );
+            assert_eq!(
+                after.generation,
+                before.generation.next(),
+                "{context}: recording sp_slot bumps the generation",
+            );
+
+            // Setting the same slot again is treated as a programming error (we
+            // want the caller to check before doing a generation bump).
+            assert_eq!(
+                datastore
+                    .sled_expunge_request_record_sp_slot(
+                        opctx, &after, recorded,
+                    )
+                    .await
+                    .expect_err("recording the same slot again fails"),
+                Error::internal_error(&format!(
+                    "recording cubby {recorded} for {}: the request already \
+                     records that cubby",
+                    sled_expunge_request_context(&after),
+                )),
+                "{context}",
+            );
+            assert_eq!(
+                datastore
+                    .sled_expunge_request_get(opctx, after.id)
+                    .await
+                    .expect("got the request"),
+                after,
+                "{context}",
+            );
+        }
+
+        let request = insert_sled_expunge_request_with_sp_slot(
+            datastore,
+            RackUuid::new_v4(),
+            &unique_baseboard(),
+            None,
+            Epoch(1),
+            SledExpungeRequestStateKind::PoweringOff,
+        )
+        .await;
+        let switch_attached = SWITCH_ATTACHED_SLED_CUBBIES[0];
+        assert_eq!(
+            datastore
+                .sled_expunge_request_record_sp_slot(
+                    opctx,
+                    &request,
+                    switch_attached,
+                )
+                .await
+                .expect_err("recording a switch-attached cubby is refused"),
+            Error::internal_error(&format!(
+                "recording cubby {switch_attached} for {}: the cubby is \
+                 switch-attached",
+                sled_expunge_request_context(&request),
+            )),
+        );
+        assert_eq!(
+            datastore
+                .sled_expunge_request_get(&opctx, request.id)
+                .await
+                .expect("got the request"),
+            request,
+        );
 
         db.terminate().await;
         logctx.cleanup_successful();
