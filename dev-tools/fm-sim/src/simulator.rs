@@ -287,9 +287,14 @@ mod tests {
 
         let node = sim.node(SimStateId(1)).expect("the mutation added it");
         assert_eq!(node.origin, command(0, "time advance 1m"));
+    }
+
+    #[test]
+    fn node_fails_for_unknown_id() {
+        let sim = Simulator::new();
         assert_matches!(
-            sim.node(SimStateId(2)),
-            Err(SessionError::NoSuchState(SimStateId(2)))
+            sim.node(SimStateId(1)),
+            Err(SessionError::NoSuchState(SimStateId(1)))
         );
     }
 
