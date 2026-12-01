@@ -1502,7 +1502,7 @@ mod tests {
                         source: SledExpungeSpSlotSource::AtCreation(source),
                     })
                 }
-                SledExpungeCreationPresence::Gone => None,
+                SledExpungeCreationPresence::Absent => None,
             };
             assert_eq!(
                 request,
@@ -1631,7 +1631,7 @@ mod tests {
                 .await;
 
             let retry_input = CreateInput {
-                presence: SledExpungeCreationPresence::Gone,
+                presence: SledExpungeCreationPresence::Absent,
                 ..fixture.create_input(opctx)
             };
             let writes = fixture.create_writes(&db).await;
