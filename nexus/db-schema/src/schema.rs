@@ -1925,6 +1925,7 @@ table! {
 
         rack_subnet -> Inet,
         join_service_ip -> Inet,
+        join_service_port -> Int4,
     }
 }
 

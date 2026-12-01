@@ -1798,7 +1798,7 @@ INFO some zones not yet up-to-date, zones_currently_updating: [ZonePropagationIn
 INFO some zones not yet up-to-date, zones_currently_updating: [ZonePropagationIncomplete { zone_id: 4c6a45f3-6754-4082-a7dd-11d59b0127b1 (omicron_zone), zone_kind: Nexus, reason: MissingInInventory { bp_image_source: Artifact { version: Available { version: ArtifactVersion("1.0.0") }, hash: ArtifactHash(HexArray(7033ac7186a9e1f01a1a9e46d4e8756f3c953cf3cc30e333ceaa0a6bc0d55961)) } } }, ZonePropagationIncomplete { zone_id: 9882b9e4-9a10-48ef-bf78-0cc1317dadfe (omicron_zone), zone_kind: Nexus, reason: MissingInInventory { bp_image_source: Artifact { version: Available { version: ArtifactVersion("1.0.0") }, hash: ArtifactHash(HexArray(7033ac7186a9e1f01a1a9e46d4e8756f3c953cf3cc30e333ceaa0a6bc0d55961)) } } }, ZonePropagationIncomplete { zone_id: a40e7821-3ec7-4aa9-995d-7d26ecec7d0f (omicron_zone), zone_kind: Nexus, reason: MissingInInventory { bp_image_source: Artifact { version: Available { version: ArtifactVersion("1.0.0") }, hash: ArtifactHash(HexArray(7033ac7186a9e1f01a1a9e46d4e8756f3c953cf3cc30e333ceaa0a6bc0d55961)) } } }]
 generated blueprint d60afc57-f15d-476c-bd0f-b1071e2bb976 based on parent blueprint 9034c710-3e57-45f3-99e5-4316145e87ac
 blueprint source: planner with report:
-operator status: summary: Waiting for a control plane zone to start
+operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: nexus
 planning report:
 * zone updates waiting on zone propagation to inventory
@@ -1848,7 +1848,7 @@ INFO some zones not yet up-to-date, zones_currently_updating: [ZonePropagationIn
 INFO some zones not yet up-to-date, zones_currently_updating: [ZonePropagationIncomplete { zone_id: 4c6a45f3-6754-4082-a7dd-11d59b0127b1 (omicron_zone), zone_kind: Nexus, reason: MissingInInventory { bp_image_source: Artifact { version: Available { version: ArtifactVersion("1.0.0") }, hash: ArtifactHash(HexArray(7033ac7186a9e1f01a1a9e46d4e8756f3c953cf3cc30e333ceaa0a6bc0d55961)) } } }, ZonePropagationIncomplete { zone_id: 9882b9e4-9a10-48ef-bf78-0cc1317dadfe (omicron_zone), zone_kind: Nexus, reason: MissingInInventory { bp_image_source: Artifact { version: Available { version: ArtifactVersion("1.0.0") }, hash: ArtifactHash(HexArray(7033ac7186a9e1f01a1a9e46d4e8756f3c953cf3cc30e333ceaa0a6bc0d55961)) } } }, ZonePropagationIncomplete { zone_id: a40e7821-3ec7-4aa9-995d-7d26ecec7d0f (omicron_zone), zone_kind: Nexus, reason: MissingInInventory { bp_image_source: Artifact { version: Available { version: ArtifactVersion("1.0.0") }, hash: ArtifactHash(HexArray(7033ac7186a9e1f01a1a9e46d4e8756f3c953cf3cc30e333ceaa0a6bc0d55961)) } } }]
 generated blueprint a5a8f242-ffa5-473c-8efd-2acf2dc0b736 based on parent blueprint d60afc57-f15d-476c-bd0f-b1071e2bb976
 blueprint source: planner with report:
-operator status: summary: Waiting for a control plane zone to start
+operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: nexus
 planning report:
 * zone updates waiting on zone propagation to inventory
@@ -2099,7 +2099,7 @@ INFO skipping board for MGS-driven update (no update necessary), serial_number: 
 INFO ran out of boards for MGS-driven update
 generated blueprint 8f2d1f39-7c88-4701-aa43-56bf281b28c1 based on parent blueprint ce365dff-2cdb-4f35-a186-b15e20e1e700
 blueprint source: planner with report:
-operator status: summary: Waiting for a control plane zone to start
+operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: nexus
 planning report:
 * 1 out-of-date zone expunged:
@@ -2231,7 +2231,7 @@ INFO skipping board for MGS-driven update (no update necessary), serial_number: 
 INFO ran out of boards for MGS-driven update
 generated blueprint 12d602a6-5ab4-487a-b94e-eb30cdf30300 based on parent blueprint 8f2d1f39-7c88-4701-aa43-56bf281b28c1
 blueprint source: planner with report:
-operator status: summary: Waiting for a control plane zone to start
+operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: nexus
 planning report:
 * 1 out-of-date zone expunged:
@@ -2359,7 +2359,7 @@ INFO skipping board for MGS-driven update (no update necessary), serial_number: 
 INFO ran out of boards for MGS-driven update
 generated blueprint 61a93ea3-c872-48e0-aace-e86b0c52b839 based on parent blueprint 12d602a6-5ab4-487a-b94e-eb30cdf30300
 blueprint source: planner with report:
-operator status: summary: Waiting for a control plane zone to start
+operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: nexus
 planning report:
 * 1 out-of-date zone expunged:

@@ -89,8 +89,8 @@ impl DataStore {
             .collect()
     }
 
-    /// Lists every unfinished sled expunge request, across all
-    /// racks, for the `sled_expunge` background task.
+    /// Lists every unfinished sled expunge request for the `sled_expunge`
+    /// background task.
     ///
     /// The read is paginated and not inside a transaction so it isn't
     /// necessarily a consistent snapshot. Callers must always compare-and-set
