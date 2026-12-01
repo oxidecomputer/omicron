@@ -425,7 +425,7 @@ async fn test_omdb_success_cases() {
             "reconfigurator-config",
             "set",
             "--sled-update-reboot-policy",
-            "evacuate",
+            "immediate-no-evacuation",
         ],
         &["nexus", "reconfigurator-config", "show", "current"],
         &["reconfigurator", "export", tmppath.as_str()],

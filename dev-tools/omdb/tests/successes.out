@@ -2553,7 +2553,7 @@ reconfigurator config updated to version 2:
     blueprint pruner enabled::   true (unchanged)
     blueprint pruner nkeep::::   1000 (unchanged)
     disruption policy:::::::::   terminate (unchanged)
-    sled update reboot policy:   immediate (no evacuation) (unchanged)
+    sled update reboot policy:   evacuate (unchanged)
 ---------------------------------------------
 stderr:
 note: using Nexus URL http://127.0.0.1:REDACTED_PORT/
@@ -2568,12 +2568,12 @@ reconfigurator config updated to version 3:
     blueprint pruner enabled::   true (unchanged)
     blueprint pruner nkeep::::   1000 (unchanged)
 *   disruption policy:::::::::   terminate -> live-migrate or terminate
-    sled update reboot policy:   immediate (no evacuation) (unchanged)
+    sled update reboot policy:   evacuate (unchanged)
 ---------------------------------------------
 stderr:
 note: using Nexus URL http://127.0.0.1:REDACTED_PORT/
 =============================================
-EXECUTING COMMAND: omdb ["-w", "nexus", "reconfigurator-config", "set", "--sled-update-reboot-policy", "evacuate"]
+EXECUTING COMMAND: omdb ["-w", "nexus", "reconfigurator-config", "set", "--sled-update-reboot-policy", "immediate-no-evacuation"]
 termination: Exited(0)
 ---------------------------------------------
 stdout:
@@ -2583,7 +2583,7 @@ reconfigurator config updated to version 4:
     blueprint pruner enabled::   true (unchanged)
     blueprint pruner nkeep::::   1000 (unchanged)
     disruption policy:::::::::   live-migrate or terminate (unchanged)
-*   sled update reboot policy:   immediate (no evacuation) -> evacuate
+*   sled update reboot policy:   evacuate -> immediate (no evacuation)
 ---------------------------------------------
 stderr:
 note: using Nexus URL http://127.0.0.1:REDACTED_PORT/
@@ -2601,7 +2601,7 @@ Reconfigurator config:
     planner enabled: true
     planner config:
         disruption policy : live-migrate or terminate
-        sled update reboot policy: evacuate
+        sled update reboot policy: immediate (no evacuation)
 
 ---------------------------------------------
 stderr:
