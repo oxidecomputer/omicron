@@ -164,8 +164,8 @@ impl DataStore {
             .collect()
     }
 
-    /// Lists every unfinished sled expunge request, across all
-    /// racks, for the `sled_expunge` background task.
+    /// Lists every unfinished sled expunge request for the `sled_expunge`
+    /// background task.
     ///
     /// The read is paginated and not inside a transaction so it isn't
     /// necessarily a consistent snapshot. This is fine because every write
@@ -1945,7 +1945,7 @@ mod tests {
                         source: SledExpungeSpSlotSource::AtCreation(source),
                     })
                 }
-                SledExpungeCreationPresence::Gone => None,
+                SledExpungeCreationPresence::Absent => None,
             };
             assert_eq!(
                 request,
@@ -2074,7 +2074,7 @@ mod tests {
                 .await;
 
             let retry_input = CreateInput {
-                presence: SledExpungeCreationPresence::Gone,
+                presence: SledExpungeCreationPresence::Absent,
                 ..fixture.create_input(opctx)
             };
             let writes = fixture.create_writes(&db).await;
