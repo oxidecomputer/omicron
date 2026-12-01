@@ -356,16 +356,23 @@ async fn sis_destroy_vmm_record(
     );
 
     let db_instance = params.db_instance;
+    let instance_id = InstanceUuid::from_untyped_uuid(db_instance.id());
     let propolis_id = sagactx.lookup::<PropolisUuid>("propolis_id")?;
     info!(
         osagactx.log(),
         "destroying vmm record for start saga unwind";
-        "instance_id" => %db_instance.id(),
+        "instance_id" => %instance_id,
         "propolis_id" => %propolis_id,
         "start_reason" => ?params.reason,
     );
 
-    osagactx.datastore().vmm_mark_saga_unwound(&opctx, &propolis_id).await?;
+    super::instance_common::ensure_vmm_record_unwound(
+        &sagactx,
+        &opctx,
+        &instance_id,
+        &propolis_id,
+    )
+    .await;
 
     // Now that the VMM record has been marked as `SagaUnwound`, the instance
     // may be permitted to reincarnate. If it is, and the reason for it to be
@@ -391,7 +398,7 @@ async fn sis_destroy_vmm_record(
         info!(
             osagactx.log(),
             "start saga unwound; instance may reincarnate";
-            "instance_id" => %db_instance.id(),
+            "instance_id" => %instance_id,
             "auto_restart_config" => ?db_instance.auto_restart,
             "start_reason" => ?params.reason,
         );
@@ -405,7 +412,7 @@ async fn sis_destroy_vmm_record(
             osagactx.log(),
             "start saga unwound; instance may reincarnate during the next \
              periodic run of the instance reincarnation background task";
-            "instance_id" => %db_instance.id(),
+            "instance_id" => %instance_id,
             "auto_restart_config" => ?db_instance.auto_restart,
             "start_reason" => ?params.reason,
             "karmic_status" => ?karmic_status,
@@ -414,7 +421,7 @@ async fn sis_destroy_vmm_record(
         debug!(
             osagactx.log(),
             "start saga unwound; but instance will not reincarnate";
-            "instance_id" => %db_instance.id(),
+            "instance_id" => %instance_id,
             "auto_restart_config" => ?db_instance.auto_restart,
             "start_reason" => ?params.reason,
             "karmic_status" => ?karmic_status,
@@ -1081,151 +1088,20 @@ async fn sis_noop(_sagactx: NexusActionContext) -> Result<(), ActionError> {
 async fn sis_ensure_unregistered(
     sagactx: NexusActionContext,
 ) -> Result<(), anyhow::Error> {
-    use nexus_db_queries::db::datastore::vmm::MarkSagaUnwoundOutcome as Outcome;
-
-    let osagactx = sagactx.user_data();
     let params = sagactx.saga_params::<Params>()?;
-    let opctx = crate::context::op_context_for_saga_action(
-        &sagactx,
-        &params.serialized_authn,
-    );
 
     let instance_id = InstanceUuid::from_untyped_uuid(params.db_instance.id());
     let propolis_id = sagactx.lookup::<PropolisUuid>("propolis_id")?;
     let sled_id = sagactx.lookup::<SledUuid>("sled_id")?;
 
-    // `ensure_vmm_unregistered` will not retry errors checking if the sled is
-    // out of service (which may include potentially transient errors querying
-    // the database), nor will it retry errors from the sled-agent that
-    // progenitor-extras considers "permanent". Therefore, we wrap the entire
-    // thing in a second retry loop, so that the saga doesn't get stuck.
-    retry_notify_ext(
-        retry_policy_internal_service(),
-        || async {
-            // First, we must mark the VMM as `Cancelling` so that no one else
-            // (say, a stop request or the instance-watcher background task)
-            // will attempt to send requests to the sled-agent which we are
-            // about to instruct to disown the instance.
-            //
-            // This is safe to do HERE (and here ONLY) for the following
-            // reasons:
-            //
-            // 1. This undo action will continually retry the sled-agent
-            //    request to unregister the VMM indefinitely until we are
-            //    certain it is FOR SURE GONE (either because the sled-agent
-            //    said so or because the sled itself was erased from our
-            //    understanding of the universe).
-            //
-            //    If we did not do that, a failed call to the sled-agent would
-            //    leak the actual Propolis process, leaving it running while the
-            //    database would indicate that it does not exist.
-            //
-            // 2. We are in a saga node that will be re-run if we die between
-            //    when we mark the database record as cancelling and when we
-            //    try to unregister the VMM. If we did this outside of a saga
-            //    context, Nexus could crash between when we put the VMM record
-            //    in the "no longer exists" state and when we actually made it
-            //    no longer exist, but here, the saga node will be executed
-            //    elsewhere if we die between those two steps.
-            //
-            // 3. Finally, and due to the consequences of (2) above, because
-            //    `vmm_mark_saga_unwinding` succeeds idempotently if the VMM
-            //    record is already on a state in which it is not considered to
-            //    exist on a sled. This could occur either because a previous
-            //    execution of this node had already done so, or if the VMM
-            //    record was marked as `Cancelling` by an instance stop request
-            //    which is what caused this saga to unwind in the first place.
-            //
-            match osagactx
-                .datastore()
-                .vmm_mark_saga_unwinding(&opctx, &propolis_id)
-                .await
-            {
-                // We have successfully changed the VMM record to `Cancelling`.
-                Ok(Outcome::StateChanged { .. }) => {
-                    info!(
-                        osagactx.log(),
-                        "start saga unwind: marked VMM as `Cancelling`, \
-                         continuing to unwind...";
-                        "instance_id" => %instance_id,
-                        "propolis_id" => %propolis_id,
-                    );
-                }
-                // The VMM record was already in a potentially-non-existent
-                // state. This is either due to a previous execution of this
-                // action, a concurrent stop request putting it in `Cancelling`
-                // and causing us to unwind, or the sled-agent transitioning the
-                // VMM to `Failed` or `Destroyed` on its own (which currently
-                // doesn't happen, but might in future...). If it is already in
-                // a state where other parts of Nexus will no longer try to
-                // interact with it on the sled, we can safely continue
-                // unwinding.
-                Ok(Outcome::StateChangeNotNeeded { current_state }) => {
-                    info!(
-                        osagactx.log(),
-                        "start saga unwind: VMM already in a potentially \
-                         non-existent state, continuing to unwind...";
-                        "instance_id" => %instance_id,
-                        "propolis_id" => %propolis_id,
-                        "state" => ?current_state,
-                    );
-                }
-                // If the VMM record has been deleted, then the query that marks
-                // it as `Cancelling` not doing that is totally fine: we no
-                // longer need to ensure it is in a non-existent state, since no
-                // other actor that might otherwise try to send requests to the
-                // sled-agent about it will ever see any evidence of its
-                // existence anyway! We can now safely proceed to telling the
-                // sled-agent to disown it.
-                //
-                // N.B. that `vmm_mark_saga_unwinding` does not actually return
-                // `Err(ObjectNotFound)` if the VMM record has been deleted, it
-                // returns `Ok(Outcome::VmmDeleted)`. But, we may as well handle
-                // the `ObjectNotFound` error here too, just in case one slips
-                // in somehow.
-                Ok(Outcome::VmmDeleted) | Err(Error::ObjectNotFound { .. }) => {
-                    info!(
-                        osagactx.log(),
-                        "start saga unwind: the VMM record created by this \
-                         has been deleted while we are still unwinding. \
-                         continuing to unwind anyway...";
-                        "instance_id" => %instance_id,
-                        "propolis_id" => %propolis_id,
-                    );
-                }
-                // Any other error must result in us retrying the query until
-                // the database record no longer indicates that the VMM exists
-                // on the sled. We must bail out here and retry before
-                // attempting to unregister the VMM from the sled, since the VMM
-                // record's state must be changed before we can do that.
-                Err(e) => return Err(BackoffError::transient(e)),
-            };
-
-            // Now, we can safely instruct the sled-agent to unregister the VMM.
-            super::instance_common::ensure_vmm_unregistered(
-                &sagactx,
-                &opctx,
-                instance_id,
-                propolis_id,
-                sled_id,
-            )
-            .await
-            .map_err(BackoffError::transient)
-        },
-        |error, call_count, total_duration| {
-            warn!(
-                osagactx.log(),
-                "start saga: failed to unregister VMM; retrying";
-                "instance_id" => %instance_id,
-                "propolis_id" => %propolis_id,
-                "sled_id" => %sled_id,
-                "call_count" => call_count,
-                "total_duration" => ?total_duration,
-                InlineErrorChain::new(&error),
-            );
-        },
+    super::instance_common::ensure_vmm_unregistered(
+        &sagactx,
+        &params.serialized_authn,
+        instance_id,
+        propolis_id,
+        sled_id,
     )
-    .await?;
+    .await;
 
     Ok(())
 }
@@ -1426,8 +1302,7 @@ mod test {
                 anti_affinity_groups: Vec::new(),
                 multicast_groups: Vec::new(),
                 enable_jumbo_frames: false,
-                shutdown_policy:
-                    instance_types::InstanceShutdownPolicy::default(),
+                stop_timeout_seconds: Default::default(),
             },
         )
         .await
@@ -1608,13 +1483,9 @@ mod test {
             .expect("unable to update switch1 settings");
 
         // Shutdown one of the switch daemons
-        let switch0_port = {
-            let dendrite_guard = cptestctx.dendrite.read().unwrap();
-            dendrite_guard
-                .get(&SwitchSlot::Switch0)
-                .expect("a dendrite instance should exist for switch0")
-                .port()
-        };
+        let switch0_port = cptestctx
+            .dendrite_port(SwitchSlot::Switch0)
+            .expect("a dendrite instance should exist for switch0");
         cptestctx.stop_dendrite(SwitchSlot::Switch0).await;
 
         let log = &opctx.log;
@@ -1657,13 +1528,9 @@ mod test {
 
         assert_eq!(vmm_state, nexus_db_model::VmmState::Running);
 
-        let port = {
-            let dendrite_guard = cptestctx.dendrite.read().unwrap();
-            dendrite_guard
-                .get(&SwitchSlot::Switch1)
-                .expect("two dendrites should be present in test context")
-                .port()
-        };
+        let port = cptestctx
+            .dendrite_port(SwitchSlot::Switch1)
+            .expect("two dendrites should be present in test context");
 
         let client_state = dpd_client::ClientState {
             tag: String::from("nexus"),
