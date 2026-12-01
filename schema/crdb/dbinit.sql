@@ -10328,9 +10328,7 @@ CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_request_state AS ENUM (
 CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_power_off_outcome AS ENUM (
     'powered_off',
     'already_off',
-    'other_board_present',
-    'not_present',
-    'absent_at_creation'
+    'not_found'
 );
 
 -- The source from which a sled expunge request's `sp_slot` (last known cubby)
@@ -10435,12 +10433,13 @@ CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
         sp_slot BETWEEN 0 AND 31
     ),
 
-    -- Every outcome except `absent_at_creation` is with reference to a
-    -- particular cubby.
+    -- Every outcome except `not_found` is with reference to a particular cubby.
     CONSTRAINT power_off_outcome_matches_sp_slot CHECK (
         power_off_outcome IS NULL
         OR
-        ((power_off_outcome = 'absent_at_creation') = (sp_slot IS NULL))
+        power_off_outcome = 'not_found'
+        OR
+        sp_slot IS NOT NULL
     )
 );
 

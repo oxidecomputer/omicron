@@ -13,7 +13,6 @@ use chrono::Utc;
 use iddqd::IdOrdMap;
 use nexus_db_schema::schema::sled_expunge_request;
 use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
-use nexus_types::sled_expunge::SledExpungeCubbyPowerOffOutcome;
 use nexus_types::sled_expunge::SledExpungePowerOff;
 use nexus_types::sled_expunge::SledExpungePowerOffProgress;
 use nexus_types::sled_expunge::SledExpungeRecordedCubby;
@@ -205,49 +204,17 @@ impl_enum_type!(
 
     PoweredOff => b"powered_off"
     AlreadyOff => b"already_off"
-    OtherBoardPresent => b"other_board_present"
-    NotPresent => b"not_present"
-    AbsentAtCreation => b"absent_at_creation"
+    NotFound => b"not_found"
 );
-
-impl DbSledExpungePowerOffOutcome {
-    fn cubby_outcome(&self) -> Option<SledExpungeCubbyPowerOffOutcome> {
-        match self {
-            Self::PoweredOff => {
-                Some(SledExpungeCubbyPowerOffOutcome::PoweredOff)
-            }
-            Self::AlreadyOff => {
-                Some(SledExpungeCubbyPowerOffOutcome::AlreadyOff)
-            }
-            Self::OtherBoardPresent => {
-                Some(SledExpungeCubbyPowerOffOutcome::OtherBoardPresent)
-            }
-            Self::NotPresent => {
-                Some(SledExpungeCubbyPowerOffOutcome::NotPresent)
-            }
-            Self::AbsentAtCreation => None,
-        }
-    }
-}
-
-impl From<SledExpungeCubbyPowerOffOutcome> for DbSledExpungePowerOffOutcome {
-    fn from(outcome: SledExpungeCubbyPowerOffOutcome) -> Self {
-        match outcome {
-            SledExpungeCubbyPowerOffOutcome::PoweredOff => Self::PoweredOff,
-            SledExpungeCubbyPowerOffOutcome::AlreadyOff => Self::AlreadyOff,
-            SledExpungeCubbyPowerOffOutcome::OtherBoardPresent => {
-                Self::OtherBoardPresent
-            }
-            SledExpungeCubbyPowerOffOutcome::NotPresent => Self::NotPresent,
-        }
-    }
-}
 
 impl From<SledExpungePowerOff> for DbSledExpungePowerOffOutcome {
     fn from(power_off: SledExpungePowerOff) -> Self {
         match power_off {
-            SledExpungePowerOff::Cubby { cubby: _, outcome } => outcome.into(),
-            SledExpungePowerOff::AbsentAtCreation => Self::AbsentAtCreation,
+            SledExpungePowerOff::PoweredOff { cubby: _ } => Self::PoweredOff,
+            SledExpungePowerOff::AlreadyOff { cubby: _ } => Self::AlreadyOff,
+            SledExpungePowerOff::NotFound { last_known_cubby: _ } => {
+                Self::NotFound
+            }
         }
     }
 }
@@ -370,15 +337,25 @@ impl SledExpungeRequestStateColumns {
             (None, None) => None,
             (Some(_), None) | (None, Some(_)) => return None,
         };
-        let power_off = match self.power_off_outcome {
-            None => None,
-            Some(outcome) => match (outcome.cubby_outcome(), cubby) {
-                (Some(outcome), Some(cubby)) => {
-                    Some(SledExpungePowerOff::Cubby { cubby, outcome })
-                }
-                (None, None) => Some(SledExpungePowerOff::AbsentAtCreation),
-                (Some(_), None) | (None, Some(_)) => return None,
-            },
+        let power_off = match (self.power_off_outcome, cubby) {
+            (None, _) => None,
+            (Some(DbSledExpungePowerOffOutcome::PoweredOff), Some(cubby)) => {
+                Some(SledExpungePowerOff::PoweredOff { cubby })
+            }
+            (Some(DbSledExpungePowerOffOutcome::AlreadyOff), Some(cubby)) => {
+                Some(SledExpungePowerOff::AlreadyOff { cubby })
+            }
+            (
+                Some(DbSledExpungePowerOffOutcome::NotFound),
+                last_known_cubby,
+            ) => Some(SledExpungePowerOff::NotFound { last_known_cubby }),
+            (
+                Some(
+                    DbSledExpungePowerOffOutcome::PoweredOff
+                    | DbSledExpungePowerOffOutcome::AlreadyOff,
+                ),
+                None,
+            ) => return None,
         };
         match self.state {
             DbSledExpungeRequestState::WaitingForTrustQuorum => {

@@ -240,49 +240,30 @@ pub enum SledExpungeCreationSpSlotSource {
 /// How the powering-off step settled.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum SledExpungePowerOff {
-    /// The powering-off step operated on the value in `cubby`, with the result
-    /// being `outcome`.
-    Cubby {
-        cubby: SledExpungeRecordedCubby,
-        outcome: SledExpungeCubbyPowerOffOutcome,
-    },
-    /// The sled was never found, so no cubby was recorded.
+    /// The sled was found powered on in the cubby, and the cubby's Ignition
+    /// power was cut.
+    PoweredOff { cubby: SledExpungeRecordedCubby },
+    /// The sled was found in the cubby already powered off, in A2, so nothing
+    /// was done. (Notably, this sled was _not_ Ignition powered off because in
+    /// that case the SP would be unresponsive).
+    AlreadyOff { cubby: SledExpungeRecordedCubby },
+    /// The sled either wasn't in its recorded cubby, or in any powered sled
+    /// cubby, so nothing was done.
     ///
-    /// At creation, the sled wasn't in inventory or in any powered sled cubby.
-    /// It was looked for again once the rack membership change that removes
-    /// it began committing, and it still wasn't found.
-    AbsentAtCreation,
+    /// Only Ignition powered-on cubbies can be checked, so the sled
+    /// may still be in an unpowered one.
+    NotFound { last_known_cubby: Option<SledExpungeRecordedCubby> },
 }
 
 impl SledExpungePowerOff {
     pub fn cubby(&self) -> Option<SledExpungeRecordedCubby> {
         match self {
-            Self::Cubby { cubby, outcome: _ } => Some(*cubby),
-            Self::AbsentAtCreation => None,
+            Self::PoweredOff { cubby } | Self::AlreadyOff { cubby } => {
+                Some(*cubby)
+            }
+            Self::NotFound { last_known_cubby } => *last_known_cubby,
         }
     }
-}
-
-/// What the powering-off step found in a request's recorded cubby.
-///
-/// Only cubbies powered on by Ignition can be checked. So when an outcome says
-/// the sled wasn't found in any powered sled cubby, it may still be unpowered
-/// in one.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum SledExpungeCubbyPowerOffOutcome {
-    /// The sled was found powered on in the cubby, and the cubby's Ignition
-    /// power was cut.
-    PoweredOff,
-    /// The sled was found in the cubby already powered off, in A2, so nothing
-    /// was done. (Notably, this sled was _not_ Ignition powered off because in
-    /// that case the SP would be unresponsive).
-    AlreadyOff,
-    /// Another sled was in the cubby, and this sled wasn't found in any
-    /// powered sled cubby, so nothing was done.
-    OtherBoardPresent,
-    /// The sled wasn't found in the cubby or in any powered sled cubby. The
-    /// cubby's service processor couldn't be reached or identified.
-    NotPresent,
 }
 
 /// For a request that hit an invariant violation, how far the power-off step

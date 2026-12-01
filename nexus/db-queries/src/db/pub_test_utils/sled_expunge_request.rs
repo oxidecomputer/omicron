@@ -33,7 +33,7 @@ fn sled_expunge_request_with_state(
     let now = now_db_precision();
     let default_outcome = match request.sp_slot {
         Some(_) => DbSledExpungePowerOffOutcome::PoweredOff,
-        None => DbSledExpungePowerOffOutcome::AbsentAtCreation,
+        None => DbSledExpungePowerOffOutcome::NotFound,
     };
     let power_off_outcome = match state {
         SledExpungeRequestStateKind::WaitingForTrustQuorum
