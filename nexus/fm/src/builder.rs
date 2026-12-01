@@ -161,8 +161,7 @@ impl<'a> SitrepBuilder<'a> {
         mut self,
         creator_id: OmicronZoneUuid,
         time_created: chrono::DateTime<chrono::Utc>,
-    ) -> anyhow::Result<(fm::Sitrep, fm::analysis_reports::AnalysisReport)>
-    {
+    ) -> (fm::Sitrep, fm::analysis_reports::AnalysisReport) {
         let parent = self.parent_generations();
         let alert_generation = if self.cases.alert_set_changed()
             || self.alerts_changed
@@ -260,7 +259,8 @@ impl<'a> SitrepBuilder<'a> {
             // `problem_generation` when we do).
             problems,
         };
-        Ok((sitrep, report))
+
+        (sitrep, report)
     }
 }
 
@@ -295,9 +295,8 @@ mod tests {
     #[track_caller]
     fn build_sitrep(builder: SitrepBuilder<'_>) -> fm::Sitrep {
         let parent = builder.input().parent_sitrep().cloned();
-        let (sitrep, _) = builder
-            .build(OmicronZoneUuid::new_v4(), chrono::Utc::now())
-            .expect("sitrep should build");
+        let (sitrep, _) =
+            builder.build(OmicronZoneUuid::new_v4(), chrono::Utc::now());
         crate::test_util::assert_analysis_preserves_slippy_clean(
             &sitrep,
             parent.as_ref(),

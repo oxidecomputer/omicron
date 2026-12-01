@@ -1027,9 +1027,8 @@ mod tests {
             SitrepBuilderRng::from_seed("power-shelf-analyze"),
         );
         analyze(&mut builder).expect("power shelf analysis should succeed");
-        let (sitrep, report) = builder
-            .build(OmicronZoneUuid::new_v4(), Utc::now())
-            .expect("sitrep should build");
+        let (sitrep, report) =
+            builder.build(OmicronZoneUuid::new_v4(), Utc::now());
         eprintln!("\n--- analysis report ---\n{}", report.display_multiline(0));
         eprintln!("\n--- sitrep! ---\n");
         let mut seen_any_cases = false;
