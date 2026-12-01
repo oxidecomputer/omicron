@@ -687,7 +687,7 @@ impl super::Nexus {
         let notes = self.operator_notes();
 
         Ok(update::UpdateStatus {
-            target_release: target_release,
+            target_release,
             components_by_release_version,
             time_last_step_planned,
             suspended,
