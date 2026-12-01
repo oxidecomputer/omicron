@@ -5,12 +5,13 @@
 use crate::db::DataStore;
 use async_bb8_diesel::AsyncRunQueryDsl;
 use diesel::prelude::*;
-use iddqd::IdOrdMap;
+use iddqd::id_ord_map;
 use nexus_db_model::DbSledExpungePowerOffOutcome;
 use nexus_db_model::HwBaseboardId;
 use nexus_db_model::SledExpungeRequest as DbSledExpungeRequest;
 use nexus_db_schema::schema::hw_baseboard_id;
 use nexus_db_schema::schema::sled_expunge_request::dsl;
+use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
 use nexus_types::sled_expunge::SledExpungeRecordedCubby;
 use nexus_types::sled_expunge::SledExpungeRequest;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
@@ -84,7 +85,9 @@ fn new_request_with_inventory_slot(
 ) -> DbSledExpungeRequest {
     let cubby = sp_slot.map(|slot| SledExpungeRecordedCubby {
         slot,
-        source: SledExpungeSpSlotSource::Inventory,
+        source: SledExpungeSpSlotSource::AtCreation(
+            SledExpungeCreationSpSlotSource::Inventory,
+        ),
     });
     DbSledExpungeRequest::new(
         rack_id,
@@ -120,7 +123,7 @@ fn decode(
     baseboard: HwBaseboardId,
 ) -> SledExpungeRequest {
     request
-        .into_sled_expunge_request(&IdOrdMap::from_iter([baseboard]))
+        .into_sled_expunge_request(&id_ord_map! { baseboard })
         .unwrap_or_else(|error| panic!("decoded the request row: {error:#}"))
 }
 

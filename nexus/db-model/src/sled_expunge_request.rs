@@ -12,6 +12,7 @@ use chrono::DateTime;
 use chrono::Utc;
 use iddqd::IdOrdMap;
 use nexus_db_schema::schema::sled_expunge_request;
+use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
 use nexus_types::sled_expunge::SledExpungeCubbyPowerOffOutcome;
 use nexus_types::sled_expunge::SledExpungePowerOff;
 use nexus_types::sled_expunge::SledExpungePowerOffProgress;
@@ -155,8 +156,12 @@ impl_enum_type!(
 impl From<SledExpungeSpSlotSource> for DbSledExpungeSpSlotSource {
     fn from(source: SledExpungeSpSlotSource) -> Self {
         match source {
-            SledExpungeSpSlotSource::Inventory => Self::Inventory,
-            SledExpungeSpSlotSource::LiveScan => Self::LiveScan,
+            SledExpungeSpSlotSource::AtCreation(
+                SledExpungeCreationSpSlotSource::Inventory,
+            ) => Self::Inventory,
+            SledExpungeSpSlotSource::AtCreation(
+                SledExpungeCreationSpSlotSource::LiveScan,
+            ) => Self::LiveScan,
             SledExpungeSpSlotSource::FoundAfterAbsent => Self::FoundAfterAbsent,
             SledExpungeSpSlotSource::Relocated => Self::Relocated,
         }
@@ -166,8 +171,12 @@ impl From<SledExpungeSpSlotSource> for DbSledExpungeSpSlotSource {
 impl From<DbSledExpungeSpSlotSource> for SledExpungeSpSlotSource {
     fn from(source: DbSledExpungeSpSlotSource) -> Self {
         match source {
-            DbSledExpungeSpSlotSource::Inventory => Self::Inventory,
-            DbSledExpungeSpSlotSource::LiveScan => Self::LiveScan,
+            DbSledExpungeSpSlotSource::Inventory => {
+                Self::AtCreation(SledExpungeCreationSpSlotSource::Inventory)
+            }
+            DbSledExpungeSpSlotSource::LiveScan => {
+                Self::AtCreation(SledExpungeCreationSpSlotSource::LiveScan)
+            }
             DbSledExpungeSpSlotSource::FoundAfterAbsent => {
                 Self::FoundAfterAbsent
             }

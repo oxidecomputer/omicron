@@ -197,6 +197,7 @@ mod tests {
     use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request;
     use crate::db::pub_test_utils::sled_expunge_request::new_sled_expunge_request;
     use diesel::result::DatabaseErrorKind;
+    use iddqd::id_ord_map;
     use itertools::iproduct;
     use nexus_db_model::DbSledExpungePowerOffOutcome;
     use nexus_db_model::DbSledExpungeSpSlotSource;
@@ -464,7 +465,7 @@ mod tests {
             // indexes don't get in the way.
             let baseboard = HwBaseboardId::from(unique_baseboard());
             let hw_baseboard_id = baseboard.id();
-            let baseboards = IdOrdMap::from_iter([baseboard]);
+            let baseboards = id_ord_map! { baseboard };
             let row = DbSledExpungeRequest {
                 state,
                 sp_slot,

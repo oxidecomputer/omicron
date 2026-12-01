@@ -215,17 +215,26 @@ pub struct SledExpungeRecordedCubby {
 /// `Relocated`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum SledExpungeSpSlotSource {
-    /// At creation, the sled was in the latest inventory collection.
-    Inventory,
-    /// At creation, the sled wasn't in the latest inventory collection, but a
-    /// scan of the powered sled cubbies found it.
-    LiveScan,
+    /// The sled's cubby was found at expunge request creation.
+    AtCreation(SledExpungeCreationSpSlotSource),
     /// At creation, the sled wasn't found anywhere. The powering-off step
     /// found it later.
     FoundAfterAbsent,
     /// The powering-off step found the sled in a different cubby from the one
     /// recorded before.
     Relocated,
+}
+
+/// How a sled's cubby was found at expunge request creation.
+///
+/// Part of [`SledExpungeSpSlotSource::AtCreation`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SledExpungeCreationSpSlotSource {
+    /// The sled was in the latest inventory collection.
+    Inventory,
+    /// The sled wasn't in the latest inventory collection, but a scan of the
+    /// powered sled cubbies found it.
+    LiveScan,
 }
 
 /// How the powering-off step settled.
