@@ -32080,7 +32080,6 @@
           "contact_support",
           "notes",
           "suspended",
-          "target_release",
           "time_last_step_planned"
         ]
       },

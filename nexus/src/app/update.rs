@@ -37,7 +37,6 @@ use nexus_types::inventory::Zpool;
 use nexus_types::inventory::is_propolis_zone;
 use nexus_types::tuf_repo::TufRepoDescription;
 use omicron_common::api::external::InternalContext;
-use omicron_common::api::external::Nullable;
 use omicron_common::api::external::{DataPageParams, Error};
 use omicron_uuid_kinds::{GenericUuid, SledUuid, TufTrustRootUuid};
 use semver::Version;
@@ -678,7 +677,7 @@ impl super::Nexus {
         let notes = self.operator_notes();
 
         Ok(update::UpdateStatus {
-            target_release: Nullable(target_release),
+            target_release: target_release,
             components_by_release_version,
             time_last_step_planned,
             suspended,
@@ -708,7 +707,7 @@ impl super::Nexus {
             time_updated,
             status: update::OperatorStatus::from(&status),
             status_summary: summary,
-            status_support_details: Nullable(support_details),
+            status_support_details: support_details,
         }
     }
 

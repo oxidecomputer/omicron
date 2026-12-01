@@ -22,7 +22,7 @@ pub struct UpdateStatus {
     ///
     /// Will only be null if a target release has never been set. In that case,
     /// the system is not automatically attempting to manage software versions.
-    pub target_release: Nullable<TargetRelease>,
+    pub target_release: Option<TargetRelease>,
 
     /// Count of components running each release version
     ///
@@ -77,7 +77,7 @@ impl From<UpdateStatus> for v2026_05_20_00::update::UpdateStatus {
             notes: _,
         } = new;
         Self {
-            target_release,
+            target_release: Nullable(target_release),
             components_by_release_version,
             time_last_step_planned,
             suspended,
