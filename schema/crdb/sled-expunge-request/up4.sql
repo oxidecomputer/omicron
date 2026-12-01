@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
     CONSTRAINT power_off_outcome_matches_sp_slot CHECK (
         power_off_outcome IS NULL
         OR
-        ((power_off_outcome = 'absent_at_creation') = (sp_slot IS NULL))
+        power_off_outcome = 'not_found'
+        OR
+        sp_slot IS NOT NULL
     )
 );

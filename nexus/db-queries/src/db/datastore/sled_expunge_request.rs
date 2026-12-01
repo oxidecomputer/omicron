@@ -827,8 +827,10 @@ mod tests {
             (
                 POWER_OFF_OUTCOME_MATCHES_SP_SLOT,
                 DbSledExpungeRequest {
+                    sp_slot: None,
+                    sp_slot_source: None,
                     power_off_outcome: Some(
-                        DbSledExpungePowerOffOutcome::AbsentAtCreation,
+                        DbSledExpungePowerOffOutcome::AlreadyOff,
                     ),
                     ..valid(SledExpungeRequestStateKind::Done)
                 },
@@ -863,15 +865,11 @@ mod tests {
             DbSledExpungeRequest {
                 sp_slot: None,
                 sp_slot_source: None,
-                power_off_outcome: Some(
-                    DbSledExpungePowerOffOutcome::AbsentAtCreation,
-                ),
+                power_off_outcome: Some(DbSledExpungePowerOffOutcome::NotFound),
                 ..valid(SledExpungeRequestStateKind::Done)
             },
             DbSledExpungeRequest {
-                power_off_outcome: Some(
-                    DbSledExpungePowerOffOutcome::OtherBoardPresent,
-                ),
+                power_off_outcome: Some(DbSledExpungePowerOffOutcome::NotFound),
                 ..valid(SledExpungeRequestStateKind::InvariantViolation)
             },
         ];
@@ -1003,7 +1001,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(combination_count, 576);
+        assert_eq!(combination_count, 384);
 
         for (index, state) in decoded_states.iter().enumerate() {
             for other in &decoded_states[index + 1..] {
