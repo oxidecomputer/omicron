@@ -1,8 +1,8 @@
 format_version = 1
 
 [target]
-name = "zpool_capacity"
-description = "Zpool capacity"
+name = "zpool_utilization"
+description = "Storage capacity and reservation for a zpool"
 authz_scope = "fleet"
 versions = [
     { version = 1, fields = [ "nexus_id", "pool_id", "physical_disk_id", "rack_id", "sled_id", "sled_model", "sled_revision", "sled_serial" ] }
@@ -52,6 +52,24 @@ versions = [
 [[metrics]]
 name = "control_plane_buffer"
 description = "Storage set aside for the control plane"
+units = "bytes"
+datum_type = "u64"
+versions = [
+    { added_in = 1, fields = [] }
+]
+
+[[metrics]]
+name = "distributed_volume_reserved"
+description = "Storage reserved for distributed volumes"
+units = "bytes"
+datum_type = "u64"
+versions = [
+    { added_in = 1, fields = [] }
+]
+
+[[metrics]]
+name = "local_disk_reserved"
+description = "Storage reserved for local disks"
 units = "bytes"
 datum_type = "u64"
 versions = [

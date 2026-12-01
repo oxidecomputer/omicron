@@ -49,14 +49,12 @@ use uuid::Uuid;
 oximeter::use_timeseries!("silo-quota.toml");
 oximeter::use_timeseries!("project-quota.toml");
 oximeter::use_timeseries!("sled-utilization.toml");
-oximeter::use_timeseries!("zpool-capacity.toml");
-oximeter::use_timeseries!("zpool-reservation.toml");
+oximeter::use_timeseries!("zpool-utilization.toml");
 
 use project_quota::ProjectQuota;
 use silo_quota::SiloQuota;
 use sled_utilization::SledUtilization;
-use zpool_capacity::ZpoolCapacity;
-use zpool_reservation::ZpoolReservation;
+use zpool_utilization::ZpoolUtilization;
 
 const QUEUE_SIZE: usize = 8192;
 
@@ -227,7 +225,7 @@ impl CapacityMetrics {
         Ok(samples)
     }
 
-    /// Produce samples for `zpool_capacity` and `zpool_reservation` metrics.
+    /// Produce samples for `zpool_utilization` metrics.
     ///
     /// Note: these metrics are meant to show whether a given crucible region or
     /// local disk can fit within a given zpool. As such, they capture the size
@@ -302,17 +300,7 @@ impl CapacityMetrics {
                 warn!(opctx.log, "sled for zpool record not found"; "pool_id" => %pool.id(), "sled_id" => %pool.sled_id());
                 continue;
             };
-            let capacity_target = ZpoolCapacity {
-                nexus_id,
-                pool_id: pool.id().into_untyped_uuid(),
-                physical_disk_id: physical_disk.id().into_untyped_uuid(),
-                rack_id: sled.rack_id().into_untyped_uuid(),
-                sled_id: pool.sled_id().into_untyped_uuid(),
-                sled_model: sled.part_number().to_string().into(),
-                sled_revision: sled.revision(),
-                sled_serial: sled.serial_number().to_string().into(),
-            };
-            let reservation_target = ZpoolReservation {
+            let zpool_target = ZpoolUtilization {
                 nexus_id,
                 pool_id: pool.id().into_untyped_uuid(),
                 physical_disk_id: physical_disk.id().into_untyped_uuid(),
@@ -336,14 +324,16 @@ impl CapacityMetrics {
             if let Some(capacity) = pool_capacity {
                 samples.push(Sample::new_with_timestamp(
                     now,
-                    &capacity_target,
-                    &zpool_capacity::TotalSize { datum: capacity.to_bytes() },
+                    &zpool_target,
+                    &zpool_utilization::TotalSize {
+                        datum: capacity.to_bytes(),
+                    },
                 )?)
             }
             samples.push(Sample::new_with_timestamp(
                 now,
-                &capacity_target,
-                &zpool_capacity::ControlPlaneBuffer {
+                &zpool_target,
+                &zpool_utilization::ControlPlaneBuffer {
                     datum: pool.control_plane_storage_buffer().to_bytes(),
                 },
             )?);
@@ -351,12 +341,12 @@ impl CapacityMetrics {
             match u64::try_from(crucible_reservation) {
                 Ok(datum) => samples.push(Sample::new_with_timestamp(
                     now,
-                    &reservation_target,
-                    &zpool_reservation::DistributedVolume { datum },
+                    &zpool_target,
+                    &zpool_utilization::DistributedVolumeReserved { datum },
                 )?),
                 Err(error) => slog::warn!(
                     opctx.log,
-                    "invalid size_used; skipping metric sample";
+                    "invalid crucible reservation; skipping metric sample";
                     "pool_id" => %pool.id(),
                     "value" => crucible_reservation,
                     "error" => %error,
@@ -366,12 +356,12 @@ impl CapacityMetrics {
             match u64::try_from(local_reservation) {
                 Ok(datum) => samples.push(Sample::new_with_timestamp(
                     now,
-                    &reservation_target,
-                    &zpool_reservation::LocalDisk { datum },
+                    &zpool_target,
+                    &zpool_utilization::LocalDiskReserved { datum },
                 )?),
                 Err(error) => slog::warn!(
                     opctx.log,
-                    "invalid size_used; skipping metric sample";
+                    "invalid local reservation; skipping metric sample";
                     "pool_id" => %pool.id(),
                     "value" => local_reservation,
                     "error" => %error,
@@ -1139,13 +1129,13 @@ mod tests {
         }
 
         let expected: BTreeMap<_, _> = [
-            ("populated", "zpool_capacity:total_size", 200),
-            ("populated", "zpool_capacity:control_plane_buffer", 250),
-            ("populated", "zpool_reservation:distributed_volume", 30),
-            ("populated", "zpool_reservation:local_disk", 12),
-            ("empty", "zpool_capacity:control_plane_buffer", 100),
-            ("empty", "zpool_reservation:distributed_volume", 0),
-            ("empty", "zpool_reservation:local_disk", 0),
+            ("populated", "zpool_utilization:total_size", 200),
+            ("populated", "zpool_utilization:control_plane_buffer", 250),
+            ("populated", "zpool_utilization:distributed_volume_reserved", 30),
+            ("populated", "zpool_utilization:local_disk_reserved", 12),
+            ("empty", "zpool_utilization:control_plane_buffer", 100),
+            ("empty", "zpool_utilization:distributed_volume_reserved", 0),
+            ("empty", "zpool_utilization:local_disk_reserved", 0),
         ]
         .into_iter()
         .map(|(pool, metric, value_gib)| {
@@ -1177,13 +1167,11 @@ mod tests {
         let samples: Vec<_> = collect_samples(&registry)
             .into_iter()
             .filter(|sample| {
-                matches!(
-                    sample.target_name(),
-                    "zpool_capacity" | "zpool_reservation"
-                ) && matches!(
-                    sample.sorted_target_fields()["pool_id"].value,
-                    FieldValue::Uuid(pool_id) if pool_ids.contains(&pool_id)
-                )
+                sample.target_name() == "zpool_utilization"
+                    && matches!(
+                        sample.sorted_target_fields()["pool_id"].value,
+                        FieldValue::Uuid(pool_id) if pool_ids.contains(&pool_id)
+                    )
             })
             .collect();
         assert_eq!(samples.len(), 7);
