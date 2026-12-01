@@ -42,7 +42,6 @@ use nexus_db_schema::schema::hw_baseboard_id;
 use nexus_db_schema::schema::sled_expunge_request::dsl;
 use nexus_types::external_api::sled::SledPolicy;
 use nexus_types::sled_expunge::FinishedSledExpungeRequest;
-use nexus_types::sled_expunge::SWITCH_ATTACHED_SLED_CUBBIES;
 use nexus_types::sled_expunge::SledExpungeCreationPresence;
 use nexus_types::sled_expunge::SledExpungeRefusal;
 use nexus_types::sled_expunge::SledExpungeRequest;
@@ -51,7 +50,6 @@ use nexus_types::sled_expunge::SledExpungeRequestCreateError;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
 use nexus_types::sled_expunge::SledExpungeRequestTransition;
 use nexus_types::sled_expunge::SledExpungeSpSlotSource;
-use nexus_types::sled_expunge::check_sled_expunge_not_scrimlet;
 use nexus_types::sled_expunge::check_sled_expunge_serial_acknowledged;
 use nexus_types::sled_expunge::is_sled_expungeable;
 use nexus_types::trust_quorum::ProposedTrustQuorumConfig;
@@ -376,11 +374,6 @@ impl DataStore {
             SledExpungeValidation::Proceed { sled } => sled,
         };
         let baseboard_id = sled.baseboard_id();
-
-        check_sled_expunge_not_scrimlet(sled_id, presence, sled.role())
-            .map_err(|refusal| {
-                err.bail(SledExpungeRequestCreateError::Refused(refusal))
-            })?;
 
         // Check for an unfinished request for this baseboard ID.
         let hw_baseboard = hw_baseboard_id::table
@@ -799,7 +792,6 @@ impl DataStore {
     ///
     /// * The request is not in the `powering_off` state.
     /// * The new cubby is the same as the previous one.
-    /// * The cubby is 14 or 16.
     pub async fn sled_expunge_request_record_sp_slot(
         &self,
         opctx: &OpContext,
@@ -812,12 +804,6 @@ impl DataStore {
             LookupType::by_id(request.id),
         );
         opctx.authorize(authz::Action::Modify, &authz_request).await?;
-        if SWITCH_ATTACHED_SLED_CUBBIES.contains(&found) {
-            return Err(Error::internal_error(&format!(
-                "recording cubby {found} for {}: the cubby is switch-attached",
-                sled_expunge_request_context(request),
-            )));
-        }
         let source = match request.state.kind() {
             SledExpungeRequestStateKind::PoweringOff => {
                 match request.state.recorded_cubby().map(|cubby| cubby.slot) {
@@ -1231,7 +1217,6 @@ mod tests {
     use nexus_db_model::DbSledExpungePowerOffOutcome;
     use nexus_db_model::SpMgsSlot;
     use nexus_types::external_api::sled::SledProvisionPolicy;
-    use nexus_types::sled_expunge::SWITCH_ATTACHED_SLED_CUBBIES;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
     use nexus_types::sled_expunge::SledExpungePowerOff;
     use nexus_types::sled_expunge::SledExpungePowerOffOutcome;
@@ -1239,7 +1224,6 @@ mod tests {
     use nexus_types::sled_expunge::SledExpungeRecordedCubby;
     use nexus_types::sled_expunge::SledExpungeRequestFinishedState;
     use nexus_types::sled_expunge::SledExpungeRequestState;
-    use nexus_types::sled_expunge::SledExpungeScrimletReason;
     use nexus_types::sled_expunge::SledExpungeSpSlotSource;
     use nexus_types::trust_quorum::TrustQuorumConfigState;
     use omicron_common::api::external::LookupType;
@@ -2338,32 +2322,6 @@ mod tests {
             assert_eq!(fixture.create_writes(&db).await, writes);
         }
 
-        // A sled found in cubby 14 or 16 is refused, even though its sled row
-        // says that it's a gimlet. (This can happen if the switch hardware is
-        // flapping -- this is arguably a bug in Sled Agent but not one we're
-        // trying to fix right now.)
-        let fixture = RackFixture::new(&db).await;
-        let slot = SWITCH_ATTACHED_SLED_CUBBIES[0];
-        let input = CreateInput {
-            presence: SledExpungeCreationPresence::Present {
-                sp_slot: slot,
-                source: SledExpungeCreationSpSlotSource::LiveScan,
-            },
-            ..fixture.create_input(opctx)
-        };
-        fixture
-            .expect_create_refused(
-                &db,
-                &input,
-                SledExpungeRequestCreateError::Refused(
-                    SledExpungeRefusal::Scrimlet {
-                        sled_id: fixture.sled_id,
-                        reason: SledExpungeScrimletReason::Cubby { slot },
-                    },
-                ),
-            )
-            .await;
-
         // An earlier aborted request or removal don't block new requests from
         // occurring.
         let fixture = RackFixture::new(&db).await;
@@ -2527,8 +2485,6 @@ mod tests {
         Unfinished,
         /// The sled is expunged. (This also inserts a finished request.)
         Expunged,
-        /// The sled is a scrimlet.
-        Scrimlet,
         /// There's an unfinished request for the baseboard.
         BaseboardHasUnfinishedRequest,
         /// The rack is still on LRTQ.
@@ -2556,18 +2512,6 @@ mod tests {
         done: Option<SledExpungeRequest>,
         blocking: Option<SledExpungeRequest>,
         in_flight: Option<TrustQuorumConfig>,
-    }
-
-    fn presence_for(conditions: &[Condition]) -> SledExpungeCreationPresence {
-        let sp_slot = if conditions.contains(&Condition::Scrimlet) {
-            SWITCH_ATTACHED_SLED_CUBBIES[0]
-        } else {
-            TEST_SP_SLOT
-        };
-        SledExpungeCreationPresence::Present {
-            sp_slot,
-            source: SledExpungeCreationSpSlotSource::Inventory,
-        }
     }
 
     impl CaseSetup {
@@ -2692,7 +2636,9 @@ mod tests {
                 } else {
                     fixture.target.serial_number.clone()
                 },
-                presence: presence_for(conditions),
+                presence: test_presence(
+                    SledExpungeCreationSpSlotSource::Inventory,
+                ),
             }
         }
 
@@ -2751,12 +2697,6 @@ mod tests {
                         ),
                     })
                 }
-                Condition::Scrimlet => refused(SledExpungeRefusal::Scrimlet {
-                    sled_id,
-                    reason: SledExpungeScrimletReason::Cubby {
-                        slot: SWITCH_ATTACHED_SLED_CUBBIES[0],
-                    },
-                }),
                 Condition::BaseboardHasUnfinishedRequest => {
                     let blocking = self
                         .blocking
@@ -2851,7 +2791,6 @@ mod tests {
                 Expect::OutcomeOf(Condition::Unfinished),
             ),
             (&[Condition::Expunged], Expect::OutcomeOf(Condition::Expunged)),
-            (&[Condition::Scrimlet], Expect::OutcomeOf(Condition::Scrimlet)),
             (
                 &[Condition::BaseboardHasUnfinishedRequest],
                 Expect::OutcomeOf(Condition::BaseboardHasUnfinishedRequest),
@@ -2904,7 +2843,9 @@ mod tests {
                         .assert_created(
                             &db,
                             outcome.expect("created a request"),
-                            presence_for(conditions),
+                            test_presence(
+                                SledExpungeCreationSpSlotSource::Inventory,
+                            ),
                             before,
                         )
                         .await;
@@ -3497,39 +3438,6 @@ mod tests {
                 "{context}",
             );
         }
-
-        let request = insert_sled_expunge_request_with_sp_slot(
-            datastore,
-            RackUuid::new_v4(),
-            &unique_baseboard(),
-            None,
-            Epoch(1),
-            SledExpungeRequestStateKind::PoweringOff,
-        )
-        .await;
-        let switch_attached = SWITCH_ATTACHED_SLED_CUBBIES[0];
-        assert_eq!(
-            datastore
-                .sled_expunge_request_record_sp_slot(
-                    opctx,
-                    &request,
-                    switch_attached,
-                )
-                .await
-                .expect_err("recording a switch-attached cubby is refused"),
-            Error::internal_error(&format!(
-                "recording cubby {switch_attached} for {}: the cubby is \
-                 switch-attached",
-                sled_expunge_request_context(&request),
-            )),
-        );
-        assert_eq!(
-            datastore
-                .sled_expunge_request_get(&opctx, request.id)
-                .await
-                .expect("got the request"),
-            request,
-        );
 
         db.terminate().await;
         logctx.cleanup_successful();
