@@ -643,7 +643,6 @@ mod tests {
     use itertools::iproduct;
     use nexus_db_model::DbSledExpungePowerOffOutcome;
     use nexus_db_model::DbSledExpungeSpSlotSource;
-    use nexus_db_model::DbTypedUuid;
     use nexus_db_model::SpMgsSlot;
     use nexus_types::external_api::sled::SledPolicy;
     use nexus_types::external_api::sled::SledProvisionPolicy;
@@ -660,7 +659,6 @@ mod tests {
     use omicron_generation_kinds::SledExpungeRequestGeneration;
     use omicron_test_utils::dev;
     use omicron_uuid_kinds::RackUuid;
-    use omicron_uuid_kinds::SledExpungeRequestKind;
     use sled_hardware_types::BaseboardId;
     use std::sync::Arc;
     use strum::VariantArray;
