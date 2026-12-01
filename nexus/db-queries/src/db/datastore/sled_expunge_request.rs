@@ -630,6 +630,44 @@ impl DataStore {
             .optional()
     }
 
+    /// Returns the unfinished sled expunge requests for the provided baseboard
+    /// IDs.
+    ///
+    /// The result is ordered by request ID.`
+    pub(super) async fn sled_expunge_request_unfinished_for_baseboards_conn(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        hw_baseboard_ids: Vec<DbBaseboardUuid>,
+    ) -> Result<Vec<SledExpungeRequest>, TransactionError<Error>> {
+        let hw_baseboard_ids: Vec<_> =
+            hw_baseboard_ids.into_iter().map(to_db_typed_uuid).collect();
+        if hw_baseboard_ids.is_empty() {
+            // No baseboards means no matching requests -- we can avoid a query
+            // in this case.
+            return Ok(Vec::new());
+        }
+
+        // There is deliberately no `rack_id` filter here. An unfinished request
+        // for a baseboard blocks adding that baseboard to the trust quorum of
+        // any rack, not just the rack the request was created with respect to.
+        let rows: Vec<DbSledExpungeRequest> = dsl::sled_expunge_request
+            .filter(dsl::hw_baseboard_id.eq_any(hw_baseboard_ids))
+            .filter(unfinished_state())
+            .order_by(dsl::id)
+            .select(DbSledExpungeRequest::as_select())
+            .load_async(conn)
+            .await
+            .map_err(TransactionError::Database)?;
+        let baseboards = load_baseboards_conn(conn, &rows)
+            .await
+            .map_err(TransactionError::Database)?;
+        rows.into_iter()
+            .map(|row| {
+                row.into_sled_expunge_request(&baseboards)
+                    .map_err(TransactionError::CustomError)
+            })
+            .collect()
+    }
+
     async fn sled_expunge_request_latest_finished_for_sled_conn(
         conn: &async_bb8_diesel::Connection<DbConnection>,
         sled_id: SledUuid,
@@ -3492,6 +3530,91 @@ mod tests {
                 .expect("got the request"),
             request,
         );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    // --- Unfinished requests by baseboard ---
+
+    #[tokio::test]
+    async fn test_lookup_unfinished_sled_expunge_requests_matches_ids() {
+        let logctx = dev::test_setup_log(
+            "test_lookup_unfinished_sled_expunge_requests_matches_ids",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let datastore = db.datastore();
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        let rack_id = RackUuid::new_v4();
+
+        let [queried, not_queried, queried_finished] =
+            insert_hw_baseboard_ids(&db, 3)
+                .await
+                .into_iter()
+                .map(BaseboardId::from)
+                .collect::<Vec<_>>()
+                .try_into()
+                .expect("three baseboards");
+
+        let queried_unfinished = insert_sled_expunge_request(
+            datastore,
+            rack_id,
+            queried.clone(),
+            Epoch(1),
+            SledExpungeRequestStateKind::PoweringOff,
+        )
+        .await;
+        insert_sled_expunge_request(
+            datastore,
+            rack_id,
+            not_queried,
+            Epoch(2),
+            SledExpungeRequestStateKind::WaitingForTrustQuorum,
+        )
+        .await;
+        // These two requests are finished -- the query for unfinished
+        // baseboards must not return them.
+        insert_sled_expunge_request(
+            datastore,
+            rack_id,
+            queried,
+            Epoch(3),
+            SledExpungeRequestStateKind::Aborted,
+        )
+        .await;
+        let finished = insert_sled_expunge_request(
+            datastore,
+            rack_id,
+            queried_finished,
+            Epoch(4),
+            SledExpungeRequestStateKind::InvariantViolation,
+        )
+        .await;
+
+        let found =
+            DataStore::sled_expunge_request_unfinished_for_baseboards_conn(
+                &conn,
+                vec![
+                    queried_unfinished.hw_baseboard_id,
+                    finished.hw_baseboard_id,
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            found,
+            vec![queried_unfinished],
+            "only the queried unfinished request should be returned",
+        );
+
+        let found =
+            DataStore::sled_expunge_request_unfinished_for_baseboards_conn(
+                &conn,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert!(found.is_empty(), "no members match no requests: {found:?}");
 
         db.terminate().await;
         logctx.cleanup_successful();
