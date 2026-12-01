@@ -4,6 +4,8 @@
 
 use super::DataStore;
 use super::SQL_BATCH_SIZE;
+use super::ValidateTransition;
+use super::sled::TransitionError;
 use crate::authz;
 use crate::authz::ApiResource;
 use crate::context::OpContext;
@@ -38,6 +40,7 @@ use nexus_db_model::SledExpungeRequestChanges;
 use nexus_db_model::SpMgsSlot;
 use nexus_db_schema::schema::hw_baseboard_id;
 use nexus_db_schema::schema::sled_expunge_request::dsl;
+use nexus_types::external_api::sled::SledPolicy;
 use nexus_types::sled_expunge::FinishedSledExpungeRequest;
 use nexus_types::sled_expunge::SWITCH_ATTACHED_SLED_CUBBIES;
 use nexus_types::sled_expunge::SledExpungeCreationPresence;
@@ -122,6 +125,28 @@ enum SledExpungeValidation {
     /// The sled passed all validation checks, and its location can now be
     /// determined.
     Proceed { sled: Sled },
+}
+
+/// The result of [`DataStore::sled_expunge_request_complete`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum SledExpungeRequestCompleteOutcome {
+    /// The request was completed.
+    Completed,
+    /// The sled was expunged by some other path, such as `omdb nexus sled
+    /// expunge`, while the request was in progress. This is an invariant
+    /// violation.
+    SledAlreadyExpunged,
+    /// The request was stale, so nothing was written.
+    Stale { current: Box<SledExpungeRequest> },
+}
+
+/// Why [`DataStore::sled_expunge_request_complete`] stopped.
+#[derive(Debug)]
+enum CompleteRollbackReason {
+    Stale,
+    SledAlreadyExpunged,
+    Error(Error),
 }
 
 impl DataStore {
@@ -832,6 +857,133 @@ impl DataStore {
         })
     }
 
+    /// Expunges the request's sled and moves the request to `done`.
+    pub async fn sled_expunge_request_complete(
+        &self,
+        opctx: &OpContext,
+        request: &SledExpungeRequest,
+    ) -> Result<SledExpungeRequestCompleteOutcome, Error> {
+        let authz_request = authz::SledExpungeRequest::new(
+            authz::FLEET,
+            request.id,
+            LookupType::by_id(request.id),
+        );
+        opctx.authorize(authz::Action::Modify, &authz_request).await?;
+        let authz_sled = authz::Sled::new(
+            authz::FLEET,
+            request.sled_id,
+            LookupType::by_id(request.sled_id),
+        );
+        opctx.authorize(authz::Action::Modify, &authz_sled).await?;
+        let context = sled_expunge_request_context(request);
+        if !SledExpungeRequestTransition::Done.applies_to(&request.state) {
+            return Err(Error::internal_error(&format!(
+                "{context}: Done doesn't apply to the caller's copy, which is \
+                 {}",
+                request.state.kind(),
+            )));
+        }
+        let conn = self.pool_connection_authorized(opctx).await?;
+
+        let err = OptionalError::new();
+        let result = self
+            .transaction_retry_wrapper("sled_expunge_request_complete")
+            .transaction(&conn, |conn| {
+                let err = err.clone();
+                let context = context.clone();
+                async move {
+                    Self::sled_expunge_request_complete_conn(
+                        &conn, &err, &context, request,
+                    )
+                    .await
+                }
+            })
+            .await;
+        match result {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => match err.take() {
+                Some(CompleteRollbackReason::Stale) => {
+                    let current = self
+                        .sled_expunge_request_get(opctx, request.id)
+                        .await?;
+                    Ok(SledExpungeRequestCompleteOutcome::Stale {
+                        current: Box::new(current),
+                    })
+                }
+                Some(CompleteRollbackReason::SledAlreadyExpunged) => {
+                    Ok(SledExpungeRequestCompleteOutcome::SledAlreadyExpunged)
+                }
+                Some(CompleteRollbackReason::Error(error)) => Err(error),
+                None => Err(public_error_from_diesel(
+                    error,
+                    ErrorHandler::NotFoundByResource(&authz_request),
+                )),
+            },
+        }
+    }
+
+    async fn sled_expunge_request_complete_conn(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        err: &OptionalError<CompleteRollbackReason>,
+        context: &str,
+        request: &SledExpungeRequest,
+    ) -> Result<SledExpungeRequestCompleteOutcome, DieselError> {
+        let updated = Self::sled_expunge_request_transition_conn(
+            conn,
+            request,
+            SledExpungeRequestTransition::Done,
+            now_db_precision(),
+        )
+        .await?;
+        if updated.is_none() {
+            return Err(err.bail(CompleteRollbackReason::Stale));
+        }
+
+        let sled_id = request.sled_id;
+        let policy_err = OptionalError::new();
+        let previous_policy = match Self::sled_set_policy_conn(
+            conn,
+            sled_id,
+            SledPolicy::Expunged,
+            ValidateTransition::Yes,
+            &policy_err,
+        )
+        .await
+        {
+            Ok(previous_policy) => previous_policy,
+            Err(error) => {
+                return Err(match policy_err.take() {
+                    None => error,
+                    Some(TransitionError::External(error)) => {
+                        err.bail(CompleteRollbackReason::Error(error))
+                    }
+                    Some(TransitionError::InvalidTransition {
+                        current,
+                        transition: _,
+                    }) if current.policy() == SledPolicy::Expunged => {
+                        err.bail(CompleteRollbackReason::SledAlreadyExpunged)
+                    }
+                    Some(error @ TransitionError::InvalidTransition { .. }) => {
+                        err.bail(CompleteRollbackReason::Error(
+                            Error::internal_error(
+                                &InlineErrorChain::new(&error).to_string(),
+                            )
+                            .internal_context(context.to_string()),
+                        ))
+                    }
+                });
+            }
+        };
+        match previous_policy {
+            SledPolicy::InService { .. } => {
+                Ok(SledExpungeRequestCompleteOutcome::Completed)
+            }
+            SledPolicy::Expunged => {
+                Err(err.bail(CompleteRollbackReason::SledAlreadyExpunged))
+            }
+        }
+    }
+
     /// For an unfinished sled expunge request, sets the last error.
     pub async fn sled_expunge_request_set_last_error(
         &self,
@@ -1040,7 +1192,6 @@ mod tests {
     use itertools::iproduct;
     use nexus_db_model::DbSledExpungePowerOffOutcome;
     use nexus_db_model::SpMgsSlot;
-    use nexus_types::external_api::sled::SledPolicy;
     use nexus_types::external_api::sled::SledProvisionPolicy;
     use nexus_types::sled_expunge::SWITCH_ATTACHED_SLED_CUBBIES;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
@@ -1720,6 +1871,13 @@ mod tests {
                 )
                 .await
                 .expect_err("a fleet viewer is denied record_sp_slot"),
+            Error::Forbidden,
+        );
+        assert_eq!(
+            datastore
+                .sled_expunge_request_complete(&opctx, &request)
+                .await
+                .expect_err("a fleet viewer is denied complete"),
             Error::Forbidden,
         );
         assert_eq!(
@@ -3430,6 +3588,104 @@ mod tests {
                 "{case:?}",
             );
         }
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    // --- Completion ---
+
+    async fn sled_policy(db: &TestDatabase, sled_id: SledUuid) -> SledPolicy {
+        let conn = db.datastore().pool_connection_for_tests().await.unwrap();
+        DataStore::sled_get_live_conn(&conn, sled_id)
+            .await
+            .expect("read the sled")
+            .expect("the sled exists")
+            .policy()
+    }
+
+    #[track_caller]
+    fn assert_done(before: &SledExpungeRequest, after: &SledExpungeRequest) {
+        let SledExpungeRequestState::Expunging { power_off, .. } = before.state
+        else {
+            panic!("the request was expunging: {:?}", before.state);
+        };
+        assert_eq!(
+            after.state,
+            SledExpungeRequestState::Done {
+                power_off,
+                time_completed: after.time_state_updated,
+            },
+        );
+        assert_eq!(after.generation, before.generation.next());
+    }
+
+    #[tokio::test]
+    async fn test_sled_expunge_request_complete() {
+        let logctx = dev::test_setup_log("test_sled_expunge_request_complete");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let datastore = db.datastore();
+        let opctx = &opctx_as(&db, authn::Context::internal_api());
+        let get = |request: &SledExpungeRequest| {
+            let id = request.id;
+            async move {
+                datastore
+                    .sled_expunge_request_get(opctx, id)
+                    .await
+                    .expect("got the request")
+            }
+        };
+
+        let fixture = RackFixture::new(&db).await;
+
+        // If the data is stale, nothing is written.
+        let stale = fixture
+            .insert_request(&db, 2, SledExpungeRequestStateKind::Expunging)
+            .await;
+        let request =
+            set_last_error(&db, opctx, &stale, PREVIOUS_LAST_ERROR).await;
+        assert_eq!(
+            datastore
+                .sled_expunge_request_complete(opctx, &stale)
+                .await
+                .expect("a stale complete returns Ok"),
+            SledExpungeRequestCompleteOutcome::Stale {
+                current: Box::new(request.clone()),
+            },
+        );
+        assert_eq!(get(&request).await, request);
+        assert_eq!(
+            sled_policy(&db, fixture.sled_id).await,
+            SledPolicy::InService {
+                provision_policy: SledProvisionPolicy::Provisionable,
+            },
+        );
+
+        assert_eq!(
+            datastore
+                .sled_expunge_request_complete(opctx, &request)
+                .await
+                .expect("completed the request"),
+            SledExpungeRequestCompleteOutcome::Completed,
+        );
+        assert_done(&request, &get(&request).await);
+        assert_eq!(
+            sled_policy(&db, fixture.sled_id).await,
+            SledPolicy::Expunged,
+        );
+
+        // If the sled is already expunged, nothing is written.
+        let request = fixture
+            .insert_request(&db, 2, SledExpungeRequestStateKind::Expunging)
+            .await;
+        assert_eq!(
+            datastore
+                .sled_expunge_request_complete(opctx, &request)
+                .await
+                .expect("complete returns Ok"),
+            SledExpungeRequestCompleteOutcome::SledAlreadyExpunged,
+        );
+        assert_eq!(get(&request).await, request);
 
         db.terminate().await;
         logctx.cleanup_successful();
