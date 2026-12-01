@@ -713,7 +713,7 @@ async fn test_api_version_range(cptestctx: &ControlPlaneTestContext) {
 
     // Requests for versions older than the oldest supported version or newer
     // than the latest supported version fail.  Both errors should report the
-    // requested version.
+    // requested version and the latest one.
     let too_old = semver::Version::new(oldest.major - 1, 0, 0);
     let too_new = semver::Version::new(latest.major + 1, 0, 0);
     for version in [&too_old, &too_new] {
@@ -721,12 +721,15 @@ async fn test_api_version_range(cptestctx: &ControlPlaneTestContext) {
             ping_with_api_version(client, version, StatusCode::BAD_REQUEST)
                 .await;
         let error: HttpErrorResponseBody = response.parsed_body().unwrap();
-        assert!(
-            error.message.contains(&version.to_string()),
-            "expected error message to mention version {version}, \
-             found: {:?}",
-            error.message,
-        );
+        assert_eq!(error.error_code.as_deref(), Some("ApiVersionMismatch"));
+        for expected in [version, &latest] {
+            assert!(
+                error.message.contains(&expected.to_string()),
+                "expected error message to mention version {expected}, \
+                 found: {:?}",
+                error.message,
+            );
+        }
     }
 }
 
