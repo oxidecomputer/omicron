@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "2026120200.0.0"
+    "version": "2026120201.0.0"
   },
   "paths": {
     "/device/auth": {
@@ -24942,52 +24942,6 @@
           "stop_timeout_seconds"
         ]
       },
-      "InterfaceNum": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "unknown": {
-                "type": "integer",
-                "format": "uint32",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "unknown"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "if_index": {
-                "type": "integer",
-                "format": "uint32",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "if_index"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "port_number": {
-                "type": "integer",
-                "format": "uint32",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "port_number"
-            ],
-            "additionalProperties": false
-          }
-        ]
-      },
       "InternetGateway": {
         "description": "An internet gateway provides a path between VPC networks and external networks.",
         "type": "object",
@@ -25957,6 +25911,53 @@
           }
         ]
       },
+      "LldpInterfaceNum": {
+        "description": "The port or interface through which an LLDP neighbor's address may be reached.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "unknown": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "unknown"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "if_index": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "if_index"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "port_number": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "port_number"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
       "LldpLinkConfig": {
         "description": "A link layer discovery protocol (LLDP) service configuration.",
         "type": "object",
@@ -26051,8 +26052,33 @@
           "enabled"
         ]
       },
+      "LldpManagementAddress": {
+        "description": "Identifies the address and port/interface by which an LLDP peer may be reached.",
+        "type": "object",
+        "properties": {
+          "addr": {
+            "$ref": "#/components/schemas/LldpNetworkAddress"
+          },
+          "interface_num": {
+            "$ref": "#/components/schemas/LldpInterfaceNum"
+          },
+          "oid": {
+            "nullable": true,
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0
+            }
+          }
+        },
+        "required": [
+          "addr",
+          "interface_num"
+        ]
+      },
       "LldpNeighbor": {
-        "description": "Information about LLDP advertisements from other network entities directly connected to a switch port.  This structure contains both metadata about when and where the neighbor was seen, as well as the specific information the neighbor was advertising.",
+        "description": "Information about LLDP advertisements from other network entities directly connected to a switch port. This structure contains both metadata about when and where the neighbor was seen, as well as the specific information the neighbor was advertising.",
         "type": "object",
         "properties": {
           "chassis_id": {
@@ -26086,7 +26112,7 @@
             "description": "The LLDP management IP(s) advertised by the neighbor",
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ManagementAddress"
+              "$ref": "#/components/schemas/LldpManagementAddress"
             }
           },
           "system_description": {
@@ -26128,6 +26154,42 @@
         },
         "required": [
           "items"
+        ]
+      },
+      "LldpNetworkAddress": {
+        "description": "The address by which an LLDP neighbor may be reached.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "ip_addr": {
+                "type": "string",
+                "format": "ip"
+              }
+            },
+            "required": [
+              "ip_addr"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Includes all 802 media plus Ethernet \"canonical format\".",
+            "type": "object",
+            "properties": {
+              "ieee802": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "minimum": 0
+                }
+              }
+            },
+            "required": [
+              "ieee802"
+            ],
+            "additionalProperties": false
+          }
         ]
       },
       "LoopbackAddress": {
@@ -26253,30 +26315,6 @@
         "pattern": "^([0-9a-fA-F]{0,2}:){5}[0-9a-fA-F]{0,2}$",
         "minLength": 5,
         "maxLength": 17
-      },
-      "ManagementAddress": {
-        "type": "object",
-        "properties": {
-          "addr": {
-            "$ref": "#/components/schemas/NetworkAddress"
-          },
-          "interface_num": {
-            "$ref": "#/components/schemas/InterfaceNum"
-          },
-          "oid": {
-            "nullable": true,
-            "type": "array",
-            "items": {
-              "type": "integer",
-              "format": "uint8",
-              "minimum": 0
-            }
-          }
-        },
-        "required": [
-          "addr",
-          "interface_num"
-        ]
       },
       "MaxPathConfig": {
         "type": "integer",
@@ -26617,40 +26655,6 @@
                 "$ref": "#/components/schemas/Name"
               }
             ]
-          }
-        ]
-      },
-      "NetworkAddress": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "ip_addr": {
-                "type": "string",
-                "format": "ip"
-              }
-            },
-            "required": [
-              "ip_addr"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "i_e_e_e802": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "minimum": 0
-                }
-              }
-            },
-            "required": [
-              "i_e_e_e802"
-            ],
-            "additionalProperties": false
           }
         ]
       },
