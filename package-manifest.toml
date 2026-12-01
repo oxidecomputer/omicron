@@ -674,10 +674,10 @@ service_name = "propolis-server"
 only_for_targets.image = "standard"
 source.type = "prebuilt"
 source.repo = "propolis"
-source.commit = "97b3752c356baed04e01a8783c060aa81ad4ea92"
+source.commit = "660ecce007508b510518583ae5c127cc7933d7da"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/propolis/image/<commit>/propolis-server.sha256.txt
-source.sha256 = "7452215161fd673b60508e4c1b21d04fd591754200491a41aa55ed5e714117fa"
+source.sha256 = "d08dcbe5fc4acd45a2cfc572f807fc7a337a151adef8b2e0cac280027d98388f"
 output.type = "zone"
 
 [package.mg-ddm-gz]
@@ -690,10 +690,10 @@ source.repo = "maghemite"
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "4e28059a356face0c9c892dbd4050fe1c431aae1"
+source.commit = "f1e586942da8505285a30fff3f35294d654f67de"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mg-ddm-gz.sha256.txt
-source.sha256 = "0b1f68b93105f23ec2dab6eca6b118f659cb0165926ee8f776884198dacad3f9"
+source.sha256 = "c50d2f9187d58c7843069f4d9fbcec92818aefe1e4e62a030656175b91a6a7c3"
 output.type = "tarball"
 
 [package.mg-ddm]
@@ -706,10 +706,10 @@ source.repo = "maghemite"
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "4e28059a356face0c9c892dbd4050fe1c431aae1"
+source.commit = "f1e586942da8505285a30fff3f35294d654f67de"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mg-ddm.sha256.txt
-source.sha256 = "27d2250aa38cfb9404b009c7e0e1f465c8f6e7fd356351f1e07fd1ebddac7571"
+source.sha256 = "8d80526667ffd782b939b6a35a9520184d624135ae989fb81b8b82c0c43cdd5a"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -721,10 +721,10 @@ source.repo = "maghemite"
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "4e28059a356face0c9c892dbd4050fe1c431aae1"
+source.commit = "f1e586942da8505285a30fff3f35294d654f67de"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mgd.sha256.txt
-source.sha256 = "b72ceed88fcf19f3eaa0324aec36cac947927c52bc390bfeb92d5150040e82e5"
+source.sha256 = "b9febad43ff049489c36fe1664d9738161e1b64af261181325367a18bd40afc1"
 output.type = "zone"
 output.intermediate_only = true
 

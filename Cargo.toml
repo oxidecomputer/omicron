@@ -643,10 +643,10 @@ ntp-admin-api = { path = "ntp-admin/api" }
 ntp-admin-client = { path = "clients/ntp-admin-client" }
 ntp-admin-types = { path = "ntp-admin/types" }
 ntp-admin-types-versions = { path = "ntp-admin/types/versions" }
-mg-admin-client = { git = "https://github.com/oxidecomputer/maghemite", rev = "4e28059a356face0c9c892dbd4050fe1c431aae1" }
-mg-api-types = { git = "https://github.com/oxidecomputer/maghemite", rev = "4e28059a356face0c9c892dbd4050fe1c431aae1" }
-ddm-admin-client = { git = "https://github.com/oxidecomputer/maghemite", rev = "4e28059a356face0c9c892dbd4050fe1c431aae1" }
-ddm-api-types = { git = "https://github.com/oxidecomputer/maghemite", rev = "4e28059a356face0c9c892dbd4050fe1c431aae1" }
+mg-admin-client = { git = "https://github.com/oxidecomputer/maghemite", rev = "f1e586942da8505285a30fff3f35294d654f67de" }
+mg-api-types = { git = "https://github.com/oxidecomputer/maghemite", rev = "f1e586942da8505285a30fff3f35294d654f67de" }
+ddm-admin-client = { git = "https://github.com/oxidecomputer/maghemite", rev = "f1e586942da8505285a30fff3f35294d654f67de" }
+ddm-api-types = { git = "https://github.com/oxidecomputer/maghemite", rev = "f1e586942da8505285a30fff3f35294d654f67de" }
 multimap = "0.10.1"
 nexus-auth = { path = "nexus/auth" }
 nexus-background-task-interface = { path = "nexus/background-task-interface" }
@@ -773,11 +773,11 @@ progenitor-extras = "0.3.0"
 # NOTE: if you change the pinned revision of the `bhyve_api` and propolis
 # dependencies, you must also update the references in package-manifest.toml to
 # match the new revision.
-bhyve_api = { git = "https://github.com/oxidecomputer/propolis", rev = "97b3752c356baed04e01a8783c060aa81ad4ea92" }
-propolis-api-types-versions = { git = "https://github.com/oxidecomputer/propolis", rev = "97b3752c356baed04e01a8783c060aa81ad4ea92" }
-propolis_api_types = { git = "https://github.com/oxidecomputer/propolis", rev = "97b3752c356baed04e01a8783c060aa81ad4ea92" }
-propolis-client = { git = "https://github.com/oxidecomputer/propolis", rev = "97b3752c356baed04e01a8783c060aa81ad4ea92" }
-propolis-mock-server = { git = "https://github.com/oxidecomputer/propolis", rev = "97b3752c356baed04e01a8783c060aa81ad4ea92" }
+bhyve_api = { git = "https://github.com/oxidecomputer/propolis", rev = "660ecce007508b510518583ae5c127cc7933d7da" }
+propolis-api-types-versions = { git = "https://github.com/oxidecomputer/propolis", rev = "660ecce007508b510518583ae5c127cc7933d7da" }
+propolis_api_types = { git = "https://github.com/oxidecomputer/propolis", rev = "660ecce007508b510518583ae5c127cc7933d7da" }
+propolis-client = { git = "https://github.com/oxidecomputer/propolis", rev = "660ecce007508b510518583ae5c127cc7933d7da" }
+propolis-mock-server = { git = "https://github.com/oxidecomputer/propolis", rev = "660ecce007508b510518583ae5c127cc7933d7da" }
 # NOTE: see above!
 proptest = "1.11.0"
 qorb = "0.4.1"
