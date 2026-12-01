@@ -24,10 +24,6 @@ use nexus_db_queries_preinstantiate_0 as _;
 use nexus_db_queries_preinstantiate_1 as _;
 use nexus_db_queries_preinstantiate_2 as _;
 use nexus_db_queries_preinstantiate_3 as _;
-use nexus_db_queries_preinstantiate_4 as _;
-use nexus_db_queries_preinstantiate_5 as _;
-use nexus_db_queries_preinstantiate_6 as _;
-use nexus_db_queries_preinstantiate_7 as _;
 
 use crate::internal_api::params::ServiceIpPoolConfig;
 use crate::internal_api::params::ServiceIpPoolError;

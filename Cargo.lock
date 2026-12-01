@@ -7931,42 +7931,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nexus-db-queries-preinstantiate-4"
-version = "0.1.0"
-dependencies = [
- "nexus-db-queries",
- "omicron-workspace-hack",
- "preinstantiate",
-]
-
-[[package]]
-name = "nexus-db-queries-preinstantiate-5"
-version = "0.1.0"
-dependencies = [
- "nexus-db-queries",
- "omicron-workspace-hack",
- "preinstantiate",
-]
-
-[[package]]
-name = "nexus-db-queries-preinstantiate-6"
-version = "0.1.0"
-dependencies = [
- "nexus-db-queries",
- "omicron-workspace-hack",
- "preinstantiate",
-]
-
-[[package]]
-name = "nexus-db-queries-preinstantiate-7"
-version = "0.1.0"
-dependencies = [
- "nexus-db-queries",
- "omicron-workspace-hack",
- "preinstantiate",
-]
-
-[[package]]
 name = "nexus-db-schema"
 version = "0.1.0"
 dependencies = [
@@ -9824,10 +9788,6 @@ dependencies = [
  "nexus-db-queries-preinstantiate-1",
  "nexus-db-queries-preinstantiate-2",
  "nexus-db-queries-preinstantiate-3",
- "nexus-db-queries-preinstantiate-4",
- "nexus-db-queries-preinstantiate-5",
- "nexus-db-queries-preinstantiate-6",
- "nexus-db-queries-preinstantiate-7",
  "nexus-db-schema",
  "nexus-defaults",
  "nexus-external-api",

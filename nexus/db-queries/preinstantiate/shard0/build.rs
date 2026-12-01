@@ -7,6 +7,6 @@ use preinstantiate::build::{Config, ShardIndex, run_build_script_or_exit};
 include!("../preinstantiate_config.rs");
 
 fn main() {
-    let shard = ShardIndex::new(0, 8).expect("shard 0 of 8 is valid");
+    let shard = ShardIndex::new(0, 4).expect("shard 0 of 4 is valid");
     run_build_script_or_exit(&config(shard));
 }
