@@ -185,8 +185,7 @@ impl PendingRevision {
 
     /// Returns `true` if the alert with the provided alert UUID has been
     /// attached to this problem, either in this revision or in an earlier one.
-    pub fn contains_alert(&self, alert: impl AsRef<AlertUuid>) -> bool {
-        let alert_id = alert.as_ref();
+    pub fn contains_alert(&self, alert_id: &AlertUuid) -> bool {
         self.new_alerts.contains_key(alert_id)
             || self.parent_matches(|p| p.alerts.contains_key(alert_id))
     }
@@ -207,11 +206,11 @@ impl PendingRevision {
     /// attached to this problem, either in this revision or in an earlier one.
     pub fn contains_support_bundle(
         &self,
-        bundle: impl AsRef<SupportBundleUuid>,
+        bundle_id: &SupportBundleUuid,
     ) -> bool {
-        let id = bundle.as_ref();
-        self.new_support_bundles.contains_key(id)
-            || self.parent_matches(|p| p.support_bundles.contains_key(id))
+        self.new_support_bundles.contains_key(bundle_id)
+            || self
+                .parent_matches(|p| p.support_bundles.contains_key(bundle_id))
     }
 
     /// Returns `true` if this revision has changed the problem's state from its
