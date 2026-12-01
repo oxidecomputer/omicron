@@ -34,6 +34,7 @@ use nexus_db_model::Certificate;
 use nexus_db_model::DnsGroup;
 use nexus_db_model::DnsZone;
 use nexus_db_model::Silo;
+use nexus_db_model::SiloAuthSettings;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
 use nexus_db_queries::db::datastore::Discoverability;
@@ -84,6 +85,7 @@ impl ExternalEndpoints {
     /// certificates are associated with each incoming DNS name
     fn new(
         silos: Vec<nexus_db_model::Silo>,
+        silo_auth_settings: Vec<SiloAuthSettings>,
         certs: Vec<Certificate>,
         external_dns_zones: Vec<nexus_db_model::DnsZone>,
     ) -> ExternalEndpoints {
@@ -93,6 +95,16 @@ impl ExternalEndpoints {
         // Instead of returning any errors, keep track of any issues as
         // warnings.
         let mut warnings = vec![];
+
+        let silo_agreement_texts: BTreeMap<SiloUuid, String> =
+            silo_auth_settings
+                .into_iter()
+                .filter_map(|settings| {
+                    settings
+                        .agreement_text
+                        .map(|text| (settings.silo_id.into(), text))
+                })
+                .collect();
 
         // Compute a mapping from external DNS name to Silo id.  Detect any
         // duplicates and leave them out (but report them).  There should not
@@ -168,6 +180,9 @@ impl ExternalEndpoints {
                         .entry(silo_id)
                         .or_insert_with(|| ExternalEndpoint {
                             silo_id,
+                            agreement_text: silo_agreement_texts
+                                .get(&silo_id)
+                                .cloned(),
                             db_silo,
                             tls_certs: Vec::new(),
                         });
@@ -195,6 +210,9 @@ impl ExternalEndpoints {
                             silos_by_id.get(&silo_id).unwrap().clone();
                         Arc::new(ExternalEndpoint {
                             silo_id,
+                            agreement_text: silo_agreement_texts
+                                .get(&silo_id)
+                                .cloned(),
                             db_silo,
                             tls_certs: vec![],
                         })
@@ -270,11 +288,18 @@ pub struct ExternalEndpoint {
     /// the set of TLS certificate chains that could be appropriate for this
     /// endpoint
     tls_certs: Vec<TlsCertificate>,
+    /// the agreement text to show on password-based login pages
+    #[serde(skip)]
+    agreement_text: Option<String>,
 }
 
 impl ExternalEndpoint {
     pub fn silo(&self) -> &nexus_db_model::Silo {
         &self.db_silo
+    }
+
+    pub fn agreement_text(&self) -> Option<&str> {
+        self.agreement_text.as_deref()
     }
 
     /// Chooses a TLS certificate (chain) to use when handling connections to
@@ -413,6 +438,20 @@ pub(crate) async fn read_all_endpoints(
         silos.extend(batch);
     }
 
+    // Fetch all silo auth settings.
+    let mut silo_auth_settings = Vec::new();
+    let mut paginator =
+        Paginator::new(batch_size, dropshot::PaginationOrder::Ascending);
+    while let Some(p) = paginator.next() {
+        let batch = datastore
+            .silo_auth_settings_list_by_id(opctx, &p.current_pagparams())
+            .await?;
+        paginator = p.found_batch(&batch, &|s: &SiloAuthSettings| {
+            s.silo_id().into_untyped_uuid()
+        });
+        silo_auth_settings.extend(batch);
+    }
+
     // Fetch all external DNS zones.  We should really only ever have one, but
     // we may as well paginate this.
     let mut external_dns_zones = Vec::new();
@@ -447,7 +486,12 @@ pub(crate) async fn read_all_endpoints(
         certs.extend(batch);
     }
 
-    Ok(ExternalEndpoints::new(silos, certs, external_dns_zones))
+    Ok(ExternalEndpoints::new(
+        silos,
+        silo_auth_settings,
+        certs,
+        external_dns_zones,
+    ))
 }
 
 /// TLS SNI certificate resolver for use with rustls/Dropshot
@@ -784,7 +828,7 @@ mod test {
     #[test]
     fn test_external_endpoints_empty() {
         // Truly trivial case: no endpoints at all.
-        let ee1 = ExternalEndpoints::new(vec![], vec![], vec![]);
+        let ee1 = ExternalEndpoints::new(vec![], vec![], vec![], vec![]);
         assert_eq!(ee1.ndomains(), 0);
         assert_eq!(ee1.nwarnings(), 1);
         assert_eq!(
@@ -798,7 +842,7 @@ mod test {
         let silo_id: SiloUuid =
             "6bcbd3bb-f93b-e8b3-d41c-dce6d98281d3".parse().unwrap();
         let silo = create_silo(Some(silo_id), "dummy", false);
-        let ee2 = ExternalEndpoints::new(vec![silo], vec![], vec![]);
+        let ee2 = ExternalEndpoints::new(vec![silo], vec![], vec![], vec![]);
         assert_eq!(ee2.ndomains(), 0);
         assert_eq!(ee2.nwarnings(), 1);
         assert_eq!(
@@ -812,7 +856,8 @@ mod test {
         // There are also no endpoints if there's an external DNS zone but no
         // Silo.
         let dns_zone1 = create_dns_zone("oxide1");
-        let ee2 = ExternalEndpoints::new(vec![], vec![], vec![dns_zone1]);
+        let ee2 =
+            ExternalEndpoints::new(vec![], vec![], vec![], vec![dns_zone1]);
         assert_eq!(ee2.ndomains(), 0);
         assert_eq!(ee2.nwarnings(), 1);
         assert_eq!(
@@ -836,7 +881,7 @@ mod test {
             &["dummy.sys.oxide1.test".to_string()],
         )
         .unwrap();
-        let ee2 = ExternalEndpoints::new(vec![], vec![cert], vec![]);
+        let ee2 = ExternalEndpoints::new(vec![], vec![], vec![cert], vec![]);
         assert_eq!(ee2.ndomains(), 0);
         assert_eq!(ee2.nwarnings(), 2);
         assert!(ee2.warnings[0].to_string().contains("silo not found"),);
@@ -850,7 +895,7 @@ mod test {
     #[test]
     fn test_external_endpoints_basic() {
         // Empty case for comparison.
-        let ee1 = ExternalEndpoints::new(vec![], vec![], vec![]);
+        let ee1 = ExternalEndpoints::new(vec![], vec![], vec![], vec![]);
 
         // Sample data
         let silo_id: SiloUuid =
@@ -871,6 +916,7 @@ mod test {
         // the Silo.  Since it has no certificates, we'll get a warning.
         let ee3 = ExternalEndpoints::new(
             vec![silo.clone()],
+            vec![],
             vec![],
             vec![dns_zone1.clone()],
         );
@@ -898,6 +944,7 @@ mod test {
         // Now try with a certificate.
         let ee4 = ExternalEndpoints::new(
             vec![silo.clone()],
+            vec![],
             vec![cert.clone()],
             vec![dns_zone1.clone()],
         );
@@ -926,6 +973,7 @@ mod test {
         };
         let ee5 = ExternalEndpoints::new(
             vec![silo.clone()],
+            vec![],
             vec![cert.clone()],
             vec![dns_zone1.clone(), dns_zone2],
         );
@@ -953,6 +1001,7 @@ mod test {
             create_silo(Some(silo2_same_name_id), "dummy", false);
         let ee6 = ExternalEndpoints::new(
             vec![silo, silo2_same_name],
+            vec![],
             vec![cert],
             vec![dns_zone1],
         );
@@ -1003,6 +1052,7 @@ mod test {
         {
             let ee = ExternalEndpoints::new(
                 vec![silo.clone()],
+                vec![],
                 certs,
                 vec![dns_zone.clone()],
             );
@@ -1092,6 +1142,7 @@ mod test {
 
         let ee = ExternalEndpoints::new(
             vec![silo1.clone(), silo2.clone(), silo3.clone(), silo4.clone()],
+            vec![],
             vec![
                 silo1_cert1.clone(),
                 silo1_cert2.clone(),
@@ -1443,7 +1494,7 @@ mod test {
         // configuration at all, and one where there's a configuration but no
         // default endpoint.  These should always produce errors, no matter what
         // endpoint we're looking up.
-        let ee = ExternalEndpoints::new(vec![], vec![], vec![]);
+        let ee = ExternalEndpoints::new(vec![], vec![], vec![], vec![]);
         let (_, none_rx) =
             tokio::sync::watch::channel::<Option<ExternalEndpoints>>(None);
         let (_, empty_rx) =

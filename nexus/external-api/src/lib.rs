@@ -10007,6 +10007,21 @@ pub trait NexusExternalApi {
         body_bytes: dropshot::UntypedBody,
     ) -> Result<HttpResponseSeeOther, HttpError>;
 
+    /// Fetch silo login agreement
+    ///
+    /// Returns the terms users must agree to before logging in with
+    /// username/password (with SAML, IdPs provide the text). No authentication
+    /// required, so this endpoint can be called to show on login pages.
+    #[endpoint {
+        method = GET,
+        path = "/v1/login-agreement",
+        tags = ["login"],
+        versions = VERSION_SILO_LOGIN_AGREEMENT..,
+    }]
+    async fn login_agreement(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<HttpResponseOk<latest::silo::SiloLoginAgreement>, HttpError>;
+
     #[endpoint {
         method = GET,
         path = "/login/{silo_name}/local",

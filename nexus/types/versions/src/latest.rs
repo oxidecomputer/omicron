@@ -442,6 +442,7 @@ pub mod silo {
     pub use crate::v2026_09_15_00::silo::SiloCreate;
     pub use crate::v2026_12_10_00::silo::SiloAuthSettings;
     pub use crate::v2026_12_10_00::silo::SiloAuthSettingsUpdate;
+    pub use crate::v2026_12_10_00::silo::SiloLoginAgreement;
 }
 
 pub mod snapshot {

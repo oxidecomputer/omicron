@@ -70,7 +70,7 @@ use nexus_types::external_api::probe::ProbeInfo;
 use nexus_types::external_api::project::Project;
 use nexus_types::external_api::rack::{Rack, RackMembershipStatus};
 use nexus_types::external_api::silo::{
-    Silo, SiloQuotas, SiloUtilization, Utilization,
+    Silo, SiloLoginAgreement, SiloQuotas, SiloUtilization, Utilization,
 };
 use nexus_types::external_api::sled::Sled;
 use nexus_types::external_api::snapshot::Snapshot;
@@ -8972,6 +8972,27 @@ impl NexusExternalApi for NexusExternalApiImpl {
             let login_url =
                 console_api::get_login_url(&rqctx, query.redirect_uri).await?;
             http_response_found(login_url)
+        };
+        apictx
+            .context
+            .external_latencies
+            .instrument_dropshot_handler(&rqctx, handler)
+            .await
+    }
+
+    async fn login_agreement(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<HttpResponseOk<SiloLoginAgreement>, HttpError> {
+        let apictx = rqctx.context();
+        let handler = async {
+            let nexus = &rqctx.context().context.nexus;
+
+            Ok(HttpResponseOk(SiloLoginAgreement {
+                agreement_text: nexus
+                    .endpoint_for_request(&rqctx)?
+                    .agreement_text()
+                    .map(str::to_owned),
+            }))
         };
         apictx
             .context
