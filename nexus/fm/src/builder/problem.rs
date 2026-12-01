@@ -40,11 +40,13 @@ pub struct ProblemSetBuilder<'parent> {
 
 /// Constructs a new revision of a problem in the sitrep being built.
 ///
-/// The accessors on this type return the problem's state *as of the new revision*.
-/// If that field has not changed in the revision being constructed, revision,
-/// they return its value in the previous revision. If the field has been
-/// changed in the revision being built, they instead return the value that
-/// field will have in the new revision.
+/// The accessors on this type return the problem's state in the sitrep being
+/// built. If a given field has not been changed in the revision under
+/// construction, the value of that field in the new revision will be the same
+/// as its value in the previous revision, and the accessors on this type return
+/// its current value. If the field *has* changed in the revision under
+/// construction, they instead return the value that field it will have in the
+/// new revision.
 ///
 /// When the new sitrep is built, if any diagnosis engine has made changes to
 /// the problem in the pending revision, the new sitrep will contain a revision
