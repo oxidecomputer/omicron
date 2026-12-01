@@ -67,8 +67,8 @@ impl OperatorStatus {
                 sled_id,
                 baseboard_id,
             }) => OperatorStatusDescription::summary(format!(
-                "Waiting for sled to be returned to service after update \
-                 (sled {sled_id}, baseboard {baseboard_id})",
+                "Waiting for sled {sled_id} (baseboard {baseboard_id}) to be \
+                 returned to service after update",
             )),
             OperatorStatus::WaitingForUpdate(UpdateWait::Mgs {
                 baseboard_id,
@@ -78,7 +78,7 @@ impl OperatorStatus {
             )),
             OperatorStatus::WaitingForUpdate(UpdateWait::Zones { kinds }) => {
                 describe_zone_kinds(
-                    "Waiting for a control plane zone to start",
+                    "Waiting for one or more control plane zones to start",
                     "Control plane service",
                     "being started",
                     kinds,
@@ -182,8 +182,8 @@ fn describe_sled_evacuation(
     use WaitingOnSledEvacuationDetails as Details;
 
     let summary = format!(
-        "Evacuating instances from sled in preparation for update \
-         (sled {sled_id}, baseboard {baseboard_id})"
+        "Evacuating instances from sled {sled_id} (baseboard {baseboard_id}) \
+         in preparation for update"
     );
     match progress {
         SledEvacuationProgress::Starting => {
