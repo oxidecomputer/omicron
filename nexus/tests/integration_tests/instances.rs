@@ -9879,9 +9879,11 @@ async fn test_instance_view_old_version_stop_timeout(
     );
     let system::SystemVersion { api_version, system_version } =
         object_get(client, "/v1/version").await;
-    for expected in
-        [api_version.to_string(), format!("system version {system_version}")]
-    {
+    for expected in [
+        old_version,
+        api_version.to_string(),
+        format!("system version {system_version}"),
+    ] {
         assert!(
             error.message.contains(&expected),
             "{expected:?} not in {:?}",

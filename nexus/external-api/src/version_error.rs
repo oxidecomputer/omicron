@@ -13,6 +13,8 @@ use dropshot::ClientErrorStatusCode;
 use dropshot::ClientSpecifiesVersionInHeader;
 use dropshot::DynamicVersionPolicy;
 use dropshot::HttpError;
+use dropshot::RequestContext;
+use dropshot::ServerContext;
 use dropshot::semver::Version;
 use nexus_types_versions::Unrepresentable;
 use omicron_common::api::VERSION_HEADER;
@@ -21,7 +23,13 @@ use omicron_common::api::VERSION_HEADER;
 #[derive(Debug)]
 pub(crate) enum VersionProblem {
     /// The response has something the request's API version cannot express.
-    Unrepresentable(Unrepresentable),
+    Unrepresentable {
+        // The None can't really happen in practice because this only gets
+        // constructed after Dropshot has parsed the version header, but the
+        // types don't know that.
+        requested: Option<Version>,
+        what: &'static str,
+    },
     /// The request asks for a version newer than the server has.
     TooNew(Version),
     /// The request asks for a version older than the oldest the server serves.
@@ -33,13 +41,17 @@ pub(crate) fn version_error(problem: VersionProblem) -> HttpError {
     // A version the server doesn't serve is a bad request. An unrepresentable
     // response comes from a valid request, so it gets 406 instead.
     let (status, problem) = match problem {
-        VersionProblem::Unrepresentable(Unrepresentable { what }) => (
-            ClientErrorStatusCode::NOT_ACCEPTABLE,
-            format!(
-                "Your client's API version is too old for this response, \
-                 which includes {what}."
-            ),
-        ),
+        VersionProblem::Unrepresentable { requested, what } => {
+            let requested =
+                requested.map(|v| format!(", {v},")).unwrap_or_default();
+            (
+                ClientErrorStatusCode::NOT_ACCEPTABLE,
+                format!(
+                    "Your client's API version{requested} is too old for this \
+                     response, which includes {what}."
+                ),
+            )
+        }
         VersionProblem::TooNew(requested) => (
             ClientErrorStatusCode::BAD_REQUEST,
             format!(
@@ -67,13 +79,32 @@ pub(crate) fn version_error(problem: VersionProblem) -> HttpError {
     )
 }
 
+/// The version in the request's `api-version` header. At this point, Dropshot
+/// has already parsed it and checked it against the versions this server
+/// serves. A request without the header is served at the latest version, so a
+/// handler for an older version always gets `Some`.
+pub(crate) fn requested_version<C: ServerContext>(
+    rqctx: &RequestContext<C>,
+) -> Option<Version> {
+    let value = rqctx.request.headers().get(VERSION_HEADER)?;
+    value.to_str().ok()?.parse().ok()
+}
+
 /// Convert a response to an older API version, or explain why it can't be.
-pub(crate) fn to_older<T, U>(value: T) -> Result<U, HttpError>
+/// `requested` is the result of [`requested_version`].
+pub(crate) fn to_older<T, U>(
+    requested: &Option<Version>,
+    value: T,
+) -> Result<U, HttpError>
 where
     U: TryFrom<T, Error = Unrepresentable>,
 {
-    U::try_from(value)
-        .map_err(|e| version_error(VersionProblem::Unrepresentable(e)))
+    U::try_from(value).map_err(|e| {
+        version_error(VersionProblem::Unrepresentable {
+            requested: requested.clone(),
+            what: e.what,
+        })
+    })
 }
 
 /// The external API's version policy. It is Dropshot's
@@ -137,9 +168,21 @@ mod test {
         );
         let cases = [
             (
-                VersionProblem::Unrepresentable(Unrepresentable {
+                VersionProblem::Unrepresentable {
+                    requested: Some(requested.clone()),
                     what: "a frobnicated widget",
-                }),
+                },
+                406,
+                format!(
+                    "Your client's API version, 1.2.3, is too old for this \
+                     response, which includes a frobnicated widget. {guidance}"
+                ),
+            ),
+            (
+                VersionProblem::Unrepresentable {
+                    requested: None,
+                    what: "a frobnicated widget",
+                },
                 406,
                 format!(
                     "Your client's API version is too old for this response, \
