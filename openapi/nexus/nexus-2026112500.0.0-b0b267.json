@@ -26781,7 +26781,7 @@
         "type": "object",
         "properties": {
           "status": {
-            "description": "What the reconfiguration system is doing at a high level\n\nThis is a best-effort debugging aid that may be incomplete or even misleading. (It should not be incorrect. However, the system is often waiting for more than one different thing to happen and the one reported here may not always be the most salient.)",
+            "description": "What the system is doing at a high level\n\nThis is a best-effort debugging aid that may be incomplete or even misleading. (It should not be incorrect. However, the system is often waiting for more than one different thing to happen and the one reported here may not always be the most salient.)",
             "allOf": [
               {
                 "$ref": "#/components/schemas/OperatorStatus"
@@ -26814,7 +26814,7 @@
         "description": "What the system is doing at a high level, as summarized for operators\n\nThe `status_summary` and `status_support_details` fields of `OperatorNotes` describe the status in more detail.",
         "oneOf": [
           {
-            "description": "The reconfiguration system is at rest because no changes are required",
+            "description": "The system is at rest because no changes are required",
             "type": "string",
             "enum": [
               "at_rest"

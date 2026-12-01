@@ -96,7 +96,7 @@ pub struct OperatorNotes {
     /// changes when the system decides to take a new step.
     pub time_updated: DateTime<Utc>,
 
-    /// What the reconfiguration system is doing at a high level
+    /// What the system is doing at a high level
     ///
     /// This is a best-effort debugging aid that may be incomplete or even
     /// misleading. (It should not be incorrect. However, the system is often
@@ -133,7 +133,7 @@ pub struct OperatorNotes {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum OperatorStatus {
-    /// The reconfiguration system is at rest because no changes are required
+    /// The system is at rest because no changes are required
     AtRest,
     /// The system is busy with reconfigurations that don't have a more specific
     /// description
