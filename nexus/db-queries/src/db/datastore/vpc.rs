@@ -2700,7 +2700,17 @@ impl DataStore {
             .collect::<HashMap<_, _>>();
 
         for name in &subnet_names {
-            if !subnets_by_name.contains_key(name) {
+            // Once a subnet name has been mapped to a full entry, we should
+            // reuse that prior lookup each time the name recurs. While
+            // `subnet_names` is already unique, some lookups may have been
+            // performed using `subnet_ids`.
+            //
+            // This shouldn't *practically* occur today, but may be useful for
+            // route resolution in future if we handle routers in batches.
+            // Routes with a `vpc_subnet_id` defined belong to a *system*
+            // router, and those referenced purely by name belong to a
+            // user-defined *custom* router.
+            if subnets_by_name.contains_key(name) {
                 continue;
             }
 
@@ -3725,10 +3735,10 @@ mod tests {
 
         // InternetGateway route creation is handled by the saga proper,
         // so we'll only have subnet routes here. Initially, we start with none:
-        verify_all_subnet_routes_in_router(
+        verify_all_subnet_routes_in_system_router(
             &opctx,
             &datastore,
-            db_router.id(),
+            &db_router,
             &[],
         )
         .await;
@@ -3746,10 +3756,10 @@ mod tests {
         )
         .await;
 
-        verify_all_subnet_routes_in_router(
+        verify_all_subnet_routes_in_system_router(
             &opctx,
             &datastore,
-            db_router.id(),
+            &db_router,
             &[&sub0],
         )
         .await;
@@ -3767,10 +3777,10 @@ mod tests {
         )
         .await;
 
-        verify_all_subnet_routes_in_router(
+        verify_all_subnet_routes_in_system_router(
             &opctx,
             &datastore,
-            db_router.id(),
+            &db_router,
             &[&sub0, &sub1],
         )
         .await;
@@ -3798,10 +3808,10 @@ mod tests {
             .await
             .unwrap();
 
-        verify_all_subnet_routes_in_router(
+        verify_all_subnet_routes_in_system_router(
             &opctx,
             &datastore,
-            db_router.id(),
+            &db_router,
             &[&sub0, &sub1],
         )
         .await;
@@ -3809,10 +3819,10 @@ mod tests {
         // Delete one, and routes should stay in sync.
         del_subnet_ez(&opctx, &datastore, &authz_sub0, &sub0).await;
 
-        verify_all_subnet_routes_in_router(
+        verify_all_subnet_routes_in_system_router(
             &opctx,
             &datastore,
-            db_router.id(),
+            &db_router,
             &[&sub1],
         )
         .await;
@@ -3840,10 +3850,10 @@ mod tests {
             .await
             .unwrap();
 
-        verify_all_subnet_routes_in_router(
+        verify_all_subnet_routes_in_system_router(
             &opctx,
             &datastore,
-            db_router.id(),
+            &db_router,
             &[&sub1],
         )
         .await;
@@ -3861,10 +3871,10 @@ mod tests {
         )
         .await;
 
-        verify_all_subnet_routes_in_router(
+        verify_all_subnet_routes_in_system_router(
             &opctx,
             &datastore,
-            db_router.id(),
+            &db_router,
             &[&sub0, &sub1],
         )
         .await;
@@ -3873,18 +3883,27 @@ mod tests {
         logctx.cleanup_successful();
     }
 
-    async fn verify_all_subnet_routes_in_router(
+    async fn verify_all_subnet_routes_in_system_router(
         opctx: &OpContext,
         datastore: &DataStore,
-        router_id: Uuid,
+        router: &VpcRouter,
         subnets: &[&VpcSubnet],
     ) -> Vec<RouterRoute> {
+        assert_eq!(
+            router.kind,
+            VpcRouterKind::System,
+            "Test method can only be used on system routers: \
+            router {} is a {:?} router.",
+            router.id(),
+            router.kind,
+        );
+
         let conn = datastore.pool_connection_authorized(opctx).await.unwrap();
 
         use nexus_db_schema::schema::router_route::dsl;
         let routes = dsl::router_route
             .filter(dsl::time_deleted.is_null())
-            .filter(dsl::vpc_router_id.eq(router_id))
+            .filter(dsl::vpc_router_id.eq(router.id()))
             .filter(dsl::kind.eq(RouterRouteKind(ExternalRouteKind::VpcSubnet)))
             .select(RouterRoute::as_select())
             .load_async(&*conn)
@@ -3896,6 +3915,9 @@ mod tests {
 
         let mut names: HashMap<_, _> =
             subnets.iter().map(|s| (s.name().clone(), 0usize)).collect();
+
+        let ids_by_name: HashMap<_, _> =
+            subnets.iter().map(|s| (s.name().clone(), s.id())).collect();
 
         // Each should have a target+dest bound to a subnet by name.
         for route in &routes {
@@ -3909,6 +3931,14 @@ mod tests {
                 e => panic!("found dest {e:?} instead of Subnet({{name}})"),
             }
 
+            // Because this is a VpcSubnet route in a system router, this route
+            // must internally reference its named subnet by ID.
+            let expt_id = ids_by_name
+                .get(found_name)
+                .unwrap_or_else(|| panic!("Found subnet route for \
+                    {found_name} not present in expected list."));
+            assert_eq!(route.vpc_subnet_id.as_ref(), Some(expt_id));
+
             *names.get_mut(found_name).unwrap() += 1;
         }
 
@@ -3919,7 +3949,7 @@ mod tests {
 
         // Resolve the routes: we should have two for each entry:
         let resolved = datastore
-            .vpc_resolve_router_rules(&opctx, router_id)
+            .vpc_resolve_router_rules(&opctx, router.id())
             .await
             .unwrap();
         assert_eq!(resolved.len(), 2 * subnets.len());
@@ -4106,6 +4136,125 @@ mod tests {
                     ipv6 == Ipv6Addr::from(nic.ipv6.unwrap()),
                 _ => false,
             }));
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    // Router rule resolution in VPC custom routers identifies subnets and
+    // other entities by _name_. Subnet rules in the system router use the
+    // name and source/target like vanity fields to *appear* as though they
+    // work identically to custom routes, but are actually resolved by ID.
+    //
+    // This test ensures that lookup by name functions correctly, after a
+    // regression where an optimisation for system routers broke custom
+    // router subnet lookup.
+    #[tokio::test]
+    async fn test_vpc_custom_router_rule_subnet_resolve() {
+        let logctx =
+            dev::test_setup_log("test_vpc_custom_router_rule_subnet_resolve");
+        let log = &logctx.log;
+        let db = TestDatabase::new_with_datastore(log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+
+        let (_, authz_vpc, db_vpc, authz_system_router, db_router) =
+            create_initial_vpc(log, &opctx, &datastore).await;
+
+        let (_, sub0) = new_subnet_ez(
+            &opctx,
+            &datastore,
+            &db_vpc,
+            &authz_vpc,
+            &authz_system_router,
+            "s0",
+            [172, 30, 0, 0],
+            22,
+        )
+        .await;
+
+        let (authz_custom_router, _) = datastore
+            .vpc_create_router(
+                &opctx,
+                &authz_vpc,
+                VpcRouter::new(
+                    Uuid::new_v4(),
+                    db_vpc.id(),
+                    VpcRouterKind::Custom,
+                    vpc::VpcRouterCreate {
+                        identity: IdentityMetadataCreateParams {
+                            name: "custom".parse().unwrap(),
+                            description: "A custom router".into(),
+                        },
+                    },
+                ),
+            )
+            .await
+            .unwrap();
+
+        // The system router will already contain a route for s0. The below
+        // method checks that such a route exists, that it has a link to our
+        // existing subnet by ID, and that the correct rules are resolved by
+        // `vpc_resolve_router_rules`.
+        verify_all_subnet_routes_in_system_router(
+            &opctx,
+            &datastore,
+            &db_router,
+            &[&sub0],
+        )
+        .await;
+
+        // Add a user route to the custom router to drop everything bound
+        // for subnet "s0". It is explicitly referenced _by name_.
+        //
+        // We cannot add custom routes to a system router in the product.
+        let route = datastore
+            .router_create_route(
+                &opctx,
+                &authz_custom_router,
+                RouterRoute::new(
+                    Uuid::new_v4(),
+                    authz_custom_router.id(),
+                    external::RouterRouteKind::Custom,
+                    vpc::RouterRouteCreate {
+                        identity: IdentityMetadataCreateParams {
+                            name: "drop-s0".parse().unwrap(),
+                            description: "Drop traffic to s0".into(),
+                        },
+                        target: external::RouteTarget::Drop,
+                        destination: external::RouteDestination::Subnet(
+                            sub0.name().clone(),
+                        ),
+                    },
+                ),
+            )
+            .await
+            .unwrap();
+
+        assert!(route.vpc_subnet_id.is_none());
+
+        let expected: HashSet<ResolvedVpcRoute> = [
+            ResolvedVpcRoute {
+                dest: IpNet::from(sub0.ipv4_block.0),
+                target: RouterTarget::Drop,
+            },
+            ResolvedVpcRoute {
+                dest: IpNet::from(sub0.ipv6_block.0),
+                target: RouterTarget::Drop,
+            },
+        ]
+        .into_iter()
+        .collect();
+
+        // In the custom router, the only way to find "s0" is by name, so
+        // short-cut resolution by `vpc_subnet_id` will not be used.
+        let custom_routes = datastore
+            .vpc_resolve_router_rules(&opctx, authz_custom_router.id())
+            .await
+            .unwrap();
+        assert_eq!(
+            custom_routes, expected,
+            "custom router should resolve the subnet-destination route",
+        );
 
         db.terminate().await;
         logctx.cleanup_successful();
