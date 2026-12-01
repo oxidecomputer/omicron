@@ -1947,8 +1947,7 @@ mod tests {
             trust_quorum: FixtureTrustQuorum,
         ) -> Self {
             let (opctx, datastore) = (db.opctx(), db.datastore());
-            let mut hw_ids = insert_hw_baseboard_ids(db).await;
-            hw_ids.truncate(members);
+            let hw_ids = insert_hw_baseboard_ids(db, members).await;
             let rack_id = RackUuid::new_v4();
             let target_hw = hw_ids.last().expect("at least one baseboard");
             let sled_id =
