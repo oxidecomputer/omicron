@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::Unrepresentable;
 use crate::v2025_11_20_00;
 use crate::v2025_11_20_00::disk::BlockSize;
 
@@ -94,7 +95,7 @@ impl From<v2025_11_20_00::disk::DiskCreate> for DiskCreate {
 impl TryFrom<omicron_common::api::external::Disk>
     for v2025_11_20_00::disk::Disk
 {
-    type Error = dropshot::HttpError;
+    type Error = Unrepresentable;
 
     fn try_from(
         new: omicron_common::api::external::Disk,
@@ -112,14 +113,10 @@ impl TryFrom<omicron_common::api::external::Disk>
                 omicron_common::api::external::DiskType::Distributed => {
                     v2025_11_20_00::disk::DiskType::Crucible
                 }
-                _ => {
-                    return Err(dropshot::HttpError::for_client_error(
-                        Some(String::from("Not Acceptable")),
-                        dropshot::ClientErrorStatusCode::NOT_ACCEPTABLE,
-                        String::from(
-                            "disk type variant not supported for client version",
-                        ),
-                    ));
+                omicron_common::api::external::DiskType::Local => {
+                    return Err(Unrepresentable {
+                        what: "a disk of type `local`",
+                    });
                 }
             },
         })
