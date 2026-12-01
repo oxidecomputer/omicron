@@ -5,7 +5,7 @@ name = "sled_utilization"
 description = "Resource capacity and reservation for a compute sled"
 authz_scope = "fleet"
 versions = [
-    { version = 1, fields = [ "nexus_id", "rack_id", "sled_id", "sled_model", "sled_revision", "sled_serial", "sled_cpu_family" ] },
+    { version = 1, fields = [ "nexus_id", "rack_id", "sled_id", "sled_model", "sled_revision", "sled_serial", "sled_cpu_family", "sled_provision_policy" ] },
 ]
 
 [fields.nexus_id]
@@ -35,6 +35,10 @@ description = "Serial number of the sled"
 [fields.sled_cpu_family]
 type = "string"
 description = "CPU family of the sled"
+
+[fields.sled_provision_policy]
+type = "string"
+description = "Sled provision policy"
 
 [[metrics]]
 name = "hardware_threads_capacity"

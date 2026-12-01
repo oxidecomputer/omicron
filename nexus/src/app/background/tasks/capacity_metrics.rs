@@ -2,9 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Background task that collects and emits capacity metrics, as described in
-//! silo-quota.toml, project-quota.toml, sled-capacity.toml, and
-//! sled-reservation.toml.
+//! Background task that collects and emits capacity metrics.
 //!
 //! Note: because background tasks run on each Nexus instance, these metrics are
 //! emitted once for each Nexus--as of this writing, in triplicate. Callers
@@ -29,6 +27,7 @@ use nexus_db_queries::db::DataStore;
 use nexus_db_queries::db::datastore::SQL_BATCH_SIZE;
 use nexus_db_queries::db::pagination::Paginator;
 use nexus_types::deployment::SledFilter;
+use nexus_types::external_api::sled::SledProvisionPolicy;
 use nexus_types::identity::Asset;
 use nexus_types::internal_api::background::CapacityMetricsStatus;
 use omicron_common::api::external::http_pagination::PaginatedBy;
@@ -147,6 +146,13 @@ impl CapacityMetrics {
                 sled_revision: sled.revision(),
                 sled_serial: sled.serial_number().to_string().into(),
                 sled_cpu_family: sled.cpu_family.as_str().into(),
+                sled_provision_policy: match sled.policy().provision_policy() {
+                    Some(SledProvisionPolicy::Provisionable) => "provisionable",
+                    Some(SledProvisionPolicy::NonProvisionable) | None => {
+                        "non_provisionable"
+                    }
+                }
+                .into(),
             };
             samples.extend([
                 Sample::new_with_timestamp(
@@ -403,6 +409,7 @@ mod tests {
     use super::*;
     use async_bb8_diesel::AsyncRunQueryDsl;
     use nexus_auth::{authn, authz};
+    use nexus_db_lookup::LookupPath;
     use nexus_db_model::DnsGroup;
     use nexus_db_model::Project;
     use nexus_db_model::SledCpuFamily;
@@ -663,9 +670,10 @@ mod tests {
         // capacities, and a sled with no associated vmms.
         let conn = datastore.pool_connection_for_tests().await.unwrap();
         let mut expected = BTreeMap::new();
-        for (cpu_family, threads, ram_gib, reservoir_gib, vmms) in [
+        for (cpu_family, policy, threads, ram_gib, reservoir_gib, vmms) in [
             (
                 SledCpuFamily::AmdMilan,
+                SledProvisionPolicy::Provisionable,
                 32,
                 256,
                 128,
@@ -676,12 +684,20 @@ mod tests {
             ),
             (
                 SledCpuFamily::AmdTurin,
+                SledProvisionPolicy::Provisionable,
                 64,
                 512,
                 256,
                 vec![(SledResourceVmmState::Target, 2, 2, 8)],
             ),
-            (SledCpuFamily::AmdTurinDense, 128, 1024, 512, vec![]),
+            (
+                SledCpuFamily::AmdTurinDense,
+                SledProvisionPolicy::NonProvisionable,
+                128,
+                1024,
+                512,
+                vec![],
+            ),
         ] {
             let mut builder = SledUpdateBuilder::new();
             builder
@@ -692,6 +708,21 @@ mod tests {
                 .cpu_family(cpu_family);
             let sled_id =
                 datastore.sled_upsert(builder.build()).await.unwrap().id();
+            if policy == SledProvisionPolicy::NonProvisionable {
+                let (authz_sled, _) = LookupPath::new(&opctx, datastore)
+                    .sled_id(sled_id)
+                    .fetch_for(authz::Action::Modify)
+                    .await
+                    .unwrap();
+                datastore
+                    .sled_set_provision_policy(&opctx, &authz_sled, policy)
+                    .await
+                    .unwrap();
+            }
+            let policy_label = match policy {
+                SledProvisionPolicy::Provisionable => "provisionable",
+                SledProvisionPolicy::NonProvisionable => "non_provisionable",
+            };
 
             let (mut reserved_threads, mut reserved_reservoir_gib) = (0, 0);
             for (state, vmm_threads, rss_gib, vmm_reservoir_gib) in vmms {
@@ -742,6 +773,7 @@ mod tests {
                     (sled_id.into_untyped_uuid(), metric.to_string()),
                     (
                         FieldValue::String(cpu_family.as_str().into()),
+                        FieldValue::String(policy_label.into()),
                         Datum::U64(value),
                     ),
                 );
@@ -789,6 +821,7 @@ mod tests {
                     (sled_id, sample.timeseries_name.to_string()),
                     (
                         fields["sled_cpu_family"].value.clone(),
+                        fields["sled_provision_policy"].value.clone(),
                         sample.measurement.datum().clone(),
                     ),
                 )
