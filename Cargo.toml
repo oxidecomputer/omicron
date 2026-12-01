@@ -102,6 +102,10 @@ members = [
     "nexus/db-macros",
     "nexus/db-model",
     "nexus/db-queries",
+    "nexus/db-queries/preinstantiate/shard0",
+    "nexus/db-queries/preinstantiate/shard1",
+    "nexus/db-queries/preinstantiate/shard2",
+    "nexus/db-queries/preinstantiate/shard3",
     "nexus/db-schema",
     "nexus/defaults",
     "nexus/external-api",
@@ -304,6 +308,10 @@ default-members = [
     "nexus/db-macros",
     "nexus/db-model",
     "nexus/db-queries",
+    "nexus/db-queries/preinstantiate/shard0",
+    "nexus/db-queries/preinstantiate/shard1",
+    "nexus/db-queries/preinstantiate/shard2",
+    "nexus/db-queries/preinstantiate/shard3",
     "nexus/db-schema",
     "nexus/defaults",
     "nexus/external-api",
@@ -454,7 +462,7 @@ api_identity = { path = "api_identity" }
 approx = "0.5.1"
 assert_matches = "1.5.0"
 assert_cmd = "2.0.17"
-async-bb8-diesel = "0.3.1"
+async-bb8-diesel = "0.4.0"
 async-recursion = "1.1.1"
 async-trait = "0.1.89"
 attest-mock = { git = "https://github.com/oxidecomputer/dice-util", rev = "994c3fcdb7e3897283f5082a892b67db397c0738" }
@@ -662,6 +670,10 @@ nexus-db-fixed-data = { path = "nexus/db-fixed-data" }
 nexus-db-lookup = { path = "nexus/db-lookup" }
 nexus-db-model = { path = "nexus/db-model" }
 nexus-db-queries = { path = "nexus/db-queries" }
+nexus-db-queries-preinstantiate-0 = { path = "nexus/db-queries/preinstantiate/shard0" }
+nexus-db-queries-preinstantiate-1 = { path = "nexus/db-queries/preinstantiate/shard1" }
+nexus-db-queries-preinstantiate-2 = { path = "nexus/db-queries/preinstantiate/shard2" }
+nexus-db-queries-preinstantiate-3 = { path = "nexus/db-queries/preinstantiate/shard3" }
 nexus-db-schema = { path = "nexus/db-schema" }
 nexus-defaults = { path = "nexus/defaults" }
 nexus-external-api = { path = "nexus/external-api" }
@@ -768,6 +780,7 @@ petgraph = "0.8.2"
 port-file = { version = "0.1.0", features = ["tokio"] }
 postgres-protocol = "0.6.8"
 predicates = "3.1.3"
+preinstantiate = "0.1.1"
 pretty_assertions = "1.4.1"
 pretty-hex = "0.4.1"
 prettyplease = { version = "0.2.36", features = ["verbatim"] }
