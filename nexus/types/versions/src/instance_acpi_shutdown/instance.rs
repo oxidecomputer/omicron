@@ -360,7 +360,7 @@ impl From<v2026_06_08_00::instance::InstanceUpdate> for InstanceUpdate {
 pub struct InstanceStopOrRebootParams {
     /// Name or ID of the project
     pub project: Option<NameOrId>,
-    /// Whether to override the instance's configured Shutdown Policy, if any,
-    /// and hard-cut the power of the VM guest for this stop or reboot request.
+    /// Whether to override the instance's configured shutdown timeout, if any,
+    /// and instead hard-stop the instance as part of a stop or reboot request.
     pub force: Option<bool>,
 }

@@ -160,6 +160,7 @@ use omicron_generation_kinds::InstanceUpdaterGeneration;
 use omicron_generation_kinds::UpdateDispositionGeneration;
 use omicron_uuid_kinds::CollectionUuid;
 use omicron_uuid_kinds::DatasetUuid;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::DownstairsRegionUuid;
 use omicron_uuid_kinds::ExternalZpoolUuid;
 use omicron_uuid_kinds::GenericUuid;
@@ -5002,6 +5003,7 @@ async fn cmd_db_instance_info(
     const MIGRATION_ID: &'static str = "migration ID";
     const UPDATER_LOCK: &'static str = "updater lock";
     const MIGRATION_RECORD: &'static str = "migration record";
+    const SHUTDOWN_POLICY: &'static str = "shutdown policy";
     const WIDTH: usize = crate::helpers::const_max_len(&[
         ID,
         PROJECT_ID,
@@ -5027,6 +5029,7 @@ async fn cmd_db_instance_info(
         MIGRATION_ID,
         UPDATER_LOCK,
         MIGRATION_RECORD,
+        SHUTDOWN_POLICY,
     ]);
 
     fn print_multiline_debug(slug: &str, thing: &impl core::fmt::Debug) {
@@ -5056,6 +5059,13 @@ async fn cmd_db_instance_info(
     println!("    {HOSTNAME:>WIDTH$}: {}", instance.hostname);
     println!("    {BOOT_DISK:>WIDTH$}: {:?}", instance.boot_disk_id);
     print_multiline_debug(AUTO_RESTART, &instance.auto_restart);
+    match instance.shutdown_policy() {
+        Ok(policy) => print_multiline_debug(SHUTDOWN_POLICY, &policy),
+        Err(error) => {
+            println!("/!\\ {SHUTDOWN_POLICY:>WIDTH$}: error: {error}");
+        }
+    }
+
     println!("\n{:=<80}", "== RUNTIME STATE ");
     let InstanceRuntimeState {
         time_updated,
@@ -7514,7 +7524,7 @@ async fn cmd_db_inventory_baseboard_ids(
     #[derive(Tabled)]
     #[tabled(rename_all = "SCREAMING_SNAKE_CASE")]
     struct BaseboardRow {
-        id: Uuid,
+        id: DbBaseboardUuid,
         part_number: String,
         serial_number: String,
     }
@@ -7530,7 +7540,7 @@ async fn cmd_db_inventory_baseboard_ids(
     check_limit(&baseboard_ids, limit, || "loading baseboard ids");
 
     let rows = baseboard_ids.into_iter().map(|baseboard_id| BaseboardRow {
-        id: baseboard_id.id,
+        id: baseboard_id.id(),
         part_number: baseboard_id.part_number,
         serial_number: baseboard_id.serial_number,
     });
@@ -8642,7 +8652,7 @@ async fn cmd_db_trust_quorum_list_configs(
         state: String,
         threshold: u8,
         commit_crash_tolerance: u8,
-        coordinator_hardware_baseboard_id: Uuid,
+        coordinator_hardware_baseboard_id: DbBaseboardUuid,
         #[tabled(display_with = "datetime_rfc3339_concise")]
         time_created: DateTime<Utc>,
         #[tabled(display_with = "option_datetime_rfc3339_concise")]
@@ -8674,7 +8684,7 @@ async fn cmd_db_trust_quorum_list_configs(
             state: format!("{:?}", config.state),
             threshold: config.threshold.into(),
             commit_crash_tolerance: config.commit_crash_tolerance.into(),
-            coordinator_hardware_baseboard_id: config.coordinator,
+            coordinator_hardware_baseboard_id: config.coordinator(),
             time_created: config.time_created,
             time_committing: config.time_committing,
             time_committed: config.time_committed,
