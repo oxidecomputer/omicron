@@ -6,22 +6,13 @@ use crate::authz;
 use crate::context::OpContext;
 use crate::db::DataStore;
 use crate::db::datastore::TqPrepareStatusOutcome;
-use crate::db::pub_test_utils::TestDatabase;
-use crate::db::pub_test_utils::helpers::sled_upsert_for_baseboard;
-use async_bb8_diesel::AsyncRunQueryDsl;
-use nexus_db_model::HwBaseboardId;
-use nexus_types::identity::Asset;
 use nexus_types::trust_quorum::IsLrtqUpgrade;
 use nexus_types::trust_quorum::ProposedTrustQuorumConfig;
 use nexus_types::trust_quorum::TrustQuorumConfig;
 use nexus_types::trust_quorum::TrustQuorumConfigState;
-use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::RackUuid;
-use omicron_uuid_kinds::SledUuid;
 use sled_hardware_types::BaseboardId;
 use std::collections::BTreeSet;
-use std::sync::atomic::AtomicU32;
-use std::sync::atomic::Ordering;
 use trust_quorum_types::configuration::Configuration;
 use trust_quorum_types::crypto::Sha3_256Digest;
 use trust_quorum_types::membership::TrustQuorumMembers;
@@ -178,49 +169,4 @@ impl TrustQuorumConfigDriver<'_> {
 
 pub fn make_authz_tq(rack_id: RackUuid) -> authz::TrustQuorumConfig {
     authz::TrustQuorumConfig::for_rack_id(rack_id)
-}
-
-/// Inserts `count` unique baseboards and returns them in `BaseboardId` order.
-pub async fn insert_hw_baseboard_ids(
-    db: &TestDatabase,
-    count: usize,
-) -> Vec<HwBaseboardId> {
-    static NEXT_SERIAL: AtomicU32 = AtomicU32::new(0);
-
-    let (_, datastore) = (db.opctx(), db.datastore());
-    let conn = datastore.pool_connection_for_tests().await.unwrap();
-    use nexus_db_schema::schema::hw_baseboard_id::dsl;
-    let hw_baseboard_ids: Vec<_> = (0..count)
-        .map(|_| HwBaseboardId {
-            id: DbBaseboardUuid::new_v4().into(),
-            part_number: "test-part".to_string(),
-            serial_number: format!(
-                "serial-{:08}",
-                NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
-            ),
-        })
-        .collect();
-
-    diesel::insert_into(dsl::hw_baseboard_id)
-        .values(hw_baseboard_ids.clone())
-        .execute_async(&*conn)
-        .await
-        .unwrap();
-
-    hw_baseboard_ids
-}
-
-/// Insert a sled whose baseboard matches `hw`.
-pub async fn insert_sled_for_baseboard(
-    datastore: &DataStore,
-    rack_id: RackUuid,
-    hw: &HwBaseboardId,
-) -> SledUuid {
-    sled_upsert_for_baseboard(
-        datastore,
-        rack_id,
-        &BaseboardId::from(hw.clone()),
-    )
-    .await
-    .id()
 }

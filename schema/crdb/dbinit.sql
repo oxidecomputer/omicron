@@ -10390,16 +10390,16 @@ CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
 
     -- * `last_error` describes a problem that is being retried. This is only
     --   set for unfinished requests.
-    -- * `invariant_violation_reason` says which invariant was broken. This is
-    --   set if and only if the state is `invariant_violation`.
+    -- * `stop_reason` contains freeform information about why the request
+    --   ended in an unsuccessful (aborted or invariant_violation) state.
     --
     -- See `SledExpungeRequestState` in nexus-types for what these may contain.
     last_error TEXT,
-    invariant_violation_reason TEXT,
+    stop_reason TEXT,
 
-    CONSTRAINT invariant_violation_reason_iff_invariant_violation CHECK (
-        (state = 'invariant_violation')
-        = (invariant_violation_reason IS NOT NULL)
+    CONSTRAINT stop_reason_iff_aborted_or_invariant_violation CHECK (
+        (state IN ('aborted', 'invariant_violation'))
+        = (stop_reason IS NOT NULL)
     ),
 
     -- An `invariant_violation` request may or may not have an outcome, because
@@ -10436,6 +10436,9 @@ CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
     CONSTRAINT sp_slot_is_sled_cubby CHECK (
         sp_slot BETWEEN 0 AND 31
     ),
+
+    -- Trust quorum epochs start at 1.
+    CONSTRAINT tq_epoch_is_positive CHECK (tq_epoch > 0),
 
     -- Every outcome except `not_found` is with reference to a particular cubby.
     CONSTRAINT power_off_outcome_matches_sp_slot CHECK (
