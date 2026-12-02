@@ -1943,7 +1943,8 @@ mod tests {
     use crate::db::datastore::sled::TransitionError;
     use crate::db::model::to_db_typed_uuid;
     use crate::db::pub_test_utils::TestDatabase;
-    use crate::db::pub_test_utils::helpers::sled_upsert_for_baseboard;
+    use crate::db::pub_test_utils::helpers::create_hw_baseboard_ids;
+    use crate::db::pub_test_utils::helpers::insert_sled_for_baseboard;
     use async_bb8_diesel::AsyncSimpleConnection;
     use diesel::result::Error as DieselError;
     use nexus_db_lookup::LookupPath;
@@ -1953,7 +1954,6 @@ mod tests {
     use nexus_db_model::PhysicalDiskPolicy;
     use nexus_db_model::SledState;
     use nexus_types::external_api::sled::SledProvisionPolicy;
-    use nexus_types::identity::Asset;
     use nexus_types::trust_quorum::{
         IsLrtqUpgrade, TrustQuorumConfigState, TrustQuorumMemberState,
     };
@@ -1962,54 +1962,9 @@ mod tests {
     use omicron_uuid_kinds::PhysicalDiskUuid;
     use omicron_uuid_kinds::RackUuid;
     use omicron_uuid_kinds::SledUuid;
-    use uuid::Uuid;
 
     fn make_authz_tq(rack_id: RackUuid) -> authz::TrustQuorumConfig {
         authz::TrustQuorumConfig::for_rack_id(rack_id)
-    }
-
-    async fn insert_hw_baseboard_ids(db: &TestDatabase) -> Vec<HwBaseboardId> {
-        let (_, datastore) = (db.opctx(), db.datastore());
-        let conn = datastore.pool_connection_for_tests().await.unwrap();
-        use nexus_db_schema::schema::hw_baseboard_id::dsl;
-        let mut hw_baseboard_ids: Vec<_> = (0..10)
-            .map(|_| HwBaseboardId {
-                id: DbBaseboardUuid::new_v4().into(),
-                part_number: "test-part".to_string(),
-                serial_number: Uuid::new_v4().to_string(),
-            })
-            .collect();
-
-        // Sort like a `BaseboardId` would be sorted in a `BTreeSet`. This
-        // allows us to use the coordinator as first entry in the set for our
-        // tests.
-        hw_baseboard_ids.sort_by(|a, b| {
-            (&a.part_number, &a.serial_number)
-                .cmp(&(&b.part_number, &b.serial_number))
-        });
-
-        diesel::insert_into(dsl::hw_baseboard_id)
-            .values(hw_baseboard_ids.clone())
-            .execute_async(&*conn)
-            .await
-            .unwrap();
-
-        hw_baseboard_ids
-    }
-
-    /// Insert a sled whose baseboard matches `hw`.
-    async fn insert_sled_for_baseboard(
-        datastore: &DataStore,
-        rack_id: RackUuid,
-        hw: &HwBaseboardId,
-    ) -> SledUuid {
-        sled_upsert_for_baseboard(
-            datastore,
-            rack_id,
-            &BaseboardId::from(hw.clone()),
-        )
-        .await
-        .id()
     }
 
     async fn insert_sleds_for_baseboards(
@@ -2028,7 +1983,7 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         let members: BTreeSet<_> =
             hw_ids.iter().cloned().map(BaseboardId::from).collect();
@@ -2200,7 +2155,7 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let datastore = db.datastore();
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let proposed_rack_id = RackUuid::new_v4();
         let authorized_rack_id = RackUuid::new_v4();
         let proposed = ProposedTrustQuorumConfig {
@@ -2254,7 +2209,7 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         insert_sleds_for_baseboards(datastore, rack_id, &hw_ids).await;
         let members: BTreeSet<_> =
@@ -2342,7 +2297,7 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         insert_sleds_for_baseboards(datastore, rack_id, &hw_ids).await;
         let members: BTreeSet<_> =
@@ -2391,7 +2346,7 @@ mod tests {
         let (opctx, datastore) = (db.opctx(), db.datastore());
         let conn = datastore.pool_connection_for_tests().await.unwrap();
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         let committed_members: BTreeSet<_> =
             hw_ids[..5].iter().cloned().map(BaseboardId::from).collect();
@@ -2447,7 +2402,7 @@ mod tests {
                  If the rack was just initialized or these sleds were just \
                  added, wait for them to register with the control plane and \
                  retry. Otherwise, contact Oxide support.",
-                // insert_hw_baseboard_ids returns the baseboards in sorted
+                // create_hw_baseboard_ids returns the baseboards in sorted
                 // order, so we don't need to sort them.
                 hw_ids[..5]
                     .iter()
@@ -2492,7 +2447,7 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         insert_sleds_for_baseboards(datastore, rack_id, &hw_ids).await;
         let members: BTreeSet<_> =
@@ -2751,7 +2706,7 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         insert_sleds_for_baseboards(datastore, rack_id, &hw_ids).await;
         let members: BTreeSet<_> =
@@ -3221,7 +3176,7 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         insert_sleds_for_baseboards(datastore, rack_id, &hw_ids).await;
         let members: BTreeSet<_> =
@@ -3416,7 +3371,7 @@ mod tests {
 
         // Create an initial config for 3 diff racks
         for rack_id in [rack_id1, rack_id2, rack_id3] {
-            let hw_ids = insert_hw_baseboard_ids(&db).await;
+            let hw_ids = create_hw_baseboard_ids(&db, 10).await;
             insert_sleds_for_baseboards(datastore, rack_id, &hw_ids).await;
             let members: BTreeSet<_> =
                 hw_ids.iter().cloned().map(BaseboardId::from).collect();
@@ -3476,7 +3431,7 @@ mod tests {
 
         use nexus_db_schema::schema::sled::dsl as sled_dsl;
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         let members: BTreeSet<_> =
             hw_ids.iter().cloned().map(BaseboardId::from).collect();
@@ -3604,7 +3559,7 @@ mod tests {
         let (opctx, datastore) = (db.opctx(), db.datastore());
         let conn = datastore.pool_connection_for_tests().await.unwrap();
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         let non_member_hw = &hw_ids[0];
         let member_hw = &hw_ids[1];
@@ -3823,7 +3778,7 @@ mod tests {
         let (opctx, datastore) = (db.opctx(), db.datastore());
         let conn = datastore.pool_connection_for_tests().await.unwrap();
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         let sled_hw = &hw_ids[0];
         let others: BTreeSet<_> =
