@@ -545,7 +545,7 @@ mod tests {
             for other in &decoded_states[index + 1..] {
                 assert_ne!(
                     state, other,
-                    "two different accepted rows decode to the same state",
+                    "different accepted rows decode to different states",
                 );
             }
         }
