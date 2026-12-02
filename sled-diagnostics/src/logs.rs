@@ -25,7 +25,7 @@ use rand::{Rng, distr::Alphanumeric};
 use regex::Regex;
 use slog::Logger;
 use slog_error_chain::InlineErrorChain;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map};
 use zip::{result::ZipError, write::FullFileOptions};
 
 // The name of the snapshot created from the zone root filesystem.
@@ -44,6 +44,10 @@ const SLED_DIAGNOSTICS_ZFS_PROPERTY_VALUE: &'static str = "true";
 
 // The zstd compression level for logs collected into a zip.
 const LOG_ZSTD_LEVEL: i32 = 3;
+
+// The zip entry listing archived logs that were skipped because a copy with
+// the same name was kept.
+const SKIPPED_DUPLICATES_FILE: &str = "skipped-duplicates.txt";
 
 const fn diagnostics_zfs_properties() -> &'static [(&'static str, &'static str)]
 {
@@ -543,7 +547,9 @@ impl LogsHandle {
     /// files), and a file that may hold any content from within the window
     /// is included in full, so the output may contain data from outside the
     /// window. Rotated logs are additionally limited to `max_rotated` files
-    /// when a count cap is supplied.
+    /// when a count cap is supplied. Archived logs that share a name are
+    /// collected once, and the copies that were skipped are listed in
+    /// `skipped-duplicates.txt` at the root of the zip.
     ///
     /// Note that this log retrieval will automatically take and cleanup
     /// necessary zfs snapshots along the way. The logs are listed, dated, and
@@ -617,8 +623,10 @@ impl LogsHandle {
         max_rotated: Option<usize>,
         mut zip: zip::ZipWriter<W>,
     ) -> Result<(), LogError> {
+        let mut skipped_duplicates = String::new();
+
         for (service, service_logs) in zone_logs {
-            let SmfLogs { in_zone, mut archived } = SmfLogs::new(&service_logs);
+            let SmfLogs { in_zone, archived } = SmfLogs::new(&service_logs);
 
             //  - Grab all of the service's SMF logs in the zone -
 
@@ -631,6 +639,50 @@ impl LogsHandle {
             }
 
             //  - Grab all of the service's archived logs -
+
+            // Debug datasets can hold copies of a log under the same name,
+            // and the zip can hold only one. Keep the largest, based on the
+            // guess that the other is a partial copy from an interrupted
+            // archive.
+            let mut by_name: BTreeMap<&str, &LogFile> = BTreeMap::new();
+            for log in archived {
+                let Some(name) = log.path.file_name() else {
+                    warn!(
+                        self.log,
+                        "sled-diagnostics unable to determine filename for \
+                        logfile";
+                        "logfile" => %log.path,
+                    );
+                    continue;
+                };
+                let (skipped, kept) = match by_name.entry(name) {
+                    btree_map::Entry::Vacant(entry) => {
+                        entry.insert(log);
+                        continue;
+                    }
+                    btree_map::Entry::Occupied(mut entry) => {
+                        if log.size > entry.get().size {
+                            (entry.insert(log), log)
+                        } else {
+                            (log, *entry.get())
+                        }
+                    }
+                };
+                warn!(
+                    self.log,
+                    "skipping archived log with the same name as another";
+                    "logfile" => %skipped.path,
+                    "kept" => %kept.path,
+                );
+                skipped_duplicates.push_str(&format!(
+                    "skipped {} ({}), kept {} ({})\n",
+                    skipped.path,
+                    display_size(skipped),
+                    kept.path,
+                    display_size(kept),
+                ));
+            }
+            let mut archived: Vec<&LogFile> = by_name.into_values().collect();
 
             // Since these logs can be spread out across multiple U.2 devices
             // we need to sort them by timestamp.
@@ -685,9 +737,28 @@ impl LogsHandle {
             }
         }
 
+        if !skipped_duplicates.is_empty() {
+            zip.start_file(
+                SKIPPED_DUPLICATES_FILE,
+                FullFileOptions::default(),
+            )?;
+            zip.write_all(
+                b"Archived logs skipped because a copy with the same name \
+                was kept:\n",
+            )?;
+            zip.write_all(skipped_duplicates.as_bytes())?;
+        }
+
         zip.finish()?;
 
         Ok(())
+    }
+}
+
+fn display_size(log: &LogFile) -> String {
+    match log.size {
+        Some(size) => format!("{size} bytes"),
+        None => "unknown size".to_string(),
     }
 }
 
@@ -1007,8 +1078,11 @@ fn parse_extra_log(logfile: &LogFile) -> Option<ExtraLogKind<'_>> {
 #[cfg(test)]
 mod test {
     use std::collections::HashMap;
+    use std::io::Read;
 
     use camino::Utf8PathBuf;
+    use omicron_test_utils::dev::TestTempDir;
+    use omicron_test_utils::dev::test_setup_log;
 
     use super::*;
 
@@ -1170,6 +1244,89 @@ mod test {
             names(archived),
             vec!["oxide-mg-ddm:default.log.1790585101"]
         );
+    }
+
+    // Regression test for omicron#11891.
+    #[test]
+    fn test_archived_logs_with_same_name() {
+        let logctx = test_setup_log("test_archived_logs_with_same_name");
+        let tempdir = TestTempDir::new(&logctx.log);
+
+        let newer = "oxide-foo:default.log.1761000001";
+        let older = "oxide-foo:default.log.1761000000";
+        let archived = [
+            ("a", newer, "partial"),
+            ("b", newer, "the complete log"),
+            ("a", older, "an older log"),
+        ]
+        .into_iter()
+        .map(|(pool, name, contents)| {
+            let dir = tempdir.path().join(pool).join("crypt/debug/oxz_foo");
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(name);
+            std::fs::write(&path, contents).unwrap();
+            oxlog::LogFile {
+                path,
+                size: Some(contents.len() as u64),
+                modified: None,
+                age: None,
+            }
+        })
+        .collect();
+        let zone_logs = BTreeMap::from([(
+            "foo".to_string(),
+            SvcLogs { current: None, archived, extra: vec![] },
+        )]);
+
+        // The copies of the newer log count once towards the cap.
+        let mut zipfile = std::io::Cursor::new(Vec::new());
+        LogsHandle::new(logctx.log.clone())
+            .get_zone_logs_inner(
+                zone_logs,
+                Some(2),
+                zip::ZipWriter::new(&mut zipfile),
+            )
+            .unwrap();
+
+        let mut archive = zip::ZipArchive::new(zipfile).unwrap();
+        let mut entries: Vec<(String, String)> = (0..archive.len())
+            .map(|i| {
+                let mut entry = archive.by_index(i).unwrap();
+                let name = entry.name().to_string();
+                let contents = if name.ends_with(".zst") {
+                    zstd::decode_all(entry).unwrap()
+                } else {
+                    let mut contents = Vec::new();
+                    entry.read_to_end(&mut contents).unwrap();
+                    contents
+                };
+                (name, String::from_utf8(contents).unwrap())
+            })
+            .collect();
+        entries.sort();
+
+        let debug_dir =
+            |pool: &str| tempdir.path().join(pool).join("crypt/debug/oxz_foo");
+        let skipped = debug_dir("a").join(newer);
+        let kept = debug_dir("b").join(newer);
+        assert_eq!(
+            entries,
+            [
+                (format!("foo/archive/{older}.zst"), "an older log".into()),
+                (format!("foo/archive/{newer}.zst"), "the complete log".into()),
+                (
+                    SKIPPED_DUPLICATES_FILE.to_string(),
+                    format!(
+                        "Archived logs skipped because a copy with the same \
+                        name was kept:\n\
+                        skipped {skipped} (7 bytes), kept {kept} (16 bytes)\n"
+                    ),
+                ),
+            ]
+        );
+
+        tempdir.cleanup_successful();
+        logctx.cleanup_successful();
     }
 }
 
