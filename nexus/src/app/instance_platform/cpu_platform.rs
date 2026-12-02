@@ -1719,7 +1719,7 @@ mod test {
     // generally match, except for additional cache information in 0x8000_001D.
     const TURIN_V3_CPUID: [CpuidEntry; 31] = [
         cpuid_leaf!(0x0, 0x0000000D, 0x68747541, 0x444D4163, 0x69746E65),
-        cpuid_leaf!(0x1, 0x00B00F21, 0x00000800, 0xF6D83203, 0x078BFBFF),
+        cpuid_leaf!(0x1, 0x00B00F21, 0x00000800, 0xF6F83203, 0x078BFBFF),
         cpuid_leaf!(0x5, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x6, 0x00000004, 0x00000000, 0x00000000, 0x00000000),
         cpuid_subleaf!(
