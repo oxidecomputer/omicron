@@ -87,9 +87,6 @@ pub enum SledExpungeRefusal {
         rack_id: RackUuid,
         num_members: usize,
     },
-    Raced {
-        sled_id: SledUuid,
-    },
 }
 
 impl SledExpungeRefusal {
@@ -187,12 +184,6 @@ impl SledExpungeRefusal {
                  {rack_id} has {num_members} sleds and must keep at least \
                  {TRUST_QUORUM_MIN_MEMBERS}, so this sled can't be removed \
                  from it. Contact Oxide support."
-            )),
-            Self::Raced { sled_id } => Error::conflict(format!(
-                "Cannot expunge sled {sled_id}: a concurrent trust quorum \
-                 reconfiguration or sled expunge request conflicted with this \
-                 one. Retry the request; if this persists, contact Oxide \
-                 support."
             )),
         }
     }
@@ -759,9 +750,6 @@ mod tests {
                     rack_id: EXAMPLE_RACK_ID,
                     num_members: TRUST_QUORUM_MIN_MEMBERS,
                 }]
-            }
-            SledExpungeRefusalKind::Raced => {
-                vec![SledExpungeRefusal::Raced { sled_id }]
             }
         }
     }
