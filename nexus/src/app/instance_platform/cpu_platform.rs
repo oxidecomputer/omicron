@@ -1047,8 +1047,11 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     // Set up extended cache hierarchy info (leaf 8000_001Dh)
     let mut levels = Vec::new();
 
-    // The following enums and builders are as definedi n the APM under
+    // The following enums and builders are as defined in the APM under
     // > Function 8000_001Dh—Cache Topology Information
+    //
+    // These would probably all be better-placed as setters and encoding rules
+    // on `CacheParameters` in `rust-cpuid`.
     //
     // Note that for fields that record "N-1" like `NumSharingCache`, the
     // structs take "N" and subtract 1 when encoding to a u32.
