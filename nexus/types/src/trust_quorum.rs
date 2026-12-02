@@ -450,17 +450,21 @@ pub fn check_trust_quorum_allows_expunge(
 /// Once it is past `Preparing` it can't abort, and the sled can't be added back
 /// while its expunge request is unfinished. So if the TQ config is past
 /// `Preparing`, the sled has been irrevocably removed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum SledTqRemovalStatus {
     RemovalPreparing,
-    RemovalAborted,
+    RemovalAborted { reason: String },
     SledRemoved,
 }
 
 impl SledTqRemovalStatus {
-    pub fn from_removal_config(removal_config: &TrustQuorumConfig) -> Self {
-        match removal_config.state {
+    /// Returns information about whether the removal in `removal_config` has
+    /// taken effect.
+    pub fn from_removal_config(
+        removal_config: &TrustQuorumConfig,
+    ) -> Result<Self, Error> {
+        Ok(match removal_config.state {
             TrustQuorumConfigState::Preparing
             | TrustQuorumConfigState::PreparingLrtqUpgrade => {
                 Self::RemovalPreparing
@@ -468,8 +472,21 @@ impl SledTqRemovalStatus {
             TrustQuorumConfigState::Committing
             | TrustQuorumConfigState::Committed
             | TrustQuorumConfigState::CommittedPartially => Self::SledRemoved,
-            TrustQuorumConfigState::Aborted => Self::RemovalAborted,
-        }
+            TrustQuorumConfigState::Aborted => {
+                // TODO: make invalid states unrepresentable for
+                // removal_config.abort_reason? Currently this is enforced by a
+                // CHECK constraint in the DB.
+                let reason =
+                    removal_config.abort_reason.clone().ok_or_else(|| {
+                        Error::internal_error(format!(
+                            "trust quorum config for rack {} at epoch {} is \
+                             aborted but has no abort reason",
+                            removal_config.rack_id, removal_config.epoch,
+                        ))
+                    })?;
+                Self::RemovalAborted { reason }
+            }
+        })
     }
 }
 

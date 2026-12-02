@@ -814,7 +814,7 @@ impl DataStore {
             .await?;
         Ok(match removal_config {
             Some(config) => SledTqRemovalStatusOutcome::Status(
-                SledTqRemovalStatus::from_removal_config(&config),
+                SledTqRemovalStatus::from_removal_config(&config)?,
             ),
             None => SledTqRemovalStatusOutcome::RemovalConfigMissing,
         })
@@ -3303,7 +3303,9 @@ mod tests {
                     (
                         2,
                         SledTqRemovalStatusOutcome::Status(
-                            SledTqRemovalStatus::RemovalAborted,
+                            SledTqRemovalStatus::RemovalAborted {
+                                reason: "test".to_string(),
+                            },
                         ),
                     )
                 }
