@@ -127,3 +127,5 @@ pub mod v2026_11_24_00;
 pub mod v2026_11_30_00;
 #[path = "adopt_rack/mod.rs"]
 pub mod v2026_12_01_00;
+#[path = "add_operator_notes_to_update_status/mod.rs"]
+pub mod v2026_12_02_00;
