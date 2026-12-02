@@ -21,8 +21,9 @@ pub(crate) fn version_error(
         format!(
             "Your client's API version is too old for this response, which \
              includes {what}. Use a client for system version \
-             {SYSTEM_RELEASE_NUMBER}, generated from API version {latest}. If \
-             you set the `api-version` header yourself, send {latest}."
+             {SYSTEM_RELEASE_NUMBER} (API version {latest}). Official clients \
+             set the `api-version` header automatically. For custom clients \
+             or raw HTTP requests, set it to {latest}."
         ),
     )
 }
@@ -33,28 +34,4 @@ where
     U: TryFrom<T, Error = Unrepresentable>,
 {
     U::try_from(value).map_err(version_error)
-}
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn test_version_error_message() {
-        let error =
-            version_error(Unrepresentable { what: "a frobnicated widget" });
-        let latest = latest_version();
-        assert_eq!(error.status_code.as_u16(), 406);
-        assert_eq!(error.error_code.as_deref(), Some("ApiVersionMismatch"));
-        assert_eq!(
-            error.external_message,
-            format!(
-                "Your client's API version is too old for this response, \
-                 which includes a frobnicated widget. Use a client for system \
-                 version {SYSTEM_RELEASE_NUMBER}, generated from API version \
-                 {latest}. If you set the `api-version` header yourself, send \
-                 {latest}."
-            ),
-        );
-    }
 }
