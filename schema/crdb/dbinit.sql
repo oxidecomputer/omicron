@@ -10381,7 +10381,7 @@ CREATE TABLE IF NOT EXISTS omicron.public.wicket_ssh_auth (
 -- `wicket_ssh_auth` generation.
 CREATE TABLE IF NOT EXISTS omicron.public.wicket_ssh_auth_key (
     -- Foreign key into `wicket_ssh_auth`
-    generation INT8 NOT NULL,
+    generation INT8 NOT NULL CHECK (generation >= 1),
 
     -- The authorized_key line.
     authorized_key STRING NOT NULL,

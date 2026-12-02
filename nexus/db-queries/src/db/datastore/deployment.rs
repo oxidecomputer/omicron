@@ -1445,7 +1445,7 @@ impl DataStore {
                     .get(&wicket_gen)
                     .ok_or_else(|| {
                         Error::internal_error(&format!(
-                            "Missing wicket ssh auth generation {} for sled {}",
+                            "Missing wicket SSH auth generation {} for sled {}",
                             wicket_gen, s.sled_id
                         ))
                     })?
