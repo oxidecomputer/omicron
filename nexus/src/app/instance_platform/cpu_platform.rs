@@ -15,7 +15,7 @@ use sled_agent_client::types::CpuidEntry;
 use thiserror::Error;
 
 /// Some kind of error while instantiating a CPU platform.
-#[derive(Clone, Error, Debug)]
+#[derive(Error, Debug)]
 pub enum CpuPlatformError {
     #[error(
         "\"{param}\" resulted in an out-of-range value \
@@ -1009,7 +1009,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     // compared to Turin V2, and admits the possibility that the total of guests
     // on a sled could see more L3 than actually present in hardware[1]. It also
     // implies particular L3 sharing relationships which may not be upheld in
-    // in practice.
+    // practice.
     //
     // [1]: Imagine a CPU with 6 CCDs each having a 32 MiB L3 cache, and four
     //      20-core VMs. Each VM would have "16-processor-shared" L3s of 32MiB.
@@ -1135,7 +1135,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         }
         .encode(),
         ebx: CachePropertiesEbx {
-            // In accordance L1d associativity above.
+            // In accordance with L1d associativity above.
             cache_num_ways: 12,
             cache_phys_partitions: 1,
             // In accordance with `set_dcache_line_size` above.
@@ -1163,7 +1163,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         }
         .encode(),
         ebx: CachePropertiesEbx {
-            // In accordance L1i associativity above.
+            // In accordance with L1i associativity above.
             cache_num_ways: 8,
             cache_phys_partitions: 1,
             // In accordance with `set_icache_line_size` above.
@@ -1172,7 +1172,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         .encode(),
         ecx: CachePropertiesEcx {
             // In accordance with the cache size above:
-            // 64 * 8 * 1 * 64 == 32KiB of L1d.
+            // 64 * 8 * 64 == 32KiB of L1i.
             cache_num_sets: 64,
         }
         .encode(),
@@ -1191,7 +1191,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         }
         .encode(),
         ebx: CachePropertiesEbx {
-            // In accordance L2 associativity as updated for Turin V3.
+            // In accordance with L2 associativity as updated for Turin V3.
             cache_num_ways: 16,
             cache_phys_partitions: 1,
             // In accordance with `set_l2cache_line_size` above.
@@ -1222,7 +1222,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     const VCPU_PER_CCD: u16 = 16;
     // Did you know const From is not stable? (as of Rust 1.99.1)
     const L3_KB_PER_VCPU: u32 = L3_KB_PER_CCD / VCPU_PER_CCD as u32;
-    // As a Zen 5 L3 is 16-way associative. Leaf 8000_0006's value says to look
+    // A Zen 5 L3 is 16-way associative. Leaf 8000_0006's value says to look
     // here, rather than us having to make the two match.
     const VM_L3_NUM_WAYS: u32 = 16;
     const CACHE_LINE_SIZE: u32 = 64;
@@ -1771,7 +1771,7 @@ mod test {
 
     #[test]
     fn turin_v3_tolerates_all_vcpu_counts() {
-        // turin_v2 has an implicit limit at 4096 vCPUs, v3 which inherits by
+        // turin_v2 has an implicit limit at 4096 vCPUs, which v3 inherits by
         // building on.
         for i in 0..=u16::MAX {
             let res = turin_v3(i);

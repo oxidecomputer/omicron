@@ -67,7 +67,7 @@ pub enum InstanceCpuPlatform {
     /// zeroed leaves as reporting cache sizes of 0 bytes and behaves
     /// incorrectly and unpredictably as a result (see
     /// [Propolis#1152](https://github.com/oxidecomputer/propolis/issues/1152)).
-    // Note that there is only Turin, not Turin Dense - feature-wise there are
+    // Note that there is only Turin, not Turin Dense - feature-wise they are
     // collapsed together as the guest-visible platform is the same.
     // If the two must be distinguished for instance placement, we'll want to
     // track whatever the motivating constraint is more explicitly. CPU
@@ -88,7 +88,7 @@ pub enum InstanceCpuPlatform {
     /// leaf as representative regardless of leaf 8000_0001's
     /// `TopologyExtensions` bit being clear to indicate these leaves have no
     /// semantic value. Affected software's outcomes range from application
-    /// crashes to numerical incorrectness. [See
+    /// crashes to numerical incorrectness. See
     /// [Propolis#1258](https://github.com/oxidecomputer/propolis/issues/1258)
     /// for some known-affected software and versions.
     ///
@@ -97,7 +97,7 @@ pub enum InstanceCpuPlatform {
     /// L3 cache size to determine non-temporal memory operation thresholds
     /// would choose much higher thresholds than are appropriate. Bulk memory
     /// operations which would be more efficient with non-temporal instructions
-    /// instead would eviect L3 contents more aggressively than the
+    /// instead would evict L3 contents more aggressively than the
     /// guest-indicated size would suggest. `amd_turin_v3` has a more restricted
     /// description of L3 caches to better advise guests about non-temporal
     /// instruction thresholds. The consequence of `amd_turin_v2`'s L3 cache
