@@ -6,7 +6,7 @@
 //!
 //! This crate provides the core data types and operations for running fault
 //! management in a simulated environment. It's designed to be used both in unit
-//! tests and as the basis for the simulator CLI in `dev-tools/fm-sim`.
+//! tests and as the basis for the simulator CLI in `dev-tools/fm-sim(-lib)`.
 
 mod error;
 mod state;

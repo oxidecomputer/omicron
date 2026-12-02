@@ -9,7 +9,7 @@
 
 use camino::Utf8PathBuf;
 use clap::Parser;
-use fm_sim::{Error, Simulator};
+use fm_sim_lib::{Error, Simulator};
 use omicron_repl_utils::{run_repl_from_file, run_repl_on_stdin};
 
 /// fm-sim: Fault Management Simulator
