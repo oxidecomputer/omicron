@@ -3799,6 +3799,6 @@ table! {
         time_state_updated -> Timestamptz,
         power_off_outcome -> Nullable<crate::enums::SledExpungePowerOffOutcomeEnum>,
         last_error -> Nullable<Text>,
-        invariant_violation_reason -> Nullable<Text>,
+        stop_reason -> Nullable<Text>,
     }
 }
