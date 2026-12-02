@@ -117,8 +117,7 @@ pub enum InstanceCpuPlatform {
     /// both CPUID leaves `8000_0006` and `8000_001D`.
     ///
     /// L3 caches as described in `amd_turin_v3` more closely resemble hardware:
-    /// L3 caches are reported as 32 MiB shared across up to 16 cores, repeated
-    /// across all vCPUs.
+    /// L3 caches are up to 32 MiB, each shared across up to 16 vCPUs.
     AmdTurinV3,
 }
 
