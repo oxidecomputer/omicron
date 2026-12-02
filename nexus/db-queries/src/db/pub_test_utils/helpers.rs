@@ -855,15 +855,15 @@ pub fn expect_constraint_violation<'a, T: std::fmt::Debug>(
 ) -> &'a str {
     let Err(diesel::result::Error::DatabaseError(actual_kind, info)) = result
     else {
-        panic!("expected {kind:?} ({context})\nresult: {result:#?}");
+        panic!(
+            "{context}: the result is a {kind:?} database error: {result:#?}"
+        );
     };
     assert_eq!(
         *actual_kind, kind,
-        "expected {kind:?} ({context}), got {actual_kind:?}: {info:?}",
+        "{context}: the database error is {kind:?}: {info:?}",
     );
     info.constraint_name().unwrap_or_else(|| {
-        panic!(
-            "{kind:?} should populate a constraint name ({context}): {info:?}"
-        )
+        panic!("{context}: the {kind:?} error names a constraint: {info:?}")
     })
 }
