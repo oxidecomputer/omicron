@@ -18,7 +18,6 @@ use nexus_types::sled_expunge::SledExpungePowerOff;
 use nexus_types::sled_expunge::SledExpungePowerOffOutcome;
 use nexus_types::sled_expunge::SledExpungePowerOffProgress;
 use nexus_types::sled_expunge::SledExpungeRecordedCubby;
-use nexus_types::sled_expunge::SledExpungeRequestAdvance;
 use nexus_types::sled_expunge::SledExpungeRequestState;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
 use nexus_types::sled_expunge::SledExpungeRequestTransition;
@@ -241,13 +240,13 @@ impl From<SledExpungePowerOffOutcome> for DbSledExpungePowerOffOutcome {
 #[derive(AsChangeset, Clone, Debug, Default, PartialEq, Eq)]
 #[diesel(table_name = sled_expunge_request)]
 pub struct SledExpungeRequestChanges {
-    pub state: Option<DbSledExpungeRequestState>,
-    pub power_off_outcome: Option<DbSledExpungePowerOffOutcome>,
-    pub stop_reason: Option<Option<String>>,
-    pub last_error: Option<Option<String>>,
-    pub time_state_updated: Option<DateTime<Utc>>,
-    pub sp_slot: Option<Option<SpMgsSlot>>,
-    pub sp_slot_source: Option<Option<DbSledExpungeSpSlotSource>>,
+    state: Option<DbSledExpungeRequestState>,
+    power_off_outcome: Option<DbSledExpungePowerOffOutcome>,
+    stop_reason: Option<Option<String>>,
+    last_error: Option<Option<String>>,
+    time_state_updated: Option<DateTime<Utc>>,
+    sp_slot: Option<Option<SpMgsSlot>>,
+    sp_slot_source: Option<Option<DbSledExpungeSpSlotSource>>,
 }
 
 impl SledExpungeRequestChanges {
@@ -260,18 +259,16 @@ impl SledExpungeRequestChanges {
     ///   is set to).
     ///
     /// Writes that aren't transitions, such as recording an error or a cubby,
-    /// do not update `time_state_updated` alone.
+    /// do not update `time_state_updated`.
     pub fn for_transition(
         transition: SledExpungeRequestTransition,
         now: DateTime<Utc>,
     ) -> Self {
         let (state, power_off_outcome, stop_reason) = match transition {
-            SledExpungeRequestTransition::Advance(
-                SledExpungeRequestAdvance::ToPoweringOff,
-            ) => (DbSledExpungeRequestState::PoweringOff, None, None),
-            SledExpungeRequestTransition::Advance(
-                SledExpungeRequestAdvance::ToExpunging { outcome },
-            ) => (
+            SledExpungeRequestTransition::ToPoweringOff => {
+                (DbSledExpungeRequestState::PoweringOff, None, None)
+            }
+            SledExpungeRequestTransition::ToExpunging { outcome } => (
                 DbSledExpungeRequestState::Expunging,
                 Some(DbSledExpungePowerOffOutcome::from(outcome)),
                 None,
@@ -297,6 +294,33 @@ impl SledExpungeRequestChanges {
             sp_slot: None,
             sp_slot_source: None,
         }
+    }
+
+    /// Creates a new instance that only sets `last_error` and otherwise leaves
+    /// the state alone.
+    pub fn for_last_error(last_error: String) -> Self {
+        Self { last_error: Some(Some(last_error)), ..Self::default() }
+    }
+
+    /// Creates a new instance that only sets `last_error` and otherwise leaves
+    /// the state alone.
+    pub fn for_recorded_cubby(cubby: SledExpungeRecordedCubby) -> Self {
+        Self {
+            sp_slot: Some(Some(SpMgsSlot::from(cubby.slot))),
+            sp_slot_source: Some(Some(DbSledExpungeSpSlotSource::from(
+                cubby.source,
+            ))),
+            ..Self::default()
+        }
+    }
+
+    /// Creates a new instance that only sets `time_state_updated` and otherwise
+    /// leaves the state alone.
+    ///
+    /// This is only used by tests for backdating timestamps. Production code
+    /// should not use it.
+    pub fn for_time_state_updated(time_state_updated: DateTime<Utc>) -> Self {
+        Self { time_state_updated: Some(time_state_updated), ..Self::default() }
     }
 }
 

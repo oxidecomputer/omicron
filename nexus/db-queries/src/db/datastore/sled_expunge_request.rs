@@ -29,20 +29,19 @@ use nexus_db_errors::public_error_from_diesel;
 use nexus_db_lookup::DbConnection;
 use nexus_db_lookup::LookupPath;
 use nexus_db_model::DbSledExpungeRequestState;
-use nexus_db_model::DbSledExpungeSpSlotSource;
 use nexus_db_model::DbTypedGeneration;
 use nexus_db_model::HwBaseboardId;
 use nexus_db_model::SledExpungeRequest as DbSledExpungeRequest;
 use nexus_db_model::SledExpungeRequestChanges;
-use nexus_db_model::SpMgsSlot;
 use nexus_db_schema::schema::hw_baseboard_id;
 use nexus_db_schema::schema::sled_expunge_request::dsl;
 use nexus_types::identity::Asset;
 use nexus_types::sled_expunge::FinishedSledExpungeRequest;
 use nexus_types::sled_expunge::SledExpungeCreationPresence;
+use nexus_types::sled_expunge::SledExpungePowerOffOutcome;
+use nexus_types::sled_expunge::SledExpungeRecordedCubby;
 use nexus_types::sled_expunge::SledExpungeRefusal;
 use nexus_types::sled_expunge::SledExpungeRequest;
-use nexus_types::sled_expunge::SledExpungeRequestAdvance;
 use nexus_types::sled_expunge::SledExpungeRequestCreateError;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
 use nexus_types::sled_expunge::SledExpungeRequestTransition;
@@ -87,7 +86,8 @@ pub enum SledExpungeRequestCreateOutcome {
     },
 }
 
-/// The result of [`DataStore::sled_expunge_request_advance`],
+/// The result of [`DataStore::sled_expunge_request_to_powering_off`],
+/// [`DataStore::sled_expunge_request_to_expunging`],
 /// [`DataStore::sled_expunge_request_record_sp_slot`],
 /// [`DataStore::sled_expunge_request_set_last_error`],
 /// [`DataStore::sled_expunge_request_abort`], or
@@ -633,17 +633,33 @@ impl DataStore {
             .optional()
     }
 
-    /// Advances a sled expunge request to the next state.
-    pub async fn sled_expunge_request_advance(
+    /// Moves a sled expunge request from `waiting_for_trust_quorum` to
+    /// `powering_off`.
+    pub async fn sled_expunge_request_to_powering_off(
         &self,
         opctx: &OpContext,
         request: &SledExpungeRequest,
-        advance: SledExpungeRequestAdvance,
     ) -> Result<SledExpungeRequestUpdateOutcome, Error> {
         self.sled_expunge_request_transition(
             opctx,
             request,
-            SledExpungeRequestTransition::Advance(advance),
+            SledExpungeRequestTransition::ToPoweringOff,
+        )
+        .await
+    }
+
+    /// Moves a sled expunge request from `powering_off` to `expunging`,
+    /// recording how the power-off step was settled.
+    pub async fn sled_expunge_request_to_expunging(
+        &self,
+        opctx: &OpContext,
+        request: &SledExpungeRequest,
+        outcome: SledExpungePowerOffOutcome,
+    ) -> Result<SledExpungeRequestUpdateOutcome, Error> {
+        self.sled_expunge_request_transition(
+            opctx,
+            request,
+            SledExpungeRequestTransition::ToExpunging { outcome },
         )
         .await
     }
@@ -794,13 +810,9 @@ impl DataStore {
             &conn,
             request,
             now_db_precision(),
-            SledExpungeRequestChanges {
-                sp_slot: Some(Some(SpMgsSlot::from(found))),
-                sp_slot_source: Some(Some(DbSledExpungeSpSlotSource::from(
-                    source,
-                ))),
-                ..SledExpungeRequestChanges::default()
-            },
+            SledExpungeRequestChanges::for_recorded_cubby(
+                SledExpungeRecordedCubby { slot: found, source },
+            ),
         )
         .await;
         Self::sled_expunge_request_update_outcome(
@@ -838,10 +850,7 @@ impl DataStore {
             &conn,
             request,
             now_db_precision(),
-            SledExpungeRequestChanges {
-                last_error: Some(Some(last_error)),
-                ..SledExpungeRequestChanges::default()
-            },
+            SledExpungeRequestChanges::for_last_error(last_error),
         )
         .await;
         Self::sled_expunge_request_update_outcome(
@@ -1022,15 +1031,14 @@ mod tests {
     use diesel::result::DatabaseErrorKind;
     use itertools::iproduct;
     use nexus_db_model::DbSledExpungePowerOffOutcome;
+    use nexus_db_model::DbSledExpungeSpSlotSource;
     use nexus_db_model::SledExpungeRequestIdentity;
     use nexus_db_model::SpMgsSlot;
     use nexus_types::external_api::sled::SledPolicy;
     use nexus_types::external_api::sled::SledProvisionPolicy;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
     use nexus_types::sled_expunge::SledExpungePowerOff;
-    use nexus_types::sled_expunge::SledExpungePowerOffOutcome;
     use nexus_types::sled_expunge::SledExpungePowerOffProgress;
-    use nexus_types::sled_expunge::SledExpungeRecordedCubby;
     use nexus_types::sled_expunge::SledExpungeRequestFinishedState;
     use nexus_types::sled_expunge::SledExpungeRequestState;
     use nexus_types::sled_expunge::SledExpungeSpSlotSource;
@@ -1663,11 +1671,7 @@ mod tests {
         );
         let denied = [
             datastore
-                .sled_expunge_request_advance(
-                    &opctx,
-                    &request,
-                    SledExpungeRequestAdvance::ToPoweringOff,
-                )
+                .sled_expunge_request_to_powering_off(&opctx, &request)
                 .await,
             datastore
                 .sled_expunge_request_abort(
@@ -2780,11 +2784,7 @@ mod tests {
         )
         .await;
         let outcome = datastore
-            .sled_expunge_request_advance(
-                opctx,
-                &before,
-                SledExpungeRequestAdvance::ToPoweringOff,
-            )
+            .sled_expunge_request_to_powering_off(opctx, &before)
             .await
             .expect("advanced to powering_off");
         assert_updated(
@@ -2806,12 +2806,10 @@ mod tests {
         )
         .await;
         let outcome = datastore
-            .sled_expunge_request_advance(
+            .sled_expunge_request_to_expunging(
                 opctx,
                 &before,
-                SledExpungeRequestAdvance::ToExpunging {
-                    outcome: SledExpungePowerOffOutcome::PoweredOff,
-                },
+                SledExpungePowerOffOutcome::PoweredOff,
             )
             .await
             .expect("advanced to expunging");
@@ -2839,12 +2837,10 @@ mod tests {
         )
         .await;
         let outcome = datastore
-            .sled_expunge_request_advance(
+            .sled_expunge_request_to_expunging(
                 opctx,
                 &before,
-                SledExpungeRequestAdvance::ToExpunging {
-                    outcome: SledExpungePowerOffOutcome::NotFound,
-                },
+                SledExpungePowerOffOutcome::NotFound,
             )
             .await
             .expect("advanced to expunging");
@@ -3013,11 +3009,7 @@ mod tests {
         let current_row = fetch_row(datastore, &current).await;
         assert_eq!(
             datastore
-                .sled_expunge_request_advance(
-                    opctx,
-                    &stale,
-                    SledExpungeRequestAdvance::ToPoweringOff,
-                )
+                .sled_expunge_request_to_powering_off(opctx, &stale,)
                 .await
                 .expect("a stale write returns Ok"),
             SledExpungeRequestUpdateOutcome::Stale { current: current.clone() },
@@ -3056,16 +3048,17 @@ mod tests {
         .await;
         let no_cubby_row = fetch_row(datastore, &no_cubby).await;
         let result = datastore
-            .sled_expunge_request_advance(
+            .sled_expunge_request_to_expunging(
                 opctx,
                 &no_cubby,
-                SledExpungeRequestAdvance::ToExpunging {
-                    outcome: SledExpungePowerOffOutcome::PoweredOff,
-                },
+                SledExpungePowerOffOutcome::PoweredOff,
             )
             .await;
         let Err(Error::InternalError { .. }) = result else {
-            panic!("powered_off with no recorded cubby: {result:?}");
+            panic!(
+                "moving to expunging with powered_off and no recorded \
+                 cubby is an internal error: {result:?}"
+            );
         };
         assert_eq!(fetch_row(datastore, &no_cubby).await, no_cubby_row);
 
@@ -3163,7 +3156,8 @@ mod tests {
             if !records {
                 let Err(Error::InternalError { .. }) = result else {
                     panic!(
-                        "{context}: expected an internal error, got {result:?}"
+                        "{context}: recording a slot in this state is an \
+                         internal error: {result:?}"
                     );
                 };
                 assert_eq!(

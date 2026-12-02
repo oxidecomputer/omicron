@@ -577,30 +577,15 @@ pub enum SledExpungePowerOffOutcome {
     NotFound,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum SledExpungeRequestAdvance {
-    ToPoweringOff,
-    ToExpunging { outcome: SledExpungePowerOffOutcome },
-}
-
-impl SledExpungeRequestAdvance {
-    pub fn from_state(&self) -> SledExpungeRequestUnfinishedState {
-        match self {
-            Self::ToPoweringOff => {
-                SledExpungeRequestUnfinishedState::WaitingForTrustQuorum
-            }
-            Self::ToExpunging { .. } => {
-                SledExpungeRequestUnfinishedState::PoweringOff
-            }
-        }
-    }
-}
-
 /// A change of a sled expunge request's state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SledExpungeRequestTransition {
-    /// Advance to the next state.
-    Advance(SledExpungeRequestAdvance),
+    /// Move to `powering_off`. This is only valid if the
+    /// current state is `waiting_for_trust_quorum`.
+    ToPoweringOff,
+    /// Move to `expunging`, recording how powering the sled off was settled.
+    /// This is only valid if the current state is `powering_off`.
+    ToExpunging { outcome: SledExpungePowerOffOutcome },
     /// Complete the request successfully.
     ///
     /// This is only valid if the current state is `expunging`.
@@ -620,7 +605,12 @@ impl SledExpungeRequestTransition {
     pub fn applies_to(&self, state: &SledExpungeRequestState) -> bool {
         let kind = state.kind();
         match self {
-            Self::Advance(advance) => kind == advance.from_state().kind(),
+            Self::ToPoweringOff => {
+                kind == SledExpungeRequestStateKind::WaitingForTrustQuorum
+            }
+            Self::ToExpunging { outcome: _ } => {
+                kind == SledExpungeRequestStateKind::PoweringOff
+            }
             Self::Done => kind == SledExpungeRequestStateKind::Expunging,
             Self::Abort { reason: _ } => {
                 kind == SledExpungeRequestStateKind::WaitingForTrustQuorum
@@ -809,17 +799,13 @@ mod tests {
         ];
         let cases = [
             (
-                SledExpungeRequestTransition::Advance(
-                    SledExpungeRequestAdvance::ToPoweringOff,
-                ),
+                SledExpungeRequestTransition::ToPoweringOff,
                 vec![SledExpungeRequestStateKind::WaitingForTrustQuorum],
             ),
             (
-                SledExpungeRequestTransition::Advance(
-                    SledExpungeRequestAdvance::ToExpunging {
-                        outcome: SledExpungePowerOffOutcome::NotFound,
-                    },
-                ),
+                SledExpungeRequestTransition::ToExpunging {
+                    outcome: SledExpungePowerOffOutcome::NotFound,
+                },
                 vec![SledExpungeRequestStateKind::PoweringOff],
             ),
             (
