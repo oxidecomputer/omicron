@@ -192,8 +192,9 @@ mod tests {
     use super::*;
     use crate::authn;
     use crate::db::pub_test_utils::TestDatabase;
+    use crate::db::pub_test_utils::helpers::ensure_hw_baseboard_id;
+    use crate::db::pub_test_utils::helpers::expect_constraint_violation;
     use crate::db::pub_test_utils::sled_expunge_request::TEST_INVARIANT_VIOLATION_REASON;
-    use crate::db::pub_test_utils::sled_expunge_request::insert_hw_baseboard_id;
     use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request;
     use crate::db::pub_test_utils::sled_expunge_request::new_sled_expunge_request;
     use diesel::result::DatabaseErrorKind;
@@ -202,6 +203,7 @@ mod tests {
     use nexus_db_model::DbSledExpungePowerOffOutcome;
     use nexus_db_model::DbSledExpungeSpSlotSource;
     use nexus_db_model::SpMgsSlot;
+    use nexus_types::identity::Asset;
     use nexus_types::sled_expunge::SledExpungeRequestState;
     use nexus_types::sled_expunge::SledExpungeRequestStateKind;
     use omicron_common::api::external::Error;
@@ -237,10 +239,11 @@ mod tests {
     // The names of the CHECK constraints on the `sled_expunge_request` table.
     const SP_SLOT_SOURCE_IFF_SP_SLOT: &str = "sp_slot_source_iff_sp_slot";
     const SP_SLOT_IS_SLED_CUBBY: &str = "sp_slot_is_sled_cubby";
+    const TQ_EPOCH_IS_POSITIVE: &str = "tq_epoch_is_positive";
     const POWER_OFF_OUTCOME_MATCHES_SP_SLOT: &str =
         "power_off_outcome_matches_sp_slot";
-    const INVARIANT_VIOLATION_REASON_IFF_INVARIANT_VIOLATION: &str =
-        "invariant_violation_reason_iff_invariant_violation";
+    const STOP_REASON_IFF_ABORTED_OR_INVARIANT_VIOLATION: &str =
+        "stop_reason_iff_aborted_or_invariant_violation";
     const POWER_OFF_OUTCOME_MATCHES_STATE: &str =
         "power_off_outcome_matches_state";
     const LAST_ERROR_ONLY_IF_UNFINISHED: &str = "last_error_only_if_unfinished";
@@ -269,25 +272,7 @@ mod tests {
             .await
     }
 
-    fn expect_violation<T: std::fmt::Debug>(
-        result: &Result<T, DieselError>,
-        kind: DatabaseErrorKind,
-        context: &str,
-    ) -> String {
-        let Err(DieselError::DatabaseError(actual_kind, info)) = result else {
-            panic!("expected {kind:?} ({context})\nresult: {result:#?}");
-        };
-        assert_eq!(
-            *actual_kind, kind,
-            "expected {kind:?} ({context}), got {actual_kind:?}: {info:?}",
-        );
-        info.constraint_name()
-            .unwrap_or_else(|| {
-                panic!("{kind:?} names its constraint ({context}): {info:?}")
-            })
-            .to_string()
-    }
-
+    // TODO: Move this to a more central location? Seems generally useful.
     #[tokio::test]
     async fn test_sled_expunge_request_check_constraints() {
         let logctx =
@@ -306,12 +291,19 @@ mod tests {
         // database reports can only be that one.
         let cases = [
             (
-                INVARIANT_VIOLATION_REASON_IFF_INVARIANT_VIOLATION,
+                STOP_REASON_IFF_ABORTED_OR_INVARIANT_VIOLATION,
                 DbSledExpungeRequest {
-                    invariant_violation_reason: Some(
+                    stop_reason: Some(
                         TEST_INVARIANT_VIOLATION_REASON.to_string(),
                     ),
                     ..valid(SledExpungeRequestStateKind::WaitingForTrustQuorum)
+                },
+            ),
+            (
+                STOP_REASON_IFF_ABORTED_OR_INVARIANT_VIOLATION,
+                DbSledExpungeRequest {
+                    stop_reason: None,
+                    ..valid(SledExpungeRequestStateKind::Aborted)
                 },
             ),
             (
@@ -352,6 +344,13 @@ mod tests {
                 },
             ),
             (
+                TQ_EPOCH_IS_POSITIVE,
+                DbSledExpungeRequest {
+                    tq_epoch: 0,
+                    ..valid(SledExpungeRequestStateKind::WaitingForTrustQuorum)
+                },
+            ),
+            (
                 POWER_OFF_OUTCOME_MATCHES_SP_SLOT,
                 DbSledExpungeRequest {
                     sp_slot: None,
@@ -375,8 +374,9 @@ mod tests {
             ),
         ];
         for (expected_constraint, request) in cases {
-            let constraint = expect_violation(
-                &insert(&conn, &request).await,
+            let result = insert(&conn, &request).await;
+            let constraint = expect_constraint_violation(
+                &result,
                 DatabaseErrorKind::CheckViolation,
                 expected_constraint,
             );
@@ -458,7 +458,7 @@ mod tests {
             &(sp_slot, sp_slot_source),
             &power_off_outcome,
             last_error,
-            invariant_violation_reason,
+            stop_reason,
         ) in iproduct!(
             DbSledExpungeRequestState::VARIANTS,
             &cubby_columns,
@@ -478,7 +478,7 @@ mod tests {
                 sp_slot_source,
                 power_off_outcome,
                 last_error,
-                invariant_violation_reason,
+                stop_reason,
                 ..DbSledExpungeRequest::new(
                     RackUuid::new_v4(),
                     SledUuid::new_v4(),
@@ -507,7 +507,7 @@ mod tests {
                     decoded_states.push(decoded.state);
                 }
                 Err(_) => {
-                    expect_violation(
+                    expect_constraint_violation(
                         &result,
                         DatabaseErrorKind::CheckViolation,
                         &format!("{row:?}"),
@@ -599,7 +599,7 @@ mod tests {
             )
             .await;
             if both_unfinished {
-                let constraint = expect_violation(
+                let constraint = expect_constraint_violation(
                     &result,
                     DatabaseErrorKind::UniqueViolation,
                     &format!("same sled, {context}"),
@@ -632,7 +632,7 @@ mod tests {
             )
             .await;
             if both_unfinished {
-                let constraint = expect_violation(
+                let constraint = expect_constraint_violation(
                     &result,
                     DatabaseErrorKind::UniqueViolation,
                     &format!("same baseboard, {context}"),
@@ -690,7 +690,7 @@ mod tests {
         let mut rows = Vec::new();
         for (sled_id, state) in sled_states {
             let baseboard =
-                insert_hw_baseboard_id(datastore, unique_baseboard()).await;
+                ensure_hw_baseboard_id(datastore, unique_baseboard()).await;
             rows.push(request_in_valid_state(sled_id, baseboard.id(), state));
             baseboards
                 .insert_unique(baseboard)

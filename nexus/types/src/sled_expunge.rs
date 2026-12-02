@@ -57,15 +57,20 @@ pub struct SledExpungeRequest {
 
 /// The state of a sled expunge request.
 ///
-/// In the unfinished states, `last_error` describes a problem that the
-/// background task is retrying, if there is one. It is cleared when the
-/// request moves to its next state.
+/// In the unfinished states (which are ordered by progression), `last_error`
+/// describes a problem that the background task is retrying, if there is one.
+/// It is cleared when the request moves to its next state.
 ///
-/// `last_error` and the `reason` of `InvariantViolation` are shown to
-/// operators as is, so they must not contain raw MGS or SQL errors.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `last_error` and the `reason` of `Aborted` and `InvariantViolation` are
+/// shown to operators as is, so they must not contain raw MGS or SQL errors.
+#[derive(Clone, Debug, PartialEq, Eq, strum::EnumDiscriminants)]
+#[strum_discriminants(name(SledExpungeRequestStateKind))]
+#[strum_discriminants(derive(strum::VariantArray, strum::IntoStaticStr))]
+#[strum_discriminants(strum(serialize_all = "snake_case"))]
+#[strum_discriminants(doc = "The state of a sled expunge request without the \
+                             data. This is what the `state` column stores.")]
 pub enum SledExpungeRequestState {
-    /// We're waiting for trust quorum to complete.
+    /// We're waiting for trust quorum to move past `Preparing`.
     WaitingForTrustQuorum {
         /// The cubby recorded at creation, or `None` if the sled wasn't found
         /// at that time.
@@ -82,16 +87,13 @@ pub enum SledExpungeRequestState {
     /// The sled is currently being expunged.
     Expunging { power_off: SledExpungePowerOff, last_error: Option<String> },
     /// The request is completed.
-    Done { power_off: SledExpungePowerOff, time_completed: DateTime<Utc> },
+    Done { power_off: SledExpungePowerOff },
     /// The request was aborted.
     ///
     /// Currently, this can only occur due to a trust quorum reconfiguration
     /// being cancelled at the Preparing state. Once trust quorum has moved past
     /// that state, sled expungement is irrevocable.
-    Aborted {
-        cubby: Option<SledExpungeRecordedCubby>,
-        time_completed: DateTime<Utc>,
-    },
+    Aborted { cubby: Option<SledExpungeRecordedCubby>, reason: String },
     /// An invariant was broken while the request was being carried out.
     ///
     /// This can only occur due to:
@@ -105,57 +107,26 @@ pub enum SledExpungeRequestState {
     InvariantViolation {
         power_off: SledExpungePowerOffProgress,
         reason: String,
-        time_completed: DateTime<Utc>,
     },
 }
 
 impl SledExpungeRequestState {
     pub fn kind(&self) -> SledExpungeRequestStateKind {
-        match self {
-            Self::WaitingForTrustQuorum { .. } => {
-                SledExpungeRequestStateKind::WaitingForTrustQuorum
-            }
-            Self::PoweringOff { .. } => {
-                SledExpungeRequestStateKind::PoweringOff
-            }
-            Self::Expunging { .. } => SledExpungeRequestStateKind::Expunging,
-            Self::Done { .. } => SledExpungeRequestStateKind::Done,
-            Self::Aborted { .. } => SledExpungeRequestStateKind::Aborted,
-            Self::InvariantViolation { .. } => {
-                SledExpungeRequestStateKind::InvariantViolation
-            }
-        }
+        self.into()
     }
 
     pub fn recorded_cubby(&self) -> Option<SledExpungeRecordedCubby> {
         match self {
             Self::WaitingForTrustQuorum { cubby, last_error: _ }
             | Self::PoweringOff { cubby, last_error: _ }
-            | Self::Aborted { cubby, time_completed: _ } => *cubby,
+            | Self::Aborted { cubby, reason: _ } => *cubby,
             Self::Expunging { power_off, last_error: _ }
-            | Self::Done { power_off, time_completed: _ } => power_off.cubby(),
-            Self::InvariantViolation {
-                power_off,
-                reason: _,
-                time_completed: _,
-            } => power_off.cubby(),
+            | Self::Done { power_off } => power_off.cubby(),
+            Self::InvariantViolation { power_off, reason: _ } => {
+                power_off.cubby()
+            }
         }
     }
-}
-
-/// The state of a sled expunge request without the data. This is what the
-/// `state` column stores.
-#[derive(
-    Copy, Clone, Debug, PartialEq, Eq, strum::VariantArray, strum::IntoStaticStr,
-)]
-#[strum(serialize_all = "snake_case")]
-pub enum SledExpungeRequestStateKind {
-    WaitingForTrustQuorum,
-    PoweringOff,
-    Expunging,
-    Done,
-    Aborted,
-    InvariantViolation,
 }
 
 impl SledExpungeRequestStateKind {
@@ -190,12 +161,12 @@ impl fmt::Display for SledExpungeRequestStateKind {
 /// The cubby that a request's sled was last known to be in, and the way in
 /// which we learned that.
 ///
-/// This is recorded at creation:
+/// This is recorded at expunge request creation:
 ///
 /// * From inventory, if present there.
-/// * Otherwise, from a live scan of the powered sled cubbies.
+/// * Otherwise, from a live scan of the powered sled SPs via MGS.
 ///
-/// This can also be populated or updated during the powering-off step if a
+/// This can also be populated or updated during the powering-off step, if a
 /// sled that wasn't found at creation is seen again, or if the sled is found
 /// in a different cubby.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -208,7 +179,7 @@ pub struct SledExpungeRecordedCubby {
     pub source: SledExpungeSpSlotSource,
 }
 
-/// How we learned which cubby a request's sled is in.
+/// The time at which we learned which cubby a request's sled is in.
 ///
 /// Only the most recent source is kept. For example, if a sled is found in a
 /// different cubby after it was found in inventory, the source becomes
@@ -217,8 +188,8 @@ pub struct SledExpungeRecordedCubby {
 pub enum SledExpungeSpSlotSource {
     /// The sled's cubby was found at expunge request creation.
     AtCreation(SledExpungeCreationSpSlotSource),
-    /// At creation, the sled wasn't found anywhere. The powering-off step
-    /// found it later.
+    /// At creation, the sled wasn't found anywhere. It was found during the
+    /// powering-off step.
     FoundAfterAbsent,
     /// The powering-off step found the sled in a different cubby from the one
     /// recorded before.
@@ -248,7 +219,8 @@ pub enum SledExpungePowerOff {
     /// that case the SP would be unresponsive).
     AlreadyOff { cubby: SledExpungeRecordedCubby },
     /// The sled either wasn't in its recorded cubby, or in any powered sled
-    /// cubby, so nothing was done.
+    /// cubby, so the expunge request proceeded without powering off any
+    /// cubbies.
     ///
     /// Only Ignition powered-on cubbies can be checked, so the sled
     /// may still be in an unpowered one.
