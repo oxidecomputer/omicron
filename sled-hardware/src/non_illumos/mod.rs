@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::disk::{DiskPaths, Partition, PooledDiskError, UnparsedDisk};
-use crate::{DiskBay, DiskHealthMap, ExternalDisks, HardwareView, SledMode};
+use crate::{
+    DiskBay, DiskHealthMap, DiskScan, ExternalDisks, HardwareView, SledMode,
+};
 use iddqd::IdOrdMap;
 use omicron_uuid_kinds::ZpoolUuid;
 use sled_agent_types::disk::DiskIdentity;
@@ -95,6 +97,11 @@ pub async fn ensure_partition_layout(
 /// Return true if the host system is an Oxide sled.
 pub fn is_oxide_sled() -> anyhow::Result<bool> {
     Ok(false)
+}
+
+/// Always fails: disk bays can only be read on illumos.
+pub fn scan_disks(_log: &Logger) -> anyhow::Result<DiskScan> {
+    anyhow::bail!("reading disk bays is only supported on illumos")
 }
 
 /// No-op for non-illumos systems.

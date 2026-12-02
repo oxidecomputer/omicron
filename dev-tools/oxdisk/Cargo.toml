@@ -1,0 +1,28 @@
+[package]
+name = "oxdisk"
+description = "Reports a sled's disk bays and the NVMe disks in them"
+version = "0.1.0"
+edition.workspace = true
+license = "MPL-2.0"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sigpipe.workspace = true
+sled-agent-types.workspace = true
+sled-hardware.workspace = true
+slog.workspace = true
+slog-term.workspace = true
+tabled.workspace = true
+omicron-workspace-hack.workspace = true
+
+[dev-dependencies]
+camino.workspace = true
+expectorate.workspace = true
+iddqd.workspace = true

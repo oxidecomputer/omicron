@@ -1,0 +1,13 @@
+BAY      KIND STATE      VENDOR      MODEL      SERIAL                  DEVICE                       FIRMWARE    BOOT WARNINGS DETAILS
+M.2 East M.2  disk       fake-vendor fake-model fake-serial-boot        fake-fake-serial-boot        fake-fw-new yes  none     -
+M.2 West M.2  empty      -           -          -                       -                            -           -    -        -
+N0       U.2  disk       fake-vendor fake-model fake-serial-unhealthy   fake-fake-serial-unhealthy   fake-fw     no   raised   available_spare_low, temperature, reliability_degraded, read_only, volatile_memory_backup_failed, persistent_memory_region_read_only, indeterminate_personality_state, endurance_group_available_spare_low, endurance_group_reliability_degraded, endurance_group_read_only
+N1       U.2  disk       fake-vendor fake-model fake-serial-read-failed fake-fake-serial-read-failed -           no   unknown  fake log page error
+N2       U.2  disk       fake-vendor fake-model fake-serial-no-health   fake-fake-serial-no-health   -           no   unknown  the scan did not read this disk's health
+N3       U.2  empty      -           -          -                       -                            -           -    -        -
+N4       U.2  unusable   -           -          -                       -                            -           -    -        no driver attached
+N5       U.2  unusable   -           -          -                       -                            -           -    -        not an NVMe device (driver fake-driver)
+N6       U.2  unusable   -           -          -                       -                            -           -    -        no usable namespace
+N7       U.2  unusable   -           -          -                       -                            -           -    -        2 usable namespaces
+N8       U.2  unusable   -           -          -                       -                            -           -    -        same identity as the disk in N0 (fake-vendor fake-model fake-serial-unhealthy)
+N9       U.2  unreadable -           -          -                       -                            -           -    -        fake bay error

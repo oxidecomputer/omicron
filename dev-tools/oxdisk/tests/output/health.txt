@@ -1,0 +1,57 @@
+M.2 East: fake-vendor fake-model fake-serial-boot
+  collected:                 2000-01-02T03:04:05Z
+  critical warnings:         none
+  endurance group warnings:  not reported
+  temperature:               not reported
+  available spare:           100% (threshold 10%)
+  life used:                 0%
+  data read:                 0 bytes
+  data written:              0 bytes
+  host read commands:        0
+  host write commands:       0
+  controller busy time:      0 minutes
+  power cycles:              0
+  power on time:             0 hours
+  unsafe shutdowns:          0
+  media errors:              0
+  error log entries:         0
+  warning temperature time:  not reported
+  critical temperature time: not reported
+M.2 West: empty
+N0: fake-vendor fake-model fake-serial-unhealthy
+  collected:                        2000-01-02T03:04:05Z
+  critical warnings:                available_spare_low, temperature, reliability_degraded, read_only, volatile_memory_backup_failed, persistent_memory_region_read_only, indeterminate_personality_state
+  endurance group warnings:         available_spare_low, reliability_degraded, read_only
+  temperature:                      100 C
+  available spare:                  1% (threshold 10%)
+  life used:                        101%
+  data read:                        1111 bytes
+  data written:                     2222 bytes
+  host read commands:               3333
+  host write commands:              4444
+  controller busy time:             5555 minutes
+  power cycles:                     6666
+  power on time:                    7777 hours
+  unsafe shutdowns:                 8888
+  media errors:                     9999
+  error log entries:                18446744073709551615
+  warning temperature time:         11 minutes
+  critical temperature time:        22 minutes
+  temperature sensor 1:             98 C
+  temperature sensor 2:             99 C
+  temperature sensor 8:             105 C
+  thermal management 1 transitions: 1
+  thermal management 1 time:        3 seconds
+  thermal management 2 transitions: 2
+  thermal management 2 time:        4 seconds
+N1: fake-vendor fake-model fake-serial-read-failed
+  health: read failed: fake log page error
+N2: fake-vendor fake-model fake-serial-no-health
+  health: read failed: the scan did not read this disk's health
+N3: empty
+N4: unusable: no driver attached
+N5: unusable: not an NVMe device (driver fake-driver)
+N6: unusable: no usable namespace
+N7: unusable: 2 usable namespaces
+N8: unusable: same identity as the disk in N0 (fake-vendor fake-model fake-serial-unhealthy)
+N9: unreadable: fake bay error
