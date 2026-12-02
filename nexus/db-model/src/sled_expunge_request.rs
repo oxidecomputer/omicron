@@ -209,13 +209,7 @@ impl_enum_type!(
 
 impl From<SledExpungePowerOff> for DbSledExpungePowerOffOutcome {
     fn from(power_off: SledExpungePowerOff) -> Self {
-        match power_off {
-            SledExpungePowerOff::PoweredOff { cubby: _ } => Self::PoweredOff,
-            SledExpungePowerOff::AlreadyOff { cubby: _ } => Self::AlreadyOff,
-            SledExpungePowerOff::NotFound { last_known_cubby: _ } => {
-                Self::NotFound
-            }
-        }
+        Self::from(SledExpungePowerOffOutcome::from(power_off))
     }
 }
 
