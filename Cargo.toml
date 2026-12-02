@@ -42,6 +42,7 @@ members = [
     "dev-tools/downloader",
     "dev-tools/dropshot-apis",
     "dev-tools/fm-sim",
+    "dev-tools/fm-sim-lib",
     "dev-tools/ls-apis",
     "dev-tools/mgs-dev",
     "dev-tools/omdb",
@@ -243,6 +244,7 @@ default-members = [
     "dev-tools/downloader",
     "dev-tools/dropshot-apis",
     "dev-tools/fm-sim",
+    "dev-tools/fm-sim-lib",
     "dev-tools/ls-apis",
     "dev-tools/mgs-dev",
     "dev-tools/omdb",
@@ -548,6 +550,7 @@ filetime = "0.2.26"
 flate2 = "1.1.2"
 float-ord = "0.3.2"
 flume = "0.11.1"
+fm-sim-lib = { path = "dev-tools/fm-sim-lib" }
 fmd-adm = { git = "https://github.com/oxidecomputer/fmd-adm", rev = "846361bf0a698a8c7efefd97b2828b9aa74858c4" }
 fmd-adm-sys = { git = "https://github.com/oxidecomputer/fmd-adm", rev = "846361bf0a698a8c7efefd97b2828b9aa74858c4" }
 foreign-types = "0.3.2"
