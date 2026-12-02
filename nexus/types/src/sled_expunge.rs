@@ -453,7 +453,9 @@ pub enum SledExpungeCreationSpSlotSource {
 }
 
 /// How the powering-off step settled.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, strum::EnumDiscriminants)]
+#[strum_discriminants(name(SledExpungePowerOffOutcome))]
+#[strum_discriminants(doc = "[`SledExpungePowerOff`] without associated data.")]
 pub enum SledExpungePowerOff {
     /// The sled was found powered on in the cubby, and the cubby's Ignition
     /// power was cut.
@@ -561,20 +563,6 @@ impl SledExpungeCreationPresence {
             Self::Absent => None,
         }
     }
-}
-
-/// [`SledExpungePowerOff`] without associated data.
-///
-/// The associated data is supplied by the caller. For more information, see
-/// [`SledExpungePowerOff`].
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum SledExpungePowerOffOutcome {
-    /// The sled was powered off via Ignition.
-    PoweredOff,
-    /// The sled was already off (in A2).
-    AlreadyOff,
-    /// The sled was not found.
-    NotFound,
 }
 
 /// A change of a sled expunge request's state.
