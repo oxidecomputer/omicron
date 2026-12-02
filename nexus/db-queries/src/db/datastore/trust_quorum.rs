@@ -235,7 +235,7 @@ impl ReconfigurationBase {
     ///
     /// Returns a 409 error if the rack doesn't have a committed config. (This
     /// should only happen with LRTQ upgrades, which we are long overdue for
-    /// cleaning up.)
+    /// cleaning up; see #9311.)
     pub(super) fn base_for_next_config(
         &self,
     ) -> Result<(&TrustQuorumConfig, Epoch), Error> {
