@@ -38,6 +38,7 @@ use nexus_db_model::SledExpungeRequestChanges;
 use nexus_db_model::SpMgsSlot;
 use nexus_db_schema::schema::hw_baseboard_id;
 use nexus_db_schema::schema::sled_expunge_request::dsl;
+use nexus_types::identity::Asset;
 use nexus_types::sled_expunge::FinishedSledExpungeRequest;
 use nexus_types::sled_expunge::SledExpungeCreationPresence;
 use nexus_types::sled_expunge::SledExpungeRefusal;
@@ -436,7 +437,7 @@ impl DataStore {
                     sled: _,
                     error: error @ TrustQuorumMembersError::TooMany { .. },
                 } => SledExpungeRequestCreateError::Other(
-                    Error::internal_error(&format!(
+                    Error::internal_error(format!(
                         "creating an expunge request for sled {sled_id}: {}",
                         InlineErrorChain::new(&error),
                     )),
@@ -445,7 +446,7 @@ impl DataStore {
         })?;
         let Some(hw_baseboard) = hw_baseboard else {
             return Err(err.bail(SledExpungeRequestCreateError::Other(
-                Error::internal_error(&format!(
+                Error::internal_error(format!(
                     "creating an expunge request for sled {sled_id}: its \
                      baseboard {baseboard_id} is a member of the last \
                      committed trust quorum config (epoch {}), but has no \
@@ -477,7 +478,7 @@ impl DataStore {
         )
         .map_err(|error| {
             err.bail(SledExpungeRequestCreateError::Other(
-                Error::internal_error(&format!(
+                Error::internal_error(format!(
                     "creating an expunge request for sled {sled_id}: \
                      {error:#}"
                 )),
@@ -636,11 +637,12 @@ impl DataStore {
         &self,
         opctx: &OpContext,
         request: &SledExpungeRequest,
+        reason: String,
     ) -> Result<SledExpungeRequestUpdateOutcome, Error> {
         self.sled_expunge_request_transition(
             opctx,
             request,
-            SledExpungeRequestTransition::Abort,
+            SledExpungeRequestTransition::Abort { reason },
         )
         .await
     }
@@ -677,7 +679,7 @@ impl DataStore {
         opctx.authorize(authz::Action::Modify, &authz_request).await?;
         let conn = self.pool_connection_authorized(opctx).await?;
         if !transition.applies_to(&request.state) {
-            return Err(Error::internal_error(&format!(
+            return Err(Error::internal_error(format!(
                 "{}: {transition:?} doesn't apply to the caller's copy, which \
                  is {}",
                 sled_expunge_request_context(request),
@@ -746,7 +748,7 @@ impl DataStore {
                 match request.state.recorded_cubby().map(|cubby| cubby.slot) {
                     None => SledExpungeSpSlotSource::FoundAfterAbsent,
                     Some(previous) if previous == found => {
-                        return Err(Error::internal_error(&format!(
+                        return Err(Error::internal_error(format!(
                             "recording cubby {found} for {}: the request \
                              already records that cubby",
                             sled_expunge_request_context(request),
@@ -760,7 +762,7 @@ impl DataStore {
             | SledExpungeRequestStateKind::Done
             | SledExpungeRequestStateKind::Aborted
             | SledExpungeRequestStateKind::InvariantViolation) => {
-                return Err(Error::internal_error(&format!(
+                return Err(Error::internal_error(format!(
                     "recording cubby {found} for {}: the caller's copy is \
                      {kind}, not powering_off",
                     sled_expunge_request_context(request),
@@ -834,7 +836,7 @@ impl DataStore {
         let conn = self.pool_connection_authorized(opctx).await?;
         let kind = request.state.kind();
         if kind.is_finished() {
-            return Err(Error::internal_error(&format!(
+            return Err(Error::internal_error(format!(
                 "setting last_error for {}: the caller's copy is {kind}, which \
                  is finished",
                 sled_expunge_request_context(request),
@@ -1009,22 +1011,25 @@ mod tests {
     use super::*;
     use crate::authn;
     use crate::db::pub_test_utils::TestDatabase;
+    use crate::db::pub_test_utils::helpers::create_hw_baseboard_ids;
+    use crate::db::pub_test_utils::helpers::ensure_hw_baseboard_id;
+    use crate::db::pub_test_utils::helpers::expect_constraint_violation;
+    use crate::db::pub_test_utils::helpers::insert_sled_for_baseboard;
+    use crate::db::pub_test_utils::sled_expunge_request::TEST_ABORT_REASON;
     use crate::db::pub_test_utils::sled_expunge_request::TEST_INVARIANT_VIOLATION_REASON;
     use crate::db::pub_test_utils::sled_expunge_request::TEST_SP_SLOT;
     use crate::db::pub_test_utils::sled_expunge_request::backdate_sled_expunge_request;
     use crate::db::pub_test_utils::sled_expunge_request::decode;
     use crate::db::pub_test_utils::sled_expunge_request::decode_with_baseboard_of;
-    use crate::db::pub_test_utils::sled_expunge_request::insert_hw_baseboard_id;
     use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request;
     use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request_for_sled;
     use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request_with_sp_slot;
     use crate::db::pub_test_utils::sled_expunge_request::new_sled_expunge_request;
     use crate::db::pub_test_utils::trust_quorum::TrustQuorumConfigDriver;
-    use crate::db::pub_test_utils::trust_quorum::insert_hw_baseboard_ids;
-    use crate::db::pub_test_utils::trust_quorum::insert_sled_for_baseboard;
     use crate::db::pub_test_utils::trust_quorum::make_authz_tq;
     use itertools::iproduct;
     use nexus_db_model::DbSledExpungePowerOffOutcome;
+    use nexus_db_model::SledExpungeRequestIdentity;
     use nexus_db_model::SpMgsSlot;
     use nexus_types::external_api::sled::SledPolicy;
     use nexus_types::external_api::sled::SledProvisionPolicy;
@@ -1116,10 +1121,11 @@ mod tests {
     // The names of the CHECK constraints on the `sled_expunge_request` table.
     const SP_SLOT_SOURCE_IFF_SP_SLOT: &str = "sp_slot_source_iff_sp_slot";
     const SP_SLOT_IS_SLED_CUBBY: &str = "sp_slot_is_sled_cubby";
+    const TQ_EPOCH_IS_POSITIVE: &str = "tq_epoch_is_positive";
     const POWER_OFF_OUTCOME_MATCHES_SP_SLOT: &str =
         "power_off_outcome_matches_sp_slot";
-    const INVARIANT_VIOLATION_REASON_IFF_INVARIANT_VIOLATION: &str =
-        "invariant_violation_reason_iff_invariant_violation";
+    const STOP_REASON_IFF_ABORTED_OR_INVARIANT_VIOLATION: &str =
+        "stop_reason_iff_aborted_or_invariant_violation";
     const POWER_OFF_OUTCOME_MATCHES_STATE: &str =
         "power_off_outcome_matches_state";
     const LAST_ERROR_ONLY_IF_UNFINISHED: &str = "last_error_only_if_unfinished";
@@ -1149,25 +1155,7 @@ mod tests {
             .await
     }
 
-    fn expect_violation<T: std::fmt::Debug>(
-        result: &Result<T, DieselError>,
-        kind: DatabaseErrorKind,
-        context: &str,
-    ) -> String {
-        let Err(DieselError::DatabaseError(actual_kind, info)) = result else {
-            panic!("expected {kind:?} ({context})\nresult: {result:#?}");
-        };
-        assert_eq!(
-            *actual_kind, kind,
-            "expected {kind:?} ({context}), got {actual_kind:?}: {info:?}",
-        );
-        info.constraint_name()
-            .unwrap_or_else(|| {
-                panic!("{kind:?} names its constraint ({context}): {info:?}")
-            })
-            .to_string()
-    }
-
+    // TODO: Move this to a more central location? Seems generally useful.
     #[tokio::test]
     async fn test_sled_expunge_request_check_constraints() {
         let logctx =
@@ -1186,12 +1174,19 @@ mod tests {
         // database reports can only be that one.
         let cases = [
             (
-                INVARIANT_VIOLATION_REASON_IFF_INVARIANT_VIOLATION,
+                STOP_REASON_IFF_ABORTED_OR_INVARIANT_VIOLATION,
                 DbSledExpungeRequest {
-                    invariant_violation_reason: Some(
+                    stop_reason: Some(
                         TEST_INVARIANT_VIOLATION_REASON.to_string(),
                     ),
                     ..valid(SledExpungeRequestStateKind::WaitingForTrustQuorum)
+                },
+            ),
+            (
+                STOP_REASON_IFF_ABORTED_OR_INVARIANT_VIOLATION,
+                DbSledExpungeRequest {
+                    stop_reason: None,
+                    ..valid(SledExpungeRequestStateKind::Aborted)
                 },
             ),
             (
@@ -1232,6 +1227,13 @@ mod tests {
                 },
             ),
             (
+                TQ_EPOCH_IS_POSITIVE,
+                DbSledExpungeRequest {
+                    tq_epoch: 0,
+                    ..valid(SledExpungeRequestStateKind::WaitingForTrustQuorum)
+                },
+            ),
+            (
                 POWER_OFF_OUTCOME_MATCHES_SP_SLOT,
                 DbSledExpungeRequest {
                     sp_slot: None,
@@ -1255,8 +1257,9 @@ mod tests {
             ),
         ];
         for (expected_constraint, request) in cases {
-            let constraint = expect_violation(
-                &insert(&conn, &request).await,
+            let result = insert(&conn, &request).await;
+            let constraint = expect_constraint_violation(
+                &result,
                 DatabaseErrorKind::CheckViolation,
                 expected_constraint,
             );
@@ -1338,7 +1341,7 @@ mod tests {
             &(sp_slot, sp_slot_source),
             &power_off_outcome,
             last_error,
-            invariant_violation_reason,
+            stop_reason,
         ) in iproduct!(
             DbSledExpungeRequestState::VARIANTS,
             &cubby_columns,
@@ -1358,7 +1361,7 @@ mod tests {
                 sp_slot_source,
                 power_off_outcome,
                 last_error,
-                invariant_violation_reason,
+                stop_reason,
                 ..DbSledExpungeRequest::new(
                     RackUuid::new_v4(),
                     SledUuid::new_v4(),
@@ -1387,7 +1390,7 @@ mod tests {
                     decoded_states.push(decoded.state);
                 }
                 Err(_) => {
-                    expect_violation(
+                    expect_constraint_violation(
                         &result,
                         DatabaseErrorKind::CheckViolation,
                         &format!("{row:?}"),
@@ -1477,7 +1480,7 @@ mod tests {
             )
             .await;
             if both_unfinished {
-                let constraint = expect_violation(
+                let constraint = expect_constraint_violation(
                     &result,
                     DatabaseErrorKind::UniqueViolation,
                     &format!("same sled, {context}"),
@@ -1510,7 +1513,7 @@ mod tests {
             )
             .await;
             if both_unfinished {
-                let constraint = expect_violation(
+                let constraint = expect_constraint_violation(
                     &result,
                     DatabaseErrorKind::UniqueViolation,
                     &format!("same baseboard, {context}"),
@@ -1568,7 +1571,7 @@ mod tests {
         let mut rows = Vec::new();
         for (sled_id, state) in sled_states {
             let baseboard =
-                insert_hw_baseboard_id(datastore, unique_baseboard()).await;
+                ensure_hw_baseboard_id(datastore, unique_baseboard()).await;
             rows.push(request_in_valid_state(sled_id, baseboard.id(), state));
             baseboards
                 .insert_unique(baseboard)
@@ -1673,7 +1676,13 @@ mod tests {
                     SledExpungeRequestAdvance::ToPoweringOff,
                 )
                 .await,
-            datastore.sled_expunge_request_abort(&opctx, &request).await,
+            datastore
+                .sled_expunge_request_abort(
+                    &opctx,
+                    &request,
+                    TEST_ABORT_REASON.to_string(),
+                )
+                .await,
             datastore
                 .sled_expunge_request_record_invariant_violation(
                     &opctx,
@@ -1773,7 +1782,7 @@ mod tests {
             trust_quorum: FixtureTrustQuorum,
         ) -> Self {
             let (opctx, datastore) = (db.opctx(), db.datastore());
-            let hw_ids = insert_hw_baseboard_ids(db, members).await;
+            let hw_ids = create_hw_baseboard_ids(db, members).await;
             let rack_id = RackUuid::new_v4();
             let target_hw = hw_ids.last().expect("at least one baseboard");
             let sled_id =
@@ -2725,17 +2734,15 @@ mod tests {
     /// - The generation went up by one, and `time_modified` moved forward.
     /// - A transition moved `time_state_updated` to the new `time_modified`.
     ///   Setting `last_error` left `time_state_updated` alone.
-    async fn assert_updated<F>(
+    async fn assert_updated(
         datastore: &DataStore,
         opctx: &OpContext,
         outcome: SledExpungeRequestUpdateOutcome,
         before: &SledExpungeRequest,
-        expected_state: F,
+        expected_state: SledExpungeRequestState,
         update: UpdateKind,
         context: &str,
-    ) where
-        F: FnOnce(DateTime<Utc>) -> SledExpungeRequestState,
-    {
+    ) {
         let after = datastore
             .sled_expunge_request_get(opctx, before.id)
             .await
@@ -2747,11 +2754,7 @@ mod tests {
         );
         assert_eq!(after.generation, before.generation.next(), "{context}");
         assert!(after.time_modified > before.time_modified, "{context}");
-        assert_eq!(
-            after.state,
-            expected_state(after.time_modified),
-            "{context}"
-        );
+        assert_eq!(after.state, expected_state, "{context}");
         let expected_time_state_updated = match update {
             UpdateKind::Transition => after.time_modified,
             UpdateKind::SetLastError => before.time_state_updated,
@@ -2799,10 +2802,7 @@ mod tests {
             opctx,
             outcome,
             &before,
-            |_| SledExpungeRequestState::PoweringOff {
-                cubby,
-                last_error: None,
-            },
+            SledExpungeRequestState::PoweringOff { cubby, last_error: None },
             UpdateKind::Transition,
             "advance to powering_off",
         )
@@ -2830,7 +2830,7 @@ mod tests {
             opctx,
             outcome,
             &before,
-            |_| SledExpungeRequestState::Expunging {
+            SledExpungeRequestState::Expunging {
                 power_off: SledExpungePowerOff::PoweredOff {
                     cubby: inventory_cubby(),
                 },
@@ -2863,7 +2863,7 @@ mod tests {
             opctx,
             outcome,
             &before,
-            |_| SledExpungeRequestState::Expunging {
+            SledExpungeRequestState::Expunging {
                 power_off: SledExpungePowerOff::NotFound {
                     last_known_cubby: None,
                 },
@@ -2882,7 +2882,11 @@ mod tests {
         )
         .await;
         let outcome = datastore
-            .sled_expunge_request_abort(opctx, &before)
+            .sled_expunge_request_abort(
+                opctx,
+                &before,
+                TEST_ABORT_REASON.to_string(),
+            )
             .await
             .expect("aborted");
         assert_updated(
@@ -2890,9 +2894,9 @@ mod tests {
             opctx,
             outcome,
             &before,
-            |time_completed| SledExpungeRequestState::Aborted {
+            SledExpungeRequestState::Aborted {
                 cubby,
-                time_completed,
+                reason: TEST_ABORT_REASON.to_string(),
             },
             UpdateKind::Transition,
             "abort",
@@ -2919,10 +2923,9 @@ mod tests {
             opctx,
             outcome,
             &before,
-            |time_completed| SledExpungeRequestState::InvariantViolation {
+            SledExpungeRequestState::InvariantViolation {
                 power_off: SledExpungePowerOffProgress::Pending { cubby },
                 reason: TEST_INVARIANT_VIOLATION_REASON.to_string(),
-                time_completed,
             },
             UpdateKind::Transition,
             "invariant violation while powering off",
@@ -2953,10 +2956,9 @@ mod tests {
             opctx,
             outcome,
             &before,
-            |time_completed| SledExpungeRequestState::InvariantViolation {
+            SledExpungeRequestState::InvariantViolation {
                 power_off: SledExpungePowerOffProgress::Settled(power_off),
                 reason: TEST_INVARIANT_VIOLATION_REASON.to_string(),
-                time_completed,
             },
             UpdateKind::Transition,
             "invariant violation while expunging",
@@ -2983,7 +2985,7 @@ mod tests {
             opctx,
             outcome,
             &before,
-            |_| SledExpungeRequestState::PoweringOff {
+            SledExpungeRequestState::PoweringOff {
                 cubby,
                 last_error: Some(NEW_LAST_ERROR.to_string()),
             },
@@ -3041,8 +3043,13 @@ mod tests {
         .await;
         let powering_off_row = fetch_row(datastore, &powering_off).await;
         // Abort isn't legal from `powering_off`, so this is a programming error.
-        let result =
-            datastore.sled_expunge_request_abort(opctx, &powering_off).await;
+        let result = datastore
+            .sled_expunge_request_abort(
+                opctx,
+                &powering_off,
+                TEST_ABORT_REASON.to_string(),
+            )
+            .await;
         let Err(Error::InternalError { .. }) = result else {
             panic!("aborting a powering_off copy: {result:?}");
         };
@@ -3205,7 +3212,10 @@ mod tests {
                     sp_slot_source: Some(DbSledExpungeSpSlotSource::from(
                         expected_source
                     )),
-                    time_modified: after_row.time_modified,
+                    identity: SledExpungeRequestIdentity {
+                        time_modified: after_row.identity.time_modified,
+                        ..before_row.identity.clone()
+                    },
                     generation: after_row.generation,
                     ..before_row
                 },
@@ -3226,7 +3236,7 @@ mod tests {
                     )
                     .await
                     .expect_err("recording the same slot again fails"),
-                Error::internal_error(&format!(
+                Error::internal_error(format!(
                     "recording cubby {recorded} for {}: the request already \
                      records that cubby",
                     sled_expunge_request_context(&after),
