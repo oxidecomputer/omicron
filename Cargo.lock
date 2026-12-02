@@ -7639,6 +7639,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-crucible-health"
+version = "0.1.0"
+dependencies = [
+ "crucible-pantry-client",
+ "omicron-workspace-hack",
+ "propolis-client",
+ "slog",
+ "uuid",
+]
+
+[[package]]
 name = "nexus-db-errors"
 version = "0.1.0"
 dependencies = [
@@ -9757,6 +9768,7 @@ dependencies = [
  "nexus-background-task-interface",
  "nexus-client",
  "nexus-config",
+ "nexus-crucible-health",
  "nexus-db-lookup",
  "nexus-db-model",
  "nexus-db-queries",
@@ -9971,6 +9983,7 @@ dependencies = [
  "itertools 0.14.0",
  "multimap",
  "nexus-config",
+ "nexus-crucible-health",
  "nexus-db-errors",
  "nexus-db-lookup",
  "nexus-db-model",
