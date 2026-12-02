@@ -17,11 +17,11 @@ CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
     power_off_outcome omicron.public.sled_expunge_power_off_outcome,
 
     last_error TEXT,
-    invariant_violation_reason TEXT,
+    stop_reason TEXT,
 
-    CONSTRAINT invariant_violation_reason_iff_invariant_violation CHECK (
-        (state = 'invariant_violation')
-        = (invariant_violation_reason IS NOT NULL)
+    CONSTRAINT stop_reason_iff_aborted_or_invariant_violation CHECK (
+        (state IN ('aborted', 'invariant_violation'))
+        = (stop_reason IS NOT NULL)
     ),
 
     CONSTRAINT power_off_outcome_matches_state CHECK (
@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
     CONSTRAINT sp_slot_is_sled_cubby CHECK (
         sp_slot BETWEEN 0 AND 31
     ),
+
+    CONSTRAINT tq_epoch_is_positive CHECK (tq_epoch > 0),
 
     CONSTRAINT power_off_outcome_matches_sp_slot CHECK (
         power_off_outcome IS NULL

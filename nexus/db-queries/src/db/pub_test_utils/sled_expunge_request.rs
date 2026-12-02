@@ -4,6 +4,7 @@
 
 use crate::db::DataStore;
 use crate::db::datastore::update_at_generation_read;
+use crate::db::pub_test_utils::helpers::ensure_hw_baseboard_id;
 use async_bb8_diesel::AsyncRunQueryDsl;
 use chrono::TimeDelta;
 use diesel::prelude::*;
@@ -12,7 +13,7 @@ use nexus_db_model::DbSledExpungePowerOffOutcome;
 use nexus_db_model::HwBaseboardId;
 use nexus_db_model::SledExpungeRequest as DbSledExpungeRequest;
 use nexus_db_model::SledExpungeRequestChanges;
-use nexus_db_schema::schema::hw_baseboard_id;
+use nexus_db_model::SledExpungeRequestIdentity;
 use nexus_db_schema::schema::sled_expunge_request::dsl;
 use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
 use nexus_types::sled_expunge::SledExpungeRecordedCubby;
@@ -26,6 +27,7 @@ use omicron_uuid_kinds::SledUuid;
 use sled_hardware_types::BaseboardId;
 use trust_quorum_types::types::Epoch;
 
+pub const TEST_ABORT_REASON: &str = "test abort";
 pub const TEST_INVARIANT_VIOLATION_REASON: &str = "test invariant violation";
 pub const TEST_SP_SLOT: u16 = 0;
 
@@ -50,23 +52,28 @@ fn sled_expunge_request_with_state(
             request.power_off_outcome
         }
     };
-    let invariant_violation_reason = match state {
+    let stop_reason = match state {
         SledExpungeRequestStateKind::WaitingForTrustQuorum
         | SledExpungeRequestStateKind::PoweringOff
         | SledExpungeRequestStateKind::Expunging
-        | SledExpungeRequestStateKind::Done
-        | SledExpungeRequestStateKind::Aborted => None,
+        | SledExpungeRequestStateKind::Done => None,
+        SledExpungeRequestStateKind::Aborted => {
+            Some(TEST_ABORT_REASON.to_string())
+        }
         SledExpungeRequestStateKind::InvariantViolation => {
             Some(TEST_INVARIANT_VIOLATION_REASON.to_string())
         }
     };
     let finished = state.is_finished();
     DbSledExpungeRequest {
-        time_modified: now,
+        identity: SledExpungeRequestIdentity {
+            time_modified: now,
+            ..request.identity
+        },
         state: state.into(),
         time_state_updated: now,
         power_off_outcome,
-        invariant_violation_reason,
+        stop_reason,
         last_error: if finished { None } else { request.last_error },
         ..request
     }
@@ -144,29 +151,6 @@ pub(crate) fn decode_with_baseboard_of(
     )
 }
 
-pub async fn insert_hw_baseboard_id(
-    datastore: &DataStore,
-    baseboard_id: BaseboardId,
-) -> HwBaseboardId {
-    let conn = datastore
-        .pool_connection_for_tests()
-        .await
-        .expect("got a database connection");
-    DataStore::hw_baseboard_ids_insert_conn(
-        &conn,
-        vec![HwBaseboardId::from(baseboard_id.clone())],
-    )
-    .await
-    .expect("inserted the hw_baseboard_id row if it was missing");
-    hw_baseboard_id::table
-        .filter(hw_baseboard_id::part_number.eq(baseboard_id.part_number))
-        .filter(hw_baseboard_id::serial_number.eq(baseboard_id.serial_number))
-        .select(HwBaseboardId::as_select())
-        .get_result_async(&*conn)
-        .await
-        .expect("read back the hw_baseboard_id row")
-}
-
 pub async fn insert_sled_expunge_request(
     datastore: &DataStore,
     rack_id: RackUuid,
@@ -174,7 +158,7 @@ pub async fn insert_sled_expunge_request(
     tq_epoch: Epoch,
     state: SledExpungeRequestStateKind,
 ) -> SledExpungeRequest {
-    let baseboard = insert_hw_baseboard_id(datastore, baseboard_id).await;
+    let baseboard = ensure_hw_baseboard_id(datastore, baseboard_id).await;
     insert_request(
         datastore,
         new_sled_expunge_request(
@@ -198,7 +182,7 @@ pub async fn insert_sled_expunge_request_for_sled(
     state: SledExpungeRequestStateKind,
 ) -> SledExpungeRequest {
     let baseboard =
-        insert_hw_baseboard_id(datastore, baseboard_id.clone()).await;
+        ensure_hw_baseboard_id(datastore, baseboard_id.clone()).await;
     insert_request(
         datastore,
         new_sled_expunge_request(
@@ -222,7 +206,7 @@ pub async fn insert_sled_expunge_request_with_sp_slot(
     state: SledExpungeRequestStateKind,
 ) -> SledExpungeRequest {
     let baseboard =
-        insert_hw_baseboard_id(datastore, baseboard_id.clone()).await;
+        ensure_hw_baseboard_id(datastore, baseboard_id.clone()).await;
     insert_request(
         datastore,
         new_sled_expunge_request_with_sp_slot(

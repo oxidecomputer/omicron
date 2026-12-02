@@ -1868,6 +1868,9 @@ authz_resource! {
     polar_snippet = FleetChild,
 }
 
+// Adding a new expunge request could potentially be treated as requiring
+// sled-level authorization, not fleet-level. But fleet-level seems correct for
+// such an impactful operation, and sleds will always be fleet children anyway.
 authz_resource! {
     name = "SledExpungeRequest",
     parent = "Fleet",
