@@ -192,10 +192,20 @@ pub mod instance {
 
     pub use crate::v2026_06_05_00::instance::InstanceDiskAttachment;
 
-    pub use crate::v2026_06_08_00::instance::Instance;
     pub use crate::v2026_06_08_00::instance::InstanceCpuPlatform;
-    pub use crate::v2026_06_08_00::instance::InstanceCreate;
-    pub use crate::v2026_06_08_00::instance::InstanceUpdate;
+
+    // `AcpiTimeoutSecs` and `InstanceShutdownPolicy` are no longer part of the
+    // external API, but (for now) are still used to communicate shutdown
+    // parameters to sled-agent.
+    pub use crate::v2026_11_11_00::instance::AcpiTimeoutSecs;
+    pub use crate::v2026_11_11_00::instance::InstanceShutdownPolicy;
+
+    pub use crate::v2026_11_11_00::instance::InstanceStopOrRebootParams;
+
+    pub use crate::v2026_11_30_00::instance::Instance;
+    pub use crate::v2026_11_30_00::instance::InstanceCreate;
+    pub use crate::v2026_11_30_00::instance::InstanceUpdate;
+    pub use crate::v2026_11_30_00::instance::StopTimeoutSeconds;
 }
 
 pub mod internet_gateway {
@@ -261,6 +271,11 @@ pub mod multicast {
 
     pub use crate::impls::multicast::validate_multicast_ip;
     pub use crate::impls::multicast::validate_source_ip;
+}
+
+pub mod multirack {
+    pub use crate::v2026_11_04_00::multirack::UnadoptedRack;
+    pub use crate::v2026_11_04_00::multirack::UnadoptedSled;
 }
 
 pub mod networking {
@@ -368,6 +383,18 @@ pub mod probe {
     pub use crate::v2026_01_05_00::probe::ProbeCreate;
 }
 
+pub mod problem {
+    pub use crate::v2026_11_05_00::problem::ImpactListParams;
+    pub use crate::v2026_11_05_00::problem::ImpactState;
+    pub use crate::v2026_11_05_00::problem::ImpactedResource;
+    pub use crate::v2026_11_05_00::problem::Problem;
+    pub use crate::v2026_11_05_00::problem::ProblemImpact;
+    pub use crate::v2026_11_05_00::problem::ProblemListParams;
+    pub use crate::v2026_11_05_00::problem::ProblemSelector;
+    pub use crate::v2026_11_05_00::problem::ProblemState;
+    pub use crate::v2026_11_05_00::problem::RelatedProblem;
+}
+
 pub mod project {
     pub use crate::v2025_11_20_00::project::OptionalProjectSelector;
     pub use crate::v2025_11_20_00::project::Project;
@@ -376,6 +403,11 @@ pub mod project {
 
     pub use crate::v2026_09_08_00::project::ProjectCreate;
     pub use crate::v2026_09_08_00::project::ProjectCreateDefaults;
+}
+
+pub mod expunge_precheck {
+    pub use crate::v2026_11_24_00::expunge_precheck::DistributedStoragePrecheck;
+    pub use crate::v2026_11_24_00::expunge_precheck::ExpungePrecheck;
 }
 
 pub mod saml {
@@ -436,6 +468,7 @@ pub mod system {
     pub use crate::v2025_11_20_00::system::AllowListUpdate;
     pub use crate::v2025_11_20_00::system::Ping;
     pub use crate::v2025_11_20_00::system::PingStatus;
+    pub use crate::v2026_11_21_00::system::SystemVersion;
 }
 
 pub mod system_networking {
@@ -456,10 +489,12 @@ pub mod update {
     pub use crate::v2025_11_20_00::update::UpdatesPutRepositoryParams;
     pub use crate::v2025_11_20_00::update::UpdatesTrustRoot;
 
-    pub use crate::v2026_05_20_00::update::UpdateStatus;
-
     pub use crate::v2026_10_13_00::update::TufRepo;
     pub use crate::v2026_10_13_00::update::TufRepoUpload;
+
+    pub use crate::v2026_12_02_00::update::OperatorNotes;
+    pub use crate::v2026_12_02_00::update::OperatorStatus;
+    pub use crate::v2026_12_02_00::update::UpdateStatus;
 }
 
 pub mod vpc {
@@ -525,6 +560,8 @@ pub mod rack {
 
     pub use crate::v2026_10_29_00::rack::RackMembershipAddSledsRequest;
     pub use crate::v2026_10_29_00::rack::SledAddPrecheckOverrides;
+
+    pub use crate::v2026_12_01_00::rack::RackToAdopt;
 }
 
 pub mod subnet_pool {

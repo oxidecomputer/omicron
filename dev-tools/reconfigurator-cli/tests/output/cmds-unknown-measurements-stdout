@@ -59,6 +59,7 @@ INFO BootPartitionDetails inventory hash not found in TUF repo, ignoring for noo
 INFO current sled measurements are in an unknown state, sled_id: d81c6a84-79b8-4958-ae41-ea46c9b19763
 generated blueprint 8da82a8e-bf97-4fbd-8ddd-9f6462732cf1 based on parent blueprint dbcbd3d6-41ff-48ae-ac0b-1becc9b2fd21
 blueprint source: planner with report:
+operator status: summary: Changes in progress (details unavailable)
 planning report:
 * noop converting 7/7 install-dataset zones to artifact store on sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c
 * noop converting 6/6 install-dataset zones to artifact store on sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6
@@ -83,6 +84,7 @@ to:   blueprint 8da82a8e-bf97-4fbd-8ddd-9f6462732cf1
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 2 -> 3):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     ------------------------------------------------------------------------------------
@@ -151,6 +153,7 @@ to:   blueprint 8da82a8e-bf97-4fbd-8ddd-9f6462732cf1
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 2 -> 3):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     ------------------------------------------------------------------------------------
@@ -215,6 +218,7 @@ to:   blueprint 8da82a8e-bf97-4fbd-8ddd-9f6462732cf1
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 2 -> 3):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     ------------------------------------------------------------------------------------
@@ -317,6 +321,7 @@ INFO skipped noop image source check on sled, sled_id: 98e6b7c2-2efa-41ca-b20a-0
 INFO skipped noop image source check on sled, sled_id: d81c6a84-79b8-4958-ae41-ea46c9b19763, reason: inventory stale: inventory reported generation (2) that is older than the generation in the parent blueprint (3)
 generated blueprint 58d5e830-0884-47d8-a7cd-b2b3751adeb4 based on parent blueprint 8da82a8e-bf97-4fbd-8ddd-9f6462732cf1
 blueprint source: planner with report:
+operator status: summary: Changes in progress (details unavailable)
 planning report:
 * zone updates waiting on reference measurement changes
 Measurement updates:
@@ -383,6 +388,7 @@ INFO configuring MGS-driven update, artifact_version: 1.0.0, artifact_hash: 9f0d
 INFO reached maximum number of pending MGS-driven updates, max: 1
 generated blueprint af934083-59b5-4bf6-8966-6fb5292c29e1 based on parent blueprint 58d5e830-0884-47d8-a7cd-b2b3751adeb4
 blueprint source: planner with report:
+operator status: summary: Waiting for update of RoT Bootloader on 913-0000019:serial0
 planning report:
 * 1 pending MGS update:
   * 913-0000019:serial0: RotBootloader(PendingMgsUpdateRotBootloaderDetails { expected_stage0_version: ArtifactVersion("0.0.1"), expected_stage0_next_version: NoValidVersion })
@@ -400,6 +406,7 @@ parent:    58d5e830-0884-47d8-a7cd-b2b3751adeb4
     config generation::   3
     subnet:::::::::::::   fd00:1122:3344:102::/64
     last allocated IP::   fd00:1122:3344:102::8
+    wicket SSH access::   unauthenticated (generation 1)
 
     host phase 2 contents:
     ------------------------
@@ -465,6 +472,7 @@ parent:    58d5e830-0884-47d8-a7cd-b2b3751adeb4
     config generation::   3
     subnet:::::::::::::   fd00:1122:3344:101::/64
     last allocated IP::   fd00:1122:3344:101::7
+    wicket SSH access::   unauthenticated (generation 1)
 
     host phase 2 contents:
     ------------------------
@@ -527,6 +535,7 @@ parent:    58d5e830-0884-47d8-a7cd-b2b3751adeb4
     config generation::   3
     subnet:::::::::::::   fd00:1122:3344:103::/64
     last allocated IP::   fd00:1122:3344:103::7
+    wicket SSH access::   unauthenticated (generation 1)
 
     host phase 2 contents:
     ------------------------
@@ -594,6 +603,9 @@ parent:    58d5e830-0884-47d8-a7cd-b2b3751adeb4
     created by::::::::::::::   reconfigurator-sim
     created at::::::::::::::   <REDACTED_TIMESTAMP>
     comment:::::::::::::::::   update Sled 0 (serial0) RoT bootloader to 1.0.0
+    reflects collection:::::   b1bda47d-2c19-4fba-96e3-d9df28db7436
+    collection started::::::   <REDACTED_TIMESTAMP>
+    collection done:::::::::   <REDACTED_TIMESTAMP>
     internal DNS version::::   1
     external DNS version::::   1
     target release min gen::   1
@@ -609,6 +621,7 @@ parent:    58d5e830-0884-47d8-a7cd-b2b3751adeb4
 
 
 blueprint source: planner with report:
+operator status: summary: Waiting for update of RoT Bootloader on 913-0000019:serial0
 planning report:
 * 1 pending MGS update:
   * 913-0000019:serial0: RotBootloader(PendingMgsUpdateRotBootloaderDetails { expected_stage0_version: ArtifactVersion("0.0.1"), expected_stage0_next_version: NoValidVersion })

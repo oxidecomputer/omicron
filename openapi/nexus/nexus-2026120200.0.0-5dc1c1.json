@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "2026110200.0.0"
+    "version": "2026120200.0.0"
   },
   "paths": {
     "/device/auth": {
@@ -4591,6 +4591,15 @@
         "parameters": [
           {
             "in": "query",
+            "name": "force",
+            "description": "Whether to override the instance's configured shutdown timeout, if any, and instead hard-stop the instance as part of a stop or reboot request.",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
             "name": "project",
             "description": "Name or ID of the project",
             "schema": {
@@ -4888,6 +4897,15 @@
         "summary": "Stop instance",
         "operationId": "instance_stop",
         "parameters": [
+          {
+            "in": "query",
+            "name": "force",
+            "description": "Whether to override the instance's configured shutdown timeout, if any, and instead hard-stop the instance as part of a stop or reboot request.",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
+            }
+          },
           {
             "in": "query",
             "name": "project",
@@ -7894,6 +7912,34 @@
         }
       }
     },
+    "/v1/system/hardware/expunge-precheck": {
+      "get": {
+        "tags": [
+          "experimental"
+        ],
+        "summary": "Check whether expunging a working sled or physical disk will create",
+        "description": "a problem due to ongoing repairs\n\nThe system is designed to survive a limited number of concurrent failures. When a sled or physical disk is expunged, the system repairs itself by re-replicating both control plane data and data on users' distributed disks and by deploying replacement control plane components. Each expunged component counts as one failure until these repairs finish.  Before expunging a sled or disk that may currently be working, operators can use this API to verify that the system is not still recovering from previous expungements or repairs. Note that if a sled or physical disk is already not working, expunging it will not make things worse, so there's no need to use this API in that case.",
+        "operationId": "expunge_precheck_view",
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpungePrecheck"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/v1/system/hardware/rack-switch-port/{rack_id}/{switch_slot}/{port}/lldp/neighbors": {
       "get": {
         "tags": [
@@ -8038,6 +8084,41 @@
         "x-dropshot-pagination": {
           "required": []
         }
+      },
+      "post": {
+        "tags": [
+          "system/hardware"
+        ],
+        "summary": "Add an unadopted rack to the regional cluster",
+        "operationId": "rack_adopt",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RackToAdopt"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "successful creation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rack"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/v1/system/hardware/racks/{rack_id}": {
@@ -8130,8 +8211,8 @@
         "tags": [
           "experimental"
         ],
-        "summary": "Abort the latest rack membership change",
-        "description": "This operation is synchronous. Upon returning from the API call, a success response indicates that the prior membership change was aborted. An error response indicates that there is no active membership change in progress (previous changes have completed) or that the current membership change could not be aborted.",
+        "summary": "Abort rack membership change",
+        "description": "This operation is synchronous. Upon returning from the API call, a success response indicates that the prior membership change was aborted. An error response indicates that there is no active membership change in progress (previous changes have completed), that the specified membership change could not be aborted, or that (if a version is specified) configuration has moved past it.",
         "operationId": "rack_membership_abort",
         "parameters": [
           {
@@ -8142,6 +8223,13 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "$ref": "#/components/schemas/RackMembershipVersion"
             }
           }
         ],
@@ -8211,6 +8299,66 @@
           "5XX": {
             "$ref": "#/components/responses/Error"
           }
+        }
+      }
+    },
+    "/v1/system/hardware/racks-unadopted": {
+      "get": {
+        "tags": [
+          "system/hardware"
+        ],
+        "summary": "List unadopted racks",
+        "description": "Lists racks that have joined the underlay network but have not yet been adopted into the regional cluster.",
+        "operationId": "rack_list_unadopted",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Maximum number of items returned by a single call",
+            "schema": {
+              "nullable": true,
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_token",
+            "description": "Token returned by previous call to retrieve the subsequent page",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_by",
+            "schema": {
+              "$ref": "#/components/schemas/IdSortMode"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnadoptedRackResultsPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-dropshot-pagination": {
+          "required": []
         }
       }
     },
@@ -11449,6 +11597,513 @@
         }
       }
     },
+    "/v1/system/problems": {
+      "get": {
+        "tags": [
+          "system/problems"
+        ],
+        "summary": "List problems",
+        "description": "Problems are sorted by the time at which they were detected, and may be filtered by state.",
+        "operationId": "problem_list",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Maximum number of items returned by a single call",
+            "schema": {
+              "nullable": true,
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_token",
+            "description": "Token returned by previous call to retrieve the subsequent page",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_by",
+            "schema": {
+              "$ref": "#/components/schemas/TimeAndIdSortMode"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "description": "If this is included, only problems in the specified state will be returned. Otherwise, problems in all states will be returned.",
+            "schema": {
+              "$ref": "#/components/schemas/ProblemState"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResultsPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-dropshot-pagination": {
+          "required": []
+        }
+      }
+    },
+    "/v1/system/problems/{problem_id}": {
+      "get": {
+        "tags": [
+          "system/problems"
+        ],
+        "summary": "Fetch problem",
+        "operationId": "problem_view",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "problem_id",
+            "description": "ID of the problem",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/system/problems/{problem_id}/alerts": {
+      "get": {
+        "tags": [
+          "system/problems"
+        ],
+        "summary": "List alerts for problem",
+        "description": "Lists alerts associated with the requested problem. Alerts may be filtered by alert class or alert class glob and by an inclusive creation time range.",
+        "operationId": "problem_alert_list",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "problem_id",
+            "description": "ID of the problem",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "alert_class",
+            "description": "Optional alert class or glob pattern used to filter alerts.\n\nIf this is included, only alerts with the specified class or matching the glob pattern (as appropriate) will be returned. Otherwise, alerts of all classes will be returned.\n\nSee the guide-level documentation on alerts for details on alert classes and alert class glob patterns.",
+            "schema": {
+              "$ref": "#/components/schemas/AlertSubscription"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end_time",
+            "description": "Inclusive upper bound on the alert creation time\n\nIf this is included, only alerts created at or before this time will be returned.",
+            "schema": {
+              "nullable": true,
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Maximum number of items returned by a single call",
+            "schema": {
+              "nullable": true,
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_token",
+            "description": "Token returned by previous call to retrieve the subsequent page",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_by",
+            "schema": {
+              "$ref": "#/components/schemas/TimeAndIdSortMode"
+            }
+          },
+          {
+            "in": "query",
+            "name": "start_time",
+            "description": "Inclusive lower bound on the alert creation time.\n\nIf this is included, only alerts created at or after this time will be returned.",
+            "schema": {
+              "nullable": true,
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertResultsPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-dropshot-pagination": {
+          "required": []
+        }
+      }
+    },
+    "/v1/system/problems/{problem_id}/causes": {
+      "get": {
+        "tags": [
+          "system/problems"
+        ],
+        "summary": "List causes of problem",
+        "description": "Returns any other problems which are the causes of the specified problem. If the specified problem has no causes, this list may be empty.",
+        "operationId": "problem_causes_list",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "problem_id",
+            "description": "ID of the problem",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Maximum number of items returned by a single call",
+            "schema": {
+              "nullable": true,
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_token",
+            "description": "Token returned by previous call to retrieve the subsequent page",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_by",
+            "schema": {
+              "$ref": "#/components/schemas/IdSortMode"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "description": "If this is included, only problems in the specified state will be returned. Otherwise, problems in all states will be returned.",
+            "schema": {
+              "$ref": "#/components/schemas/ProblemState"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelatedProblemResultsPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-dropshot-pagination": {
+          "required": []
+        }
+      }
+    },
+    "/v1/system/problems/{problem_id}/consequences": {
+      "get": {
+        "tags": [
+          "system/problems"
+        ],
+        "summary": "List consequences of problem",
+        "description": "Returns any other problems which are caused by the specified problem. If no other problem is caused by the specified problem, then this list may be empty.",
+        "operationId": "problem_consequences_list",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "problem_id",
+            "description": "ID of the problem",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Maximum number of items returned by a single call",
+            "schema": {
+              "nullable": true,
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_token",
+            "description": "Token returned by previous call to retrieve the subsequent page",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_by",
+            "schema": {
+              "$ref": "#/components/schemas/IdSortMode"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "description": "If this is included, only problems in the specified state will be returned. Otherwise, problems in all states will be returned.",
+            "schema": {
+              "$ref": "#/components/schemas/ProblemState"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelatedProblemResultsPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-dropshot-pagination": {
+          "required": []
+        }
+      }
+    },
+    "/v1/system/problems/{problem_id}/impacts": {
+      "get": {
+        "tags": [
+          "system/problems"
+        ],
+        "summary": "List resources impacted by problem",
+        "operationId": "problem_impact_list",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "problem_id",
+            "description": "ID of the problem",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Maximum number of items returned by a single call",
+            "schema": {
+              "nullable": true,
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_token",
+            "description": "Token returned by previous call to retrieve the subsequent page",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_by",
+            "schema": {
+              "$ref": "#/components/schemas/IdSortMode"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "description": "If this is included, only impacts in the specified state will be returned. Otherwise, all impacts will be returned.",
+            "schema": {
+              "$ref": "#/components/schemas/ImpactState"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemImpactResultsPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-dropshot-pagination": {
+          "required": []
+        }
+      }
+    },
+    "/v1/system/problems/{problem_id}/support-bundles": {
+      "get": {
+        "tags": [
+          "system/problems"
+        ],
+        "summary": "List support bundles attached to problem",
+        "operationId": "problem_support_bundles_list",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "problem_id",
+            "description": "ID of the problem",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Maximum number of items returned by a single call",
+            "schema": {
+              "nullable": true,
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_token",
+            "description": "Token returned by previous call to retrieve the subsequent page",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_by",
+            "schema": {
+              "$ref": "#/components/schemas/TimeAndIdSortMode"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SupportBundleInfoResultsPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-dropshot-pagination": {
+          "required": []
+        }
+      }
+    },
     "/v1/system/scim/tokens": {
       "get": {
         "tags": [
@@ -14310,6 +14965,34 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Utilization"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/version": {
+      "get": {
+        "tags": [
+          "system/status"
+        ],
+        "summary": "Fetch version information",
+        "description": "Returns the latest API version this system supports and the release number of the system software serving the API. No authentication is required, so this endpoint can be called before logging in to find the right docs and CLI or SDK versions.",
+        "operationId": "system_version",
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemVersion"
                 }
               }
             }
@@ -20738,6 +21421,43 @@
           "local"
         ]
       },
+      "DistributedStoragePrecheck": {
+        "description": "Result of the check that data in distributed storage that was stored on expunged physical disks has been fully re-replicated\n\nDistributed storage includes distributed disks, snapshots, and images.  It does not include local disks.",
+        "type": "object",
+        "properties": {
+          "expunged_disks_with_data": {
+            "description": "Number of expunged physical disks that still hold data for distributed storage",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "region_replacements_in_progress": {
+            "description": "Number of region replacements that have not finished",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "region_snapshot_replacements_in_progress": {
+            "description": "Number of region snapshot replacements that have not finished",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "risks": {
+            "description": "Human-readable descriptions of risks found by this check\n\nIf this list is empty, this check passed.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "expunged_disks_with_data",
+          "region_replacements_in_progress",
+          "region_snapshot_replacements_in_progress",
+          "risks"
+        ]
+      },
       "Distributiondouble": {
         "description": "A distribution is a sequence of bins and counts in those bins, and some statistical information tracked to compute the mean, standard deviation, and quantile estimates.\n\nMin, max, and the p-* quantiles are treated as optional due to the possibility of distribution operations, like subtraction.",
         "type": "object",
@@ -20893,6 +21613,28 @@
         "required": [
           "message",
           "request_id"
+        ]
+      },
+      "ExpungePrecheck": {
+        "description": "Result of checking whether it'd be dangerous to expunge a working sled or physical disk\n\nIf `ok` is `true`, no check found any risks. Otherwise, each check lists the risks that it found.",
+        "type": "object",
+        "properties": {
+          "distributed_storage": {
+            "description": "Whether data in distributed storage that was stored on expunged physical disks has been fully re-replicated",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DistributedStoragePrecheck"
+              }
+            ]
+          },
+          "ok": {
+            "description": "Whether all checks passed\n\nThis is `true` if and only if none of the checks below found any risks.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "distributed_storage",
+          "ok"
         ]
       },
       "ExternalIp": {
@@ -23022,6 +23764,217 @@
           }
         ]
       },
+      "ImpactState": {
+        "description": "Describes whether a resource impacted by an active problem is currently impacted by that problem, or why it is no longer impacted.",
+        "oneOf": [
+          {
+            "description": "The resource is currently impacted by the active problem.",
+            "type": "string",
+            "enum": [
+              "active"
+            ]
+          },
+          {
+            "description": "The resource has returned to a healthy state due to automated response or operator actions. It is no longer impacted by this problem, even if the problem remains active.",
+            "type": "string",
+            "enum": [
+              "recovered"
+            ]
+          },
+          {
+            "description": "The resource is no longer impacted by the problem because the resource has been removed from service by an operator action.\n\nThis occurs when an operator (or Oxide support) expunges a hardware resource (such as a physical disk or compute sled), or when a virtual resource (such as an instance or virtual disk) is deleted.",
+            "type": "string",
+            "enum": [
+              "out_of_service"
+            ]
+          }
+        ]
+      },
+      "ImpactedResource": {
+        "description": "API resource types which may be impacted by a problem.",
+        "oneOf": [
+          {
+            "description": "A sled.",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "resource_type": {
+                "type": "string",
+                "enum": [
+                  "sled"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "resource_type"
+            ]
+          },
+          {
+            "description": "A switch.",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "resource_type": {
+                "type": "string",
+                "enum": [
+                  "switch"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "resource_type"
+            ]
+          },
+          {
+            "description": "A switch port.",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "resource_type": {
+                "type": "string",
+                "enum": [
+                  "switch_port"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "resource_type"
+            ]
+          },
+          {
+            "description": "A physical disk.",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "resource_type": {
+                "type": "string",
+                "enum": [
+                  "physical_disk"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "resource_type"
+            ]
+          },
+          {
+            "description": "A virtual machine instance.",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "resource_type": {
+                "type": "string",
+                "enum": [
+                  "instance"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "resource_type"
+            ]
+          },
+          {
+            "description": "A virtual disk.",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "resource_type": {
+                "type": "string",
+                "enum": [
+                  "disk"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "resource_type"
+            ]
+          },
+          {
+            "description": "An image.",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "resource_type": {
+                "type": "string",
+                "enum": [
+                  "image"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "resource_type"
+            ]
+          },
+          {
+            "description": "A virtual disk snapshot.",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "resource_type": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "resource_type"
+            ]
+          },
+          {
+            "description": "A silo.",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "resource_type": {
+                "type": "string",
+                "enum": [
+                  "silo"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "resource_type"
+            ]
+          }
+        ]
+      },
       "ImportBlocksBulkWrite": {
         "description": "Parameters for importing blocks with a bulk write",
         "type": "object",
@@ -23168,6 +24121,14 @@
           "run_state": {
             "$ref": "#/components/schemas/InstanceState"
           },
+          "stop_timeout_seconds": {
+            "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nIf the timeout period is configured for zero seconds, the instance is stopped as if power was immediately pulled; no notification is sent to the guest.\n\nThis timeout period applies when the instance is non-forcefully stopped for any reason, including when waiting for a guest to stop as part of a call to the `instance_reboot` API. A stop or reboot request with `force: true` bypasses this timeout.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StopTimeoutSeconds"
+              }
+            ]
+          },
           "time_created": {
             "description": "Timestamp when this resource was created",
             "type": "string",
@@ -23200,6 +24161,7 @@
           "ncpus",
           "project_id",
           "run_state",
+          "stop_timeout_seconds",
           "time_created",
           "time_modified",
           "time_run_state_updated"
@@ -23380,6 +24342,15 @@
             "description": "Should this instance be started upon creation; true by default.",
             "default": true,
             "type": "boolean"
+          },
+          "stop_timeout_seconds": {
+            "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nIf the timeout period is configured for zero seconds, the instance is stopped as if power was immediately pulled; no notification is sent to the guest.\n\nThis timeout period applies when the instance is non-forcefully stopped for any reason, including when waiting for a guest to stop as part of a call to the `instance_reboot` API. A stop or reboot request with `force: true` bypasses this timeout.\n\nIf not provided, the timeout period will be set to zero, meaning instance stop will be immediate with no notification.",
+            "default": 0,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StopTimeoutSeconds"
+              }
+            ]
           },
           "user_data": {
             "description": "User data for instance initialization systems (such as cloud-init). Must be a Base64-encoded string, as specified in RFC 4648 § 4 (+ and / characters with padding). Maximum 32 KiB unencoded data.",
@@ -23951,6 +24922,14 @@
                 "$ref": "#/components/schemas/InstanceCpuCount"
               }
             ]
+          },
+          "stop_timeout_seconds": {
+            "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nIf the timeout period is configured for zero seconds, the instance is stopped as if power was immediately pulled; no notification is sent to the guest.\n\nThis timeout period applies when the instance is non-forcefully stopped for any reason, including when waiting for a guest to stop as part of a call to the `instance_reboot` API. A stop or reboot request with `force: true` bypasses this timeout.\n\nThis timeout applies starting from the next instance stop after the update completes; if a shutdown is in progress when the instance is updated, that in-progress shutdown's timeout (if any) is not altered.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StopTimeoutSeconds"
+              }
+            ]
           }
         },
         "required": [
@@ -23959,7 +24938,8 @@
           "cpu_platform",
           "enable_jumbo_frames",
           "memory",
-          "ncpus"
+          "ncpus",
+          "stop_timeout_seconds"
         ]
       },
       "InterfaceNum": {
@@ -25782,6 +26762,79 @@
           }
         ]
       },
+      "OperatorNotes": {
+        "description": "Summary of what the system is doing, intended for operators\n\nThis is a best-effort debugging aid that may be incomplete or even misleading. (It should not be incorrect. However, the system is often waiting for multiple things to happen and the one reported here may not always be the most salient.)",
+        "type": "object",
+        "properties": {
+          "status": {
+            "description": "What the system is doing at a high level",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OperatorStatus"
+              }
+            ]
+          },
+          "status_summary": {
+            "description": "Human-readable summary of what the system is doing",
+            "type": "string"
+          },
+          "status_support_details": {
+            "nullable": true,
+            "description": "Additional details about `status` that may refer to undocumented system internals\n\nThis information is not expected to be useful for most operators aside from passing it along to Oxide support, but it may be useful for those familiar with system internals.",
+            "type": "string"
+          },
+          "time_updated": {
+            "description": "Time when these notes were last updated\n\nThe system updates these notes periodically, even when nothing has changed. By contrast, `time_last_step_planned` in `UpdateStatus` only changes when the system decides to take a new step.",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "status",
+          "status_summary",
+          "time_updated"
+        ]
+      },
+      "OperatorStatus": {
+        "description": "What the system is doing at a high level, as summarized for operators\n\nThe `status_summary` and `status_support_details` fields of `OperatorNotes` describe the status in more detail.",
+        "oneOf": [
+          {
+            "description": "The system is at rest because no changes are required",
+            "type": "string",
+            "enum": [
+              "at_rest"
+            ]
+          },
+          {
+            "description": "The system is busy with reconfigurations that don't have a more specific description",
+            "type": "string",
+            "enum": [
+              "busy"
+            ]
+          },
+          {
+            "description": "The system is waiting for resolution after having detected MUPdates",
+            "type": "string",
+            "enum": [
+              "waiting_for_mupdate_resolution"
+            ]
+          },
+          {
+            "description": "The system is working on an automated software update",
+            "type": "string",
+            "enum": [
+              "waiting_for_update"
+            ]
+          },
+          {
+            "description": "Unable to determine the current status",
+            "type": "string",
+            "enum": [
+              "unknown"
+            ]
+          }
+        ]
+      },
       "OxqlQueryResult": {
         "description": "The result of a successful OxQL query.",
         "type": "object",
@@ -26707,6 +27760,198 @@
           "items"
         ]
       },
+      "Problem": {
+        "description": "An active or resolved problem detected by the fault management subsystem.\n\nProblems describe conditions in which some aspect of the system's operation is degraded. A problem is either *active*, if the condition is still ongoing, or *resolved*, once the fault management system has determined that the system is no longer impacted. The `state` field indicates whether a given problem is active or has been resolved. Resolved problems remain accessible for historical purposes.\n\nA problem's *impacts* refers to the resources which are affected by an active problem at a given time. Both hardware resources (e.g. sleds, physical disks, switches, et cetera) and user-created virtual resources (e.g. instances, virtual disks, and so on) may be impacted by a problem. The list of impacted resources may change over time, as the system detects additional impacted resources, or as resources recover due to automated or operator response to the problem. To view the list of resources currently impacted by a problem, use the `problem_impact_list` API endpoint.\n\nProblems may cause, and may be caused by, other problems. A problem may have multiple causes, and may result in any number of other problems. The resolution of a problem that causes other problems may, or may not, result in the resolution of the caused problems, depending on the nature of the problem. Conversely, problems caused by another problem may be resolved without resolving the causing problem, again depending on the nature of the particular issue. Use the `problem_cause_list` and `problem_consequences_list` API endpoints to list any problems causing or caused by a given problem, respectively.\n\nAlerts provide notifications regarding events that occurred over the course of an active problem. To view the list of alerts generated by a problem, use the `problem_alert_list` API endpoint. This list may be sorted by the alert's timestamp to provide a chronological view of the problem.\n\nSupport bundles may be attached to a problem to provide additional diagnostic data for operators and Oxide support. Use the `problem_support_bundle_list` API endpoint to list the support bundles attached to a problem.",
+        "type": "object",
+        "properties": {
+          "action_required": {
+            "description": "A description of any actions an operator should take in response to this problem.\n\nThis may change as the problem progresses.",
+            "type": "string"
+          },
+          "class": {
+            "description": "The problem's class.\n\nProblem classes indicate the broad category of the issue that this problem represents, while its problem code represents the specific nature of the issue. The class is determined by the problem code: all problems with the same problem code will have the same class.\n\nProblem classes are represented by dot-separated strings, in which each segment is more specific than the last. For example, a problem related to a rack's power shelf will have the problem code `hardware.power_shelf`.",
+            "type": "string"
+          },
+          "code": {
+            "description": "The problem code describing this problem.\n\nProblem codes are opaque numeric identifiers that indicate the nature of the issue a problem represents. They may be used to reference documentation and service instructions for that particular kind of problem, and to communicate with Oxide support. The problem code may change if the diagnosis of the problem changes, which creates a new revision.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "description": {
+            "description": "A longer human-readable description of the problem.\n\nThis may change as the problem progresses.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Unique, immutable, system-controlled identifier for each resource",
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "description": "The current revision number of this problem.\n\nThe revision number is incremented each time the problem is updated. Changes to a problem's impact list, description, and relationships with other problems all increment the revision number.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "state": {
+            "description": "The current state of this problem.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProblemState"
+              }
+            ]
+          },
+          "summary": {
+            "description": "A brief, human-readable summary of the problem.\n\nThis is short enough to be used as a title. It is intended for display to humans, and is not a stable identifier. For a machine-consumable identifier, use the problem code field.",
+            "type": "string"
+          },
+          "time_created": {
+            "description": "Timestamp when this resource was created",
+            "type": "string",
+            "format": "date-time"
+          },
+          "time_modified": {
+            "description": "Timestamp when this resource was last modified",
+            "type": "string",
+            "format": "date-time"
+          },
+          "time_state_changed": {
+            "description": "The time at which this problem entered its current `state`.\n\nFor an active problem, this is the time at which the problem was first detected. For a resolved problem, this is the time at which the problem was determined to be resolved.",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "action_required",
+          "class",
+          "code",
+          "description",
+          "id",
+          "revision",
+          "state",
+          "summary",
+          "time_created",
+          "time_modified",
+          "time_state_changed"
+        ]
+      },
+      "ProblemImpact": {
+        "description": "A resource impacted by a problem.",
+        "type": "object",
+        "properties": {
+          "problem_id": {
+            "description": "ID of the problem impacting this resource.",
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "description": "A human-readable summary of how this resource is impacted by the problem.",
+            "type": "string"
+          },
+          "resource": {
+            "description": "The impacted resource's type and ID.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ImpactedResource"
+              }
+            ]
+          },
+          "revision_added": {
+            "description": "The revision of the problem in which this impact was added.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "state": {
+            "description": "Whether or not the resource remains impacted by the problem.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ImpactState"
+              }
+            ]
+          },
+          "time_detected": {
+            "description": "The time at which the system first determined this resource to be impacted by the problem.\n\nNote: impact to this resource may predate this timestamp. This represents the first time at which the system detected the impact to this resource and determine that it was due to this problem.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "time_state_changed": {
+            "description": "The time at which this impact entered its current `state`.\n\nFor an impact that is still active, this is the same as `time_detected`. Otherwise, this is the time at which the resource recovered or was removed from service.",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "problem_id",
+          "reason",
+          "resource",
+          "revision_added",
+          "state",
+          "time_detected",
+          "time_state_changed"
+        ]
+      },
+      "ProblemImpactResultsPage": {
+        "description": "A single page of results",
+        "type": "object",
+        "properties": {
+          "items": {
+            "description": "list of items on this page of results",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProblemImpact"
+            }
+          },
+          "next_page": {
+            "nullable": true,
+            "description": "token used to fetch the next page of results (if any)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "ProblemResultsPage": {
+        "description": "A single page of results",
+        "type": "object",
+        "properties": {
+          "items": {
+            "description": "list of items on this page of results",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          },
+          "next_page": {
+            "nullable": true,
+            "description": "token used to fetch the next page of results (if any)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "ProblemState": {
+        "description": "The state of a problem.",
+        "oneOf": [
+          {
+            "description": "The condition represented by the problem is still ongoing.",
+            "type": "string",
+            "enum": [
+              "active"
+            ]
+          },
+          {
+            "description": "The system has determined that the problem no longer exists.\n\nA resolved problem never becomes active again. If a similar condition is detected again, a new problem with a new ID is created.\n\nResolved problems are retained for historical purposes.",
+            "type": "string",
+            "enum": [
+              "resolved"
+            ]
+          }
+        ]
+      },
       "Project": {
         "description": "View of a Project",
         "type": "object",
@@ -27056,6 +28301,88 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Rack"
+            }
+          },
+          "next_page": {
+            "nullable": true,
+            "description": "token used to fetch the next page of results (if any)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "RackToAdopt": {
+        "description": "Unadopted rack to add to the regional cluster.",
+        "type": "object",
+        "properties": {
+          "rack_id": {
+            "description": "ID of the unadopted rack to add",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RackUuid"
+              }
+            ]
+          }
+        },
+        "required": [
+          "rack_id"
+        ]
+      },
+      "RackUuid": {
+        "x-rust-type": {
+          "crate": "omicron-uuid-kinds",
+          "path": "omicron_uuid_kinds::RackUuid",
+          "version": "*"
+        },
+        "type": "string",
+        "format": "uuid"
+      },
+      "RelatedProblem": {
+        "description": "A problem that is a cause or consequence of another problem",
+        "type": "object",
+        "properties": {
+          "id": {
+            "description": "ID of the related problem",
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "description": "A human-readable summary of why the problems are related.",
+            "type": "string"
+          },
+          "revision_added": {
+            "description": "The revision of the requested problem in which this relationship was added.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "state": {
+            "description": "The current state of the related problem.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProblemState"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "reason",
+          "revision_added",
+          "state"
+        ]
+      },
+      "RelatedProblemResultsPage": {
+        "description": "A single page of results",
+        "type": "object",
+        "properties": {
+          "items": {
+            "description": "list of items on this page of results",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RelatedProblem"
             }
           },
           "next_page": {
@@ -28942,6 +30269,13 @@
           "items"
         ]
       },
+      "StopTimeoutSeconds": {
+        "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nA timeout period of zero seconds results in no power button signal, instead stopping the instance immediately. This is analogous to simply pulling power from the instance; no notification is sent to the guest.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0,
+        "maximum": 900
+      },
       "SubnetCreateDefaults": {
         "description": "Default resources to create in the default subnet\n\nIncluding this object in the request creates the default subnet. A subnet has no default resources yet, so the object is always empty.",
         "type": "object",
@@ -30215,6 +31549,25 @@
           }
         }
       },
+      "SystemVersion": {
+        "description": "Version information for the API and the system software serving it",
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "description": "The latest API version this system supports, e.g., `2026112100.0.0`, equal to `info.version` in its OpenAPI document. A request with no `api-version` header is handled at this version. A request for a newer one is rejected. Clients should send the version they were built for, which may be older than this one. The official CLI and SDKs do so automatically.",
+            "type": "string",
+            "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$"
+          },
+          "system_version": {
+            "description": "The release number of the system software serving this API, e.g., `24` for release 24. This number does not distinguish patch releases such as 24.1. Use it to find the right docs, release notes, and CLI or SDK versions.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "api_version",
+          "system_version"
+        ]
+      },
       "TargetRelease": {
         "description": "View of a system software target release",
         "type": "object",
@@ -30532,6 +31885,76 @@
           "items"
         ]
       },
+      "UnadoptedRack": {
+        "description": "View of a rack that's joined the underlay network but hasn't been adopted into the regional cluster yet",
+        "type": "object",
+        "properties": {
+          "rack_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "rack_subnet": {
+            "$ref": "#/components/schemas/Ipv6Net"
+          },
+          "unadopted_sleds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnadoptedSled"
+            }
+          }
+        },
+        "required": [
+          "rack_id",
+          "rack_subnet",
+          "unadopted_sleds"
+        ]
+      },
+      "UnadoptedRackResultsPage": {
+        "description": "A single page of results",
+        "type": "object",
+        "properties": {
+          "items": {
+            "description": "list of items on this page of results",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnadoptedRack"
+            }
+          },
+          "next_page": {
+            "nullable": true,
+            "description": "token used to fetch the next page of results (if any)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "UnadoptedSled": {
+        "description": "View of an unadopted sled in an unadopted rack\n\nThis is distinct from an `UninitializedSled`, which represents an uninitialized sled in an *adopted* rack; by contrast, this represents a sled in a rack that hasn't been adopted yet.",
+        "type": "object",
+        "properties": {
+          "baseboard_id": {
+            "$ref": "#/components/schemas/BaseboardId"
+          },
+          "last_start_err": {
+            "nullable": true,
+            "type": "string"
+          },
+          "sled_agent_started": {
+            "type": "boolean"
+          },
+          "sled_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "baseboard_id",
+          "sled_agent_started",
+          "sled_id"
+        ]
+      },
       "UninitializedSled": {
         "description": "A sled that has not been added to an initialized rack yet",
         "type": "object",
@@ -30625,6 +32048,14 @@
             "description": "If true, the system has detected one or more known conditions that require Oxide support to resolve\n\nYou should contact support to resolve these issues before proceeding with an update, or after one has completed. The checks underlying this field are not exhaustive, so this being `false` does not mean the entire system is completely healthy.",
             "type": "boolean"
           },
+          "notes": {
+            "description": "Summary of what system is doing related to updates and repairs",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OperatorNotes"
+              }
+            ]
+          },
           "suspended": {
             "description": "Whether automatic update is suspended due to manual update activity\n\nAfter a manual support procedure that changes the system software, automatic update activity is suspended to avoid undoing the change. To resume automatic update, first upload the TUF repository matching the manually applied update, then set that as the target release.",
             "type": "boolean"
@@ -30647,8 +32078,8 @@
         "required": [
           "components_by_release_version",
           "contact_support",
+          "notes",
           "suspended",
-          "target_release",
           "time_last_step_planned"
         ]
       },
@@ -32737,6 +34168,13 @@
       "description": "Probes for testing network connectivity",
       "externalDocs": {
         "url": "http://docs.oxide.computer/api/probes"
+      }
+    },
+    {
+      "name": "system/problems",
+      "description": "Problems detected by the fault management subsystem.",
+      "externalDocs": {
+        "url": "http://docs.oxide.computer/api/problems"
       }
     },
     {

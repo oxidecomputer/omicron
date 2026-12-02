@@ -15,6 +15,7 @@ parent:    184f10b3-61cb-41ef-9b93-3489b2bac559
     config generation::   2
     subnet:::::::::::::   fd00:1122:3344:102::/64
     last allocated IP::   fd00:1122:3344:102::11
+    wicket SSH access::   unauthenticated (generation 1)
 
     host phase 2 contents:
     ------------------------
@@ -151,6 +152,7 @@ parent:    184f10b3-61cb-41ef-9b93-3489b2bac559
     config generation::   2
     subnet:::::::::::::   fd00:1122:3344:101::/64
     last allocated IP::   fd00:1122:3344:101::10
+    wicket SSH access::   unauthenticated (generation 1)
 
     host phase 2 contents:
     ------------------------
@@ -284,6 +286,7 @@ parent:    184f10b3-61cb-41ef-9b93-3489b2bac559
     config generation::   2
     subnet:::::::::::::   fd00:1122:3344:103::/64
     last allocated IP::   fd00:1122:3344:103::10
+    wicket SSH access::   unauthenticated (generation 1)
 
     host phase 2 contents:
     ------------------------
@@ -422,6 +425,7 @@ parent:    184f10b3-61cb-41ef-9b93-3489b2bac559
     created by::::::::::::::   test suite
     created at::::::::::::::   <REDACTED_TIMESTAMP>
     comment:::::::::::::::::   (none)
+    reflects collection:::::   (indeterminate)
     internal DNS version::::   1
     external DNS version::::   1
     target release min gen::   1
@@ -448,6 +452,7 @@ to:   blueprint 8da82a8e-bf97-4fbd-8ddd-9f6462732cf1
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 2 -> 3):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     ---------------------------
@@ -642,6 +647,7 @@ to:   blueprint 58d5e830-0884-47d8-a7cd-b2b3751adeb4
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 3):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     ---------------------------
@@ -803,6 +809,7 @@ external DNS:
 INFO skipping noop image source check for all sleds, reason: no target release is currently set
 generated blueprint af934083-59b5-4bf6-8966-6fb5292c29e1 based on parent blueprint 58d5e830-0884-47d8-a7cd-b2b3751adeb4
 blueprint source: planner with report:
+operator status: summary: Waiting for MUPdate resolution
 planning report:
 * zone adds and updates are blocked:
   - sleds have deployment units with image sources not set to Artifact:
@@ -827,6 +834,7 @@ to:   blueprint af934083-59b5-4bf6-8966-6fb5292c29e1
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 3 -> 4):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     ---------------------------

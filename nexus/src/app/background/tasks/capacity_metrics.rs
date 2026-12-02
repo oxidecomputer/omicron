@@ -2,47 +2,53 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Background task that collects and emits silo quota metrics:
-//!
-//! * silo_quota:{memory,cpu,virtual_storage}_capacity: resource limits set on
-//!   the silo.
-//! * silo_quota:{memory,cpu,virtual_storage}_provisioned: resources charged
-//!   against the silo.
+//! Background task that collects and emits capacity metrics.
 //!
 //! Note: because background tasks run on each Nexus instance, these metrics are
 //! emitted once for each Nexus--as of this writing, in triplicate. Callers
 //! should take the mean or maximum datum value over Nexus instance IDs to
 //! deduplicate.
 //!
-//! Note: the `silo_quota` metrics are related to, but distinct from, the
-//! `collection_target` metric. The `silo_quota` metrics are emitted on a regular
-//! interval, and labeled by silo ID. Meanwhile, `collection_target` is currently
-//! emitted only when silo utilization changes, resulting in a sparse timeseries,
-//! and only covers utilization. Users who wish to show quota utilization ratios
-//! (i.e. utilization divided by capacity), or who require regular timeseries,
-//! should use the `silo_quota` metrics.
+//! Note: the `silo_quota` and `project_quota` metrics are related to, but
+//! distinct from, the `collection_target` metric. The quota metrics are emitted
+//! on a regular interval, and labeled by silo or project ID. Meanwhile,
+//! `collection_target` is currently emitted only when silo utilization changes,
+//! resulting in a sparse timeseries, and only covers utilization. Users who
+//! wish to show quota utilization ratios (i.e. utilization divided by
+//! capacity), or who require regular timeseries, should use the quota metrics.
 
 use crate::app::background::BackgroundTask;
 use dropshot::PaginationOrder;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use nexus_auth::context::OpContext;
+use nexus_db_model::Resources;
 use nexus_db_queries::db::DataStore;
 use nexus_db_queries::db::datastore::SQL_BATCH_SIZE;
 use nexus_db_queries::db::pagination::Paginator;
+use nexus_types::deployment::SledFilter;
+use nexus_types::external_api::sled::SledProvisionPolicy;
+use nexus_types::identity::Asset;
 use nexus_types::internal_api::background::CapacityMetricsStatus;
 use omicron_common::api::external::http_pagination::PaginatedBy;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::OmicronZoneUuid;
+use omicron_uuid_kinds::SledUuid;
 use oximeter::MetricsError;
 use oximeter::Sample;
 use oximeter::queue::BoundedQueue;
 use oximeter::types::ProducerRegistry;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use uuid::Uuid;
 
 oximeter::use_timeseries!("silo-quota.toml");
+oximeter::use_timeseries!("project-quota.toml");
+oximeter::use_timeseries!("sled-utilization.toml");
 
+use project_quota::ProjectQuota;
 use silo_quota::SiloQuota;
+use sled_utilization::SledUtilization;
 
 const QUEUE_SIZE: usize = 8192;
 
@@ -67,27 +73,165 @@ impl CapacityMetrics {
         &self,
         opctx: &OpContext,
         nexus_id: OmicronZoneUuid,
-    ) -> anyhow::Result<usize> {
+    ) -> CapacityMetricsStatus {
         let now = chrono::Utc::now();
         let nexus_id = nexus_id.into_untyped_uuid();
 
-        let mut paginator =
-            Paginator::new(SQL_BATCH_SIZE, PaginationOrder::Ascending);
+        let mut status = CapacityMetricsStatus {
+            silo_samples: 0,
+            project_samples: 0,
+            sled_samples: 0,
+        };
+
+        match self.fetch_silo_samples(opctx, nexus_id, now).await {
+            Ok(samples) => {
+                status.silo_samples = samples.len();
+                self.enqueue_samples(opctx, samples);
+            }
+            Err(error) => {
+                slog::warn!(opctx.log, "failed to collect silo metrics"; "error" => format!("{error:#}"));
+            }
+        };
+        match self.fetch_project_samples(opctx, nexus_id, now).await {
+            Ok(samples) => {
+                status.project_samples = samples.len();
+                self.enqueue_samples(opctx, samples);
+            }
+            Err(error) => {
+                slog::warn!(opctx.log, "failed to collect project metrics"; "error" => format!("{error:#}"));
+            }
+        };
+        match self.fetch_sled_samples(opctx, nexus_id, now).await {
+            Ok(samples) => {
+                status.sled_samples = samples.len();
+                self.enqueue_samples(opctx, samples);
+            }
+            Err(error) => {
+                slog::warn!(opctx.log, "failed to collect sled capacity/reservation metrics"; "error" => format!("{error:#}"));
+            }
+        }
+
+        status
+    }
+
+    async fn fetch_sled_samples(
+        &self,
+        opctx: &OpContext,
+        nexus_id: Uuid,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<Vec<Sample>> {
         let mut samples = Vec::<Sample>::new();
 
+        let sleds = self
+            .datastore
+            .sled_list_all_batched(opctx, SledFilter::InService)
+            .await?;
+        let sled_ids: Vec<SledUuid> =
+            sleds.iter().map(|sled| sled.id()).collect();
+        let reservations: HashMap<SledUuid, Resources> = self
+            .datastore
+            .sled_vmm_reservation_list(opctx, &sled_ids)
+            .await?
+            .into_iter()
+            .map(|r| (r.sled_id.into(), r.resources))
+            .collect();
+
+        for sled in sleds {
+            // Produce sled capacity metrics.
+            let sled_target = SledUtilization {
+                nexus_id,
+                rack_id: sled.rack_id().into_untyped_uuid(),
+                sled_id: sled.id().into_untyped_uuid(),
+                sled_model: sled.part_number().to_string().into(),
+                sled_revision: sled.revision(),
+                sled_serial: sled.serial_number().to_string().into(),
+                sled_cpu_family: sled.cpu_family.as_str().into(),
+                sled_provision_policy: match sled.policy().provision_policy() {
+                    Some(SledProvisionPolicy::Provisionable) => "provisionable",
+                    Some(SledProvisionPolicy::NonProvisionable) | None => {
+                        "non_provisionable"
+                    }
+                }
+                .into(),
+            };
+            samples.extend([
+                Sample::new_with_timestamp(
+                    now,
+                    &sled_target,
+                    &sled_utilization::HardwareThreadsCapacity {
+                        datum: u64::from(*sled.usable_hardware_threads),
+                    },
+                )?,
+                Sample::new_with_timestamp(
+                    now,
+                    &sled_target,
+                    &sled_utilization::PhysicalRamCapacity {
+                        datum: sled.usable_physical_ram.to_bytes(),
+                    },
+                )?,
+                Sample::new_with_timestamp(
+                    now,
+                    &sled_target,
+                    &sled_utilization::ReservoirRamCapacity {
+                        datum: sled.reservoir_size.to_bytes(),
+                    },
+                )?,
+            ]);
+
+            // Produce sled vmm reservation metrics, emitting zeros if the sled
+            // doesn't appear in the aggregated reservation list.
+            let (hardware_threads, reservoir_ram) =
+                match reservations.get(&sled.id()) {
+                    Some(reservation) => (
+                        u64::from(*reservation.hardware_threads),
+                        reservation.reservoir_ram.to_bytes(),
+                    ),
+                    None => (0, 0),
+                };
+            samples.extend([
+                Sample::new_with_timestamp(
+                    now,
+                    &sled_target,
+                    &sled_utilization::HardwareThreadsReserved {
+                        datum: hardware_threads,
+                    },
+                )?,
+                Sample::new_with_timestamp(
+                    now,
+                    &sled_target,
+                    &sled_utilization::ReservoirRamReserved {
+                        datum: reservoir_ram,
+                    },
+                )?,
+            ]);
+        }
+
+        Ok(samples)
+    }
+
+    async fn fetch_silo_samples(
+        &self,
+        opctx: &OpContext,
+        nexus_id: Uuid,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<Vec<Sample>> {
+        let mut samples = Vec::<Sample>::new();
+
+        let mut paginator =
+            Paginator::new(SQL_BATCH_SIZE, PaginationOrder::Ascending);
         while let Some(p) = paginator.next() {
-            let silo_utils = self
+            let utils = self
                 .datastore
                 .silo_utilization_list(
                     opctx,
                     &PaginatedBy::Id(p.current_pagparams()),
                 )
                 .await?;
-            paginator = p.found_batch(&silo_utils, &|util| {
+            paginator = p.found_batch(&utils, &|util| {
                 util.silo_id().into_untyped_uuid()
             });
 
-            for util in silo_utils {
+            for util in utils {
                 let target = SiloQuota {
                     silo_id: util.silo_id().into_untyped_uuid(),
                     nexus_id,
@@ -110,20 +254,6 @@ impl CapacityMetrics {
                     Sample::new_with_timestamp(
                         now,
                         &target,
-                        &silo_quota::CpuCapacity {
-                            datum: u64::try_from(util.cpus_allocated)?,
-                        },
-                    )?,
-                    Sample::new_with_timestamp(
-                        now,
-                        &target,
-                        &silo_quota::CpuProvisioned {
-                            datum: u64::try_from(util.cpus_provisioned)?,
-                        },
-                    )?,
-                    Sample::new_with_timestamp(
-                        now,
-                        &target,
                         &silo_quota::VirtualStorageCapacity {
                             datum: util.storage_allocated.to_bytes(),
                         },
@@ -136,9 +266,103 @@ impl CapacityMetrics {
                         },
                     )?,
                 ]);
+
+                match u64::try_from(util.cpus_allocated) {
+                    Ok(datum) => samples.push(Sample::new_with_timestamp(
+                        now,
+                        &target,
+                        &silo_quota::CpuCapacity { datum },
+                    )?),
+                    Err(error) => slog::warn!(
+                        opctx.log,
+                        "invalid CPU count; skipping metric sample";
+                        "silo_id" => %util.silo_id,
+                        "value" => util.cpus_allocated,
+                        "error" => %error,
+                    ),
+                }
+
+                match u64::try_from(util.cpus_provisioned) {
+                    Ok(datum) => samples.push(Sample::new_with_timestamp(
+                        now,
+                        &target,
+                        &silo_quota::CpuProvisioned { datum },
+                    )?),
+                    Err(error) => slog::warn!(
+                        opctx.log,
+                        "invalid CPU count; skipping metric sample";
+                        "silo_id" => %util.silo_id,
+                        "value" => util.cpus_provisioned,
+                        "error" => %error,
+                    ),
+                }
             }
         }
 
+        Ok(samples)
+    }
+
+    async fn fetch_project_samples(
+        &self,
+        opctx: &OpContext,
+        nexus_id: Uuid,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<Vec<Sample>> {
+        let mut samples = Vec::<Sample>::new();
+
+        let mut paginator =
+            Paginator::new(SQL_BATCH_SIZE, PaginationOrder::Ascending);
+        while let Some(p) = paginator.next() {
+            let utils = self
+                .datastore
+                .project_utilization_list(opctx, &p.current_pagparams())
+                .await?;
+            paginator = p.found_batch(&utils, &|util| util.project_id());
+
+            for util in utils {
+                let target = ProjectQuota {
+                    project_id: util.project_id().into_untyped_uuid(),
+                    silo_id: util.silo_id().into_untyped_uuid(),
+                    nexus_id,
+                };
+                samples.extend([
+                    Sample::new_with_timestamp(
+                        now,
+                        &target,
+                        &project_quota::MemoryProvisioned {
+                            datum: util.memory_provisioned.to_bytes(),
+                        },
+                    )?,
+                    Sample::new_with_timestamp(
+                        now,
+                        &target,
+                        &project_quota::VirtualStorageProvisioned {
+                            datum: util.storage_provisioned.to_bytes(),
+                        },
+                    )?,
+                ]);
+
+                match u64::try_from(util.cpus_provisioned) {
+                    Ok(datum) => samples.push(Sample::new_with_timestamp(
+                        now,
+                        &target,
+                        &project_quota::CpuProvisioned { datum },
+                    )?),
+                    Err(error) => slog::warn!(
+                        opctx.log,
+                        "invalid CPU count; skipping metric sample";
+                        "project_id" => %util.project_id,
+                        "value" => util.cpus_provisioned,
+                        "error" => %error,
+                    ),
+                }
+            }
+        }
+
+        Ok(samples)
+    }
+
+    fn enqueue_samples(&self, opctx: &OpContext, samples: Vec<Sample>) {
         let mut metrics = self.metrics.lock().unwrap();
         let n_new_samples = samples.len();
         let n_current_samples = metrics.len();
@@ -152,8 +376,6 @@ impl CapacityMetrics {
                 "n_dropped_samples" => n_dropped_samples,
             );
         }
-
-        Ok(n_new_samples.min(QUEUE_SIZE))
     }
 }
 
@@ -163,16 +385,8 @@ impl BackgroundTask for CapacityMetrics {
         opctx: &'a OpContext,
     ) -> BoxFuture<'a, serde_json::Value> {
         async move {
-            match self.fetch_samples(opctx, self.nexus_id).await {
-                Ok(sample_count) => {
-                    serde_json::json!(CapacityMetricsStatus {
-                        samples_queued: sample_count,
-                    })
-                }
-                Err(error) => {
-                    serde_json::json!({"error": format!("{error:#}")})
-                }
-            }
+            let status = self.fetch_samples(opctx, self.nexus_id).await;
+            serde_json::json!(status)
         }
         .boxed()
     }
@@ -193,10 +407,17 @@ impl oximeter::Producer for Producer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_bb8_diesel::AsyncRunQueryDsl;
     use nexus_auth::{authn, authz};
+    use nexus_db_lookup::LookupPath;
     use nexus_db_model::DnsGroup;
     use nexus_db_model::Project;
+    use nexus_db_model::SledCpuFamily;
+    use nexus_db_model::SledResourceVmm;
+    use nexus_db_model::SledResourceVmmState;
     use nexus_db_queries::db::datastore::DnsVersionUpdateBuilder;
+    use nexus_db_queries::db::pub_test_utils::helpers::SledUpdateBuilder;
+    use nexus_db_schema::schema::sled_resource_vmm;
     use nexus_test_utils::http_testing::AuthnMode;
     use nexus_test_utils::resource_helpers::{
         create_local_user, grant_iam, test_params,
@@ -212,8 +433,10 @@ mod tests {
         ByteCount, IdentityMetadataCreateParams,
     };
     use omicron_uuid_kinds::InstanceUuid;
+    use omicron_uuid_kinds::PropolisUuid;
     use oximeter::types::{Datum, FieldValue, ProducerResultsItem};
     use std::collections::BTreeMap;
+    use std::collections::BTreeSet;
     use uuid::Uuid;
 
     type ControlPlaneTestContext =
@@ -230,17 +453,18 @@ mod tests {
         }
     }
 
-    // Integration test for the CapacityMetrics task. Create silos, projects,
+    // Integration test for quota capacity metrics. Create silos, projects,
     // and utilization records; collect samples from the producer registry;
     // and assert the expected samples.
     #[nexus_test(server = crate::Server)]
-    async fn test_capacity_metrics(cptestctx: &ControlPlaneTestContext) {
+    async fn test_quota_metrics(cptestctx: &ControlPlaneTestContext) {
         let datastore = cptestctx.server.server_context().nexus.datastore();
         let opctx = OpContext::for_tests(
             cptestctx.logctx.log.clone(),
             datastore.clone(),
         );
 
+        // Insert silo records.
         let mut silos = Vec::new();
         for (name, cpus, memory, storage) in
             [("populated", 32, 128, 1024), ("empty", 8, 32, 256)]
@@ -277,6 +501,10 @@ mod tests {
         }
         let populated_silo = silos[0].id();
         let empty_silo = silos[1].id();
+
+        // Insert project records, first provisioning a local user for the
+        // operation, since we don't have a public method for creating projects
+        // in a specified silo.
         let client = &cptestctx.external_client;
         let admin_user = create_local_user(
             client,
@@ -317,6 +545,7 @@ mod tests {
             datastore.project_create(&setup_opctx, project).await.unwrap();
         let project_id = project.id();
 
+        // Insert quota utilization records.
         datastore
             .virtual_provisioning_collection_insert_instance(
                 &opctx,
@@ -327,13 +556,6 @@ mod tests {
             )
             .await
             .unwrap();
-
-        let registry = ProducerRegistry::new();
-        let nexus_id = OmicronZoneUuid::new_v4();
-        let mut task =
-            CapacityMetrics::new(datastore.clone(), &registry, nexus_id);
-        assert!(collect_samples(&registry).is_empty());
-
         datastore
             .virtual_provisioning_collection_insert_disk(
                 &opctx,
@@ -344,19 +566,40 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(
-            task.activate(&opctx).await,
-            serde_json::json!({"samples_queued": 12}),
+        // Produce metrics.
+        let registry = ProducerRegistry::new();
+        let mut task = CapacityMetrics::new(
+            datastore.clone(),
+            &registry,
+            OmicronZoneUuid::new_v4(),
         );
-        let samples = collect_samples(&registry);
-        assert_eq!(samples.len(), 12);
+        assert!(collect_samples(&registry).is_empty());
+
+        task.activate(&opctx).await;
+
+        // Assert expected samples.
+        let samples: Vec<_> = collect_samples(&registry)
+            .into_iter()
+            .filter(|sample| {
+                matches!(sample.target_name(), "silo_quota" | "project_quota")
+            })
+            .collect();
+        assert_eq!(samples.len(), 15);
 
         let mut expected = BTreeMap::new();
-        for (silo_id, kind, cpu, memory, storage) in [
-            (populated_silo, "capacity", 32, 128, 1024),
-            (populated_silo, "provisioned", 4, 16, 100),
-            (empty_silo, "capacity", 8, 32, 256),
-            (empty_silo, "provisioned", 0, 0, 0),
+        for (silo_id, project_id, kind, cpu, memory, storage) in [
+            (populated_silo, None, "capacity", 32, 128, 1024),
+            (populated_silo, None, "provisioned", 4, 16, 100),
+            (empty_silo, None, "capacity", 8, 32, 256),
+            (empty_silo, None, "provisioned", 0, 0, 0),
+            (
+                populated_silo,
+                Some(project_id.into_untyped_uuid()),
+                "provisioned",
+                4,
+                16,
+                100,
+            ),
         ] {
             for (metric, value) in [
                 ("cpu", cpu),
@@ -366,28 +609,225 @@ mod tests {
                     ByteCount::from_gibibytes_u32(storage).to_bytes(),
                 ),
             ] {
+                let target = if project_id.is_some() {
+                    "project_quota"
+                } else {
+                    "silo_quota"
+                };
                 expected.insert(
                     (
                         silo_id.into_untyped_uuid(),
-                        format!("silo_quota:{metric}_{kind}"),
+                        project_id,
+                        format!("{target}:{metric}_{kind}"),
                     ),
-                    value,
+                    Datum::U64(value),
                 );
             }
         }
 
-        for sample in samples {
-            let fields = sample.sorted_target_fields();
-            let FieldValue::Uuid(silo_id) = fields["silo_id"].value else {
-                panic!("expected silo_id be a uuid");
+        let actual: BTreeMap<_, _> = samples
+            .iter()
+            .map(|sample| {
+                let fields = sample.sorted_target_fields();
+                let FieldValue::Uuid(silo_id) = fields["silo_id"].value else {
+                    panic!("expected silo_id be a uuid");
+                };
+                let project_id = if sample.target_name() == "project_quota" {
+                    let FieldValue::Uuid(project_id) =
+                        fields["project_id"].value
+                    else {
+                        panic!("expected project_id to be a uuid");
+                    };
+                    Some(project_id)
+                } else {
+                    None
+                };
+                (
+                    (silo_id, project_id, sample.timeseries_name.to_string()),
+                    sample.measurement.datum().clone(),
+                )
+            })
+            .collect();
+        assert_eq!(actual, expected);
+        assert!(
+            collect_samples(&registry).is_empty(),
+            "produce must drain the buffer"
+        );
+    }
+
+    // Integration test for sled capacity metrics. Create sleds and vmms;
+    // collect samples from the producer registry; and assert the expected
+    // samples.
+    #[nexus_test(server = crate::Server)]
+    async fn test_sled_metrics(cptestctx: &ControlPlaneTestContext) {
+        let datastore = cptestctx.server.server_context().nexus.datastore();
+        let opctx = OpContext::for_tests(
+            cptestctx.logctx.log.clone(),
+            datastore.clone(),
+        );
+
+        // Insert sled and vmm records, including sleds with different
+        // capacities, and a sled with no associated vmms.
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        let mut expected = BTreeMap::new();
+        for (cpu_family, policy, threads, ram_gib, reservoir_gib, vmms) in [
+            (
+                SledCpuFamily::AmdMilan,
+                SledProvisionPolicy::Provisionable,
+                32,
+                256,
+                128,
+                vec![
+                    (SledResourceVmmState::Active, 4, 1, 16),
+                    (SledResourceVmmState::Tombstoned, 2, 1, 8),
+                ],
+            ),
+            (
+                SledCpuFamily::AmdTurin,
+                SledProvisionPolicy::Provisionable,
+                64,
+                512,
+                256,
+                vec![(SledResourceVmmState::Target, 2, 2, 8)],
+            ),
+            (
+                SledCpuFamily::AmdTurinDense,
+                SledProvisionPolicy::NonProvisionable,
+                128,
+                1024,
+                512,
+                vec![],
+            ),
+        ] {
+            let mut builder = SledUpdateBuilder::new();
+            builder
+                .hardware()
+                .usable_hardware_threads(threads)
+                .usable_physical_ram(i64::from(ram_gib) << 30)
+                .reservoir_size(i64::from(reservoir_gib) << 30)
+                .cpu_family(cpu_family);
+            let sled_id =
+                datastore.sled_upsert(builder.build()).await.unwrap().id();
+            if policy == SledProvisionPolicy::NonProvisionable {
+                let (authz_sled, _) = LookupPath::new(&opctx, datastore)
+                    .sled_id(sled_id)
+                    .fetch_for(authz::Action::Modify)
+                    .await
+                    .unwrap();
+                datastore
+                    .sled_set_provision_policy(&opctx, &authz_sled, policy)
+                    .await
+                    .unwrap();
+            }
+            let policy_label = match policy {
+                SledProvisionPolicy::Provisionable => "provisionable",
+                SledProvisionPolicy::NonProvisionable => "non_provisionable",
             };
-            let key = (silo_id, sample.timeseries_name.to_string());
-            let value = expected.remove(&key).unwrap_or_else(|| {
-                panic!("unexpected or duplicate sample: {key:?}")
-            });
-            assert_eq!(sample.measurement.datum(), &Datum::U64(value));
+
+            let (mut reserved_threads, mut reserved_reservoir_gib) = (0, 0);
+            for (state, vmm_threads, rss_gib, vmm_reservoir_gib) in vmms {
+                diesel::insert_into(sled_resource_vmm::table)
+                    .values(SledResourceVmm::new(
+                        PropolisUuid::new_v4(),
+                        InstanceUuid::new_v4(),
+                        sled_id,
+                        Resources::new(
+                            vmm_threads,
+                            ByteCount::from_gibibytes_u32(rss_gib).into(),
+                            ByteCount::from_gibibytes_u32(vmm_reservoir_gib)
+                                .into(),
+                        ),
+                        state,
+                    ))
+                    .execute_async(&*conn)
+                    .await
+                    .unwrap();
+                reserved_threads += vmm_threads;
+                reserved_reservoir_gib += vmm_reservoir_gib;
+            }
+
+            for (metric, value) in [
+                (
+                    "sled_utilization:hardware_threads_capacity",
+                    u64::from(threads),
+                ),
+                (
+                    "sled_utilization:physical_ram_capacity",
+                    ByteCount::from_gibibytes_u32(ram_gib).to_bytes(),
+                ),
+                (
+                    "sled_utilization:reservoir_ram_capacity",
+                    ByteCount::from_gibibytes_u32(reservoir_gib).to_bytes(),
+                ),
+                (
+                    "sled_utilization:hardware_threads_reserved",
+                    u64::from(reserved_threads),
+                ),
+                (
+                    "sled_utilization:reservoir_ram_reserved",
+                    ByteCount::from_gibibytes_u32(reserved_reservoir_gib)
+                        .to_bytes(),
+                ),
+            ] {
+                expected.insert(
+                    (sled_id.into_untyped_uuid(), metric.to_string()),
+                    (
+                        FieldValue::String(cpu_family.as_str().into()),
+                        FieldValue::String(policy_label.into()),
+                        Datum::U64(value),
+                    ),
+                );
+            }
         }
-        assert!(expected.is_empty(), "missing samples: {expected:?}");
+
+        // Produce metrics.
+        let registry = ProducerRegistry::new();
+        let mut task = CapacityMetrics::new(
+            datastore.clone(),
+            &registry,
+            OmicronZoneUuid::new_v4(),
+        );
+        assert!(collect_samples(&registry).is_empty());
+
+        task.activate(&opctx).await;
+
+        // Assert expected samples.
+        //
+        // Note: the test harness includes a simulated sled that our test
+        // doesn't know about. Filter samples to the sleds managed by this test
+        // for explicitness.
+        let sled_ids: BTreeSet<Uuid> =
+            expected.keys().map(|(sled_id, _)| *sled_id).collect();
+        let samples: Vec<_> = collect_samples(&registry)
+            .into_iter()
+            .filter(|sample| {
+                sample.target_name() == "sled_utilization"
+                    && matches!(
+                        sample.sorted_target_fields()["sled_id"].value,
+                        FieldValue::Uuid(sled_id) if sled_ids.contains(&sled_id)
+                    )
+            })
+            .collect();
+        assert_eq!(samples.len(), 15);
+
+        let actual: BTreeMap<_, _> = samples
+            .iter()
+            .map(|sample| {
+                let fields = sample.sorted_target_fields();
+                let FieldValue::Uuid(sled_id) = fields["sled_id"].value else {
+                    panic!("expected sled_id to be a uuid");
+                };
+                (
+                    (sled_id, sample.timeseries_name.to_string()),
+                    (
+                        fields["sled_cpu_family"].value.clone(),
+                        fields["sled_provision_policy"].value.clone(),
+                        sample.measurement.datum().clone(),
+                    ),
+                )
+            })
+            .collect();
+        assert_eq!(actual, expected);
         assert!(
             collect_samples(&registry).is_empty(),
             "produce must drain the buffer"

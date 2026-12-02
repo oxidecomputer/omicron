@@ -6,7 +6,10 @@
 //!
 //! NOTE: Should be kept up-to-date with dbinit.sql.
 
-use diesel::{allow_tables_to_appear_in_same_query, joinable};
+use diesel::{
+    allow_columns_to_appear_in_same_group_by_clause,
+    allow_tables_to_appear_in_same_query, joinable,
+};
 
 /// Shadow of `diesel::table!` that also auto-registers table metadata
 /// into the test-only `DIESEL_TABLES` list for validation.
@@ -453,6 +456,8 @@ table! {
         intended_state -> crate::enums::InstanceIntendedStateEnum,
         cpu_platform -> Nullable<crate::enums::InstanceCpuPlatformEnum>,
         enable_jumbo_frames -> Bool,
+        shutdown_policy_timeout -> Nullable<Interval>,
+        shutdown_policy_action -> crate::enums::InstanceShutdownActionEnum,
     }
 }
 
@@ -570,6 +575,16 @@ table! {
         memory_allocated -> Int8,
         storage_allocated -> Int8,
         silo_discoverable -> Bool,
+    }
+}
+
+table! {
+    project_utilization(project_id) {
+        project_id -> Uuid,
+        silo_id -> Uuid,
+        cpus_provisioned -> Int8,
+        memory_provisioned -> Int8,
+        storage_provisioned -> Int8,
     }
 }
 
@@ -921,6 +936,8 @@ allow_tables_to_appear_in_same_query!(
 allow_tables_to_appear_in_same_query!(silo_group, silo);
 allow_tables_to_appear_in_same_query!(silo_user, silo);
 allow_tables_to_appear_in_same_query!(role_assignment, silo_group_membership);
+allow_tables_to_appear_in_same_query!(role_assignment, silo_user);
+allow_tables_to_appear_in_same_query!(role_assignment, silo_group);
 
 table! {
     identity_provider (silo_id, id) {
@@ -1651,6 +1668,7 @@ table! {
         include_reconfigurator -> Bool,
         include_sled_cubby_info -> Bool,
         include_sp_dumps -> Bool,
+        include_sp_components -> Bool,
     }
 }
 
@@ -1907,6 +1925,7 @@ table! {
 
         rack_subnet -> Inet,
         join_service_ip -> Inet,
+        join_service_port -> Int4,
     }
 }
 
@@ -2137,6 +2156,8 @@ table! {
         serial -> Text,
 
         variant -> crate::enums::PhysicalDiskKindEnum,
+
+        location -> Nullable<Text>,
     }
 }
 
@@ -2361,6 +2382,10 @@ table! {
         source -> crate::enums::BpSourceEnum,
 
         external_networking_generation -> Int8,
+
+        reflects_collection_id -> Nullable<Uuid>,
+        reflects_collection_time_started -> Nullable<Timestamptz>,
+        reflects_collection_time_done -> Nullable<Timestamptz>,
     }
 }
 
@@ -3171,10 +3196,10 @@ table! {
         multicast_ip -> Inet,
         underlay_group_id -> Nullable<Uuid>,
         tag -> Nullable<Text>,
-        state -> crate::enums::MulticastGroupStateEnum,
         version_added -> Int8,
         version_removed -> Nullable<Int8>,
         underlay_salt -> Nullable<Int2>,
+        state -> crate::enums::MulticastGroupStateEnum,
     }
 }
 
@@ -3345,6 +3370,7 @@ table! {
         next_inv_min_time_started -> Timestamptz,
         alert_generation -> Int8,
         support_bundle_generation -> Int8,
+        problem_generation -> Int8,
     }
 }
 
@@ -3493,6 +3519,22 @@ table! {
 }
 
 table! {
+    fm_fact_smf_service (sitrep_id, id) {
+        id -> Uuid,
+        sitrep_id -> Uuid,
+        case_id -> Uuid,
+        created_sitrep_id -> Uuid,
+        comment -> Text,
+        sled_id -> Uuid,
+        zone_name -> Text,
+        fmri -> Text,
+        kind -> crate::enums::FmFactSmfServiceKindEnum,
+        observed_in_inv -> Uuid,
+        time_observed -> Timestamptz,
+    }
+}
+
+table! {
     fm_ereport_in_case (sitrep_id, id) {
         id -> Uuid,
         restart_id -> Uuid,
@@ -3513,6 +3555,8 @@ allow_tables_to_appear_in_same_query!(fm_sitrep, fm_fact_saga);
 allow_tables_to_appear_in_same_query!(fm_case, fm_fact_saga);
 allow_tables_to_appear_in_same_query!(fm_sitrep, fm_fact_certificate);
 allow_tables_to_appear_in_same_query!(fm_case, fm_fact_certificate);
+allow_tables_to_appear_in_same_query!(fm_sitrep, fm_fact_smf_service);
+allow_tables_to_appear_in_same_query!(fm_case, fm_fact_smf_service);
 
 table! {
     fm_alert_request (sitrep_id, id) {
@@ -3538,6 +3582,61 @@ table! {
     }
 }
 
+table! {
+    fm_problem_request (sitrep_id, id) {
+        id -> Uuid,
+        sitrep_id -> Uuid,
+        requested_sitrep_id -> Uuid,
+        comment -> Text,
+    }
+}
+
+table! {
+    fm_problem_revision_request (sitrep_id, problem_id, revision) {
+        problem_id -> Uuid,
+        revision -> Int8,
+        sitrep_id -> Uuid,
+        requested_sitrep_id -> Uuid,
+        time_resolved -> Nullable<Timestamptz>,
+        code -> Int8,
+        summary -> Text,
+        description -> Text,
+        action_required -> Text,
+    }
+}
+
+table! {
+    fm_case_problem (sitrep_id, case_id, problem_id) {
+        case_id -> Uuid,
+        problem_id -> Uuid,
+        sitrep_id -> Uuid,
+        linked_sitrep_id -> Uuid,
+        comment -> Text,
+    }
+}
+
+table! {
+    fm_problem_alert (sitrep_id, problem_id, alert_id) {
+        problem_id -> Uuid,
+        alert_id -> Uuid,
+        sitrep_id -> Uuid,
+        linked_sitrep_id -> Uuid,
+        revision -> Int8,
+        comment -> Text,
+    }
+}
+
+table! {
+    fm_problem_support_bundle (sitrep_id, problem_id, support_bundle_id) {
+        problem_id -> Uuid,
+        support_bundle_id -> Uuid,
+        sitrep_id -> Uuid,
+        linked_sitrep_id -> Uuid,
+        revision -> Int8,
+        comment -> Text,
+    }
+}
+
 // Child data selection tables owned by `fm_support_bundle_request`. Each table
 // corresponds to a `BundleData` variant. Row existence means "include this
 // category in the referenced bundle."
@@ -3549,6 +3648,7 @@ table! {
         include_reconfigurator -> Bool,
         include_sled_cubby_info -> Bool,
         include_sp_dumps -> Bool,
+        include_sp_components -> Bool,
     }
 }
 
@@ -3604,6 +3704,39 @@ table! {
 }
 
 table! {
+    rendezvous_problem_created (problem_id) {
+        problem_id -> Uuid,
+        created_at_generation -> Int8,
+    }
+}
+
+table! {
+    problem (id) {
+        id -> Uuid,
+        time_created -> Timestamptz,
+        time_modified -> Timestamptz,
+        time_deleted -> Nullable<Timestamptz>,
+        current_revision -> Int8,
+    }
+}
+
+table! {
+    problem_revision (problem_id, revision) {
+        problem_id -> Uuid,
+        revision -> Int8,
+        time_created -> Timestamptz,
+        time_resolved -> Nullable<Timestamptz>,
+        code -> Int8,
+        summary -> Text,
+        description -> Text,
+        action_required -> Text,
+    }
+}
+
+allow_tables_to_appear_in_same_query!(problem, problem_revision);
+joinable!(problem_revision -> problem (problem_id));
+
+table! {
     trust_quorum_configuration (rack_id, epoch) {
         rack_id -> Uuid,
         epoch -> Int8,
@@ -3641,3 +3774,11 @@ joinable!(trust_quorum_member -> hw_baseboard_id(hw_baseboard_id));
 // would re-emit the `trust_quorum_member`/`hw_baseboard_id` impls above.
 allow_tables_to_appear_in_same_query!(sled, hw_baseboard_id);
 allow_tables_to_appear_in_same_query!(sled, trust_quorum_member);
+
+// Used to count the regions on each expunged physical disk, grouped by
+// whether they're read-only.
+allow_columns_to_appear_in_same_group_by_clause!(
+    physical_disk::id,
+    physical_disk::serial,
+    region::read_only,
+);

@@ -85,6 +85,7 @@ mod test {
     use nexus_types::deployment::OmicronZoneExternalFloatingIps;
     use nexus_types::deployment::OximeterReadMode;
     use nexus_types::deployment::PendingMgsUpdates;
+    use nexus_types::deployment::ReflectsCollection;
     use nexus_types::deployment::blueprint_zone_type;
     use nexus_types::external_api::sled::SledState;
     use omicron_common::address::Ipv6Subnet;
@@ -106,6 +107,7 @@ mod test {
     use omicron_uuid_kinds::ZpoolUuid;
     use sled_agent_types::inventory::NetworkInterface;
     use sled_agent_types::inventory::NetworkInterfaceKind;
+    use sled_agent_types::inventory::WicketSshAuth;
     use std::collections::BTreeMap;
     use std::net::IpAddr;
     use std::net::Ipv6Addr;
@@ -185,6 +187,7 @@ mod test {
                 host_phase_2: BlueprintHostPhase2DesiredSlots::current_contents(
                 ),
                 measurements: BlueprintMeasurements::InstallDataset,
+                wicket_ssh_auth: WicketSshAuth::initial(),
             },
         );
 
@@ -193,6 +196,7 @@ mod test {
             sleds,
             pending_mgs_updates: PendingMgsUpdates::new(),
             parent_blueprint_id: None,
+            reflects_collection: ReflectsCollection::Indeterminate,
             internal_dns_version: Generation::new(),
             external_dns_version: Generation::new(),
             target_release_minimum_generation: TargetReleaseGeneration::new(),

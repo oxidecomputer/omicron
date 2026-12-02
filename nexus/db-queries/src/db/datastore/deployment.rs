@@ -110,10 +110,12 @@ use omicron_common::bail_unless;
 use omicron_generation_kinds::Generation;
 use omicron_uuid_kinds::BlueprintKind;
 use omicron_uuid_kinds::BlueprintUuid;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::OmicronZoneUuid;
 use omicron_uuid_kinds::SledUuid;
 use omicron_uuid_kinds::TypedUuid;
+use sled_agent_types::inventory::WicketSshAuth;
 use sled_hardware_types::BaseboardId;
 use slog::Logger;
 use slog_error_chain::InlineErrorChain;
@@ -148,7 +150,7 @@ impl DataStore {
             .await
             .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
 
-        Ok(blueprints.into_iter().map(BlueprintMetadata::from).collect())
+        blueprints.into_iter().map(BlueprintMetadata::try_from).collect()
     }
 
     /// Store a complete blueprint into the database
@@ -254,44 +256,70 @@ impl DataStore {
             .sleds
             .iter()
             .map(|(&sled_id, sled)| {
+                let BlueprintSledConfig {
+                    state,
+                    subnet,
+                    last_allocated_ip_subnet_offset,
+                    sled_agent_generation,
+                    remove_mupdate_override,
+                    host_phase_2,
+                    measurements,
+                    update_disposition,
+                    wicket_ssh_auth,
+                    // These are not part of `BpSledMetadata`; we peel them out
+                    // and store them in separate tables below.
+                    disks: _,
+                    datasets: _,
+                    zones: _,
+                } = sled;
+
+                // TODO omicron#11821 We don't yet store `wicket_ssh_auth` in
+                // the database, and reading a blueprint always fills in
+                // `WicketSshAuth::initial()`. As a small seatbelt until we
+                // finish this work, refuse to _insert_ any blueprint whose
+                // setting doesn't match.
+                if *wicket_ssh_auth != WicketSshAuth::initial() {
+                    return Err(Error::internal_error(format!(
+                        "blueprint {blueprint_id} sled {sled_id} \
+                         has unexpected wicket_ssh_auth: {} \
+                         (all sleds are expected to have the initial value \
+                          until omicron#11821 is fully implemented)",
+                        wicket_ssh_auth.display()
+                    )));
+                }
+
                 let (
                     update_disposition_generation,
                     update_availability,
                     update_disruption_policy,
                 ) = BpSledMetadata::update_disposition_columns(
-                    sled.update_disposition,
+                    *update_disposition,
                 );
-                BpSledMetadata {
+                Ok(BpSledMetadata {
                     blueprint_id: blueprint_id.into(),
                     sled_id: sled_id.into(),
-                    sled_state: sled.state.into(),
+                    sled_state: (*state).into(),
                     update_disposition_generation,
                     update_availability,
                     update_disruption_policy,
-                    sled_agent_generation: sled.sled_agent_generation.into(),
-                    remove_mupdate_override: sled
-                        .remove_mupdate_override
+                    sled_agent_generation: (*sled_agent_generation).into(),
+                    remove_mupdate_override: remove_mupdate_override
                         .map(|id| id.into()),
-                    host_phase_2_desired_slot_a: sled
-                        .host_phase_2
+                    host_phase_2_desired_slot_a: host_phase_2
                         .slot_a
                         .artifact_hash()
                         .map(ArtifactHash),
-                    host_phase_2_desired_slot_b: sled
-                        .host_phase_2
+                    host_phase_2_desired_slot_b: host_phase_2
                         .slot_b
                         .artifact_hash()
                         .map(ArtifactHash),
-                    subnet: Ipv6Network::from(sled.subnet).into(),
-                    last_allocated_ip_subnet_offset: sled
-                        .last_allocated_ip_subnet_offset
-                        .into_u16()
-                        .into(),
-
-                    measurements: (&sled.measurements).into(),
-                }
+                    subnet: Ipv6Network::from(*subnet).into(),
+                    last_allocated_ip_subnet_offset:
+                        last_allocated_ip_subnet_offset.into_u16().into(),
+                    measurements: measurements.into(),
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, _>>()?;
 
         let measurements = blueprint
             .sleds
@@ -1208,7 +1236,7 @@ impl DataStore {
                 bbs.extend(
                     batch
                         .into_iter()
-                        .map(|bb| (bb.id, Arc::new(BaseboardId::from(bb)))),
+                        .map(|bb| (bb.id(), Arc::new(BaseboardId::from(bb)))),
                 );
             }
 
@@ -1372,6 +1400,9 @@ impl DataStore {
                     .map(|id| id.into()),
                 host_phase_2: s.host_phase_2(slot_a_version, slot_b_version),
                 measurements,
+                // TODO omicron#11821 We should load this from the db, once it
+                // exists. For now every value is set to gen 1, unauth.
+                wicket_ssh_auth: WicketSshAuth::initial(),
             };
             let old = sled_configs.insert(s.sled_id.into(), config);
             bail_unless!(
@@ -1652,6 +1683,7 @@ impl DataStore {
         }
 
         // Parse blueprint row fields
+        let reflects_collection = blueprint_row.reflects_collection()?;
         let parent_blueprint_id =
             blueprint_row.parent_blueprint_id.map(From::from);
         let internal_dns_version = *blueprint_row.internal_dns_version;
@@ -1682,6 +1714,7 @@ impl DataStore {
             pending_mgs_updates,
             sleds: sled_configs,
             parent_blueprint_id,
+            reflects_collection,
             internal_dns_version,
             external_dns_version,
             target_release_minimum_generation,
@@ -2228,7 +2261,7 @@ impl DataStore {
         &self,
         opctx: &OpContext,
         target: BlueprintTarget,
-    ) -> Result<(), Error> {
+    ) -> Result<(), BlueprintTargetSetError> {
         let conn = self.pool_connection_authorized(opctx).await?;
         Self::blueprint_target_set_current_on_connection(&conn, opctx, target)
             .await
@@ -2240,7 +2273,7 @@ impl DataStore {
         conn: &async_bb8_diesel::Connection<DbConnection>,
         opctx: &OpContext,
         target: BlueprintTarget,
-    ) -> Result<(), Error> {
+    ) -> Result<(), BlueprintTargetSetError> {
         opctx
             .authorize(authz::Action::Modify, &authz::BLUEPRINT_CONFIG)
             .await?;
@@ -2252,9 +2285,7 @@ impl DataStore {
         )
         .execute_async(conn)
         .await
-        .map_err(|e| {
-            Error::from(decode_target_insert_error(target.target_id, e))
-        })?;
+        .map_err(|e| decode_target_insert_error(target.target_id, e))?;
 
         Ok(())
     }
@@ -3231,14 +3262,14 @@ async fn insert_pending_mgs_update(
 // Helper to process BpPendingMgsUpdateComponent rows
 fn process_update_row<T>(
     row: T,
-    baseboards_by_id: &BTreeMap<Uuid, Arc<BaseboardId>>,
+    baseboards_by_id: &BTreeMap<DbBaseboardUuid, Arc<BaseboardId>>,
     pending_mgs_updates: &mut PendingMgsUpdates,
     blueprint_id: &TypedUuid<BlueprintKind>,
 ) -> Result<(), Error>
 where
     T: BpPendingMgsUpdateComponent,
 {
-    let Some(baseboard) = baseboards_by_id.get(row.hw_baseboard_id()) else {
+    let Some(baseboard) = baseboards_by_id.get(&row.hw_baseboard_id()) else {
         // This should be impossible.
         return Err(Error::internal_error(&format!(
             "loading blueprint {}: missing baseboard that we should \
@@ -3270,34 +3301,49 @@ fn authz_blueprint_from_id(blueprint_id: BlueprintUuid) -> authz::Blueprint {
     )
 }
 
-/// Errors related to inserting a target blueprint
-#[derive(Debug)]
-enum InsertTargetError {
+/// Errors returned by [`DataStore::blueprint_target_set_current`]
+#[derive(Debug, Error, PartialEq)]
+pub enum BlueprintTargetSetError {
     /// The requested target blueprint ID does not exist in the blueprint table.
+    #[error("blueprint {0} does not exist")]
     NoSuchBlueprint(BlueprintUuid),
     /// The requested target blueprint's parent does not match the current
     /// target.
+    ///
+    /// This is expected when multiple Nexus instances plan concurrently from
+    /// the same parent blueprint and another one made its blueprint the target
+    /// first.
+    #[error(
+        "blueprint {0}'s parent blueprint is not the current target blueprint"
+    )]
     ParentNotTarget(BlueprintUuid),
     /// Any other error
-    Other(DieselError),
+    #[error(transparent)]
+    Other(Error),
 }
 
-impl From<InsertTargetError> for Error {
-    fn from(value: InsertTargetError) -> Self {
+impl From<Error> for BlueprintTargetSetError {
+    fn from(error: Error) -> Self {
+        BlueprintTargetSetError::Other(error)
+    }
+}
+
+impl From<BlueprintTargetSetError> for Error {
+    fn from(value: BlueprintTargetSetError) -> Self {
         match value {
-            InsertTargetError::NoSuchBlueprint(id) => Error::not_found_by_id(
-                ResourceType::Blueprint,
-                id.as_untyped_uuid(),
-            ),
-            InsertTargetError::ParentNotTarget(id) => {
+            BlueprintTargetSetError::NoSuchBlueprint(id) => {
+                Error::not_found_by_id(
+                    ResourceType::Blueprint,
+                    id.as_untyped_uuid(),
+                )
+            }
+            BlueprintTargetSetError::ParentNotTarget(id) => {
                 Error::invalid_request(format!(
                     "Blueprint {id}'s parent blueprint is not the current \
                      target blueprint"
                 ))
             }
-            InsertTargetError::Other(e) => {
-                public_error_from_diesel(e, ErrorHandler::Server)
-            }
+            BlueprintTargetSetError::Other(e) => e,
         }
     }
 }
@@ -3319,19 +3365,22 @@ const PARENT_NOT_TARGET_ERROR_MESSAGE: &str = "could not parse \"parent-not-targ
 fn decode_target_insert_error(
     target_id: BlueprintUuid,
     err: DieselError,
-) -> InsertTargetError {
+) -> BlueprintTargetSetError {
     match err {
         DieselError::DatabaseError(DatabaseErrorKind::Unknown, info)
             if info.message() == NO_SUCH_BLUEPRINT_ERROR_MESSAGE =>
         {
-            InsertTargetError::NoSuchBlueprint(target_id)
+            BlueprintTargetSetError::NoSuchBlueprint(target_id)
         }
         DieselError::DatabaseError(DatabaseErrorKind::Unknown, info)
             if info.message() == PARENT_NOT_TARGET_ERROR_MESSAGE =>
         {
-            InsertTargetError::ParentNotTarget(target_id)
+            BlueprintTargetSetError::ParentNotTarget(target_id)
         }
-        other => InsertTargetError::Other(other),
+        other => BlueprintTargetSetError::Other(public_error_from_diesel(
+            other,
+            ErrorHandler::Server,
+        )),
     }
 }
 
@@ -3497,6 +3546,7 @@ fn insert_target_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexus_types::deployment::ReflectsCollection;
     use omicron_generation_kinds::NexusGeneration;
 
     use crate::db::pub_test_utils::TestDatabase;
@@ -3886,6 +3936,7 @@ mod tests {
         let mut builder = BlueprintBuilder::new_based_on(
             &logctx.log,
             &blueprint1,
+            ReflectsCollection::Indeterminate,
             "test2",
             PlannerRng::from_entropy(),
         )
@@ -3981,6 +4032,11 @@ mod tests {
             };
         }
 
+        // This blueprint was not produced by the planner, so it starts out not
+        // reflecting any particular collection.  Set a specific collection by
+        // hand to ensure that we test roundtripping one through SQL.
+        blueprint1.reflects_collection = ReflectsCollection::from(&collection);
+
         let authz_blueprint1 = authz_blueprint_from_id(blueprint1.id);
 
         // Write it to the database and read it back.
@@ -4068,6 +4124,7 @@ mod tests {
         let mut builder = BlueprintBuilder::new_based_on(
             &logctx.log,
             &blueprint1,
+            ReflectsCollection::Indeterminate,
             "test",
             PlannerRng::from_entropy(),
         )
@@ -4079,7 +4136,8 @@ mod tests {
         Planner::update_builder_from_planning_input(
             &mut builder,
             &planning_input,
-        );
+        )
+        .expect("updated builder from planning input");
 
         // Ensure disks on our sled
         assert_eq!(
@@ -4344,6 +4402,14 @@ mod tests {
         assert_all_zones_in_service(&blueprint2);
         assert_eq!(blueprint2.parent_blueprint_id, Some(blueprint1.id));
 
+        // This blueprint does not reflect any particular collection.  Verify
+        // that so that we know we test roundtripping `Indeterminate` through
+        // SQL.
+        assert_eq!(
+            blueprint2.reflects_collection,
+            ReflectsCollection::Indeterminate
+        );
+
         // This blueprint contains a PendingMgsUpdate that references an SP from
         // `collection`.  This must already be present in the database for
         // blueprint insertion to work.
@@ -4417,6 +4483,7 @@ mod tests {
         let mut builder = BlueprintBuilder::new_based_on(
             &logctx.log,
             &blueprint2,
+            ReflectsCollection::Indeterminate,
             "dummy",
             PlannerRng::from_entropy(),
         )
@@ -4472,6 +4539,7 @@ mod tests {
         let mut builder = BlueprintBuilder::new_based_on(
             &logctx.log,
             &blueprint3,
+            ReflectsCollection::Indeterminate,
             "dummy",
             PlannerRng::from_entropy(),
         )
@@ -4524,6 +4592,7 @@ mod tests {
         let mut builder = BlueprintBuilder::new_based_on(
             &logctx.log,
             &blueprint4,
+            ReflectsCollection::Indeterminate,
             "dummy",
             PlannerRng::from_entropy(),
         )
@@ -4580,6 +4649,7 @@ mod tests {
         let blueprint6 = BlueprintBuilder::new_based_on(
             &logctx.log,
             &blueprint5,
+            ReflectsCollection::Indeterminate,
             "dummy",
             PlannerRng::from_entropy(),
         )
@@ -4629,9 +4699,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err,
-            Error::from(InsertTargetError::NoSuchBlueprint(
-                nonexistent_blueprint_id
-            ))
+            BlueprintTargetSetError::NoSuchBlueprint(nonexistent_blueprint_id)
         );
 
         // There should be no current target; this is never expected in a real
@@ -4650,6 +4718,7 @@ mod tests {
         let blueprint2 = BlueprintBuilder::new_based_on(
             &logctx.log,
             &blueprint1,
+            ReflectsCollection::Indeterminate,
             "test2",
             PlannerRng::from_entropy(),
         )
@@ -4658,6 +4727,7 @@ mod tests {
         let blueprint3 = BlueprintBuilder::new_based_on(
             &logctx.log,
             &blueprint1,
+            ReflectsCollection::Indeterminate,
             "test3",
             PlannerRng::from_entropy(),
         )
@@ -4698,7 +4768,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err,
-            Error::from(InsertTargetError::ParentNotTarget(blueprint2.id))
+            BlueprintTargetSetError::ParentNotTarget(blueprint2.id)
         );
 
         // There should be no current target; this is never expected in a real
@@ -4741,7 +4811,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err,
-            Error::from(InsertTargetError::ParentNotTarget(blueprint1.id))
+            BlueprintTargetSetError::ParentNotTarget(blueprint1.id)
         );
         let err = datastore
             .blueprint_target_set_current(&opctx, bp2_target)
@@ -4749,7 +4819,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err,
-            Error::from(InsertTargetError::ParentNotTarget(blueprint2.id))
+            BlueprintTargetSetError::ParentNotTarget(blueprint2.id)
         );
 
         // Create a child of blueprint3, and ensure when we set it as the target
@@ -4757,6 +4827,7 @@ mod tests {
         let blueprint4 = BlueprintBuilder::new_based_on(
             &logctx.log,
             &blueprint3,
+            ReflectsCollection::Indeterminate,
             "test3",
             PlannerRng::from_entropy(),
         )
@@ -4795,6 +4866,7 @@ mod tests {
         let blueprint2 = BlueprintBuilder::new_based_on(
             &logctx.log,
             &blueprint1,
+            ReflectsCollection::Indeterminate,
             "test2",
             PlannerRng::from_entropy(),
         )
@@ -4928,6 +5000,7 @@ mod tests {
                 Some(parent) => BlueprintBuilder::new_based_on(
                     log,
                     parent,
+                    ReflectsCollection::Indeterminate,
                     "test-suite",
                     PlannerRng::from_entropy(),
                 )
@@ -5553,6 +5626,7 @@ mod tests {
         let blueprint2 = BlueprintBuilder::new_based_on(
             &logctx.log,
             &blueprint1,
+            ReflectsCollection::Indeterminate,
             &format!("{test_name}-2"),
             PlannerRng::from_entropy(),
         )
@@ -6076,6 +6150,7 @@ mod tests {
             let mut builder = BlueprintBuilder::new_based_on(
                 &logctx.log,
                 &target_blueprint,
+                ReflectsCollection::Indeterminate,
                 "test blueprint to delete",
                 PlannerRng::from_entropy(),
             )

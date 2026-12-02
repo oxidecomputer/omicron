@@ -73,6 +73,7 @@ pub mod crucible;
 mod deployment;
 mod device_auth;
 mod disk;
+mod expunge_precheck;
 pub(crate) mod external_client;
 mod external_dns;
 pub(crate) mod external_endpoints;
@@ -92,6 +93,7 @@ pub(crate) mod multicast;
 mod network_interface;
 pub(crate) mod oximeter;
 mod probe;
+mod problem;
 mod project;
 mod quiesce;
 mod quota;
@@ -107,6 +109,7 @@ mod snapshot;
 mod ssh_key;
 mod subnet_pool;
 pub(crate) mod support_bundles;
+mod support_shell;
 mod switch;
 mod switch_interface;
 mod switch_port;
@@ -134,6 +137,7 @@ use crate::app::quiesce::NexusQuiesceHandle;
 pub(crate) use nexus_db_model::MAX_NICS_PER_INSTANCE;
 pub(crate) use nexus_db_queries::db::queries::disk::MAX_DISKS_PER_INSTANCE;
 use nexus_mgs_updates::DEFAULT_RETRY_TIMEOUT;
+use nexus_types::internal_api::background::BlueprintPlannerLatest;
 use nexus_types::internal_api::views::MgsUpdateDriverStatus;
 use sagas::demo::CompletingDemoSagas;
 
@@ -397,6 +401,8 @@ impl Nexus {
         ));
 
         let (blueprint_load_tx, blueprint_load_rx) = watch::channel(None);
+        let (blueprint_planner_latest_tx, blueprint_planner_latest_rx) =
+            watch::channel(BlueprintPlannerLatest::not_yet_run());
         let quiesce_log = log.new(o!("component" => "NexusQuiesceHandle"));
         let quiesce_opctx = OpContext::for_background(
             quiesce_log,
@@ -635,7 +641,10 @@ impl Nexus {
             mgs_update_status_rx,
             mgs_resolver,
             repo_depot_resolver,
-            update_status: UpdateStatusHandle::new(blueprint_load_rx),
+            update_status: UpdateStatusHandle::new(
+                blueprint_load_rx,
+                blueprint_planner_latest_rx,
+            ),
             quiesce,
             sitrep_load_rx,
             debug_dropbox_reconfigurator: debug_dropbox_reconfigurator.clone(),
@@ -735,6 +744,7 @@ impl Nexus {
                     tuf_artifact_replication_rx,
                     mgs_updates_tx,
                     blueprint_load_tx,
+                    blueprint_planner_latest_tx,
                     sitrep_load_tx,
                     debug_dropbox_reconfigurator,
                     console_session_absolute_timeout,
@@ -1521,7 +1531,7 @@ async fn map_switch_zone_addrs(
         );
 
         info!(log, "determining switch slot managed by switch zone"; "zone_address" => #?addr);
-        let switch_slot = match mgs_client.sp_local_switch_id().await {
+        let switch_id = match mgs_client.sp_local_switch_id().await {
             Ok(switch) => {
                 info!(
                     log,
@@ -1529,7 +1539,7 @@ async fn map_switch_zone_addrs(
                     "slot" => #?switch,
                     "zone_address" => #?addr
                 );
-                switch.slot
+                switch.into_inner()
             }
             Err(e) => {
                 error!(
@@ -1542,17 +1552,16 @@ async fn map_switch_zone_addrs(
             }
         };
 
-        match switch_slot {
-            0 => {
-                switch_zone_addrs.insert(SwitchSlot::Switch0, addr);
+        match nexus_networking::local_switch_slot(&switch_id) {
+            Ok(slot) => {
+                switch_zone_addrs.insert(slot, addr);
             }
-            1 => {
-                switch_zone_addrs.insert(SwitchSlot::Switch1, addr);
-            }
-            _ => {
+            Err(error) => {
                 warn!(
                     log,
-                    "Expected a slot number of 0 or 1, found {switch_slot:#?} when querying {addr:#?}"
+                    "MGS reported an unexpected local switch when querying \
+                     {addr:#?}";
+                    "error" => %error,
                 );
             }
         };

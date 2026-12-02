@@ -70,6 +70,8 @@ use omicron_generation_kinds::{
 };
 use omicron_uuid_kinds::DatasetKind;
 use omicron_uuid_kinds::DatasetUuid;
+use omicron_uuid_kinds::DbBaseboardKind;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::FmdHostCaseKind;
 use omicron_uuid_kinds::FmdResourceKind;
 use omicron_uuid_kinds::InternalZpoolKind;
@@ -535,15 +537,21 @@ impl<'a> From<&'a Collection> for InvCollection {
 #[derive(Queryable, Insertable, Clone, Debug, Selectable, PartialEq, Eq)]
 #[diesel(table_name = hw_baseboard_id)]
 pub struct HwBaseboardId {
-    pub id: Uuid,
+    pub id: DbTypedUuid<DbBaseboardKind>,
     pub part_number: String,
     pub serial_number: String,
+}
+
+impl HwBaseboardId {
+    pub fn id(&self) -> DbBaseboardUuid {
+        self.id.into()
+    }
 }
 
 impl From<BaseboardId> for HwBaseboardId {
     fn from(c: BaseboardId) -> Self {
         HwBaseboardId {
-            id: Uuid::new_v4(),
+            id: DbBaseboardUuid::new_v4().into(),
             part_number: c.part_number,
             serial_number: c.serial_number,
         }
@@ -668,7 +676,7 @@ impl InvCollectionError {
 #[diesel(table_name = inv_service_processor)]
 pub struct InvServiceProcessor {
     pub inv_collection_id: DbTypedUuid<CollectionKind>,
-    pub hw_baseboard_id: Uuid,
+    pub hw_baseboard_id: DbTypedUuid<DbBaseboardKind>,
     pub time_collected: DateTime<Utc>,
     pub source: String,
 
@@ -778,7 +786,7 @@ where
 #[diesel(table_name = inv_root_of_trust)]
 pub struct InvRootOfTrust {
     pub inv_collection_id: Uuid,
-    pub hw_baseboard_id: Uuid,
+    pub hw_baseboard_id: DbTypedUuid<DbBaseboardKind>,
     pub time_collected: DateTime<Utc>,
     pub source: String,
 
@@ -838,7 +846,7 @@ impl From<InvRootOfTrust> for nexus_types::inventory::RotState {
 #[diesel(table_name = inv_host_phase_1_active_slot)]
 pub struct InvHostPhase1ActiveSlot {
     pub inv_collection_id: Uuid,
-    pub hw_baseboard_id: Uuid,
+    pub hw_baseboard_id: DbTypedUuid<DbBaseboardKind>,
     pub time_collected: DateTime<Utc>,
     pub source: String,
 
@@ -860,7 +868,7 @@ impl From<InvHostPhase1ActiveSlot> for HostPhase1ActiveSlot {
 #[diesel(table_name = inv_host_phase_1_flash_hash)]
 pub struct InvHostPhase1FlashHash {
     pub inv_collection_id: Uuid,
-    pub hw_baseboard_id: Uuid,
+    pub hw_baseboard_id: DbTypedUuid<DbBaseboardKind>,
     pub time_collected: DateTime<Utc>,
     pub source: String,
 
@@ -873,7 +881,7 @@ pub struct InvHostPhase1FlashHash {
 #[diesel(table_name = inv_caboose)]
 pub struct InvCaboose {
     pub inv_collection_id: Uuid,
-    pub hw_baseboard_id: Uuid,
+    pub hw_baseboard_id: DbTypedUuid<DbBaseboardKind>,
     pub time_collected: DateTime<Utc>,
     pub source: String,
 
@@ -886,7 +894,7 @@ pub struct InvCaboose {
 #[diesel(table_name = inv_root_of_trust_page)]
 pub struct InvRotPage {
     pub inv_collection_id: Uuid,
-    pub hw_baseboard_id: Uuid,
+    pub hw_baseboard_id: DbTypedUuid<DbBaseboardKind>,
     pub time_collected: DateTime<Utc>,
     pub source: String,
 
@@ -946,7 +954,7 @@ pub struct InvSledAgent {
     pub time_collected: DateTime<Utc>,
     pub source: String,
     pub sled_id: DbTypedUuid<SledKind>,
-    pub hw_baseboard_id: Option<Uuid>,
+    pub hw_baseboard_id: Option<DbTypedUuid<DbBaseboardKind>>,
     pub sled_agent_ip: ipv6::Ipv6Addr,
     pub sled_agent_port: SqlU16,
     pub sled_role: SledRole,
@@ -2459,7 +2467,7 @@ pub struct InvPowerShelfPsu {
     pub time_collected: DateTime<Utc>,
     pub source: String,
     /// Baseboard ID of the PSC.
-    pub psc_baseboard_id: Uuid,
+    pub psc_baseboard_id: DbTypedUuid<DbBaseboardKind>,
     pub location: InvPsuSlot,
     pub presence: SpComponentPresence,
     /// The Hubris device type string in the SP's inventory. This identifies
@@ -2664,11 +2672,18 @@ impl From<InvSvcEnabledNotOnlineState> for SvcEnabledNotOnlineState {
 pub struct InvPhysicalDisk {
     pub inv_collection_id: DbTypedUuid<CollectionKind>,
     pub sled_id: DbTypedUuid<SledKind>,
-    pub slot: i64,
+    /// See [`nexus_types::inventory::PhysicalDisk::pcie_slot`]. The column
+    /// was originally named `slot`, but we try to reference it as `pcie_slot`
+    /// to disambiguate it from `location`. It cannot be actually renamed,
+    /// however, because columns cannot be renamed idempotently.
+    #[diesel(column_name = slot)]
+    pub pcie_slot: i64,
     pub vendor: String,
     pub model: String,
     pub serial: String,
     pub variant: PhysicalDiskKind,
+    /// The location of the disk in the chassis, as identified by libtopo.
+    pub location: Option<String>,
 }
 
 impl InvPhysicalDisk {
@@ -2680,11 +2695,12 @@ impl InvPhysicalDisk {
         Self {
             inv_collection_id: inv_collection_id.into(),
             sled_id: sled_id.into(),
-            slot: disk.slot,
+            pcie_slot: disk.pcie_slot,
             vendor: disk.identity.vendor,
             model: disk.identity.model,
             serial: disk.identity.serial,
             variant: disk.variant.into(),
+            location: disk.location,
         }
     }
 }
@@ -2715,11 +2731,26 @@ pub enum InvNvmeDiskFirmwareError {
 pub struct InvNvmeDiskFirmware {
     inv_collection_id: DbTypedUuid<CollectionKind>,
     sled_id: DbTypedUuid<SledKind>,
-    slot: i64,
+    /// The PCIe slot number for the disk.
+    ///
+    /// Note that PCIe slots are specific to the board topology,
+    /// and are unrelated to NVMe firmware slots.
+    #[diesel(column_name = slot)]
+    pcie_slot: i64,
+    /// The NVMe firmware slot being used.
     active_slot: SqlU8,
+    /// The next NVMe firmware slot to be used after a reset.
     next_active_slot: Option<SqlU8>,
+    /// The number of NVMe firmware slots that are accessible.
     number_of_slots: SqlU8,
+    /// Returns true if the first firmware slot is locked-down
+    /// as read-only. (This is sometimes the case for locked-down
+    /// factory firmware slots).
     slot1_is_read_only: bool,
+    /// The per-slot version string list.
+    ///
+    /// NVMe slots are generally one-indexed, but this Vec is zero-indexed.
+    /// Be aware that NVMe slot N is stored in slot_firmware_versions[N - 1].
     slot_firmware_versions: Vec<Option<String>>,
 }
 
@@ -2727,7 +2758,7 @@ impl InvNvmeDiskFirmware {
     pub fn new(
         inv_collection_id: CollectionUuid,
         sled_id: SledUuid,
-        sled_slot: i64,
+        pcie_slot: i64,
         firmware: &NvmeFirmware,
     ) -> Result<Self, InvNvmeDiskFirmwareError> {
         // NB: We first validate that the data given to us from an NVMe disk
@@ -2801,7 +2832,7 @@ impl InvNvmeDiskFirmware {
         Ok(Self {
             inv_collection_id: inv_collection_id.into(),
             sled_id: sled_id.into(),
-            slot: sled_slot,
+            pcie_slot,
             active_slot: firmware.active_slot.into(),
             next_active_slot: firmware.next_active_slot.map(|nas| nas.into()),
             number_of_slots: firmware.number_of_slots.into(),
@@ -2843,8 +2874,8 @@ impl InvNvmeDiskFirmware {
         self.sled_id
     }
 
-    pub fn slot(&self) -> i64 {
-        self.slot
+    pub fn pcie_slot(&self) -> i64 {
+        self.pcie_slot
     }
 
     pub fn number_of_slots(&self) -> SqlU8 {
@@ -4128,6 +4159,7 @@ pub struct InvDiscoveredRack {
     pub rack_id: DbTypedUuid<RackKind>,
     pub rack_subnet: IpNetwork,
     pub join_service_ip: ipv6::Ipv6Addr,
+    pub join_service_port: SqlU16,
 }
 
 impl InvDiscoveredRack {
@@ -4140,6 +4172,7 @@ impl InvDiscoveredRack {
             rack_id: rack.rack_id.into(),
             rack_subnet: IpNetwork::V6(rack.rack_subnet.into()),
             join_service_ip: ipv6::Ipv6Addr::from(&rack.join_service_ip),
+            join_service_port: rack.join_service_port.into(),
         }
     }
 
@@ -4171,6 +4204,7 @@ impl InvDiscoveredRack {
             rack_id,
             rack_subnet,
             join_service_ip: self.join_service_ip.into(),
+            join_service_port: self.join_service_port.into(),
             discovered_sleds,
         })
     }
@@ -4298,35 +4332,19 @@ impl From<InvInternalDns> for InternalDnsGenerationStatus {
 
 #[cfg(test)]
 mod test {
-    use iddqd::IdOrdMap;
-    use nexus_types::inventory::{
-        DiscoveredRack, DiscoveredSled, NvmeFirmware,
-    };
-    use omicron_common::address::Ipv6Subnet;
-    use omicron_uuid_kinds::RackUuid;
-    use omicron_uuid_kinds::{CollectionKind, SledUuid, TypedUuid};
-    use sled_agent_types::multirack::SledAgentStartState;
-    use sled_hardware_types::BaseboardId;
+    use super::*;
 
     use crate::{InvDiscoveredRack, InvDiscoveredSled};
 
     use crate::InvOmicronSledConfigZoneNic;
-    use crate::{InvNvmeDiskFirmware, InvNvmeDiskFirmwareError, typed_uuid};
+    use crate::typed_uuid;
+    use omicron_common::address::SLED_AGENT_PORT;
     use omicron_common::api::external::Vni;
     use omicron_common::api::internal::shared::PrivateIpConfig;
     use omicron_common::api::internal::shared::PrivateIpv4Config;
     use omicron_common::api::internal::shared::PrivateIpv6Config;
-    use omicron_uuid_kinds::CollectionUuid;
-    use omicron_uuid_kinds::GenericUuid;
-    use omicron_uuid_kinds::OmicronSledConfigUuid;
-    use omicron_uuid_kinds::OmicronZoneUuid;
-    use sled_agent_types::inventory::NetworkInterface;
+    use omicron_uuid_kinds::{GenericUuid, TypedUuid};
     use sled_agent_types::inventory::NetworkInterfaceKind;
-    use sled_agent_types::inventory::NexusExternalIps;
-    use sled_agent_types::inventory::OmicronZoneConfig;
-    use sled_agent_types::inventory::OmicronZoneImageSource;
-    use sled_agent_types::inventory::OmicronZoneType;
-    use uuid::Uuid;
 
     #[test]
     fn test_inv_nvme_disk_firmware() {
@@ -4614,6 +4632,7 @@ mod test {
             rack_id: RackUuid::new_v4(),
             rack_subnet: Ipv6Subnet::new("fd00:1122:3344::".parse().unwrap()),
             join_service_ip: "fd00:1122:3344:101::1".parse().unwrap(),
+            join_service_port: SLED_AGENT_PORT,
             discovered_sleds: IdOrdMap::from_iter_unique(sleds)
                 .expect("sled IDs are unique"),
         }

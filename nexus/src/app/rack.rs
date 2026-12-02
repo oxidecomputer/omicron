@@ -12,6 +12,8 @@ use nexus_db_lookup::LookupPath;
 use nexus_db_model::DnsGroup;
 use nexus_db_model::INFRA_LOT;
 use nexus_db_model::InitialDnsGroup;
+use nexus_db_model::Rack;
+use nexus_db_model::RackIdentity;
 use nexus_db_queries::authz;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db;
@@ -21,6 +23,7 @@ use nexus_types::deployment::CockroachDbClusterVersion;
 use nexus_types::deployment::SledFilter;
 use nexus_types::external_api::certificate;
 use nexus_types::external_api::hardware;
+use nexus_types::external_api::multirack::UnadoptedRack;
 use nexus_types::external_api::networking;
 use nexus_types::external_api::policy;
 use nexus_types::external_api::silo;
@@ -35,8 +38,11 @@ use omicron_common::api::external::IdentityMetadataCreateParams;
 use omicron_common::api::external::InternalContext;
 use omicron_common::api::external::ListResultVec;
 use omicron_common::api::external::LookupResult;
+use omicron_common::api::external::LookupType;
 use omicron_common::api::external::Name;
 use omicron_common::api::external::NameOrId;
+use omicron_common::api::external::ResourceType;
+use omicron_common::http_client::internal_http_client;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::RackUuid;
 use oxnet::IpNet;
@@ -56,6 +62,84 @@ impl super::Nexus {
         pagparams: &DataPageParams<'_, Uuid>,
     ) -> ListResultVec<db::model::Rack> {
         self.db_datastore.rack_list(&opctx, pagparams).await
+    }
+
+    pub(crate) async fn rack_adopt(
+        &self,
+        opctx: &OpContext,
+        rack_id: RackUuid,
+    ) -> LookupResult<db::model::Rack> {
+        opctx.authorize(authz::Action::Modify, &authz::FLEET).await?;
+
+        // Idempotency check: if the rack already exists in the `rack` table
+        // then we've already adopted this rack and can return success
+        // immediately.
+        match self.rack_lookup(&opctx, &rack_id).await {
+            Ok(rack) => return Ok(rack),
+            Err(Error::ObjectNotFound { .. }) => {
+                // If the rack hasn't been adopted, fine, proceed
+            }
+            Err(lookup_err) => {
+                // Any other error is unexpected enough that we should bail
+                return Err(lookup_err);
+            }
+        };
+
+        let coll = self.inventory_load_rx().borrow().clone();
+        let Some(Some(discovered_rack)) =
+            coll.map(|c| c.discovered_racks.get(&rack_id).cloned())
+        else {
+            // We can't find the rack in the discovered racks in inventory,
+            // either because the rack is not present in the collection or
+            // because we have no collection at all. Either way, error out:
+            return Err(Error::ObjectNotFound {
+                type_name: ResourceType::Rack,
+                lookup_type: LookupType::ById(rack_id.into_untyped_uuid()),
+            });
+        };
+
+        // Now that we've found the unadopted rack in inventory, go ahead and
+        // tell the new rack's multirack join service to complete the join:
+        let ip = discovered_rack.join_service_ip;
+        let port = discovered_rack.join_service_port;
+        let url = format!("http://[{ip}]:{port}");
+        let log = self.log.new(o!("SledAgent" => url.clone()));
+        let join_service_client = sled_agent_client::Client::new_with_client(
+            &url,
+            internal_http_client(),
+            log,
+        );
+        // This request to the join service is idempotent as long as sled-agent
+        // hasn't rebooted, so if this call succeeds but we fail to get a
+        // response back and the Nexus request is retried, we can still get a
+        // success response back here and continue on:
+        match join_service_client.multirack_join_complete().await {
+            Ok(_) => (),
+            // The join service returns 409 Conflict if it has accepted a new
+            // networking configuration but hasn't finished writing it to the
+            // bootstore yet. This should resolve on its own, so tell the
+            // client to retry later rather than passing the 409 through.
+            Err(sled_agent_client::Error::ErrorResponse(response))
+                if response.status() == http::StatusCode::CONFLICT =>
+            {
+                return Err(Error::unavail(
+                    "Requested rack is busy processing a network config change",
+                ));
+            }
+            Err(err) => return Err(err.into()),
+        }
+
+        // If we didn't error out on the call to the join service, we can now go
+        // ahead and write a new row to the rack table!
+        let rack_subnet = Some(IpNetwork::from(Ipv6Network::from(
+            discovered_rack.rack_subnet,
+        )));
+        let adopted_rack = Rack {
+            identity: RackIdentity::new(rack_id),
+            initialized: true,
+            rack_subnet,
+        };
+        self.db_datastore.rack_insert(&opctx, &adopted_rack).await
     }
 
     pub(crate) async fn rack_lookup(
@@ -808,6 +892,69 @@ impl super::Nexus {
         // Retain all sleds that exist but are not in the sled table
         uninitialized_sleds.retain(|s| !sled_baseboards.contains(&s.baseboard));
         Ok(uninitialized_sleds)
+    }
+
+    /// List racks that have been discovered via inventory but which have not
+    /// yet been adopted into this regional cluster.
+    ///
+    /// Results are sorted by rack ID in ascending order, and `pagparams` is
+    /// applied to that ordering.
+    pub(crate) async fn rack_list_unadopted(
+        &self,
+        opctx: &OpContext,
+        pagparams: &DataPageParams<'_, Uuid>,
+    ) -> ListResultVec<UnadoptedRack> {
+        opctx.authorize(authz::Action::ListChildren, &authz::FLEET).await?;
+        // Note that this API is sourced from the inventory system, so it may
+        // take some time between when a new rack joins the underlay network and
+        // when that rack appears in this API output, since we won't be able to
+        // see it here until the inventory collection is refreshed. However, the
+        // results returned by this API *are* filtered so that racks which have
+        // joined the cluster do not appear in the response, hence the
+        // "unadopted" naming scheme instead of the "discovered" naming scheme
+        // used in the corresponding inventory data.
+
+        // First grab the latest inventory collection:
+        let coll = self.inventory_load_rx().borrow().clone();
+
+        let Some(coll) = coll.filter(|c| !c.discovered_racks.is_empty()) else {
+            // If we don't have any discovered racks in inventory (or haven't
+            // collected inventory at all yet, in the None case), we don't need
+            // to bother filtering out anything and can save a DB query and some
+            // other work by just short circuiting out here.
+            return Ok(Vec::new());
+        };
+
+        // Next, get all existing adopted rack IDs from the `rack` table so
+        // that we know which racks we should filter out of the discovered
+        // rack list due to them already having been adopted.
+        //
+        // We may want to properly paginate this query at some point instead
+        // of just using [`DataPageParams::max_page()`], but that may be
+        // overkill considering we're only grabbing IDs and there is an
+        // upper bound of how many racks can be in a single regional
+        // cluster.
+        let adopted_rack_ids = self
+            .datastore()
+            .rack_id_list(opctx, &DataPageParams::max_page())
+            .await?;
+
+        // Finally, use the pagination parameters to determine the correct
+        // subset of the unadopted racks to return:
+        let last_seen =
+            pagparams.marker.map(|uuid| RackUuid::from_untyped_uuid(*uuid));
+        let limit = usize::try_from(u32::from(pagparams.limit))
+            .expect("u32 should fit in usize on all supported platforms");
+
+        Ok(coll
+            .discovered_racks
+            .iter()
+            .filter(|rack| !adopted_rack_ids.contains(&rack.rack_id))
+            .filter(|rack| Some(rack.rack_id) > last_seen)
+            .take(limit)
+            .cloned()
+            .map(UnadoptedRack::from)
+            .collect())
     }
 }
 

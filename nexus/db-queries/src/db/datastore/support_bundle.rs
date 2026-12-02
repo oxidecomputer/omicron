@@ -804,6 +804,7 @@ impl DataStore {
                 include_sled_cubby_info: data_selection
                     .contains_sled_cubby_info(),
                 include_sp_dumps: data_selection.contains_sp_dumps(),
+                include_sp_components: data_selection.contains_sp_components(),
             })
             .execute_async(conn)
             .await?;
@@ -821,7 +822,8 @@ impl DataStore {
             match data {
                 BundleData::Reconfigurator
                 | BundleData::SledCubbyInfo
-                | BundleData::SpDumps => {
+                | BundleData::SpDumps
+                | BundleData::SpComponents => {
                     // Handled by flags row above.
                 }
                 BundleData::HostInfo(sleds) => {
@@ -1011,7 +1013,8 @@ mod test {
     use omicron_common::api::external::LookupType;
     use omicron_common::api::internal::shared::DatasetKind::Debug as DebugDatasetKind;
     use omicron_generation_kinds::{
-        SitrepAlertGeneration, SledConfigGeneration, SledRegistrationGeneration,
+        SitrepAlertGeneration, SitrepProblemGeneration, SledConfigGeneration,
+        SledRegistrationGeneration,
     };
     use omicron_test_utils::dev;
     use omicron_uuid_kinds::BlueprintUuid;
@@ -2348,9 +2351,11 @@ mod test {
                 next_inv_min_time_started: chrono::Utc::now(),
                 alert_generation: SitrepAlertGeneration::new(),
                 support_bundle_generation,
+                problem_generation: SitrepProblemGeneration::new(),
             },
             cases: Default::default(),
             ereports_by_id: Default::default(),
+            problems: Default::default(),
         }
     }
 

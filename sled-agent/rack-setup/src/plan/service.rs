@@ -17,6 +17,7 @@ use internal_dns_types::config::{
 };
 use internal_dns_types::names::ServiceName;
 use nexus_types::deployment::LastAllocatedSubnetIpOffset;
+use nexus_types::deployment::ReflectsCollection;
 use nexus_types::deployment::{
     Blueprint, BlueprintDatasetConfig, BlueprintDatasetDisposition,
     BlueprintHostPhase2DesiredSlots, BlueprintMeasurements,
@@ -74,6 +75,7 @@ use sled_agent_types::inventory::NetworkInterface;
 use sled_agent_types::inventory::NetworkInterfaceKind;
 use sled_agent_types::inventory::SourceNatConfigError;
 use sled_agent_types::inventory::SourceNatConfigGeneric;
+use sled_agent_types::inventory::WicketSshAuth;
 use sled_agent_types::inventory::{Inventory, OmicronZoneDataset, SledRole};
 use sled_agent_types::sled::StartSledAgentRequest;
 use slog::Logger;
@@ -138,7 +140,7 @@ pub enum PlanError {
     InvalidPrivateIpConfig(#[from] PrivateIpConfigError),
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SledConfig {
     /// Control plane disks configured for this sled
     pub disks: IdOrdMap<BlueprintPhysicalDiskConfig>,
@@ -148,6 +150,11 @@ pub struct SledConfig {
 
     /// zones configured for this sled
     pub zones: IdOrdMap<BlueprintZoneConfig>,
+
+    /// Initial wicket SSH auth setting
+    ///
+    /// This setting will be the same for all sleds.
+    pub wicket_ssh_auth: WicketSshAuth,
 }
 
 impl SledConfig {
@@ -933,6 +940,7 @@ impl ServicePlan {
                         BlueprintHostPhase2DesiredSlots::current_contents(),
                     remove_mupdate_override: None,
                     measurements: BlueprintMeasurements::InstallDataset,
+                    wicket_ssh_auth: sled_config.wicket_ssh_auth.clone(),
                 },
             );
         }
@@ -943,6 +951,7 @@ impl ServicePlan {
             sleds: blueprint_sleds,
             pending_mgs_updates: PendingMgsUpdates::new(),
             parent_blueprint_id: None,
+            reflects_collection: ReflectsCollection::Indeterminate,
             internal_dns_version: self.dns_config.generation,
             // We don't configure external DNS during RSS, so set it to an
             // initial generation of 1. Nexus will bump this up when it updates
@@ -1050,7 +1059,16 @@ impl SledInfo {
             u2_zpool_allocators: HashMap::new(),
             is_scrimlet,
             addr_alloc: AddressBumpAllocator::new(sled_id, subnet),
-            request: Default::default(),
+            request: SledConfig {
+                disks: IdOrdMap::new(),
+                datasets: BTreeMap::new(),
+                zones: IdOrdMap::new(),
+                // Every sled starts out with the initial wicket SSH auth
+                // setting (generation 1, unauthenticated). If we do future work
+                // to allow an operator to specify some other value as a part of
+                // RSS, it will need to be assigned generation 2.
+                wicket_ssh_auth: WicketSshAuth::initial(),
+            },
         }
     }
 
@@ -1356,6 +1374,7 @@ mod tests {
     use sled_agent_types::inventory::OmicronFileSourceResolverInventory;
     use sled_agent_types::inventory::SledCpuFamily;
     use sled_agent_types::inventory::SvcsEnabledNotOnlineResult;
+    use sled_agent_types::inventory::WicketSshAuthStatus;
     use sled_hardware_types::BaseboardId;
 
     const DISK_COUNT: usize = 10;
@@ -1543,7 +1562,8 @@ mod tests {
                     serial: format!("test-{sled_index}-{i}"),
                 },
                 variant: DiskVariant::U2,
-                slot: i as i64,
+                pcie_slot: i as i64,
+                location: None,
                 active_firmware_slot: 0,
                 next_active_firmware_slot: None,
                 number_of_firmware_slots: 8,
@@ -1582,6 +1602,7 @@ mod tests {
                     SvcsEnabledNotOnlineResult::DataUnavailable,
                 reference_measurements: IdOrdMap::new(),
                 fmd: Ok(FmdInventory::default()),
+                wicket_ssh_auth_status: WicketSshAuthStatus::NoSwitchZone,
             },
             is_scrimlet,
         )
