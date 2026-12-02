@@ -27,6 +27,9 @@ use crate::config::SidecarRevision;
 use crate::ddm_reconciler::DdmReconciler;
 use crate::metrics::MetricsRequestQueue;
 use crate::profile::*;
+use crate::sush::{
+    SUSH_PROXY_CERT_CHAIN_PATH, SUSH_PROXY_KEY_PATH, generate_proxy_identity,
+};
 use camino::{Utf8Path, Utf8PathBuf};
 use clickhouse_admin_types::CLICKHOUSE_KEEPER_CONFIG_DIR;
 use clickhouse_admin_types::CLICKHOUSE_KEEPER_CONFIG_FILE;
@@ -61,6 +64,7 @@ use omicron_common::address::MGS_PORT;
 use omicron_common::address::NTP_ADMIN_PORT;
 use omicron_common::address::RACK_PREFIX_LENGTH;
 use omicron_common::address::SLED_PREFIX_LENGTH;
+use omicron_common::address::SUSH_PROXY_PORT;
 use omicron_common::address::TFPORTD_PORT;
 use omicron_common::address::WICKETD_COMMISSION_PORT;
 use omicron_common::address::WICKETD_NEXUS_PROXY_PORT;
@@ -81,6 +85,9 @@ use sled_agent_config_reconciler::PathInPool;
 use sled_agent_resolvable_files::{
     ZoneImageSourceResolver, ramdisk_file_source,
 };
+use sled_agent_scrimlet_reconcilers::WicketSshAuthReconciler;
+use sled_agent_scrimlet_reconcilers::WicketSshAuthReconcilerError;
+use sled_agent_scrimlet_reconcilers::sshd_smf;
 use sled_agent_types::inventory::{
     OmicronZoneConfig, OmicronZoneType, ZoneKind,
 };
@@ -260,6 +267,9 @@ pub enum Error {
 
     #[error("internal error: sled-agent started multiple times")]
     SledAgentStartedMultipleTimes,
+
+    #[error("failed to configure wicket SSH auth when booting switch zone")]
+    ConfigureWicketSshAuthWhenBooting(#[source] WicketSshAuthReconcilerError),
 }
 
 impl Error {
@@ -442,6 +452,25 @@ enum SwitchService {
     MgDdm { mode: String, baseboard: Baseboard },
     Mgd,
     SpSim,
+    SushProxy { tls: SushProxyTls, baseboard: Baseboard },
+}
+
+/// How the sush proxy authenticates itself to clients.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SushProxyTls {
+    /// An ephemeral key the RoT vouches for at zone startup.
+    RotVouched,
+    /// No authentication. For development images only, which have no RoT.
+    Insecure,
+}
+
+impl SushProxyTls {
+    fn as_str(&self) -> &'static str {
+        match self {
+            SushProxyTls::RotVouched => "rot-vouched",
+            SushProxyTls::Insecure => "insecure",
+        }
+    }
 }
 
 impl illumos_utils::smf_helper::Service for SwitchService {
@@ -457,6 +486,7 @@ impl illumos_utils::smf_helper::Service for SwitchService {
             SwitchService::MgDdm { .. } => "mg-ddm",
             SwitchService::Mgd => "mgd",
             SwitchService::SpSim => "sp-sim",
+            SwitchService::SushProxy { .. } => "sush-proxy",
         }
     }
     fn smf_name(&self) -> String {
@@ -582,6 +612,7 @@ pub struct ServiceManagerInner {
     sled_info: OnceLock<SledAgentInfo>,
     switch_zone_bootstrap_address: Ipv6Addr,
     zone_image_resolver: ZoneImageSourceResolver,
+    wicket_ssh_auth_reconciler: Arc<WicketSshAuthReconciler>,
     system_api: Box<dyn SystemApi>,
 }
 
@@ -613,6 +644,8 @@ impl ServiceManager {
     /// - `sidecar_revision`: Rev of attached sidecar, if present.
     /// - `switch_zone_maghemite_links`: List of physical links on which
     ///    maghemite should listen.
+    /// - `wicket_ssh_auth_reconciler`: Handle to the task responsible for
+    ///    configuring wicket SSH auth settings within the switch zone.
     /// - `zone_image_resolver`: how to find Omicron zone images
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -622,6 +655,7 @@ impl ServiceManager {
         sled_mode: SledMode,
         sidecar_revision: SidecarRevision,
         switch_zone_maghemite_links: Vec<PhysicalLink>,
+        wicket_ssh_auth_reconciler: Arc<WicketSshAuthReconciler>,
         zone_image_resolver: ZoneImageSourceResolver,
     ) -> Self {
         Self::new_inner(
@@ -632,6 +666,7 @@ impl ServiceManager {
             sidecar_revision,
             switch_zone_maghemite_links,
             zone_image_resolver,
+            wicket_ssh_auth_reconciler,
             RealSystemApi::new(),
         )
     }
@@ -645,6 +680,7 @@ impl ServiceManager {
         sidecar_revision: SidecarRevision,
         switch_zone_maghemite_links: Vec<PhysicalLink>,
         zone_image_resolver: ZoneImageSourceResolver,
+        wicket_ssh_auth_reconciler: Arc<WicketSshAuthReconciler>,
         system_api: Box<dyn SystemApi>,
     ) -> Self {
         let log = log.new(o!("component" => "ServiceManager"));
@@ -679,6 +715,7 @@ impl ServiceManager {
                 switch_zone_bootstrap_address: bootstrap_networking
                     .switch_zone_bootstrap_ip,
                 zone_image_resolver,
+                wicket_ssh_auth_reconciler,
                 system_api,
             }),
         }
@@ -1333,8 +1370,10 @@ impl ServiceManager {
         config: &OmicronZoneConfig,
         installed_zone: InstalledZone,
     ) -> Result<RunningZone, Error> {
-        let disabled_ssh_service = ServiceBuilder::new("network/ssh")
-            .add_instance(ServiceInstanceBuilder::new("default").disable());
+        let disabled_ssh_service = ServiceBuilder::new(sshd_smf::SERVICE_NAME)
+            .add_instance(
+                ServiceInstanceBuilder::new(sshd_smf::INSTANCE_NAME).disable(),
+            );
 
         let disabled_dns_client_service =
             ServiceBuilder::new(DnsService::Client.service_name())
@@ -2350,6 +2389,16 @@ impl ServiceManager {
         bootstrap_name_and_address: Option<(String, Ipv6Addr)>,
         device_names: &[String],
     ) -> Result<RunningZone, Error> {
+        // Configure wicket SSH auth before proceeding with switch zone boot;
+        // this ensures we always apply our latest-known auth settings before
+        // wicket is accessible (even if we're cold booting).
+        let wicket_ssh_auth_reconciler_guard = self
+            .inner
+            .wicket_ssh_auth_reconciler
+            .configure_switch_zone_before_boot(&installed_zone)
+            .await
+            .map_err(Error::ConfigureWicketSshAuthWhenBooting)?;
+
         let SwitchZoneConfig { id, services, addresses, .. } = config;
 
         let disabled_dns_client_service =
@@ -2392,6 +2441,7 @@ impl ServiceManager {
         let mut mgd_service = ServiceBuilder::new("oxide/mgd");
         let mut mg_ddm_service = ServiceBuilder::new("oxide/mg-ddm");
         let mut uplink_service = ServiceBuilder::new("oxide/uplink");
+        let mut sush_proxy_service = ServiceBuilder::new("oxide/sush-proxy");
 
         let mut switch_zone_setup_config = PropertyGroupBuilder::new("config")
             .add_property(
@@ -2466,6 +2516,60 @@ impl ServiceManager {
                 }
                 SwitchService::SpSim => {
                     info!(self.inner.log, "Setting up Simulated SP service");
+                }
+                SwitchService::SushProxy { tls, baseboard } => {
+                    info!(self.inner.log, "Setting up sush-proxy service");
+                    if let SushProxyTls::RotVouched = tls {
+                        if let Err(err) = generate_proxy_identity(
+                            &self.inner.log,
+                            &installed_zone.root(),
+                        )
+                        .await
+                        {
+                            error!(
+                                self.inner.log,
+                                "failed to generate the sush proxy TLS identity";
+                                "error" => #%err,
+                            );
+                        }
+                    }
+                    let config = PropertyGroupBuilder::new("config")
+                        // Bind `::` so the proxy serves all interfaces,
+                        // particularly the tech ports.
+                        .add_property(
+                            "address",
+                            "astring",
+                            &format!("[::]:{SUSH_PROXY_PORT}"),
+                        )
+                        .add_property(
+                            "mgs-address",
+                            "astring",
+                            &format!("[::1]:{MGS_PORT}"),
+                        )
+                        .add_property("tls", "astring", tls.as_str())
+                        .add_property(
+                            "home",
+                            "astring",
+                            &format!(
+                                "{}:{}",
+                                baseboard.model(),
+                                baseboard.identifier()
+                            ),
+                        )
+                        .add_property(
+                            "priv-key",
+                            "astring",
+                            SUSH_PROXY_KEY_PATH,
+                        )
+                        .add_property(
+                            "cert-chain",
+                            "astring",
+                            SUSH_PROXY_CERT_CHAIN_PATH,
+                        );
+                    sush_proxy_service = sush_proxy_service.add_instance(
+                        ServiceInstanceBuilder::new("default")
+                            .add_property_group(config),
+                    );
                 }
                 SwitchService::Wicketd { baseboard } => {
                     info!(self.inner.log, "Setting up wicketd service");
@@ -2989,7 +3093,8 @@ impl ServiceManager {
             .add_service(pumpkind_service)
             .add_service(mgd_service)
             .add_service(mg_ddm_service)
-            .add_service(uplink_service);
+            .add_service(uplink_service)
+            .add_service(sush_proxy_service);
 
         // If we have the rack subnet, also set up /etc/resolv.conf.
         if let Some(info) = info {
@@ -3001,7 +3106,9 @@ impl ServiceManager {
             |err| Error::io("Failed to setup Switch zone profile", err),
         )?;
 
-        Ok(RunningZone::boot(installed_zone).await?)
+        let running_zone = RunningZone::boot(installed_zone).await?;
+        wicket_ssh_auth_reconciler_guard.mark_zone_booted();
+        Ok(running_zone)
     }
 
     // Attempt to start a single Omicron zone.
@@ -3123,6 +3230,10 @@ impl ServiceManager {
                         mode: "transit".to_string(),
                         baseboard: baseboard.clone(),
                     },
+                    SwitchService::SushProxy {
+                        tls: SushProxyTls::RotVouched,
+                        baseboard: baseboard.clone(),
+                    },
                 ]
             }
 
@@ -3146,6 +3257,10 @@ impl ServiceManager {
                         asic,
                     },
                     SwitchService::SpSim,
+                    SwitchService::SushProxy {
+                        tls: SushProxyTls::Insecure,
+                        baseboard: baseboard.clone(),
+                    },
                 ]
             }
 
@@ -3180,6 +3295,10 @@ impl ServiceManager {
                         asic,
                     },
                     SwitchService::SpSim,
+                    SwitchService::SushProxy {
+                        tls: SushProxyTls::Insecure,
+                        baseboard: baseboard.clone(),
+                    },
                 ]
             }
         };
@@ -3551,6 +3670,9 @@ impl ServiceManager {
                         SwitchService::SpSim => {
                             // nothing to configure
                         }
+                        SwitchService::SushProxy { .. } => {
+                            // nothing to configure
+                        }
                         SwitchService::Mgd => {
                             info!(self.inner.log, "configuring mgd service");
                             smfh.delpropvalue_default_instance(
@@ -3687,6 +3809,7 @@ impl ServiceManager {
             (SwitchZoneState::Initializing { worker, .. }, None) => {
                 info!(log, "Disabling {zone_typestr} zone (was initializing)");
                 worker.take().unwrap().stop().await;
+                self.inner.wicket_ssh_auth_reconciler.mark_zone_uninstalled();
                 *sled_zone = SwitchZoneState::Disabled;
             }
             (SwitchZoneState::Running { zone, .. }, None) => {
@@ -3711,6 +3834,7 @@ impl ServiceManager {
                 }
 
                 let _ = zone.stop().await;
+                self.inner.wicket_ssh_auth_reconciler.mark_zone_uninstalled();
                 *sled_zone = SwitchZoneState::Disabled;
             }
         }

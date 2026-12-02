@@ -1343,6 +1343,8 @@ pub struct DiscoveredRack {
     pub rack_subnet: Ipv6Subnet<RACK_PREFIX_LENGTH>,
     /// Underlay address of the sled running the multirack join service.
     pub join_service_ip: Ipv6Addr,
+    /// Listen port of the sled agent running the multirack join service.
+    pub join_service_port: u16,
     /// Sleds on this rack that we've discovered via the join service.
     pub discovered_sleds: IdOrdMap<DiscoveredSled>,
 }

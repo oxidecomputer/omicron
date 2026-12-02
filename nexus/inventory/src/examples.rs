@@ -32,6 +32,7 @@ use nexus_types::inventory::ZpoolName;
 use omicron_cockroach_metrics::MetricValue;
 use omicron_cockroach_metrics::PrometheusMetrics;
 use omicron_common::address::Ipv6Subnet;
+use omicron_common::address::SLED_AGENT_PORT;
 use omicron_common::api::external::ByteCount;
 use omicron_common::disk::DatasetKind;
 use omicron_common::disk::DatasetName;
@@ -81,6 +82,8 @@ use sled_agent_types::inventory::SvcEnabledNotOnlineState;
 use sled_agent_types::inventory::SvcsEnabledNotOnline;
 use sled_agent_types::inventory::SvcsEnabledNotOnlineResult;
 use sled_agent_types::inventory::SvcsError;
+use sled_agent_types::inventory::WicketSshAuth;
+use sled_agent_types::inventory::WicketSshAuthStatus;
 use sled_agent_types::inventory::ZpoolHealth;
 use sled_agent_types::resolvable_files::MeasurementManifestStatus;
 use sled_agent_types::resolvable_files::MupdateOverrideNonBootInfo;
@@ -476,6 +479,7 @@ pub fn representative() -> Representative {
         host_phase_2: HostPhase2DesiredSlots::current_contents(),
         measurements: Default::default(),
         update_disposition: OmicronSledUpdateDisposition::Available,
+        wicket_ssh_auth: WicketSshAuth::initial(),
     };
     let sled16 = OmicronSledConfig {
         generation: SledConfigGeneration::from_untyped_generation(
@@ -488,6 +492,7 @@ pub fn representative() -> Representative {
         host_phase_2: HostPhase2DesiredSlots::current_contents(),
         measurements: Default::default(),
         update_disposition: OmicronSledUpdateDisposition::Available,
+        wicket_ssh_auth: WicketSshAuth::initial(),
     };
     let sled17 = OmicronSledConfig {
         generation: SledConfigGeneration::from_untyped_generation(
@@ -500,6 +505,7 @@ pub fn representative() -> Representative {
         host_phase_2: HostPhase2DesiredSlots::current_contents(),
         measurements: Default::default(),
         update_disposition: OmicronSledUpdateDisposition::Evacuating,
+        wicket_ssh_auth: WicketSshAuth::initial(),
     };
 
     // Create iterator producing fixed IDs.
@@ -828,6 +834,7 @@ pub fn representative() -> Representative {
             rack_id: RackUuid::new_v4(),
             rack_subnet: Ipv6Subnet::new("fd00:5566:7788::".parse().unwrap()),
             join_service_ip: "fd00:5566:7788:101::1".parse().unwrap(),
+            join_service_port: SLED_AGENT_PORT,
             discovered_sleds: id_ord_map! {
                 discovered_sled(
                     "discovered-sled-started",
@@ -856,6 +863,7 @@ pub fn representative() -> Representative {
             rack_id: RackUuid::new_v4(),
             rack_subnet: Ipv6Subnet::new("fd00:99aa:bbcc::".parse().unwrap()),
             join_service_ip: "fd00:99aa:bbcc:101::1".parse().unwrap(),
+            join_service_port: SLED_AGENT_PORT,
             discovered_sleds: id_ord_map! {},
         })
         .unwrap();
@@ -1381,5 +1389,6 @@ pub fn sled_agent(
         smf_services_enabled_not_online,
         reference_measurements,
         fmd,
+        wicket_ssh_auth_status: WicketSshAuthStatus::NoSwitchZone,
     }
 }
