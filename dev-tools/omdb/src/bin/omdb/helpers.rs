@@ -8,9 +8,11 @@ use anyhow::bail;
 use chrono::DateTime;
 use chrono::Utc;
 use clap::ColorChoice;
+use nexus_types::sled_expunge::SledExpungeSpSlotSource;
 use reedline::DefaultPrompt;
 use reedline::DefaultPromptSegment;
 use reedline::Reedline;
+use std::fmt;
 use supports_color::Stream;
 
 pub(crate) const CONNECTION_OPTIONS_HEADING: &str = "Connection Options";
@@ -48,6 +50,18 @@ pub(crate) fn display_option_blank<T: std::fmt::Display>(
     opt: &Option<T>,
 ) -> String {
     opt.as_ref().map(|x| x.to_string()).unwrap_or_else(|| "".to_string())
+}
+
+pub(crate) struct SledCubbyDisplay {
+    pub(crate) slot: u16,
+    pub(crate) source: SledExpungeSpSlotSource,
+}
+
+impl fmt::Display for SledCubbyDisplay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { slot, source } = self;
+        write!(f, "cubby {slot} (source: {source})")
+    }
 }
 
 /// Display the string `<INVALID>` for an Option<T> if it's None.
