@@ -32,6 +32,7 @@ use nexus_db_errors::public_error_from_diesel;
 use nexus_db_errors::public_error_from_diesel_lookup;
 use nexus_db_lookup::DbConnection;
 use nexus_db_model::ArtifactHash;
+use nexus_db_model::DbTypedUuid;
 use nexus_db_model::HwM2Slot;
 use nexus_db_model::InvClickhouseKeeperMembership;
 use nexus_db_model::InvCockroachStatus;
@@ -120,6 +121,8 @@ use omicron_common::api::external::ResourceType;
 use omicron_common::bail_unless;
 use omicron_uuid_kinds::CollectionUuid;
 use omicron_uuid_kinds::DatasetUuid;
+use omicron_uuid_kinds::DbBaseboardKind;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::OmicronSledConfigUuid;
 use omicron_uuid_kinds::OmicronZoneUuid;
@@ -141,6 +144,7 @@ use sled_agent_types::inventory::SvcEnabledNotOnline;
 use sled_agent_types::inventory::SvcsEnabledNotOnline;
 use sled_agent_types::inventory::SvcsEnabledNotOnlineResult;
 use sled_agent_types::inventory::SvcsError;
+use sled_agent_types::inventory::WicketSshAuth;
 use sled_agent_types::inventory::ZoneArtifactInventory;
 use sled_hardware_types::BaseboardId;
 use slog_error_chain::InlineErrorChain;
@@ -3161,7 +3165,7 @@ impl DataStore {
         &self,
         opctx: &OpContext,
         baseboard_id: &BaseboardId,
-    ) -> Result<Uuid, Error> {
+    ) -> Result<DbBaseboardUuid, Error> {
         opctx.authorize(authz::Action::Read, &authz::INVENTORY).await?;
         let conn = self.pool_connection_authorized(opctx).await?;
         use nexus_db_schema::schema::hw_baseboard_id::dsl;
@@ -3169,8 +3173,9 @@ impl DataStore {
             .filter(dsl::serial_number.eq(baseboard_id.serial_number.clone()))
             .filter(dsl::part_number.eq(baseboard_id.part_number.clone()))
             .select(dsl::id)
-            .first_async::<Uuid>(&*conn)
+            .first_async::<DbTypedUuid<DbBaseboardKind>>(&*conn)
             .await
+            .map(DbBaseboardUuid::from)
             .map_err(|e| {
                 public_error_from_diesel_lookup(
                     e,
@@ -4191,6 +4196,12 @@ impl DataStore {
                                 update_disposition: sled_config
                                     .update_disposition
                                     .into(),
+                                // TODO omicron#11821 We should store the
+                                // wicket SSH auth reported in inventory in
+                                // the DB. For now we return the initial value
+                                // in all inventory reports (it's the only value
+                                // any sled-agent can report anyway).
+                                wicket_ssh_auth: WicketSshAuth::initial(),
                             },
                         })
                         .map_err(|e| {
@@ -5922,30 +5933,44 @@ impl ConfigReconcilerRows {
     ) -> anyhow::Result<OmicronSledConfigUuid> {
         let sled_config_id = OmicronSledConfigUuid::new_v4();
 
+        let OmicronSledConfig {
+            generation,
+            disks,
+            datasets,
+            zones,
+            remove_mupdate_override,
+            host_phase_2,
+            measurements,
+            update_disposition,
+            // TODO omicron#11821 We should store the wicket SSH auth reported
+            // in each sled config.
+            wicket_ssh_auth: _,
+        } = config;
+
         self.sled_configs.push(InvOmicronSledConfig::new(
             collection_id,
             sled_config_id,
-            config.generation,
-            config.remove_mupdate_override,
-            config.host_phase_2.clone(),
-            config.measurements.clone(),
-            config.update_disposition,
+            *generation,
+            *remove_mupdate_override,
+            host_phase_2.clone(),
+            measurements.clone(),
+            *update_disposition,
         ));
-        self.disks.extend(config.disks.iter().map(|disk| {
+        self.disks.extend(disks.iter().map(|disk| {
             InvOmicronSledConfigDisk::new(
                 collection_id,
                 sled_config_id,
                 disk.clone(),
             )
         }));
-        self.datasets.extend(config.datasets.iter().map(|dataset| {
+        self.datasets.extend(datasets.iter().map(|dataset| {
             InvOmicronSledConfigDataset::new(
                 collection_id,
                 sled_config_id,
                 dataset,
             )
         }));
-        for zone in &config.zones {
+        for zone in zones {
             self.zones.push(InvOmicronSledConfigZone::new(
                 collection_id,
                 sled_config_id,

@@ -1565,6 +1565,7 @@ pub mod test {
                 anti_affinity_groups: Vec::new(),
                 multicast_groups: Vec::new(),
                 enable_jumbo_frames: false,
+                stop_timeout_seconds: Default::default(),
             },
             boundary_switches: HashSet::from([SwitchSlot::Switch0]),
         }

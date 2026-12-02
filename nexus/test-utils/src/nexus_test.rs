@@ -14,6 +14,7 @@ use crate::starter::start_sled_agent;
 use anyhow::Context;
 #[cfg(feature = "omicron-dev")]
 use anyhow::Result;
+use anyhow::bail;
 use camino::Utf8Path;
 #[cfg(feature = "omicron-dev")]
 use camino::Utf8PathBuf;
@@ -45,15 +46,18 @@ use omicron_uuid_kinds::BlueprintUuid;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SledUuid;
+use oxide_update_engine_types::spec::merge_anyhow_list;
 use oximeter_collector::Oximeter;
 use oximeter_producer::Server as ProducerServer;
 use sled_agent_types::early_networking::SwitchSlot;
 use sled_agent_types::inventory::SledRole;
 use slog::debug;
 use slog::info;
+use sp_sim::SimRack;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::net::Ipv6Addr;
+use std::net::{Ipv6Addr, SocketAddrV6};
+use std::ops::DerefMut;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use transient_dns_server::TransientDnsServer;
@@ -139,9 +143,11 @@ pub struct ControlPlaneTestContext<N> {
     pub oximeter: Oximeter,
     pub producer: ProducerServer,
     pub gateway: BTreeMap<SwitchSlot, GatewayTestContext>,
+    pub(crate) simrack: Option<Arc<SimRack>>,
     /// All dpd instances, whether currently running or not, indexed by switch
     /// slot.
-    pub dendrite: RwLock<HashMap<SwitchSlot, dev::dendrite::DendriteInstance>>,
+    pub(crate) dendrite:
+        RwLock<HashMap<SwitchSlot, dev::dendrite::DendriteInstance>>,
     pub mgd: HashMap<SwitchSlot, dev::maghemite::MgdInstance>,
     pub ddm: HashMap<SwitchSlot, dev::maghemite::DdmInstance>,
     pub external_dns_zone_name: String,
@@ -417,11 +423,7 @@ impl<N: NexusServer> ControlPlaneTestContext<N> {
         self.gateway
             .values()
             // because all gateways in a given `ControlPlaneTestContext` share
-            // the same sp-sim config, just pick the first one.
-            //
-            // N.B. that if this changes in the future (such as if we add
-            // support for simulating management network partitions?) this may
-            // become wrong!
+            // one simulated rack, just pick the first one.
             .next()
             .map(|gwctx| gwctx.simrack.num_sps())
             .unwrap_or(0)
@@ -564,6 +566,7 @@ impl<N: NexusServer> ControlPlaneTestContext<N> {
             &format!("http://{}", self.internal_client.bind_address),
             self.internal_client.client_log.clone(),
         )
+        .expect("Nexus internal client")
     }
 
     pub fn lockstep_client(&self) -> nexus_lockstep_client::Client {
@@ -571,6 +574,66 @@ impl<N: NexusServer> ControlPlaneTestContext<N> {
             &format!("http://{}", self.lockstep_client.bind_address),
             self.lockstep_client.client_log.clone(),
         )
+        .expect("Nexus lockstep client")
+    }
+
+    /// Return the Dendrite proxy port for this slot.
+    ///
+    /// Returns `None` if the slot is empty or the instance is checked out by
+    /// another caller.
+    pub fn dendrite_port(&self, switch_slot: SwitchSlot) -> Option<u16> {
+        self.dendrite
+            .read()
+            .unwrap()
+            .get(&switch_slot)
+            .map(dev::dendrite::DendriteInstance::port)
+    }
+
+    /// Return the address that the current dpd process for this slot listens
+    /// on.
+    ///
+    /// Returns `None` if the slot is empty, the instance is checked out by
+    /// another caller, or dpd has been stopped. Use the address only until the
+    /// process stops.
+    pub fn dendrite_backend_address(
+        &self,
+        switch_slot: SwitchSlot,
+    ) -> Option<SocketAddrV6> {
+        self.dendrite
+            .read()
+            .unwrap()
+            .get(&switch_slot)
+            .and_then(dev::dendrite::DendriteInstance::dpd_backend_address)
+    }
+
+    /// Take the Dendrite instance out of its switch slot.
+    ///
+    /// The guard provides mutable access to the instance without holding
+    /// the map lock. Dropping the guard puts the instance back into its
+    /// original slot.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the instance is missing or already checked out by another
+    /// caller.
+    fn checkout_dendrite(
+        &self,
+        switch_slot: SwitchSlot,
+    ) -> impl DerefMut<Target = dev::dendrite::DendriteInstance> + '_ {
+        let instances = &self.dendrite;
+        let dendrite = instances.write().unwrap().remove(&switch_slot);
+        let dendrite = dendrite.unwrap_or_else(|| {
+            panic!(
+                "a dendrite instance should exist \
+                 for switch slot {switch_slot:?}"
+            );
+        });
+        scopeguard::guard(dendrite, move |dendrite| {
+            instances
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(switch_slot, dendrite);
+        })
     }
 
     /// Stop a Dendrite instance for testing failure scenarios.
@@ -585,15 +648,7 @@ impl<N: NexusServer> ControlPlaneTestContext<N> {
         debug!(log, "Stopping Dendrite"; "switch_slot" => ?switch_slot);
 
         // Extract from mutex first to avoid holding lock across await
-        let mut dendrite =
-            self.dendrite.write().unwrap().remove(&switch_slot).unwrap_or_else(
-                || {
-                    panic!(
-                        "a dendrite instance should exist \
-                         for switch slot {switch_slot:?}"
-                    );
-                },
-            );
+        let mut dendrite = self.checkout_dendrite(switch_slot);
 
         let prior_dpd_state = dendrite.stop_dpd().await.unwrap();
         assert_eq!(
@@ -601,7 +656,67 @@ impl<N: NexusServer> ControlPlaneTestContext<N> {
             dev::dendrite::PriorDpdState::Running,
             "dendrite should have been running before stop_dendrite"
         );
-        self.dendrite.write().unwrap().insert(switch_slot, dendrite);
+    }
+
+    /// Cut off Nexus access to dpd through the proxy while dpd keeps running.
+    ///
+    /// The proxy refuses new connections and resets open ones. dpd can still
+    /// contact Nexus and finish requests it has already received. Use
+    /// [`crate::dpd_backend_client_for_switch`] to inspect switch state.
+    ///
+    /// [`Self::restart_dendrite`] points the proxy at the new dpd process and
+    /// resumes forwarding.
+    ///
+    /// # Panics
+    ///
+    /// - The slot contains no Dendrite instance or another caller has it
+    ///   already checked out.
+    /// - dpd is stopped.
+    /// - The proxy is not forwarding to the running dpd process, e.g., because
+    ///   it is already isolated.
+    /// - Isolation exceeds [`dev::dendrite::DENDRITE_ISOLATE_TIMEOUT`].
+    ///
+    /// # Cancel safety
+    ///
+    /// Dropping the future during retargeting puts the running dpd instance
+    /// back into its slot. If the proxy has already switched to refusing
+    /// connections, it remains isolated. In this case, the connection tasks
+    /// still close their sockets.
+    pub async fn isolate_dendrite(&self, switch_slot: SwitchSlot) {
+        use slog::debug;
+        let log = &self.logctx.log;
+        debug!(log, "Isolating Dendrite"; "switch_slot" => ?switch_slot);
+
+        let dendrite = self.checkout_dendrite(switch_slot);
+        tokio::time::timeout(
+            dev::dendrite::DENDRITE_ISOLATE_TIMEOUT,
+            dendrite.isolate_dpd(),
+        )
+        .await
+        .expect("isolated dpd within timeout")
+        .unwrap();
+    }
+
+    /// Reconnect a Dendrite instance isolated with [`Self::isolate_dendrite`].
+    ///
+    /// # Panics
+    ///
+    /// - The slot contains no Dendrite instance or another caller has it
+    ///   already checked out.
+    /// - dpd is stopped.
+    /// - The proxy is already forwarding connections.
+    ///
+    /// # Cancel safety
+    ///
+    /// Dropping the future while it waits to retarget the proxy returns the
+    /// instance to its slot and leaves the current target in place.
+    pub async fn reconnect_dendrite(&self, switch_slot: SwitchSlot) {
+        use slog::debug;
+        let log = &self.logctx.log;
+        debug!(log, "Reconnecting Dendrite"; "switch_slot" => ?switch_slot);
+
+        let dendrite = self.checkout_dendrite(switch_slot);
+        dendrite.reconnect_dpd().await.unwrap();
     }
 
     /// Restart a Dendrite instance for testing drift correction scenarios.
@@ -626,15 +741,7 @@ impl<N: NexusServer> ControlPlaneTestContext<N> {
         // Extract from mutex first to avoid holding the lock across an await
         // point. This does mean that while restart_dendrite is running, other
         // code wouldn't be able to find the dpd instance via the switch slot.
-        let mut dendrite =
-            self.dendrite.write().unwrap().remove(&switch_slot).unwrap_or_else(
-                || {
-                    panic!(
-                        "a dendrite instance should exist \
-                         for switch slot {switch_slot:?}"
-                    );
-                },
-            );
+        let mut dendrite = self.checkout_dendrite(switch_slot);
         let port = dendrite.port();
         debug!(log, "Restarting dpd behind its proxy"; "port" => port);
 
@@ -666,33 +773,84 @@ impl<N: NexusServer> ControlPlaneTestContext<N> {
         )
         .await
         .expect("contacted dpd within timeout after restart");
-
-        self.dendrite.write().unwrap().insert(switch_slot, dendrite);
     }
 
     pub async fn teardown(mut self) {
+        let mut errors = Vec::new();
         self.server.close().await;
-        self.database.cleanup().await.unwrap();
-        self.clickhouse.cleanup().await.unwrap();
+        errors.extend(
+            self.database
+                .cleanup()
+                .await
+                .context("cleaning up CockroachDB")
+                .err(),
+        );
+        errors.extend(
+            self.clickhouse
+                .cleanup()
+                .await
+                .context("cleaning up ClickHouse")
+                .err(),
+        );
 
+        // TODO: The sled agent and gateway teardowns panic internally. They
+        // should bubble up errors instead, like all the other teardown steps,
+        // and be added to the list of errors.
         for sled_agent in self.sled_agents {
             sled_agent.teardown().await;
         }
 
-        self.oximeter.close().await.unwrap();
-        self.producer.close().await.unwrap();
+        errors.extend(
+            self.oximeter.close().await.context("closing oximeter").err(),
+        );
+        errors.extend(
+            self.producer
+                .close()
+                .await
+                .context("closing the test metric producer")
+                .err(),
+        );
         for (_, gateway) in self.gateway {
             gateway.teardown().await;
         }
-        for (_, dendrite) in self.dendrite.into_inner().unwrap() {
-            dendrite.cleanup().await.unwrap();
+        errors.extend(
+            teardown_shared_simrack(self.simrack)
+                .await
+                .context("tearing down the simulated SP rack")
+                .err(),
+        );
+        for (switch_slot, dendrite) in self.dendrite.into_inner().unwrap() {
+            errors.extend(
+                dendrite
+                    .cleanup()
+                    .await
+                    .with_context(|| {
+                        format!("cleaning up dendrite for {switch_slot:?}")
+                    })
+                    .err(),
+            );
         }
-        for (_, mut mgd) in self.mgd {
-            mgd.cleanup().await.unwrap();
+        for (switch_slot, mut mgd) in self.mgd {
+            errors.extend(
+                mgd.cleanup()
+                    .await
+                    .with_context(|| {
+                        format!("cleaning up mgd for {switch_slot:?}")
+                    })
+                    .err(),
+            );
         }
-        for (_, mut ddm) in self.ddm {
-            ddm.cleanup().await.unwrap();
+        for (switch_slot, mut ddm) in self.ddm {
+            errors.extend(
+                ddm.cleanup()
+                    .await
+                    .with_context(|| {
+                        format!("cleaning up ddm for {switch_slot:?}")
+                    })
+                    .err(),
+            );
         }
+        expect_clean_teardown(errors);
         self.debug_dropbox_dir.cleanup_successful();
         self.logctx.cleanup_successful();
     }
@@ -757,4 +915,34 @@ pub async fn omicron_dev_setup_with_config<N: NexusServer>(
         true,
     )
     .await)
+}
+
+/// Tear down a shared SP rack, assuming all other references to it have been
+/// dropped.
+///
+/// Returns an error if any other references still exist.
+pub(crate) async fn teardown_shared_simrack(
+    simrack: Option<Arc<SimRack>>,
+) -> anyhow::Result<()> {
+    match simrack {
+        Some(simrack) => {
+            let Some(simrack) = Arc::into_inner(simrack) else {
+                bail!(
+                    "something other than the MGS instances still holds a \
+                     reference to the simulated SP rack, so it could not be \
+                     torn down"
+                );
+            };
+            simrack.teardown().await
+        }
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn expect_clean_teardown(errors: Vec<anyhow::Error>) {
+    if errors.is_empty() {
+        return;
+    }
+    let error = merge_anyhow_list(errors);
+    panic!("control plane test components were torn down cleanly: {error:?}");
 }
