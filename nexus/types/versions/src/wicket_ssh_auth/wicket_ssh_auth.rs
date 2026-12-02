@@ -124,6 +124,20 @@ pub enum WicketSshAuthKindCreate {
     },
 }
 
+// We don't expect operators to supply very many `wicket` SSH keys, and other
+// parts of the system implicitly assume that (e.g., copying the entire set of
+// keys to every sled's `OmicronSledConfig`); enforce some "unreasonably high"
+// bound just to avoid any unexpected surprises.
+//
+// The baked-in support keys do _not_ count against this number; those are
+// appended by sled-agent based only on the `allow_support_keys` boolean it
+// receives.
+//
+// This must be kept in sync with the `#[schemars(length(max = ...))]` on
+// `WicketSshAuthKeysCreate` below (which is required to be a literal); a test
+// confirms they match.
+const MAX_OPERATOR_KEYS: usize = 32;
+
 /// Set of operator-specified keys allowed to access `wicket`
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(try_from = "Vec<WicketSshKeyCreate>", into = "Vec<WicketSshKeyCreate>")]
@@ -141,18 +155,6 @@ impl TryFrom<Vec<WicketSshKeyCreate>> for WicketSshAuthKeysCreate {
     type Error = Error;
 
     fn try_from(keys: Vec<WicketSshKeyCreate>) -> Result<Self, Self::Error> {
-        // We don't expect operators to supply very many `wicket` SSH keys, and
-        // other parts of the system implicitly assume that (e.g., copying the
-        // entire set of keys to every sled's `OmicronSledConfig`); enforce some
-        // "unreasonably high" bound just to avoid any unexpected surprises.
-        //
-        // The baked-in support keys do _not_ count against this number; those
-        // are appended by sled-agent based only on the `allow_support_keys`
-        // boolean it receives.
-        //
-        // This must be kept in sync with the `#[schemars(length(max = ...))]`
-        // on our type definition above (which is required to be a literal).
-        const MAX_OPERATOR_KEYS: usize = 32;
         const ERROR_LABEL: &str = "WicketSshAuthKeys";
 
         // Enforce upper bound.
@@ -271,7 +273,7 @@ impl TryFrom<String> for WicketSshAuthorizedKey {
             if !WicketSshAuthorizedKey::ALLOWED_KEY_ALGS.contains(&algorithm) {
                 bail!(
                     "SSH key algorithm `{algorithm}` not supported: \
-                 must be one of {}",
+                     must be one of {}",
                     WicketSshAuthorizedKey::ALLOWED_KEY_ALGS
                         .iter()
                         .map(|k| k.as_str())
@@ -391,6 +393,8 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
     use std::fs;
+    use std::io;
+    use std::io::BufRead;
 
     // Very goofy test that reads the current file source, scans it in a
     // cheap-but-fragile way to find the doc comment on `WicketSshKey`, and
@@ -440,5 +444,178 @@ mod tests {
             .map(|k| k.as_str())
             .collect::<BTreeSet<_>>();
         assert_eq!(doc_algorithms, expected_algorithms);
+    }
+
+    fn read_test_authorized_key_file(
+        path: &str,
+    ) -> anyhow::Result<Vec<String>> {
+        let f = fs::File::open(path)
+            .with_context(|| format!("failed to open {path}"))?;
+        io::BufReader::new(f)
+            .lines()
+            .filter_map(|line| {
+                let line = match line {
+                    Ok(line) => line,
+                    Err(err) => {
+                        return Some(Err(anyhow!(
+                            "failed reading {path}: {err}"
+                        )));
+                    }
+                };
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    None
+                } else {
+                    Some(Ok(line.to_string()))
+                }
+            })
+            .collect()
+    }
+
+    fn sample_keys_all_allowed_algorithms() -> Vec<String> {
+        read_test_authorized_key_file(
+            "tests/input/allowed_wicket_authorized_keys",
+        )
+        .expect("read test input file")
+    }
+
+    fn sample_keys_disallowed_algorithms() -> Vec<String> {
+        read_test_authorized_key_file(
+            "tests/input/disallowed_wicket_authorized_keys",
+        )
+        .expect("read test input file")
+    }
+
+    #[test]
+    fn test_authorized_key_accepts_all_allowed_algorithms() {
+        let samples = sample_keys_all_allowed_algorithms();
+
+        let mut seen = BTreeSet::new();
+        for sample in &samples {
+            let key = WicketSshAuthorizedKey::try_from(sample.to_string())
+                .unwrap_or_else(|e| panic!("rejected {sample:?}: {e}"));
+            assert_eq!(key.as_str(), sample);
+            // Record the algorithm.
+            seen.insert(sample.split_once(' ').unwrap().0);
+        }
+
+        // If this fails, `ALLOWED_KEY_ALGS` gained an algorithm with no
+        // sample key in this test.
+        let expected = WicketSshAuthorizedKey::ALLOWED_KEY_ALGS
+            .iter()
+            .map(|k| k.as_str())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(seen, expected);
+    }
+
+    #[test]
+    fn test_authorized_key_rejects_allowed_algorithms_with_options() {
+        let samples = sample_keys_all_allowed_algorithms();
+
+        // any key is fine; pick one and we'll try variants of options
+        let sample = &samples[0];
+
+        for options in
+            ["cert-authority", "cmd=\"bash\"", "foo,bar", "foo=1,bar=2"]
+        {
+            // We also have to append a comment; otherwise, the `ssh-key` parser
+            // sees three fields and tries to parse alg/base64/comment instead
+            // of options/alg/base64, which fails. With a fourth field, it
+            // parses it correctly, and we reject it due to the presence of the
+            // options.
+            //
+            // We may need to work around this if we want to allow options in
+            // the future (either require a comment or use a smarter parser).
+            let key = format!("{options} {sample} dummy-comment");
+            let err =
+                WicketSshAuthorizedKey::try_from(key.clone()).unwrap_err();
+            assert!(
+                err.contains("key contains options (none allowed)"),
+                "unexpected error: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_authorized_key_rejects_disallowed_algorithms() {
+        let samples = sample_keys_disallowed_algorithms();
+
+        for sample in &samples {
+            let err = WicketSshAuthorizedKey::try_from(sample.to_string())
+                .unwrap_err();
+            assert!(
+                err.contains("not supported: must be one of "),
+                "unexpected error: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_keys_create_enforces_limit() {
+        let mut samples = sample_keys_all_allowed_algorithms();
+
+        // extend samples by re-appending the first key with a different comment
+        for i in 0..MAX_OPERATOR_KEYS {
+            samples.push(format!("{} comment-{i}", samples[0]));
+        }
+
+        let samples = samples
+            .into_iter()
+            .map(|s| WicketSshKeyCreate {
+                key: WicketSshAuthorizedKey::try_from(s).expect("valid key"),
+                description: "test key".into(),
+            })
+            .collect::<Vec<_>>();
+
+        for n in [0, 1, MAX_OPERATOR_KEYS] {
+            let keys = WicketSshAuthKeysCreate::try_from(samples[..n].to_vec())
+                .unwrap_or_else(|e| panic!("rejected {n} keys: {e}"));
+            assert_eq!(keys.into_keys().count(), n);
+        }
+
+        let err = WicketSshAuthKeysCreate::try_from(
+            samples[..MAX_OPERATOR_KEYS + 1].to_vec(),
+        )
+        .expect_err("too many keys should be rejected")
+        .to_string();
+        assert!(
+            err.contains(&format!("limit is {MAX_OPERATOR_KEYS}")),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn test_keys_create_rejects_duplicates() {
+        let mut samples = sample_keys_all_allowed_algorithms();
+
+        // copy one of the keys again
+        samples.push(samples[0].to_string());
+
+        let samples = samples
+            .into_iter()
+            .map(|s| WicketSshKeyCreate {
+                key: WicketSshAuthorizedKey::try_from(s).expect("valid key"),
+                description: "test key".into(),
+            })
+            .collect::<Vec<_>>();
+
+        let err = WicketSshAuthKeysCreate::try_from(samples)
+            .expect_err("duplicate keys should be rejected")
+            .to_string();
+        assert!(err.contains("duplicate key"), "unexpected error: {err}");
+    }
+
+    // The schema's `maxItems` is necessarily a literal; confirm it matches the
+    // constant we actually enforce.
+    #[test]
+    fn test_keys_create_schema_max_items_matches_constant() {
+        let schema = schemars::schema_for!(WicketSshAuthKeysCreate);
+        let max_items = schema
+            .schema
+            .array
+            .expect("schema is an array")
+            .max_items
+            .expect("schema has maxItems");
+        assert_eq!(usize::try_from(max_items).unwrap(), MAX_OPERATOR_KEYS);
     }
 }
