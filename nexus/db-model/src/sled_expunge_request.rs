@@ -302,8 +302,8 @@ impl SledExpungeRequestChanges {
         Self { last_error: Some(Some(last_error)), ..Self::default() }
     }
 
-    /// Creates a new instance that only sets `last_error` and otherwise leaves
-    /// the state alone.
+    /// Creates a new instance that only sets the recorded cubby and otherwise
+    /// leaves the state alone.
     pub fn for_recorded_cubby(cubby: SledExpungeRecordedCubby) -> Self {
         Self {
             sp_slot: Some(Some(SpMgsSlot::from(cubby.slot))),
