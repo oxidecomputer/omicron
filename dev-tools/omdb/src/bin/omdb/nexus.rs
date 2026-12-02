@@ -102,6 +102,7 @@ use nexus_types::internal_api::background::TufArtifactReplicationCounters;
 use nexus_types::internal_api::background::TufArtifactReplicationRequest;
 use nexus_types::internal_api::background::TufArtifactReplicationStatus;
 use nexus_types::internal_api::background::TufRepoPrunerStatus;
+use nexus_types::internal_api::background::VmmMarkStopForUpdateDetails;
 use nexus_types::internal_api::background::VmmMarkStopForUpdateStatus;
 use nexus_types::internal_api::background::WebhookRxDeliveryStatus;
 use nexus_types::internal_api::background::fm_rendezvous;
@@ -757,7 +758,8 @@ impl NexusArgs {
         };
         eprintln!("note: using Nexus URL {}", nexus_url);
         let client =
-            nexus_lockstep_client::Client::new(&nexus_url, log.clone());
+            nexus_lockstep_client::Client::new(&nexus_url, log.clone())
+                .expect("Nexus lockstep client");
 
         match &self.command {
             NexusCommands::BackgroundTasks(BackgroundTasksArgs {
@@ -1520,6 +1522,7 @@ fn print_task_abandoned_vmm_reaper(details: &serde_json::Value) {
 }
 
 fn print_task_vmm_stop_for_update(details: &serde_json::Value) {
+    use nexus_types::internal_api::background::VmmStopForUpdateDetails;
     use nexus_types::internal_api::background::VmmStopForUpdateStatus;
 
     match serde_json::from_value::<VmmStopForUpdateStatus>(details.clone()) {
@@ -1527,11 +1530,14 @@ fn print_task_vmm_stop_for_update(details: &serde_json::Value) {
             "warning: failed to interpret task details: {:?}: {:?}",
             error, details
         ),
-        Ok(VmmStopForUpdateStatus {
+        Ok(VmmStopForUpdateStatus::Disabled) => {
+            println!("    task explicitly disabled by config!");
+        }
+        Ok(VmmStopForUpdateStatus::Enabled(VmmStopForUpdateDetails {
             vmms_stopped_by_sled,
             vmms_failed_to_stop_by_sled,
             error_messages,
-        }) => {
+        })) => {
             let total: usize =
                 vmms_stopped_by_sled.iter().map(|s| s.vmm_ids.len()).sum();
             println!("    VMMs stopped for sled evacuation: {total} total");
@@ -1588,6 +1594,12 @@ fn print_task_blueprint_planner(details: &serde_json::Value) {
         BlueprintPlannerStatus::Disabled => {
             println!("    blueprint planning explicitly disabled by config!");
         }
+        BlueprintPlannerStatus::ConfigNotYetLoaded => {
+            println!(
+                "    blueprint planning skipped because the reconfigurator \
+                 config has not been loaded yet"
+            );
+        }
         BlueprintPlannerStatus::LimitReached { limit, report } => {
             println!(
                 "    blueprint auto-planning disabled because \
@@ -1613,16 +1625,15 @@ fn print_task_blueprint_planner(details: &serde_json::Value) {
             );
             println!("{report}");
         }
-        BlueprintPlannerStatus::Planned {
+        BlueprintPlannerStatus::LostRace {
             parent_blueprint_id,
-            error,
             report,
             blueprint_count,
             limit,
         } => {
             println!(
                 "    planned new blueprint from parent {parent_blueprint_id}, \
-                     but could not make it the target: {error}"
+                     but another Nexus changed the target first"
             );
             println!(
                 "    note: {}/{} blueprints in database",
@@ -2299,7 +2310,9 @@ fn print_task_capacity_metrics(details: &serde_json::Value) {
             "warning: failed to interpret task details: {error:?}: {details:?}",
         ),
         Ok(status) => {
-            println!("    samples queued: {}", status.samples_queued);
+            println!("    silo samples: {}", status.silo_samples);
+            println!("    project samples: {}", status.project_samples);
+            println!("    sled samples: {}", status.sled_samples);
         }
     }
 }
@@ -3035,13 +3048,16 @@ fn print_task_vmm_mark_stop_for_update(details: &serde_json::Value) {
             "warning: failed to interpret task details: {:?}: {:?}",
             error, details
         ),
-        Ok(status) => {
-            let VmmMarkStopForUpdateStatus {
+        Ok(VmmMarkStopForUpdateStatus::Disabled) => {
+            println!("    task explicitly disabled by config!");
+        }
+        Ok(VmmMarkStopForUpdateStatus::Enabled(details)) => {
+            let VmmMarkStopForUpdateDetails {
                 vmms_marked,
                 batches,
                 batch_size,
                 error,
-            } = status;
+            } = details;
 
             const MARKED: &str = "VMMs marked to be stopped for an update:";
             const BATCHES: &str = "  batches:";
@@ -4257,6 +4273,7 @@ fn print_task_fm_sitrep_history_pruner(details: &serde_json::Value) {
 
 fn print_task_fm_sitrep_gc(details: &serde_json::Value) {
     let SitrepGcStatus {
+        disabled,
         orphaned_sitreps_deleted,
         sitrep_metadata_batches,
         batch_size,
@@ -4272,6 +4289,11 @@ fn print_task_fm_sitrep_gc(details: &serde_json::Value) {
         }
         Ok(status) => status,
     };
+
+    if disabled {
+        println!("    task explicitly disabled by config!");
+        return;
+    }
 
     const BASE_WIDTH: usize = 40;
     const NUM_WIDTH: usize = 4;
@@ -4342,6 +4364,7 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
         ereport_marking: marking,
         alert_marker_gc,
         support_bundle_marker_gc,
+        problem_marker_gc,
     } = match serde_json::from_value::<FmRendezvousStatus>(details.clone()) {
         Err(error) => {
             eprintln!(
@@ -4527,6 +4550,11 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
     print_op(
         "garbage collecting support bundle creation markers",
         &support_bundle_marker_gc,
+        print_marker_gc_details,
+    );
+    print_op(
+        "garbage collecting active problem creation markers",
+        &problem_marker_gc,
         print_marker_gc_details,
     );
 }

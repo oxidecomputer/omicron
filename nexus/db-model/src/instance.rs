@@ -20,6 +20,8 @@ use diesel::prelude::*;
 use diesel::sql_types::{Bool, Nullable};
 use nexus_db_schema::schema::{disk, external_ip, external_subnet, instance};
 use nexus_types::external_api::instance as instance_types;
+use omicron_common::api::external;
+use omicron_common::api::external::Error;
 use omicron_generation_kinds::{
     InstanceStateGeneration, InstanceStateGenerationKind,
     InstanceUpdaterGeneration, InstanceUpdaterGenerationKind,
@@ -29,6 +31,7 @@ use omicron_uuid_kinds::ProjectUuid;
 use omicron_uuid_kinds::{GenericUuid, InstanceUuid};
 use serde::Deserialize;
 use serde::Serialize;
+use slog_error_chain::InlineErrorChain;
 use uuid::Uuid;
 
 /// An Instance (VM).
@@ -151,6 +154,18 @@ pub struct Instance {
     /// the OPTE port is created with the default MTU regardless of this field.
     /// Changes to this field only take effect on the next instance restart.
     pub enable_jumbo_frames: bool,
+
+    // The `shutdown_policy_*` fields are private to avoid leaking the db
+    // representation of a stronger type; callers should use `shutdown_policy()`
+    // to get the reconstructed value from these db columns.
+    /// When `shutdown_policy_action` is `PowerButton`, this represents the time
+    /// propolis will wait for the guest to power itself down after sending it
+    /// the power button event, before forcefully terminating it.
+    /// Must be None if the action is `HardOff`.
+    shutdown_policy_timeout: Option<TimeDelta>,
+
+    /// The means by which to stop the instance.
+    shutdown_policy_action: InstanceShutdownAction,
 }
 
 impl Instance {
@@ -178,6 +193,9 @@ impl Instance {
             IntendedState::Stopped
         };
 
+        let (shutdown_policy_action, shutdown_policy_timeout) =
+            shutdown_policy_to_db_columns(params.stop_timeout_seconds.into());
+
         Self {
             identity,
             project_id: project_id.into(),
@@ -201,6 +219,8 @@ impl Instance {
             intended_state,
             cpu_platform: params.cpu_platform.map(Into::into),
             enable_jumbo_frames: params.enable_jumbo_frames,
+            shutdown_policy_action,
+            shutdown_policy_timeout,
         }
     }
 
@@ -247,17 +267,25 @@ impl Instance {
         active_vmm: Option<&Vmm>,
     ) -> InstanceKarmicStatus {
         let runtime = self.runtime();
-        // Instances only need to be automatically restarted if they are in the
-        // `Failed` state, or if their active VMM is in the `SagaUnwound` state.
+        // Instances only need to be automatically restarted if they are in
+        // either one of the `Failed` or `SledEvacuating` states, or if their
+        // active VMM is in the `SagaUnwound` state.
         //
-        // If the instance's intended state is not Running, it should
-        // not be reincarnated, even if it has failed.
+        // If the instance's intended state is not Running, it should not be
+        // reincarnated, even if it has failed or its VMM's sled is being
+        // evacuated.
         let needs_reincarnation =
             match (self.intended_state, self.nexus_state, active_vmm) {
-                (IntendedState::Running, InstanceState::Failed, _vmm) => {
+                (
+                    IntendedState::Running,
+                    InstanceState::Failed | InstanceState::SledEvacuating,
+                    _vmm,
+                ) => {
                     debug_assert!(
                         _vmm.is_none(),
-                        "a Failed instance will never have an active VMM!"
+                        "an instance in the {} state will never have an active \
+                        VMM!",
+                        self.nexus_state
                     );
                     true
                 }
@@ -280,6 +308,25 @@ impl Instance {
             needs_reincarnation,
             can_reincarnate: self.auto_restart.can_reincarnate(&runtime),
         }
+    }
+
+    /// Reconstruct the [`instance_types::InstanceShutdownPolicy`] of this
+    /// instance from its database representation.
+    ///
+    /// # Errors
+    ///
+    /// Fails only if reconstruction fails, which should be impossible as long
+    /// as this conversion stays consistent with the constraints on the table in
+    /// CRDB.
+    pub fn shutdown_policy(
+        &self,
+    ) -> Result<instance_types::InstanceShutdownPolicy, Error> {
+        InstanceShutdownPolicyColumns {
+            id: self.identity.id,
+            shutdown_policy_timeout: self.shutdown_policy_timeout,
+            shutdown_policy_action: self.shutdown_policy_action,
+        }
+        .shutdown_policy()
     }
 }
 
@@ -316,6 +363,73 @@ impl DatastoreAttachTargetConfig<ExternalSubnet> for Instance {
     type ResourceIdColumn = external_subnet::dsl::id;
     type ResourceCollectionIdColumn = external_subnet::dsl::instance_id;
     type ResourceTimeDeletedColumn = external_subnet::dsl::time_deleted;
+}
+
+/// Just the columns needed to decode an instance's shutdown policy.
+///
+/// Used by queries that join against `instance` but only care about the
+/// shutdown policy.
+#[derive(Queryable, Selectable, Clone, Debug)]
+#[diesel(table_name = instance)]
+pub struct InstanceShutdownPolicyColumns {
+    id: Uuid,
+    shutdown_policy_timeout: Option<TimeDelta>,
+    shutdown_policy_action: InstanceShutdownAction,
+}
+
+impl InstanceShutdownPolicyColumns {
+    /// Reconstruct the [`instance_types::InstanceShutdownPolicy`] of this
+    /// instance from its database representation.
+    ///
+    /// # Errors
+    ///
+    /// Fails only if reconstruction fails, which should be impossible as long
+    /// as this conversion stays consistent with the constraints on the table in
+    /// CRDB.
+    pub fn shutdown_policy(
+        &self,
+    ) -> Result<instance_types::InstanceShutdownPolicy, Error> {
+        use instance_types::AcpiTimeoutSecs;
+        use instance_types::InstanceShutdownPolicy;
+        match self.shutdown_policy_action {
+            InstanceShutdownAction::HardOff => {
+                Ok(InstanceShutdownPolicy::HardOff)
+            }
+            InstanceShutdownAction::PowerButton => {
+                // DB constraints require `shutdown_policy_timeout` to be
+                // present and in a valid range if the action is `PowerButton`.
+                let timeout =
+                    self.shutdown_policy_timeout.ok_or_else(|| {
+                        Error::internal_error(format!(
+                            "db constraint violated: shutdown_policy_timeout \
+                             is NULL when action is PowerButton \
+                             (instance {})",
+                            self.id
+                        ))
+                    })?;
+                let timeout_secs: u64 =
+                    timeout.num_seconds().try_into().map_err(|_| {
+                        Error::internal_error(format!(
+                            "db constraint violated: shutdown_policy_timeout \
+                             has invalid value {timeout} \
+                             (instance {})",
+                            self.id
+                        ))
+                    })?;
+                let timeout_secs = AcpiTimeoutSecs::try_from(timeout_secs)
+                    .map_err(|err| {
+                        Error::internal_error(format!(
+                            "db constraint violated or out of sync with API: \
+                             db timeout of {timeout_secs} is invalid: {} \
+                             (instance {})",
+                            InlineErrorChain::new(&*err),
+                            self.id,
+                        ))
+                    })?;
+                Ok(InstanceShutdownPolicy::PowerButton { timeout_secs })
+            }
+        }
+    }
 }
 
 /// Runtime state of the Instance, including the actual running state and minimal
@@ -394,6 +508,14 @@ impl InstanceRuntimeState {
     ///
     /// Fields not related to modifying the Nexus state remain unchanged from
     /// `self`.
+    ///
+    /// # Warning
+    ///
+    /// This function does **not** change the value of the `propolis_id` field.
+    /// This means that if the state is being advanced to `NoVmm` from a state
+    /// that had an active VMM, or to a state with an active VMM from one which
+    /// does not have an active VMM, the active VMM ID must also be set or unset
+    /// here.
     pub fn with_new_nexus_state(self, new_nexus_state: InstanceState) -> Self {
         let Self {
             // fields we overwrite
@@ -514,36 +636,53 @@ impl InstanceAutoRestart {
         &self,
         state: &InstanceRuntimeState,
     ) -> Reincarnatability {
-        // Check if the instance's configured auto-restart policy permits the
-        // control plane to automatically restart it.
-        let policy = self.policy.unwrap_or(Self::DEFAULT_POLICY);
-        if policy == InstanceAutoRestartPolicy::Never {
-            return Reincarnatability::Nirvana;
-        }
-
-        // If the instance is permitted to reincarnate, ensure that its last
-        // reincarnation was at least one cooldown period ago.
-        if let Some(last) = state.time_last_auto_restarted {
-            // If no explicit cooldown is present, use the default.
-            // Eventually, we may also allow a project-level default, so we will
-            // need to consider that as well.
-            let cooldown = self.cooldown.unwrap_or(Self::DEFAULT_COOLDOWN);
-            // The instance is eligible to reincarnate if the current time is
-            // greater than or equal to the last restart time plus the cooldown
-            // duration.
-            let until = last + cooldown;
-            if Utc::now() >= until {
-                return Reincarnatability::WillReincarnate;
-            } else {
-                return Reincarnatability::CoolingDown { until };
+        // There is not much need for a `match` here, but we use one in case a
+        // new state is introduced. This forces the person introducing the new
+        // state to decide whether this is a state where we are going to honour
+        // the auto-restart policy or we are forced to override it.
+        let reincarnability = match state.nexus_state {
+            InstanceState::Failed
+            | InstanceState::Creating
+            | InstanceState::Destroyed
+            | InstanceState::NoVmm
+            | InstanceState::Vmm => {
+                // Check if the instance's configured auto-restart policy
+                // permits the control plane to automatically restart it.
+                let policy = self.policy.unwrap_or(Self::DEFAULT_POLICY);
+                match policy {
+                    InstanceAutoRestartPolicy::Never => {
+                        Reincarnatability::Nirvana
+                    }
+                    InstanceAutoRestartPolicy::BestEffort => {
+                        // If the instance is permitted to reincarnate, ensure
+                        // that its last reincarnation was at least one cooldown
+                        // period ago.
+                        if let Some(until) = self.cooldown_expiry_time(state) {
+                            Reincarnatability::CoolingDown { until }
+                        } else {
+                            Reincarnatability::WillReincarnate
+                        }
+                    }
+                }
             }
-        }
+            // An instance that is in the `SledEvacuating` state will always be
+            // reincarnatable. This is because the instance has not actually
+            // failed, but rather its VMM has been stopped due to its sled being
+            // evacuated. The instance should be restarted automatically
+            // regardless of the auto-restart policy.
+            //
+            // In addition, we ignore the cooldown period. Any given instance
+            // may be reincarnated due to evacuation multiple times during an
+            // update.
+            InstanceState::SledEvacuating => Reincarnatability::WillReincarnate,
+        };
 
-        Reincarnatability::WillReincarnate
+        reincarnability
     }
 
     /// Filters a database query to include only instances whose auto-restart
-    /// configs permit them to reincarnate.
+    /// configs permit them to reincarnate, or are being evacuated from their
+    /// sled.
     ///
     /// Yes, this should probably be in `nexus-db-queries`, but it seemed nice
     /// for it to be defined on the same struct as the in-memory logic
@@ -562,24 +701,23 @@ impl InstanceAutoRestart {
 
         let now = diesel::dsl::now.into_sql::<pg::sql_types::Timestamptz>();
 
+        // Query fragment for selecting *failed* instances that are eligible to
+        // restart.
+        //
         // The instance's auto-restart policy must allow the control plane
         // to restart it automatically.
         //
         // N.B. that this may become more complex in the future if we grow
         // additional auto-restart policies that require additional logic
         // (such as restart limits...)
-        (dsl::auto_restart_policy
+        let can_restart_from_failure = (dsl::auto_restart_policy
             .eq(InstanceAutoRestartPolicy::BestEffort)
             // If the auto-restart policy is null, then it should
             // default to "best effort".
             .or(dsl::auto_restart_policy.is_null()))
-        // An instance should only be automatically restarted if it is intended
-        // to be in the `Running` state. Instances which were requested to stop
-        // should not be automatically restarted, even if they have failed.
-        .and(dsl::intended_state.eq(IntendedState::Running))
-        // instance whose last reincarnation was within the cooldown interval
-        // from now must remain in _bardo_ --- the liminal state between death
-        // and rebirth --- before its next reincarnation.
+        // An instance whose last reincarnation was within the cooldown from now
+        // must remain in _bardo_ --- the liminal state between death and
+        // rebirth --- before its next reincarnation.
         .and(
             // If the instance has never previously been reincarnated, then
             // it's allowed to reincarnate.
@@ -596,15 +734,92 @@ impl InstanceAutoRestart {
                     dsl::time_last_auto_restarted
                         .le((now - Self::DEFAULT_COOLDOWN).nullable()),
                 )),
-        )
-        // Deleted instances may not be reincarnated.
-        .and(dsl::time_deleted.is_null())
-        // If the instance is currently in the process of being updated,
-        // let's not mess with it for now and try to restart it on another
-        // pass.
-        .and(dsl::updater_id.is_null())
+        );
+
+        // An instance should only be automatically restarted if it is intended
+        // to be in the `Running` state. Instances which were requested to stop
+        // should not be automatically restarted, even if they have failed.
+        dsl::intended_state
+            .eq(IntendedState::Running)
+            // Either the failed-instance predicate from above matches, *or*
+            // the instance is rebooting due to its sled evacuating. When an
+            // instance had to stop for sled evacuation, it can always be
+            // reincarnated, regardless of its auto-restart policy and when it
+            // last reincarnated.
+            //
+            // Eventually, we'll give users the option to not allow
+            // auto-restarts during an update. This will be addressed in
+            // https://github.com/oxidecomputer/omicron/issues/11708
+            .and(
+                can_restart_from_failure
+                    .or(dsl::state.eq(InstanceState::SledEvacuating)),
+            )
+            // Deleted instances may not be reincarnated.
+            .and(dsl::time_deleted.is_null())
+            // If the instance is currently in the process of being updated,
+            // let's not mess with it for now and try to restart it on another
+            // pass.
+            .and(dsl::updater_id.is_null())
+    }
+
+    /// Returns the wall-clock time at which the cooldown period will expire and
+    /// the instance will once again be eligible to reincarnate, if the instance
+    /// is still cooling down.
+    fn cooldown_expiry_time(
+        &self,
+        state: &InstanceRuntimeState,
+    ) -> Option<DateTime<Utc>> {
+        let Some(last) = state.time_last_auto_restarted else {
+            // The instance has never restarted due to a failure. There is no
+            // cooldown expiry time.
+            return None;
+        };
+
+        // If no explicit cooldown is present, use the default. Eventually, we
+        // may also allow a project-level default, so we will need to consider
+        // that as well.
+        let until = last + self.cooldown.unwrap_or(Self::DEFAULT_COOLDOWN);
+        if Utc::now() >= until {
+            // If the current time is greater than or equal to the last restart
+            // time plus the cooldown duration, the instance is no longer
+            // cooling down. There is no cooldown expiry time.
+            None
+        } else {
+            Some(until)
+        }
     }
 }
+
+crate::impl_enum_type!(
+    InstanceShutdownActionEnum:
+
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        AsExpression,
+        FromSqlRow,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        Serialize,
+        Deserialize,
+    )]
+    pub enum InstanceShutdownAction;
+
+    HardOff => b"hard_off"
+    PowerButton => b"power_button"
+);
+
+#[allow(clippy::derivable_impls)] // impl_enum_type doesn't afford #[default]
+impl Default for InstanceShutdownAction {
+    fn default() -> Self {
+        Self::HardOff
+    }
+}
+
 /// The parts of an Instance that can be directly updated after creation.
 #[derive(Clone, Debug, AsChangeset, Serialize, Deserialize)]
 #[diesel(table_name = instance, treat_none_as_null = true)]
@@ -624,4 +839,232 @@ pub struct InstanceUpdate {
     pub cpu_platform: Option<InstanceCpuPlatform>,
 
     pub enable_jumbo_frames: bool,
+
+    /// The shutdown policy for this instance. If this is `None`, it will
+    /// set the instance's shutdown policy to the default value (`hard_off`).
+    ///
+    /// Unlike `Instance` above, these fields are `pub` because we need direct
+    /// access to them in the datastore crate. Consumers outside that crate
+    /// should *not* access these; construction should go through the stronger
+    /// types available via [`InstanceUpdate::new()`].
+    pub shutdown_policy_action: InstanceShutdownAction,
+    pub shutdown_policy_timeout: Option<TimeDelta>,
+}
+
+impl InstanceUpdate {
+    pub fn new(
+        boot_disk_id: Option<Uuid>,
+        auto_restart_policy: Option<instance_types::InstanceAutoRestartPolicy>,
+        ncpus: instance_types::InstanceCpuCount,
+        memory: external::ByteCount,
+        cpu_platform: Option<instance_types::InstanceCpuPlatform>,
+        enable_jumbo_frames: bool,
+        shutdown_policy: instance_types::InstanceShutdownPolicy,
+    ) -> Self {
+        let (shutdown_policy_action, shutdown_policy_timeout) =
+            shutdown_policy_to_db_columns(shutdown_policy);
+        Self {
+            boot_disk_id,
+            auto_restart_policy: auto_restart_policy.map(From::from),
+            ncpus: ncpus.into(),
+            memory: memory.into(),
+            cpu_platform: cpu_platform.map(From::from),
+            enable_jumbo_frames,
+            shutdown_policy_action,
+            shutdown_policy_timeout,
+        }
+    }
+}
+
+// convert the API `InstanceShutdownPolicy` into its raw db column
+// representation
+fn shutdown_policy_to_db_columns(
+    shutdown_policy: instance_types::InstanceShutdownPolicy,
+) -> (InstanceShutdownAction, Option<TimeDelta>) {
+    use instance_types::InstanceShutdownPolicy;
+    match shutdown_policy {
+        InstanceShutdownPolicy::HardOff => {
+            (InstanceShutdownAction::HardOff, None)
+        }
+        InstanceShutdownPolicy::PowerButton { timeout_secs } => (
+            InstanceShutdownAction::PowerButton,
+            Some(TimeDelta::seconds(i64::from(timeout_secs))),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_instance_shutdown_policy() {
+        let mut params = instance_types::InstanceCreate {
+            identity: external::IdentityMetadataCreateParams {
+                name: external::Name::try_from("acpi".to_owned()).unwrap(),
+                description: "instance under acpi shutdown policy test"
+                    .to_owned(),
+            },
+            ncpus: instance_types::InstanceCpuCount(1),
+            memory: external::ByteCount::from_gibibytes_u32(1),
+            hostname: external::Hostname::try_from("jumbo").unwrap(),
+            user_data: vec![],
+            network_interfaces:
+                instance_types::InstanceNetworkInterfaceAttachment::None,
+            external_ips: vec![],
+            disks: vec![],
+            boot_disk: None,
+            cpu_platform: None,
+            ssh_public_keys: None,
+            start: false,
+            auto_restart_policy: Default::default(),
+            anti_affinity_groups: Vec::new(),
+            multicast_groups: Vec::new(),
+            enable_jumbo_frames: false,
+            // explicitly set hard-off
+            stop_timeout_seconds: instance_types::StopTimeoutSeconds::ZERO,
+        };
+        let instance_id = InstanceUuid::from_untyped_uuid(Uuid::new_v4());
+        let project_id = ProjectUuid::from_untyped_uuid(Uuid::new_v4());
+
+        // confirm expected columns for hard-off
+        let db_instance = Instance::new(instance_id, project_id, &params);
+        assert_eq!(
+            db_instance.shutdown_policy_action,
+            InstanceShutdownAction::HardOff
+        );
+        assert_eq!(db_instance.shutdown_policy_timeout, None);
+
+        // set power button with timeout
+        params.stop_timeout_seconds =
+            42.try_into().expect("42 is a valid stop timeout");
+        let db_instance = Instance::new(instance_id, project_id, &params);
+        assert_eq!(
+            db_instance.shutdown_policy_action,
+            InstanceShutdownAction::PowerButton
+        );
+        assert_eq!(
+            db_instance.shutdown_policy_timeout.unwrap().num_seconds(),
+            42
+        );
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, strum::VariantArray)]
+    enum LastAutoRestart {
+        NeverRestarted,
+        WithinCooldown,
+        CooldownElapsed,
+    }
+
+    impl LastAutoRestart {
+        const ALL: &'static [Self] = <Self as strum::VariantArray>::VARIANTS;
+
+        fn time(self) -> Option<DateTime<Utc>> {
+            let now = Utc::now();
+            match self {
+                Self::NeverRestarted => None,
+                Self::WithinCooldown => Some(now),
+                Self::CooldownElapsed => Some(
+                    now - InstanceAutoRestart::DEFAULT_COOLDOWN
+                        - TimeDelta::hours(1),
+                ),
+            }
+        }
+    }
+
+    fn is_expected_reincarnatability(
+        found_reincarnability: Reincarnatability,
+        found_state: InstanceState,
+        found_policy: InstanceAutoRestartPolicy,
+        found_last_auto_restart: LastAutoRestart,
+    ) -> bool {
+        match found_state {
+            InstanceState::Creating
+            | InstanceState::NoVmm
+            | InstanceState::Vmm
+            | InstanceState::Failed
+            | InstanceState::Destroyed => {
+                match (found_policy, found_last_auto_restart) {
+                    (InstanceAutoRestartPolicy::Never, _) => {
+                        matches!(
+                            found_reincarnability,
+                            Reincarnatability::Nirvana
+                        )
+                    }
+                    (
+                        InstanceAutoRestartPolicy::BestEffort,
+                        LastAutoRestart::WithinCooldown,
+                    ) => matches!(
+                        found_reincarnability,
+                        Reincarnatability::CoolingDown { .. }
+                    ),
+                    (
+                        InstanceAutoRestartPolicy::BestEffort,
+                        LastAutoRestart::NeverRestarted
+                        | LastAutoRestart::CooldownElapsed,
+                    ) => matches!(
+                        found_reincarnability,
+                        Reincarnatability::WillReincarnate
+                    ),
+                }
+            }
+            // An instance whose sled is being evacuated always reincarnates,
+            // regardless of its auto-restart policy and cooldown period.
+            InstanceState::SledEvacuating => {
+                matches!(
+                    found_reincarnability,
+                    Reincarnatability::WillReincarnate
+                )
+            }
+        }
+    }
+
+    #[test]
+    fn test_can_reincarnate() {
+        // Loop through every combination of `InstanceState`,
+        // `InstanceAutoRestartPolicy` and `LastAutoRestart` and verify the
+        // `Reincarnatability` is the one we expect.
+        for &state in InstanceState::ALL_STATES {
+            for policy in [
+                InstanceAutoRestartPolicy::Never,
+                InstanceAutoRestartPolicy::BestEffort,
+            ] {
+                for last_auto_restart in LastAutoRestart::ALL {
+                    let auto_restart = InstanceAutoRestart {
+                        policy: Some(policy),
+                        cooldown: None,
+                    };
+                    let runtime = InstanceRuntimeState {
+                        time_updated: Utc::now(),
+                        generation: InstanceStateGeneration::new().into(),
+                        propolis_id: None,
+                        dst_propolis_id: None,
+                        migration_id: None,
+                        nexus_state: state,
+                        time_last_auto_restarted: last_auto_restart.time(),
+                    };
+
+                    let found_reincarnability =
+                        auto_restart.can_reincarnate(&runtime);
+                    assert!(
+                        is_expected_reincarnatability(
+                            found_reincarnability,
+                            state,
+                            policy,
+                            *last_auto_restart,
+                        ),
+                        "unexpected reincarnability: {found_reincarnability:?} \
+                         for instance state: {state:?}, restart policy: \
+                         {policy:?}, last auto-restart time: \
+                         {last_auto_restart:?}",
+                    );
+                }
+            }
+        }
+    }
 }

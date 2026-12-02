@@ -79,6 +79,9 @@ pub(crate) enum Reason {
     /// The instance has failed and is being automatically restarted by the
     /// control plane.
     AutoRestart,
+    /// The instance's VMM was stopped because its sled is being evacuated. The
+    /// instance is being restarted by the control plane.
+    SledEvacuation,
 }
 
 declare_saga_actions! {
@@ -353,27 +356,49 @@ async fn sis_destroy_vmm_record(
     );
 
     let db_instance = params.db_instance;
+    let instance_id = InstanceUuid::from_untyped_uuid(db_instance.id());
     let propolis_id = sagactx.lookup::<PropolisUuid>("propolis_id")?;
     info!(
         osagactx.log(),
         "destroying vmm record for start saga unwind";
-        "instance_id" => %db_instance.id(),
+        "instance_id" => %instance_id,
         "propolis_id" => %propolis_id,
         "start_reason" => ?params.reason,
     );
 
-    osagactx.datastore().vmm_mark_saga_unwound(&opctx, &propolis_id).await?;
+    super::instance_common::ensure_vmm_record_unwound(
+        &sagactx,
+        &opctx,
+        &instance_id,
+        &propolis_id,
+    )
+    .await;
 
     // Now that the VMM record has been marked as `SagaUnwound`, the instance
-    // may be permitted to reincarnate. If it is, activate the instance
-    // reincarnation background task to help it along.
+    // may be permitted to reincarnate. If it is, and the reason for it to be
+    // started is not `SledEvacuation`, activate the instance reincarnation
+    // background task to help it along.
+    //
+    // We don't enforce the cooldown period for restarts due to sled
+    // evacuation. This means that activating the reincarnation background task
+    // here could turn into "spam reincarnations as fast as possible", if
+    // there's an instance that's failing to reincarnate. So, instead of
+    // activating the task here, we rely on its periodic run (every minute).
+    //
+    // Now, this `SledEvacuation` exception here sucks. Due to the urgency of
+    // delivering live update with sled evacuation, we're taking a small
+    // shortcut until https://github.com/oxidecomputer/omicron/issues/11707 is
+    // implemented.
     let karmic_status =
         db_instance.auto_restart.can_reincarnate(&db_instance.runtime());
-    if karmic_status == db::model::Reincarnatability::WillReincarnate {
+    let is_reason_sled_evacuation = params.reason == Reason::SledEvacuation;
+    if karmic_status == db::model::Reincarnatability::WillReincarnate
+        && !is_reason_sled_evacuation
+    {
         info!(
             osagactx.log(),
             "start saga unwound; instance may reincarnate";
-            "instance_id" => %db_instance.id(),
+            "instance_id" => %instance_id,
             "auto_restart_config" => ?db_instance.auto_restart,
             "start_reason" => ?params.reason,
         );
@@ -382,11 +407,21 @@ async fn sis_destroy_vmm_record(
             .background_tasks
             .task_instance_reincarnation
             .activate();
+    } else if is_reason_sled_evacuation {
+        debug!(
+            osagactx.log(),
+            "start saga unwound; instance may reincarnate during the next \
+             periodic run of the instance reincarnation background task";
+            "instance_id" => %instance_id,
+            "auto_restart_config" => ?db_instance.auto_restart,
+            "start_reason" => ?params.reason,
+            "karmic_status" => ?karmic_status,
+        );
     } else {
         debug!(
             osagactx.log(),
             "start saga unwound; but instance will not reincarnate";
-            "instance_id" => %db_instance.id(),
+            "instance_id" => %instance_id,
             "auto_restart_config" => ?db_instance.auto_restart,
             "start_reason" => ?params.reason,
             "karmic_status" => ?karmic_status,
@@ -471,10 +506,11 @@ async fn sis_move_to_starting(
     let new_runtime = {
         // If we are performing an automated restart of a Failed instance,
         // remember to update the timestamp.
-        let time_last_auto_restarted = if params.reason == Reason::AutoRestart {
-            Some(Utc::now())
-        } else {
-            db_instance.runtime().time_last_auto_restarted
+        let time_last_auto_restarted = match params.reason {
+            Reason::AutoRestart => Some(Utc::now()),
+            Reason::SledEvacuation | Reason::User | Reason::AutoStart => {
+                db_instance.runtime().time_last_auto_restarted
+            }
         };
         db::model::InstanceRuntimeState {
             nexus_state: db::model::InstanceState::Vmm,
@@ -516,32 +552,133 @@ async fn sis_move_to_starting_undo(
     sagactx: NexusActionContext,
 ) -> Result<(), anyhow::Error> {
     let osagactx = sagactx.user_data();
+    let params = sagactx.saga_params::<Params>()?;
     let db_instance =
         sagactx.lookup::<db::model::Instance>("started_record")?;
     let instance_id = InstanceUuid::from_untyped_uuid(db_instance.id());
-    info!(osagactx.log(), "start saga failed; returning instance to Stopped";
-          "instance_id" => %instance_id);
+    let opctx = crate::context::op_context_for_saga_action(
+        &sagactx,
+        &params.serialized_authn,
+    );
 
-    let new_runtime = db::model::InstanceRuntimeState {
-        nexus_state: db::model::InstanceState::NoVmm,
-        propolis_id: None,
-        generation: InstanceStateGeneration::from(db_instance.state_generation)
-            .next()
-            .into(),
-        ..db_instance.runtime()
-    };
+    // If an instance was being restarted due to its VMM's sled being evacuated,
+    // and its intended state is currently `Running`, we return it to
+    // `SledEvacuating`. We want the instance reincarnation task to attempt to
+    // restart it again. Any other case returns the instance to `NoVmm`. In
+    // this state, the reincarnation task will no longer attempt to reincarnate
+    // it, and will remain stopped for the end user.
+    retry_notify_ext(
+        retry_policy_internal_service(),
+        || async {
+            let nexus_state = match params.reason {
+                Reason::SledEvacuation => {
+                    // At the time of writing this comment, there is a
+                    // possibility of a race where a user may have stopped the
+                    // instance while this saga was running. More details in
+                    // https://github.com/oxidecomputer/omicron/issues/11706
+                    //
+                    // Meanwhile, to reduce the chance of this happening, we
+                    // check the instance first to make sure the intended state
+                    // is still `Running`.
+                    match LookupPath::new(&opctx, osagactx.datastore())
+                        .instance_id(instance_id.into_untyped_uuid())
+                        .fetch()
+                        .await
+                    {
+                        Ok((.., current_instance)) => {
+                            match current_instance.intended_state {
+                                db::model::InstanceIntendedState::Running => {
+                                    db::model::InstanceState::SledEvacuating
+                                }
+                                db::model::InstanceIntendedState::Destroyed
+                                | db::model::InstanceIntendedState::GuestShutdown
+                                | db::model::InstanceIntendedState::Stopped => {
+                                    db::model::InstanceState::NoVmm
+                                }
+                            }
+                        }
+                        // The instance is not there anymore; there is no state
+                        // to reset.
+                        Err(
+                            error @ (Error::ObjectNotFound { .. }
+                            | Error::NotFound { .. }
+                            | Error::Gone),
+                        ) => {
+                            info!(
+                                osagactx.log(),
+                                "start saga failed; instance has been \
+                                 deleted, not resetting its state";
+                                "instance_id" => %instance_id,
+                                "start_reason" => ?params.reason,
+                                "error" => %error,
+                            );
+                            return Ok(());
+                        }
+                        Err(error) => return Err(into_backoff_error(error)),
+                    }
+                }
+                Reason::AutoStart | Reason::User | Reason::AutoRestart => {
+                    db::model::InstanceState::NoVmm
+                }
+            };
+            info!(
+                osagactx.log(),
+                "start saga failed; resetting instance state to {nexus_state};";
+                "instance_id" => %instance_id,
+                "start_reason" => ?params.reason
+            );
 
-    if !osagactx
-        .datastore()
-        .instance_update_runtime(&instance_id, &new_runtime)
-        .await?
-    {
-        info!(osagactx.log(),
-              "did not return instance to Stopped: old generation number";
-              "instance_id" => %instance_id);
-    }
+            let new_runtime = db::model::InstanceRuntimeState {
+                nexus_state,
+                propolis_id: None,
+                generation: InstanceStateGeneration::from(
+                    db_instance.state_generation,
+                )
+                .next()
+                .into(),
+                ..db_instance.runtime()
+            };
+
+            if !osagactx
+                .datastore()
+                .instance_update_runtime(&instance_id, &new_runtime)
+                .await
+                .map_err(into_backoff_error)?
+            {
+                info!(
+                    osagactx.log(),
+                    "did not reset instance state to {nexus_state}: \
+                     old generation number";
+                    "instance_id" => %instance_id,
+                    "start_reason" => ?params.reason
+                );
+            }
+
+            Ok(())
+        },
+        |error, call_count, total_duration| {
+            warn!(
+                osagactx.log(),
+                "start saga: failed to reset instance state; retrying";
+                "instance_id" => %instance_id,
+                "start_reason" => ?params.reason,
+                "call_count" => call_count,
+                "total_duration" => ?total_duration,
+                InlineErrorChain::new(&error),
+            );
+        },
+    )
+    .await?;
 
     Ok(())
+}
+
+fn into_backoff_error(error: Error) -> BackoffError<Error> {
+    if error.retryable() {
+        BackoffError::transient(error)
+    } else {
+        BackoffError::permanent(error)
+    }
 }
 
 async fn sis_account_virtual_resources(
@@ -951,44 +1088,20 @@ async fn sis_noop(_sagactx: NexusActionContext) -> Result<(), ActionError> {
 async fn sis_ensure_unregistered(
     sagactx: NexusActionContext,
 ) -> Result<(), anyhow::Error> {
-    let osagactx = sagactx.user_data();
     let params = sagactx.saga_params::<Params>()?;
+
     let instance_id = InstanceUuid::from_untyped_uuid(params.db_instance.id());
     let propolis_id = sagactx.lookup::<PropolisUuid>("propolis_id")?;
     let sled_id = sagactx.lookup::<SledUuid>("sled_id")?;
 
-    // `ensure_vmm_unregistered` will not retry errors checking if the sled is
-    // out of service (which may include potentially transient errors querying
-    // the database), nor will it retry errors from the sled-agent that
-    // progenitor-extras considers "permanent". Therefore, we wrap the entire
-    // thing in a second retry loop, so that the saga doesn't get stuck.
-    retry_notify_ext(
-        retry_policy_internal_service(),
-        || async {
-            super::instance_common::ensure_vmm_unregistered(
-                &sagactx,
-                &params.serialized_authn,
-                instance_id,
-                propolis_id,
-                sled_id,
-            )
-            .await
-            .map_err(BackoffError::transient)
-        },
-        |error, call_count, total_duration| {
-            warn!(
-                osagactx.log(),
-                "start saga: failed to unregister VMM; retrying";
-                "instance_id" => %instance_id,
-                "propolis_id" => %propolis_id,
-                "sled_id" => %sled_id,
-                "call_count" => call_count,
-                "total_duration" => ?total_duration,
-                InlineErrorChain::new(&error),
-            );
-        },
+    super::instance_common::ensure_vmm_unregistered(
+        &sagactx,
+        &params.serialized_authn,
+        instance_id,
+        propolis_id,
+        sled_id,
     )
-    .await?;
+    .await;
 
     Ok(())
 }
@@ -1070,7 +1183,7 @@ async fn sis_ensure_running(
         &params.serialized_authn,
     );
 
-    let db_instance =
+    let mut db_instance =
         sagactx.lookup::<db::model::Instance>("started_record")?;
     let db_vmm = sagactx.lookup::<db::model::Vmm>(REGISTERED_VMM_RECORD)?;
     let instance_id = InstanceUuid::from_untyped_uuid(params.db_instance.id());
@@ -1080,12 +1193,19 @@ async fn sis_ensure_running(
           "sled_id" => %sled_id,
           "start_reason" => ?params.reason);
 
+    let (.., authz_instance) = LookupPath::new(&opctx, osagactx.datastore())
+        .instance_id(db_instance.id())
+        .lookup_for(authz::Action::Modify)
+        .await
+        .map_err(saga_action_failed)?;
+
     match osagactx
         .nexus()
         .instance_request_state(
             &opctx,
-            &db_instance,
-            &Some(db_vmm),
+            &authz_instance,
+            &mut db_instance,
+            &mut Some(db_vmm),
             crate::app::instance::InstanceStateChangeRequest::Run,
         )
         .await
@@ -1182,6 +1302,7 @@ mod test {
                 anti_affinity_groups: Vec::new(),
                 multicast_groups: Vec::new(),
                 enable_jumbo_frames: false,
+                stop_timeout_seconds: Default::default(),
             },
         )
         .await
@@ -1362,13 +1483,9 @@ mod test {
             .expect("unable to update switch1 settings");
 
         // Shutdown one of the switch daemons
-        let switch0_port = {
-            let dendrite_guard = cptestctx.dendrite.read().unwrap();
-            dendrite_guard
-                .get(&SwitchSlot::Switch0)
-                .expect("a dendrite instance should exist for switch0")
-                .port()
-        };
+        let switch0_port = cptestctx
+            .dendrite_port(SwitchSlot::Switch0)
+            .expect("a dendrite instance should exist for switch0");
         cptestctx.stop_dendrite(SwitchSlot::Switch0).await;
 
         let log = &opctx.log;
@@ -1410,13 +1527,9 @@ mod test {
 
         assert_eq!(vmm_state, nexus_db_model::VmmState::Running);
 
-        let port = {
-            let dendrite_guard = cptestctx.dendrite.read().unwrap();
-            dendrite_guard
-                .get(&SwitchSlot::Switch1)
-                .expect("two dendrites should be present in test context")
-                .port()
-        };
+        let port = cptestctx
+            .dendrite_port(SwitchSlot::Switch1)
+            .expect("two dendrites should be present in test context");
 
         let client_state = dpd_client::ClientState {
             tag: String::from("nexus"),
@@ -1615,7 +1728,7 @@ mod test {
         cptestctx.teardown().await;
     }
 
-    /// Tests that if a start saga unwinds because sled agent returned failure
+    /// Ensures that if a start saga unwinds because sled agent returned failure
     /// from a call to ensure the instance was running, then the system returns
     /// to the correct state.
     ///
@@ -1623,20 +1736,46 @@ mod test {
     /// test causes saga nodes to "fail" without actually executing anything,
     /// whereas this test injects a failure into the normal operation of the
     /// ensure-running node.
-    #[tokio::test]
-    async fn test_ensure_running_unwind() {
-        let cptestctx = test_helpers::instance_saga_test_builder(
-            "test_ensure_running_unwind",
-        )
-        .start::<crate::Server>()
-        .await;
+    async fn ensure_running_unwind(
+        test_name: &str,
+        case: EnsureRunningUnwindCase,
+    ) {
+        let EnsureRunningUnwindCase {
+            reason,
+            user_stops_during_saga,
+            expected_state,
+        } = case;
+
+        let cptestctx = test_helpers::instance_saga_test_builder(test_name)
+            .start::<crate::Server>()
+            .await;
 
         let client = &cptestctx.external_client;
         let nexus = &cptestctx.server.server_context().nexus;
+        let datastore = nexus.datastore();
         let _project_id = setup_test_project(&client).await;
         let opctx = test_helpers::test_opctx(&cptestctx);
         let instance = create_instance(client).await;
         let instance_id = InstanceUuid::from_untyped_uuid(instance.identity.id);
+        let (.., authz_instance) = LookupPath::new(&opctx, datastore)
+            .instance_id(instance_id.into_untyped_uuid())
+            .lookup_for(authz::Action::Modify)
+            .await
+            .expect("instance must exist");
+
+        let sled_agent = cptestctx.first_sled_agent();
+
+        // The instance's intended state should be `Running` when the saga
+        // starts.
+        datastore
+            .instance_set_intended_state(
+                &opctx,
+                &authz_instance,
+                nexus_db_model::InstanceIntendedState::Running,
+            )
+            .await
+            .expect("intended state should be set");
+
         let db_instance = test_helpers::instance_fetch(&cptestctx, instance_id)
             .await
             .instance()
@@ -1645,7 +1784,7 @@ mod test {
         let params = Params {
             serialized_authn: authn::saga::Serialized::for_opctx(&opctx),
             db_instance,
-            reason: Reason::User,
+            reason,
         };
 
         let dag = create_saga_dag::<SagaInstanceStart>(params).unwrap();
@@ -1659,13 +1798,21 @@ mod test {
             .name()
             .clone();
 
+        let next_registration = if user_stops_during_saga {
+            // To simulate a user stopping the instance while the saga is
+            // running, pause the saga when it registers the VMM with the sled
+            // agent.
+            Some(sled_agent.pause_next_vmm_registration())
+        } else {
+            None
+        };
+
         // Inject failure at the simulated sled agent level. This allows the
         // ensure-running node to attempt to change the instance's state, but
         // forces this operation to fail and produce whatever side effects
         // result from that failure. The ensure-running node's request to run
         // the VMM is the first `vmm_put_state` request the saga sends.
-        let next_put_state =
-            cptestctx.first_sled_agent().pause_next_vmm_put_state();
+        let next_put_state = sled_agent.pause_next_vmm_put_state();
 
         let running_saga = nexus
             .sagas
@@ -1675,23 +1822,48 @@ mod test {
             .start()
             .await
             .expect("saga should start");
-        next_put_state.wait_for_request(Duration::from_secs(60)).await.fail(
-            Error::internal_error("injected by test_ensure_running_unwind"),
-        );
-        let saga_result =
-            running_saga.wait_until_stopped().await.into_raw_result();
-        let saga_error = saga_result
+
+        if let Some(next_registration) = next_registration {
+            let paused = next_registration
+                .wait_for_request(Duration::from_secs(60))
+                .await;
+            datastore
+                .instance_set_intended_state(
+                    &opctx,
+                    &authz_instance,
+                    nexus_db_model::InstanceIntendedState::Stopped,
+                )
+                .await
+                .expect("intended state should be set");
+            paused.resume();
+        }
+
+        next_put_state
+            .wait_for_request(Duration::from_secs(60))
+            .await
+            .fail(Error::internal_error(format!("injected by {test_name}")));
+
+        let saga_error = running_saga
+            .wait_until_stopped()
+            .await
+            .into_raw_result()
             .kind
             .expect_err("saga should fail due to injected error");
 
-        assert_eq!(saga_error.error_node_name, last_node_name);
+        assert_eq!(
+            saga_error.error_node_name, last_node_name,
+            "start reason: {reason:?}, user stops during saga: \
+             {user_stops_during_saga}",
+        );
 
         let db_instance =
             test_helpers::instance_fetch(&cptestctx, instance_id).await;
 
         assert_eq!(
             db_instance.instance().nexus_state,
-            nexus_db_model::InstanceState::NoVmm
+            expected_state,
+            "start reason: {reason:?}, user stops during saga: \
+             {user_stops_during_saga}",
         );
         assert!(db_instance.vmm().is_none());
 
@@ -1704,6 +1876,85 @@ mod test {
         assert!(test_helpers::no_virtual_provisioning_collection_records_using_instances(&cptestctx).await);
 
         cptestctx.teardown().await;
+    }
+
+    // The state that the instance returns to when the saga unwinds depends
+    // on the instance's reason for starting, and on whether a user stopped
+    // the instance while the saga was running.
+    //
+    // For any reason other than `SledEvacuation`, the end state will be
+    // `NoVmm` (stopped), so it doesn't really matter if the user stops the
+    // instance while the saga is running. We don't test a user stopping the
+    // instance in those cases.
+    struct EnsureRunningUnwindCase {
+        reason: Reason,
+        user_stops_during_saga: bool,
+        expected_state: nexus_db_model::InstanceState,
+    }
+
+    #[tokio::test]
+    async fn test_ensure_running_unwind_user() {
+        ensure_running_unwind(
+            "test_ensure_running_unwind_user",
+            EnsureRunningUnwindCase {
+                reason: Reason::User,
+                user_stops_during_saga: false,
+                expected_state: nexus_db_model::InstanceState::NoVmm,
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_ensure_running_unwind_auto_restart() {
+        ensure_running_unwind(
+            "test_ensure_running_unwind_auto_restart",
+            EnsureRunningUnwindCase {
+                reason: Reason::AutoRestart,
+                user_stops_during_saga: false,
+                expected_state: nexus_db_model::InstanceState::NoVmm,
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_ensure_running_unwind_auto_start() {
+        ensure_running_unwind(
+            "test_ensure_running_unwind_auto_start",
+            EnsureRunningUnwindCase {
+                reason: Reason::AutoStart,
+                user_stops_during_saga: false,
+                expected_state: nexus_db_model::InstanceState::NoVmm,
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_ensure_running_unwind_sled_evacuation() {
+        ensure_running_unwind(
+            "test_ensure_running_unwind_sled_evacuation",
+            EnsureRunningUnwindCase {
+                reason: Reason::SledEvacuation,
+                user_stops_during_saga: false,
+                expected_state: nexus_db_model::InstanceState::SledEvacuating,
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_ensure_running_unwind_sled_evacuation_user_stops() {
+        ensure_running_unwind(
+            "test_ensure_running_unwind_sled_evacuation_user_stops",
+            EnsureRunningUnwindCase {
+                reason: Reason::SledEvacuation,
+                user_stops_during_saga: true,
+                expected_state: nexus_db_model::InstanceState::NoVmm,
+            },
+        )
+        .await;
     }
 
     /// Regression test for omicron#11560: if a VMM record is created by a start
@@ -1871,6 +2122,911 @@ mod test {
             Ok(state) => panic!(
                 "the start saga unwound, but did not unregister VMM \
                 {propolis_id} from the sled-agent! (vmm was in state {state:?})",
+            ),
+            Err(e) => panic!(
+                "unexpected error asking sled-agent about VMM {propolis_id}: \
+                 {}",
+                InlineErrorChain::new(e),
+            ),
+        }
+
+        cptestctx.teardown().await;
+    }
+
+    /// Tests that stopping an instance while its start saga's VMM is still
+    /// `Creating` cancels the start saga, leaving the instance `Stopped` rather
+    /// than `Failed`.
+    ///
+    /// It should be permitted to cancel an instance via the external API while
+    /// it is in the `Starting` external state. Unfortunately, this becomes
+    /// rather complex, as the correct stopping behavior depends on whether the
+    /// VMM has been registered with the sled-agent or not.
+    ///
+    /// This test exercises the case where the stop request occurs *before* the
+    /// start saga has recorded that the VMM has been registered with the
+    /// sled-agent and transitioned to the `Starting` state. We do this by
+    /// pausing the simulated sled-agent's handling of the `vmm_register`
+    /// request sent by the saga, and then trying to stop the instance.
+    /// While registration is paused, this test also checks the two
+    /// actors that would fail a `Cancelling` VMM if they believed it was
+    /// resident on the sled: a second stop request (such as a client retrying
+    /// a request that timed out), and the instance-watcher background task.
+    #[tokio::test]
+    async fn test_stop_before_registration_cancels_start() {
+        use crate::app::instance::SledAgentInstanceError;
+
+        let cptestctx = test_helpers::instance_saga_test_builder(
+            "test_stop_before_registration_cancels_start",
+        )
+        .start::<crate::Server>()
+        .await;
+
+        let client = &cptestctx.external_client;
+        let nexus = &cptestctx.server.server_context().nexus;
+        let _project_id = setup_test_project(&client).await;
+        let opctx = test_helpers::test_opctx(&cptestctx);
+        let instance = create_instance(client).await;
+        let instance_id = InstanceUuid::from_untyped_uuid(instance.identity.id);
+        let db_instance = test_helpers::instance_fetch(&cptestctx, instance_id)
+            .await
+            .instance()
+            .clone();
+
+        // There's only one sled, so this is where the saga will put the VMM.
+        let register_pause =
+            cptestctx.first_sled_agent().pause_next_vmm_registration();
+
+        let params = Params {
+            serialized_authn: authn::saga::Serialized::for_opctx(&opctx),
+            db_instance,
+            reason: Reason::User,
+        };
+        let dag = create_saga_dag::<SagaInstanceStart>(params).unwrap();
+        let running_saga = nexus
+            .sagas
+            .saga_prepare(dag)
+            .await
+            .expect("saga should be prepared")
+            .start()
+            .await
+            .expect("saga should start");
+
+        let paused_registration =
+            register_pause.wait_for_request(Duration::from_secs(60)).await;
+        let propolis_id = paused_registration.propolis_id();
+
+        // The saga is now waiting on the `vmm_register` request, so its VMM is
+        // linked to the instance but unknown to the sled-agent.
+        let creating_vmm =
+            test_helpers::instance_fetch(&cptestctx, instance_id)
+                .await
+                .vmm()
+                .clone()
+                .expect("the start saga should have linked its VMM");
+        assert_eq!(creating_vmm.id, propolis_id.into_untyped_uuid());
+        assert_eq!(creating_vmm.state, nexus_db_model::VmmState::Creating);
+
+        let instance_lookup = nexus
+            .instance_lookup(
+                &opctx,
+                instance_types::InstanceSelector {
+                    project: None,
+                    instance: instance_id.into_untyped_uuid().into(),
+                },
+            )
+            .expect("instance lookup should succeed");
+
+        // Try to stop the instance from the external API, twice. The second
+        // stop simulates what might happen if a client retries a stop request
+        // that timed out. Neither stop request should be forwarded to the
+        // sled-agent, because the VMM is not yet registered with the sled and
+        // the resulting sled-agent 404 NO_SUCH_INSTANCE response would
+        // transition it to `Failed`.
+        for attempt in 1..=2 {
+            let state = nexus
+                .instance_stop(
+                    &opctx,
+                    &instance_lookup,
+                    // always hard stop instances for tests (ignoring shutdown policy)
+                    true,
+                )
+                .await
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "stop attempt {attempt} should succeed while the VMM \
+                         is not yet registered: {}",
+                        InlineErrorChain::new(&e),
+                    )
+                });
+            assert_eq!(
+                state.effective_state(),
+                instance_types::InstanceState::Stopping,
+                "after stop attempt {attempt}, the instance's external API \
+                 state should appear to be `Stopping`, but it returned
+                 {state:#?}",
+            );
+            let vmm = test_helpers::vmm_fetch_including_deleted(
+                &cptestctx,
+                propolis_id,
+            )
+            .await;
+            assert_eq!(
+                vmm.state,
+                nexus_db_model::VmmState::Cancelling,
+                "after stop attempt {attempt}, VMM record for {propolis_id} \
+                 should be in the `Cancelling` state: {vmm:#?}",
+            );
+        }
+
+        // The instance-watcher must not perform a health-check for a
+        // `Cancelling` VMM. If it did, the sled-agent would report
+        // `NO_SUCH_INSTANCE`, and the watcher would mark the VMM as `Failed`,
+        // rather than allowing the start saga to unwind and leave the instance
+        // `Stopped`.
+        nexus_test_utils::background::activate_background_task(
+            &cptestctx.lockstep_client,
+            "instance_watcher",
+        )
+        .await;
+        let vmm =
+            test_helpers::vmm_fetch_including_deleted(&cptestctx, propolis_id)
+                .await;
+        assert_eq!(
+            vmm.state,
+            nexus_db_model::VmmState::Cancelling,
+            "VMM {propolis_id}'s state must not have been changed by the \
+             instance-watcher task activation (as it is not registered with the
+             sled-agent): {vmm:#?}",
+        );
+
+        paused_registration.resume();
+        let saga_result =
+            running_saga.wait_until_stopped().await.into_raw_result();
+        match saga_result.kind {
+            Ok(output) => panic!(
+                "the start saga succeeded ({output:?}), even though the \
+                 instance was stopped before its VMM {propolis_id} was \
+                 registered. the saga should have unwound!",
+            ),
+            Err(saga_err) => {
+                if let Some((node, error)) = &saga_err.undo_failure {
+                    panic!(
+                        "saga got stuck unwinding (at node {node:?}): {error:?}"
+                    )
+                }
+            }
+        }
+
+        // The instance should be stopped, not failed, and should stay that
+        // way. Its intended state is `Stopped`, so it won't be reincarnated.
+        let final_state =
+            test_helpers::instance_fetch(&cptestctx, instance_id).await;
+        assert_eq!(
+            final_state.effective_state(),
+            instance_types::InstanceState::Stopped,
+            "the instance should be `Stopped` once the start saga has unwound: \
+             {final_state:#?}",
+        );
+        assert_eq!(
+            final_state.instance().intended_state,
+            nexus_db_model::InstanceIntendedState::Stopped,
+        );
+
+        let sled_state = nexus
+            .sled_client(&creating_vmm.sled_id())
+            .await
+            .expect("sled-agent client should be available")
+            .vmm_get_state(&propolis_id)
+            .await
+            .map(|state| state.into_inner())
+            .map_err(SledAgentInstanceError);
+        match &sled_state {
+            Err(e) if e.vmm_gone() => {}
+            Ok(state) => panic!(
+                "the start saga unwound, but did not unregister VMM \
+                {propolis_id} from the sled-agent! (sled vmm was in state \
+                {state:#?})",
+            ),
+            Err(e) => panic!(
+                "unexpected error asking sled-agent about VMM {propolis_id}: \
+                 {}",
+                InlineErrorChain::new(e),
+            ),
+        }
+
+        cptestctx.teardown().await;
+    }
+
+    /// Tests that a request to reboot an instance whose start saga's VMM is
+    /// still `Creating` is rejected, without failing the instance or
+    /// disturbing the start.
+    ///
+    /// There is nothing to reboot until the VMM has been registered with the
+    /// sled-agent. Forwarding the reboot to the sled-agent before then would
+    /// produce a `NO_SUCH_INSTANCE` error, which moves the instance to
+    /// `Failed`, just as forwarding a stop request did in omicron#11560.
+    #[tokio::test]
+    async fn test_reboot_before_registration_is_rejected() {
+        let cptestctx = test_helpers::instance_saga_test_builder(
+            "test_reboot_before_registration_is_rejected",
+        )
+        .start::<crate::Server>()
+        .await;
+
+        let client = &cptestctx.external_client;
+        let nexus = &cptestctx.server.server_context().nexus;
+        let _project_id = setup_test_project(&client).await;
+        let opctx = test_helpers::test_opctx(&cptestctx);
+        let instance = create_instance(client).await;
+        let instance_id = InstanceUuid::from_untyped_uuid(instance.identity.id);
+        let db_instance = test_helpers::instance_fetch(&cptestctx, instance_id)
+            .await
+            .instance()
+            .clone();
+
+        // There's only one sled, so this is where the saga will put the VMM.
+        let register_pause =
+            cptestctx.first_sled_agent().pause_next_vmm_registration();
+
+        let params = Params {
+            serialized_authn: authn::saga::Serialized::for_opctx(&opctx),
+            db_instance,
+            reason: Reason::User,
+        };
+        let dag = create_saga_dag::<SagaInstanceStart>(params).unwrap();
+        let running_saga = nexus
+            .sagas
+            .saga_prepare(dag)
+            .await
+            .expect("saga should be prepared")
+            .start()
+            .await
+            .expect("saga should start");
+
+        let paused_registration =
+            register_pause.wait_for_request(Duration::from_secs(60)).await;
+        let propolis_id = paused_registration.propolis_id();
+
+        // The saga is now waiting on the `vmm_register` request, so its VMM is
+        // linked to the instance but unknown to the sled-agent.
+        let creating_vmm =
+            test_helpers::instance_fetch(&cptestctx, instance_id)
+                .await
+                .vmm()
+                .clone()
+                .expect("the start saga should have linked its VMM");
+        assert_eq!(creating_vmm.id, propolis_id.into_untyped_uuid());
+        assert_eq!(creating_vmm.state, nexus_db_model::VmmState::Creating);
+
+        let instance_lookup = nexus
+            .instance_lookup(
+                &opctx,
+                instance_types::InstanceSelector {
+                    project: None,
+                    instance: instance_id.into_untyped_uuid().into(),
+                },
+            )
+            .expect("instance lookup should succeed");
+
+        // The reboot should be rejected as a request that can't be satisfied in
+        // the instance's current state (a 4xx), rather than reported as the
+        // instance being unreachable (a 5xx).
+        match nexus
+            .instance_reboot(
+                &opctx,
+                &instance_lookup,
+                // always hard reboot instances for tests (ignoring shutdown policy)
+                true,
+            )
+            .await
+        {
+            Ok(state) => panic!(
+                "rebooting an instance whose VMM is not yet registered \
+                 should fail: {state:?}",
+            ),
+            Err(e) => {
+                let error = dropshot::HttpError::from(e);
+                assert!(
+                    error.status_code.is_client_error(),
+                    "rebooting an instance whose VMM is not yet registered \
+                     should fail with a client error: {error:?}",
+                );
+            }
+        }
+        let vmm =
+            test_helpers::vmm_fetch_including_deleted(&cptestctx, propolis_id)
+                .await;
+        assert_eq!(
+            vmm.state,
+            nexus_db_model::VmmState::Creating,
+            "the rejected reboot should not have touched VMM {propolis_id}: \
+             {vmm:?}",
+        );
+
+        paused_registration.resume();
+        if let Err(e) =
+            running_saga.wait_until_stopped().await.into_omicron_result()
+        {
+            panic!(
+                "the start saga should succeed despite the rejected reboot: {}",
+                InlineErrorChain::new(&e),
+            );
+        }
+        let final_state =
+            test_helpers::instance_fetch(&cptestctx, instance_id).await;
+        assert_eq!(
+            final_state.vmm().as_ref().map(|vmm| vmm.id),
+            Some(propolis_id.into_untyped_uuid()),
+            "the start saga's VMM should still be the instance's active VMM: \
+             {final_state:?}",
+        );
+        assert!(
+            matches!(
+                final_state.effective_state(),
+                instance_types::InstanceState::Starting
+                    | instance_types::InstanceState::Running
+            ),
+            "the instance should be starting or running: {final_state:?}",
+        );
+
+        cptestctx.teardown().await;
+    }
+
+    /// Tests that stopping an instance after its start saga has registered the
+    /// VMM with the sled-agent, but before the saga has asked the VMM to run,
+    /// stops the instance.
+    ///
+    /// Unlike a stop before registration, this stop is forwarded to the
+    /// sled-agent, which stops the VMM. That triggers an instance-update saga
+    /// to clean up after the VMM, in the background. Meanwhile, the start
+    /// saga's request to run the VMM fails, and the start saga unwinds,
+    /// cleaning up after the same VMM. Together, the two sagas must leave the
+    /// instance stopped, not failed, and must not leak the VMM or any resources
+    /// accounted to it.
+    #[tokio::test]
+    async fn test_stop_after_registration_stops_instance() {
+        use crate::app::instance::SledAgentInstanceError;
+
+        let cptestctx = test_helpers::instance_saga_test_builder(
+            "test_stop_after_registration_stops_instance",
+        )
+        .start::<crate::Server>()
+        .await;
+
+        let client = &cptestctx.external_client;
+        let nexus = &cptestctx.server.server_context().nexus;
+        let _project_id = setup_test_project(&client).await;
+        let opctx = test_helpers::test_opctx(&cptestctx);
+        let instance = create_instance(client).await;
+        let instance_id = InstanceUuid::from_untyped_uuid(instance.identity.id);
+        let db_instance = test_helpers::instance_fetch(&cptestctx, instance_id)
+            .await
+            .instance()
+            .clone();
+
+        // The first `vmm_put_state` request the start saga sends is the
+        // ensure-running node's request to run the VMM, which comes after the
+        // VMM has been registered. The stop request's `vmm_put_state` comes
+        // second, so it isn't paused.
+        let run_pause = cptestctx.first_sled_agent().pause_next_vmm_put_state();
+
+        let params = Params {
+            serialized_authn: authn::saga::Serialized::for_opctx(&opctx),
+            db_instance,
+            reason: Reason::User,
+        };
+        let dag = create_saga_dag::<SagaInstanceStart>(params).unwrap();
+        let running_saga = nexus
+            .sagas
+            .saga_prepare(dag)
+            .await
+            .expect("saga should be prepared")
+            .start()
+            .await
+            .expect("saga should start");
+
+        let paused_run =
+            run_pause.wait_for_request(Duration::from_secs(60)).await;
+        let propolis_id = paused_run.propolis_id();
+
+        // The VMM is now registered with the sled-agent, but has not yet been
+        // asked to run.
+        let starting_vmm =
+            test_helpers::instance_fetch(&cptestctx, instance_id)
+                .await
+                .vmm()
+                .clone()
+                .expect("the start saga should have linked its VMM");
+        assert_eq!(starting_vmm.id, propolis_id.into_untyped_uuid());
+        assert_eq!(starting_vmm.state, nexus_db_model::VmmState::Starting);
+
+        let instance_lookup = nexus
+            .instance_lookup(
+                &opctx,
+                instance_types::InstanceSelector {
+                    project: None,
+                    instance: instance_id.into_untyped_uuid().into(),
+                },
+            )
+            .expect("instance lookup should succeed");
+        let state = nexus
+            .instance_stop(
+                &opctx,
+                &instance_lookup,
+                // always hard stop instances for tests (ignoring shutdown policy)
+                true,
+            )
+            .await
+            .unwrap_or_else(|e| {
+                panic!(
+                    "stopping an instance whose VMM is registered should \
+                     succeed: {}",
+                    InlineErrorChain::new(&e),
+                )
+            });
+        // The instance-update saga runs in the background, so it may or may
+        // not have finished stopping the instance yet.
+        assert!(
+            matches!(
+                state.effective_state(),
+                instance_types::InstanceState::Stopping
+                    | instance_types::InstanceState::Stopped
+            ),
+            "the instance should be stopping or stopped: {state:?}",
+        );
+
+        paused_run.resume();
+        let saga_result =
+            running_saga.wait_until_stopped().await.into_raw_result();
+        match saga_result.kind {
+            Ok(output) => panic!(
+                "the start saga succeeded ({output:?}), even though the \
+                 instance was stopped before its VMM {propolis_id} was asked \
+                 to run. the saga should have unwound!",
+            ),
+            Err(saga_err) => {
+                if let Some((node, error)) = &saga_err.undo_failure {
+                    panic!(
+                        "saga got stuck unwinding (at node {node:?}): {error:?}"
+                    )
+                }
+            }
+        }
+
+        // The instance-update saga may still be running, so wait for the
+        // instance to have no VMM.
+        let final_state = test_helpers::instance_wait_for_state(
+            &cptestctx,
+            instance_id,
+            nexus_db_model::InstanceState::NoVmm,
+        )
+        .await;
+        assert_eq!(
+            final_state.effective_state(),
+            instance_types::InstanceState::Stopped,
+            "the instance should be `Stopped`: {final_state:#?}",
+        );
+        assert_eq!(
+            final_state.instance().intended_state,
+            nexus_db_model::InstanceIntendedState::Stopped,
+        );
+        assert!(
+            test_helpers::no_virtual_provisioning_resource_records_exist(
+                &cptestctx
+            )
+            .await
+        );
+        assert!(
+            test_helpers::no_virtual_provisioning_collection_records_using_instances(
+                &cptestctx
+            )
+            .await
+        );
+        assert!(
+            test_helpers::no_sled_resource_vmm_records_exist(&cptestctx).await
+        );
+
+        let sled_state = nexus
+            .sled_client(&starting_vmm.sled_id())
+            .await
+            .expect("sled-agent client should be available")
+            .vmm_get_state(&propolis_id)
+            .await
+            .map(|state| state.into_inner())
+            .map_err(SledAgentInstanceError);
+        match &sled_state {
+            Err(e) if e.vmm_gone() => {}
+            Ok(state) => panic!(
+                "the instance was stopped, but VMM {propolis_id} is still \
+                 registered with the sled-agent! (sled vmm was in state \
+                 {state:#?})",
+            ),
+            Err(e) => panic!(
+                "unexpected error asking sled-agent about VMM {propolis_id}: \
+                 {}",
+                InlineErrorChain::new(e),
+            ),
+        }
+
+        cptestctx.teardown().await;
+    }
+
+    /// Tests that stopping an instance while its start saga is unwinding,
+    /// before the saga has unregistered its VMM, stops the instance.
+    ///
+    /// To make the saga unwind, the test fails the saga's request to run its
+    /// VMM, and then holds the saga's request to unregister the VMM. While
+    /// that request is held, the instance's active VMM is still the saga's
+    /// VMM, and the database still records it as `Starting`.
+    ///
+    /// The stop is forwarded to the sled-agent, which still has the VMM, and
+    /// stops it. That triggers an instance-update saga, which runs in the
+    /// background and cleans up after the VMM, while the unwinding start saga
+    /// also cleans up after it.
+    #[tokio::test]
+    async fn test_stop_while_unwinding_before_unregistration() {
+        use crate::app::instance::SledAgentInstanceError;
+
+        let cptestctx = test_helpers::instance_saga_test_builder(
+            "test_stop_while_unwinding_before_unregistration",
+        )
+        .start::<crate::Server>()
+        .await;
+
+        let client = &cptestctx.external_client;
+        let nexus = &cptestctx.server.server_context().nexus;
+        let _project_id = setup_test_project(&client).await;
+        let opctx = test_helpers::test_opctx(&cptestctx);
+        let instance = create_instance(client).await;
+        let instance_id = InstanceUuid::from_untyped_uuid(instance.identity.id);
+        let db_instance = test_helpers::instance_fetch(&cptestctx, instance_id)
+            .await
+            .instance()
+            .clone();
+
+        // The first `vmm_put_state` request the start saga sends is the
+        // ensure-running node's request to run the VMM, and the first
+        // `vmm_unregister` request is sent by the saga as it unwinds.
+        let sled_agent = cptestctx.first_sled_agent();
+        let run_pause = sled_agent.pause_next_vmm_put_state();
+        let unregister_pause = sled_agent.pause_next_vmm_unregister();
+
+        let params = Params {
+            serialized_authn: authn::saga::Serialized::for_opctx(&opctx),
+            db_instance,
+            reason: Reason::User,
+        };
+        let dag = create_saga_dag::<SagaInstanceStart>(params).unwrap();
+        let running_saga = nexus
+            .sagas
+            .saga_prepare(dag)
+            .await
+            .expect("saga should be prepared")
+            .start()
+            .await
+            .expect("saga should start");
+
+        run_pause.wait_for_request(Duration::from_secs(60)).await.fail(
+            Error::internal_error("injected to make the start saga unwind"),
+        );
+        let paused_unregister =
+            unregister_pause.wait_for_request(Duration::from_secs(60)).await;
+        let propolis_id = paused_unregister.propolis_id();
+
+        // The saga is unwinding, but hasn't yet unregistered its VMM.
+        let starting_vmm =
+            test_helpers::instance_fetch(&cptestctx, instance_id)
+                .await
+                .vmm()
+                .clone()
+                .expect("the start saga's VMM should still be linked");
+        assert_eq!(starting_vmm.id, propolis_id.into_untyped_uuid());
+
+        // What happens if the instance_watcher task is activated at the worst
+        // possible time?
+        nexus_test_utils::background::activate_background_task(
+            &cptestctx.lockstep_client,
+            "instance_watcher",
+        )
+        .await;
+        let vmm =
+            test_helpers::vmm_fetch_including_deleted(&cptestctx, propolis_id)
+                .await;
+        assert_eq!(
+            vmm.state,
+            nexus_db_model::VmmState::Cancelling,
+            "VMM {propolis_id}'s state must not have been changed by the \
+             instance-watcher task activation (as it is not registered with the
+             sled-agent): {vmm:#?}",
+        );
+
+        let instance_lookup = nexus
+            .instance_lookup(
+                &opctx,
+                instance_types::InstanceSelector {
+                    project: None,
+                    instance: instance_id.into_untyped_uuid().into(),
+                },
+            )
+            .expect("instance lookup should succeed");
+        let state = nexus
+            .instance_stop(
+                &opctx,
+                &instance_lookup,
+                // always hard stop instances for tests (ignoring shutdown policy)
+                true,
+            )
+            .await
+            .unwrap_or_else(|e| {
+                panic!(
+                    "stopping an instance whose start saga is unwinding \
+                     should succeed: {}",
+                    InlineErrorChain::new(&e),
+                )
+            });
+        assert!(
+            matches!(
+                state.effective_state(),
+                instance_types::InstanceState::Stopping
+                    | instance_types::InstanceState::Stopped
+            ),
+            "the instance should be stopping or stopped: {state:?}",
+        );
+
+        paused_unregister.resume();
+        let saga_result =
+            running_saga.wait_until_stopped().await.into_raw_result();
+        match saga_result.kind {
+            Ok(output) => panic!(
+                "the start saga succeeded ({output:?}), even though the test \
+                 failed its request to run VMM {propolis_id}. the saga should \
+                 have unwound!",
+            ),
+            Err(saga_err) => {
+                if let Some((node, error)) = &saga_err.undo_failure {
+                    panic!(
+                        "saga got stuck unwinding (at node {node:?}): {error:?}"
+                    )
+                }
+            }
+        }
+
+        // The instance-update saga may still be running, so wait for the
+        // instance to have no VMM.
+        let final_state = test_helpers::instance_wait_for_state(
+            &cptestctx,
+            instance_id,
+            nexus_db_model::InstanceState::NoVmm,
+        )
+        .await;
+        assert_eq!(
+            final_state.effective_state(),
+            instance_types::InstanceState::Stopped,
+            "the instance should be `Stopped`: {final_state:#?}",
+        );
+        assert_eq!(
+            final_state.instance().intended_state,
+            nexus_db_model::InstanceIntendedState::Stopped,
+        );
+        assert!(
+            test_helpers::no_virtual_provisioning_resource_records_exist(
+                &cptestctx
+            )
+            .await
+        );
+        assert!(
+            test_helpers::no_virtual_provisioning_collection_records_using_instances(
+                &cptestctx
+            )
+            .await
+        );
+        assert!(
+            test_helpers::no_sled_resource_vmm_records_exist(&cptestctx).await
+        );
+
+        let sled_state = nexus
+            .sled_client(&starting_vmm.sled_id())
+            .await
+            .expect("sled-agent client should be available")
+            .vmm_get_state(&propolis_id)
+            .await
+            .map(|state| state.into_inner())
+            .map_err(SledAgentInstanceError);
+        match &sled_state {
+            Err(e) if e.vmm_gone() => {}
+            Ok(state) => panic!(
+                "the instance was stopped, but VMM {propolis_id} is still \
+                 registered with the sled-agent! (sled vmm was in state \
+                 {state:#?})",
+            ),
+            Err(e) => panic!(
+                "unexpected error asking sled-agent about VMM {propolis_id}: \
+                 {}",
+                InlineErrorChain::new(e),
+            ),
+        }
+
+        cptestctx.teardown().await;
+    }
+
+    /// Tests that stopping an instance while its start saga is unwinding,
+    /// after the sled-agent has unregistered the saga's VMM but before the
+    /// saga has unlinked the VMM from the instance, stops the instance.
+    ///
+    /// In this window, the database still records the VMM as `Starting`, but
+    /// the sled-agent no longer knows about it. A stop that is forwarded to
+    /// the sled-agent gets a `NO_SUCH_INSTANCE` error, which must not move the
+    /// instance to `Failed`: the VMM is gone because the instance is being
+    /// stopped, not because anything went wrong.
+    ///
+    /// To act in this window, the test fails the saga's request to run its
+    /// VMM, holds the saga's `vmm_unregister` request as it unwinds,
+    /// unregisters the VMM from the simulated sled-agent directly, and only
+    /// then lets the held request complete. To Nexus, this looks the same as
+    /// the stop arriving just after the sled-agent handled the saga's request,
+    /// except that the saga's unregister request reports that there was no VMM
+    /// to unregister, which the saga only logs.
+    #[tokio::test]
+    async fn test_stop_while_unwinding_after_unregistration() {
+        use crate::app::instance::SledAgentInstanceError;
+
+        let cptestctx = test_helpers::instance_saga_test_builder(
+            "test_stop_while_unwinding_after_unregistration",
+        )
+        .start::<crate::Server>()
+        .await;
+
+        let client = &cptestctx.external_client;
+        let nexus = &cptestctx.server.server_context().nexus;
+        let _project_id = setup_test_project(&client).await;
+        let opctx = test_helpers::test_opctx(&cptestctx);
+        let instance = create_instance(client).await;
+        let instance_id = InstanceUuid::from_untyped_uuid(instance.identity.id);
+        let db_instance = test_helpers::instance_fetch(&cptestctx, instance_id)
+            .await
+            .instance()
+            .clone();
+
+        // The first `vmm_put_state` request the start saga sends is the
+        // ensure-running node's request to run the VMM, and the first
+        // `vmm_unregister` request is sent by the saga as it unwinds.
+        let sled_agent = cptestctx.first_sled_agent();
+        let run_pause = sled_agent.pause_next_vmm_put_state();
+        let unregister_pause = sled_agent.pause_next_vmm_unregister();
+
+        let params = Params {
+            serialized_authn: authn::saga::Serialized::for_opctx(&opctx),
+            db_instance,
+            reason: Reason::User,
+        };
+        let dag = create_saga_dag::<SagaInstanceStart>(params).unwrap();
+        let running_saga = nexus
+            .sagas
+            .saga_prepare(dag)
+            .await
+            .expect("saga should be prepared")
+            .start()
+            .await
+            .expect("saga should start");
+
+        run_pause.wait_for_request(Duration::from_secs(60)).await.fail(
+            Error::internal_error("injected to make the start saga unwind"),
+        );
+        let paused_unregister =
+            unregister_pause.wait_for_request(Duration::from_secs(60)).await;
+        let propolis_id = paused_unregister.propolis_id();
+
+        // The saga is unwinding, but hasn't yet unregistered its VMM.
+        let starting_vmm =
+            test_helpers::instance_fetch(&cptestctx, instance_id)
+                .await
+                .vmm()
+                .clone()
+                .expect("the start saga's VMM should still be linked");
+        assert_eq!(starting_vmm.id, propolis_id.into_untyped_uuid());
+
+        sled_agent
+            .instance_unregister(propolis_id)
+            .await
+            .expect("unregistering the VMM from the sled-agent should succeed");
+
+        let instance_lookup = nexus
+            .instance_lookup(
+                &opctx,
+                instance_types::InstanceSelector {
+                    project: None,
+                    instance: instance_id.into_untyped_uuid().into(),
+                },
+            )
+            .expect("instance lookup should succeed");
+        let state = nexus
+            .instance_stop(
+                &opctx,
+                &instance_lookup,
+                // always hard stop instances for tests (ignoring shutdown policy)
+                true,
+            )
+            .await
+            .unwrap_or_else(|e| {
+                panic!(
+                    "stopping an instance whose start saga is unwinding \
+                     should succeed, even if the sled-agent has already \
+                     unregistered its VMM: {}",
+                    InlineErrorChain::new(&e),
+                )
+            });
+        assert!(
+            matches!(
+                state.effective_state(),
+                instance_types::InstanceState::Stopping
+                    | instance_types::InstanceState::Stopped
+            ),
+            "the instance should be stopping or stopped: {state:?}",
+        );
+
+        paused_unregister.resume();
+        let saga_result =
+            running_saga.wait_until_stopped().await.into_raw_result();
+        match saga_result.kind {
+            Ok(output) => panic!(
+                "the start saga succeeded ({output:?}), even though the test \
+                 failed its request to run VMM {propolis_id}. the saga should \
+                 have unwound!",
+            ),
+            Err(saga_err) => {
+                if let Some((node, error)) = &saga_err.undo_failure {
+                    panic!(
+                        "saga got stuck unwinding (at node {node:?}): {error:?}"
+                    )
+                }
+            }
+        }
+
+        let final_state = test_helpers::instance_wait_for_state(
+            &cptestctx,
+            instance_id,
+            nexus_db_model::InstanceState::NoVmm,
+        )
+        .await;
+        assert_eq!(
+            final_state.effective_state(),
+            instance_types::InstanceState::Stopped,
+            "the instance should be `Stopped`: {final_state:#?}",
+        );
+        assert_eq!(
+            final_state.instance().intended_state,
+            nexus_db_model::InstanceIntendedState::Stopped,
+        );
+        assert!(
+            test_helpers::no_virtual_provisioning_resource_records_exist(
+                &cptestctx
+            )
+            .await
+        );
+        assert!(
+            test_helpers::no_virtual_provisioning_collection_records_using_instances(
+                &cptestctx
+            )
+            .await
+        );
+        assert!(
+            test_helpers::no_sled_resource_vmm_records_exist(&cptestctx).await
+        );
+
+        let sled_state = nexus
+            .sled_client(&starting_vmm.sled_id())
+            .await
+            .expect("sled-agent client should be available")
+            .vmm_get_state(&propolis_id)
+            .await
+            .map(|state| state.into_inner())
+            .map_err(SledAgentInstanceError);
+        match &sled_state {
+            Err(e) if e.vmm_gone() => {}
+            Ok(state) => panic!(
+                "the instance was stopped, but VMM {propolis_id} is still \
+                 registered with the sled-agent! (sled vmm was in state \
+                 {state:#?})",
             ),
             Err(e) => panic!(
                 "unexpected error asking sled-agent about VMM {propolis_id}: \

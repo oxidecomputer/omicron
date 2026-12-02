@@ -39,11 +39,15 @@ use swrite::swriteln;
 use tufaceous_artifact::ArtifactHash;
 use uuid::Uuid;
 
-/// The status of a successful `capacity_metrics` background task activation.
+/// The status of a `capacity_metrics` background task activation.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CapacityMetricsStatus {
-    /// Number of new samples retained in the producer queue.
-    pub samples_queued: usize,
+    /// Number of silo quota samples retrieved.
+    pub silo_samples: usize,
+    /// Number of project quota samples retrieved.
+    pub project_samples: usize,
+    /// Number of sled capacity samples retrieved.
+    pub sled_samples: usize,
 }
 
 /// The status of a `region_replacement` background task activation
@@ -135,7 +139,18 @@ impl IdOrdItem for VmmsBySled {
 
 /// The status of a `vmm_stop_for_update` background task activation.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct VmmStopForUpdateStatus {
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum VmmStopForUpdateStatus {
+    /// Disabled by configuration (`vmm_stop_for_update.disable`). The task did
+    /// nothing.
+    Disabled,
+    /// The task was enabled and ran, with the details of what it did provided.
+    Enabled(VmmStopForUpdateDetails),
+}
+
+/// Details of an enabled `vmm_stop_for_update` activation.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct VmmStopForUpdateDetails {
     /// Number of VMMs stopped in this activation, keyed by the sled they were
     /// running on.
     pub vmms_stopped_by_sled: IdOrdMap<VmmsBySled>,
@@ -269,10 +284,8 @@ pub enum ReincarnationReason {
     Failed,
     /// A previous instance-start saga for this instance has failed.
     SagaUnwound,
-    // TODO-K: In a follow up PR add a StoppedForUpdate reason, so the instances
-    // we stopped during sled evacuation actually get restarted
-    //
-    // Tracking issue: https://github.com/oxidecomputer/omicron/issues/11169
+    /// A sled has been evacuated and its instances need to be started again.
+    SledEvacuation,
 }
 
 impl std::fmt::Display for ReincarnationReason {
@@ -280,6 +293,7 @@ impl std::fmt::Display for ReincarnationReason {
         f.write_str(match self {
             Self::Failed => "instance failed",
             Self::SagaUnwound => "start saga failed",
+            Self::SledEvacuation => "sled evacuated",
         })
     }
 }
@@ -393,6 +407,8 @@ impl SupportBundleCollectionStep {
     pub const STEP_SLED_CUBBY_INFO: &'static str = "sled cubby info";
     pub const STEP_SPAWN_SP_DUMPS: &'static str =
         "spawn steps to query all SP dumps";
+    pub const STEP_SPAWN_SP_COMPONENTS: &'static str =
+        "spawn steps to query all SP components";
     pub const STEP_SPAWN_SLEDS: &'static str = "spawn steps to query all sleds";
 }
 
@@ -940,12 +956,126 @@ pub enum InventoryLoadStatus {
     },
 }
 
+/// Most recent results from this Nexus's `blueprint_planner` background task
+///
+/// The task publishes this over a watch channel so that other parts of Nexus
+/// (e.g., the update status endpoint) can report what the system is doing.
+#[derive(Clone, Debug)]
+pub enum BlueprintPlannerLatest {
+    /// the planner has not run since this Nexus started
+    NotYetRun { time_created: DateTime<Utc> },
+    /// the most recent planner activation succeeded
+    Succeeded { time_planned: DateTime<Utc>, report: Arc<PlanningReport> },
+    /// the most recent planner activation did not produce a usable plan
+    Failed { time_planned: DateTime<Utc>, reason: PlannerFailure },
+}
+
+/// Why a planner activation did not produce a usable plan
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    test,
+    derive(strum::EnumDiscriminants),
+    strum_discriminants(derive(strum::EnumIter))
+)]
+pub enum PlannerFailure {
+    /// automatic blueprint planning is disabled
+    Disabled,
+    /// the reconfigurator config has not been loaded yet
+    ConfigNotYetLoaded,
+    /// the system has reached its limit on the number of blueprints
+    LimitReached { limit: u64 },
+    /// some other error occurred
+    Error(String),
+}
+
+impl BlueprintPlannerLatest {
+    /// Returns a value for a planner that has not yet run
+    pub fn not_yet_run() -> BlueprintPlannerLatest {
+        BlueprintPlannerLatest::NotYetRun { time_created: Utc::now() }
+    }
+
+    /// Returns when this value was last updated
+    ///
+    /// This is when the planner activation described by this value started or,
+    /// if the planner has not yet run, when this value was created.
+    pub fn time_updated(&self) -> DateTime<Utc> {
+        match self {
+            BlueprintPlannerLatest::NotYetRun { time_created } => *time_created,
+            BlueprintPlannerLatest::Succeeded { time_planned, .. }
+            | BlueprintPlannerLatest::Failed { time_planned, .. } => {
+                *time_planned
+            }
+        }
+    }
+
+    /// Updates this value to reflect the outcome of a planner activation
+    ///
+    /// `time_planned` is when the activation started.
+    pub fn record_activation(
+        &mut self,
+        time_planned: DateTime<Utc>,
+        status: &BlueprintPlannerStatus,
+    ) {
+        *self = match status {
+            BlueprintPlannerStatus::Disabled => {
+                BlueprintPlannerLatest::Failed {
+                    time_planned,
+                    reason: PlannerFailure::Disabled,
+                }
+            }
+            BlueprintPlannerStatus::ConfigNotYetLoaded => {
+                BlueprintPlannerLatest::Failed {
+                    time_planned,
+                    reason: PlannerFailure::ConfigNotYetLoaded,
+                }
+            }
+            BlueprintPlannerStatus::Error(error) => {
+                BlueprintPlannerLatest::Failed {
+                    time_planned,
+                    reason: PlannerFailure::Error(error.clone()),
+                }
+            }
+            // In this case, the planner produced a report, but the blueprint
+            // it describes did not become the target and no other planner will
+            // make progress either.  The report would describe changes that are
+            // not actually happening.
+            BlueprintPlannerStatus::LimitReached { limit, report: _ } => {
+                BlueprintPlannerLatest::Failed {
+                    time_planned,
+                    reason: PlannerFailure::LimitReached { limit: *limit },
+                }
+            }
+            // Another Nexus made a different blueprint the target before we
+            // could make ours the target.  Our report may not describe what
+            // the system is actually doing, so we keep whatever we had before.
+            // That may be a step behind, but it's not incorrect, and it will
+            // be replaced as soon as the planner runs again from the new
+            // target (which should happen within seconds, since a new target
+            // activates the planner).
+            BlueprintPlannerStatus::LostRace { .. } => return,
+            BlueprintPlannerStatus::Unchanged { report, .. }
+            | BlueprintPlannerStatus::Targeted { report, .. } => {
+                BlueprintPlannerLatest::Succeeded {
+                    time_planned,
+                    report: Arc::clone(report),
+                }
+            }
+        };
+    }
+}
+
 /// The status of a `blueprint_planner` background task activation.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum BlueprintPlannerStatus {
     /// Automatic blueprint planning has been explicitly disabled
     /// by the config file.
     Disabled,
+
+    /// The reconfigurator config has not been loaded yet, so the planner did
+    /// not run.
+    ///
+    /// This is expected briefly after Nexus starts up.
+    ConfigNotYetLoaded,
 
     /// The blueprint limit was reached, so automatic blueprint planning was
     /// disabled.
@@ -965,11 +1095,14 @@ pub enum BlueprintPlannerStatus {
         limit: u64,
     },
 
-    /// Planning produced a new blueprint, but we failed to make it
-    /// the current target and so deleted it.
-    Planned {
+    /// Planning produced a new blueprint, but another Nexus made a different
+    /// blueprint the target first, so we deleted ours.
+    ///
+    /// This is expected when multiple Nexus instances plan concurrently.  If
+    /// we failed to make the new blueprint the target for any other reason,
+    /// the status is `Error` instead.
+    LostRace {
         parent_blueprint_id: BlueprintUuid,
-        error: String,
         report: Arc<PlanningReport>,
         blueprint_count: u64,
         limit: u64,
@@ -1249,6 +1382,10 @@ pub enum SitrepLoadStatus {
 /// The status of a `fm_sitrep_gc` background task activation.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SitrepGcStatus {
+    /// If `true`, then sitrep garbage collection has been explicitly disabled
+    /// by the config file.
+    #[serde(default)]
+    pub disabled: bool,
     pub orphaned_sitreps_deleted: usize,
     pub sitrep_metadata_batches: usize,
     pub batch_size: u32,
@@ -1522,6 +1659,8 @@ pub struct FmRendezvousStatus {
     pub alert_marker_gc: fm_rendezvous::OpStatus<fm_rendezvous::MarkerGcStatus>,
     pub support_bundle_marker_gc:
         fm_rendezvous::OpStatus<fm_rendezvous::MarkerGcStatus>,
+    pub problem_marker_gc:
+        fm_rendezvous::OpStatus<fm_rendezvous::MarkerGcStatus>,
 }
 
 impl FmRendezvousStatus {
@@ -1734,7 +1873,18 @@ pub struct AuditLogCleanupStatus {
 
 /// The status of a `vmm_mark_stop_for_update` background task activation.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct VmmMarkStopForUpdateStatus {
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum VmmMarkStopForUpdateStatus {
+    /// Disabled by configuration (`vmm_mark_stop_for_update.disable`). The task
+    /// did nothing, and in particular did not trigger `vmm_stop_for_update`.
+    Disabled,
+    /// The task was enabled and ran, with the details of what it did provided.
+    Enabled(VmmMarkStopForUpdateDetails),
+}
+
+/// Details of an enabled `vmm_mark_stop_for_update` activation.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct VmmMarkStopForUpdateDetails {
     /// Number of VMMs that were marked as needing to be stopped for update in
     /// this activation.
     pub vmms_marked: usize,
@@ -1818,17 +1968,197 @@ pub struct PhysicalDiskAdoptionStatus {
 
 #[cfg(test)]
 mod test {
+    use super::BlueprintPlannerLatest;
+    use super::BlueprintPlannerStatus;
+    use super::PlannerFailure;
     use super::TufRepoInfo;
     use super::TufRepoPrunerDetails;
     use super::TufRepoPrunerStatus;
+    use crate::deployment::OperatorStatus;
+    use crate::deployment::PlanningReport;
+    use crate::deployment::QuiesceInfo;
+    use crate::deployment::UnknownReason;
     use crate::internal_api::background::BlueprintPrunerDetails;
     use crate::internal_api::background::BlueprintPrunerStatus;
     use crate::internal_api::background::DeletedBlueprint;
     use crate::internal_api::background::fm_analysis::PreparationStatus;
     use crate::internal_api::background::fm_analysis::PreparationStepStatus;
+    use chrono::DateTime;
+    use chrono::Utc;
     use expectorate::assert_contents;
     use iddqd::IdOrdMap;
+    use omicron_uuid_kinds::BlueprintUuid;
+    use std::sync::Arc;
     use std::time::Duration;
+
+    // Before the planner runs, the operator status says why it is unknown.
+    #[test]
+    fn test_planner_latest_not_yet_run() {
+        let time = Utc::now();
+        let latest = BlueprintPlannerLatest::NotYetRun { time_created: time };
+        assert_eq!(latest.time_updated(), time);
+        assert_eq!(
+            OperatorStatus::from_planner(&latest, QuiesceInfo::Unknown),
+            OperatorStatus::Unknown(UnknownReason::PlannerNotYetRun)
+        );
+    }
+
+    // Failed activations are recorded with their reason, and the operator
+    // status reports that reason.
+    #[test]
+    fn test_planner_latest_failed() {
+        let cases = [
+            (
+                BlueprintPlannerStatus::ConfigNotYetLoaded,
+                PlannerFailure::ConfigNotYetLoaded,
+            ),
+            (BlueprintPlannerStatus::Disabled, PlannerFailure::Disabled),
+            (
+                BlueprintPlannerStatus::Error(String::from("boom")),
+                PlannerFailure::Error(String::from("boom")),
+            ),
+            (
+                BlueprintPlannerStatus::LimitReached {
+                    limit: 10,
+                    report: Arc::new(PlanningReport::new()),
+                },
+                PlannerFailure::LimitReached { limit: 10 },
+            ),
+        ];
+        for (status, expected_reason) in cases {
+            let time = Utc::now();
+            let latest = recorded(time, &status);
+            match &latest {
+                BlueprintPlannerLatest::Failed { time_planned, reason } => {
+                    assert_eq!(*time_planned, time, "after {status:?}");
+                    assert_eq!(*reason, expected_reason, "after {status:?}");
+                }
+                other => panic!("unexpected state after {status:?}: {other:?}"),
+            }
+            assert_eq!(latest.time_updated(), time);
+            assert_eq!(
+                OperatorStatus::from_planner(&latest, QuiesceInfo::Unknown),
+                OperatorStatus::Unknown(UnknownReason::PlannerFailed(
+                    expected_reason
+                ))
+            );
+        }
+    }
+
+    // Successful activations keep their report, and the operator status
+    // comes from it.
+    #[test]
+    fn test_planner_latest_succeeded() {
+        let report = Arc::new(PlanningReport::new());
+        let cases = [
+            BlueprintPlannerStatus::Targeted {
+                parent_blueprint_id: BlueprintUuid::new_v4(),
+                blueprint_id: BlueprintUuid::new_v4(),
+                report: Arc::clone(&report),
+                blueprint_count: 1,
+                limit: 10,
+            },
+            BlueprintPlannerStatus::Unchanged {
+                parent_blueprint_id: BlueprintUuid::new_v4(),
+                report: Arc::clone(&report),
+                blueprint_count: 1,
+                limit: 10,
+            },
+        ];
+        for status in cases {
+            let time = Utc::now();
+            let latest = recorded(time, &status);
+            let BlueprintPlannerLatest::Succeeded {
+                time_planned,
+                report: latest_report,
+            } = &latest
+            else {
+                panic!("unexpected state after {status:?}: {latest:?}");
+            };
+            assert_eq!(*time_planned, time, "after {status:?}");
+            assert!(Arc::ptr_eq(latest_report, &report), "after {status:?}");
+            assert_eq!(latest.time_updated(), time);
+            assert_eq!(
+                OperatorStatus::from_planner(&latest, QuiesceInfo::Unknown),
+                report.operator_status(QuiesceInfo::Unknown),
+                "after {status:?}",
+            );
+        }
+    }
+
+    // When another Nexus wins the race to set the target, we keep whatever we
+    // had before.
+    #[test]
+    fn test_planner_latest_lost_race() {
+        let lost_race = BlueprintPlannerStatus::LostRace {
+            parent_blueprint_id: BlueprintUuid::new_v4(),
+            report: Arc::new(PlanningReport::new()),
+            blueprint_count: 1,
+            limit: 10,
+        };
+
+        let time0 = Utc::now();
+        let mut latest =
+            BlueprintPlannerLatest::NotYetRun { time_created: time0 };
+        latest.record_activation(Utc::now(), &lost_race);
+        assert!(
+            matches!(
+                latest,
+                BlueprintPlannerLatest::NotYetRun { time_created }
+                    if time_created == time0
+            ),
+            "{latest:?}"
+        );
+
+        let time1 = Utc::now();
+        let mut latest = recorded(
+            time1,
+            &BlueprintPlannerStatus::Error(String::from("boom")),
+        );
+        latest.record_activation(Utc::now(), &lost_race);
+        assert!(
+            matches!(
+                &latest,
+                BlueprintPlannerLatest::Failed {
+                    time_planned,
+                    reason: PlannerFailure::Error(error),
+                } if *time_planned == time1 && error == "boom"
+            ),
+            "{latest:?}"
+        );
+
+        let report1 = Arc::new(PlanningReport::new());
+        let time1 = Utc::now();
+        let mut latest = recorded(
+            time1,
+            &BlueprintPlannerStatus::Unchanged {
+                parent_blueprint_id: BlueprintUuid::new_v4(),
+                report: Arc::clone(&report1),
+                blueprint_count: 1,
+                limit: 10,
+            },
+        );
+        latest.record_activation(Utc::now(), &lost_race);
+        assert!(
+            matches!(
+                &latest,
+                BlueprintPlannerLatest::Succeeded { time_planned, report }
+                    if *time_planned == time1 && Arc::ptr_eq(report, &report1)
+            ),
+            "{latest:?}"
+        );
+    }
+
+    /// Returns the value that results from recording `status` (at time `time`)
+    /// starting from `NotYetRun`
+    fn recorded(
+        time: DateTime<Utc>,
+        status: &BlueprintPlannerStatus,
+    ) -> BlueprintPlannerLatest {
+        let mut latest = BlueprintPlannerLatest::not_yet_run();
+        latest.record_activation(time, status);
+        latest
+    }
 
     #[test]
     fn test_display_tuf_repo_pruner_status_enabled() {

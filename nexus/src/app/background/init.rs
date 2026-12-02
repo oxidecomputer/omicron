@@ -163,6 +163,7 @@ use nexus_db_queries::db::DataStore;
 use nexus_types::deployment::PendingMgsUpdates;
 use nexus_types::fm::CurrentSitrep;
 
+use nexus_types::internal_api::background::BlueprintPlannerLatest;
 use nexus_types::inventory::Collection;
 use nexus_types::support_bundle::SupportBundleSizeLimit;
 use omicron_uuid_kinds::OmicronZoneUuid;
@@ -588,6 +589,7 @@ impl BackgroundTasksInitializer {
             reconfigurator_config_watcher.clone(),
             inventory_load_watcher.clone(),
             rx_blueprint.clone(),
+            args.blueprint_planner_latest_tx,
             args.debug_dropbox_reconfigurator.clone(),
             nexus_id,
         );
@@ -1255,7 +1257,10 @@ impl BackgroundTasksInitializer {
             name: "fm_sitrep_gc",
             description: "garbage collects fault management situation reports",
             period: config.fm.sitrep_gc_period_secs,
-            task_impl: Box::new(fm_sitrep_gc::SitrepGc::new(datastore.clone())),
+            task_impl: Box::new(fm_sitrep_gc::SitrepGc::new(
+                datastore.clone(),
+                config.fm.sitrep_gc_disable,
+            )),
             opctx: opctx.child(BTreeMap::new()),
             watchers: vec![Box::new(sitrep_watcher)],
             activator: task_fm_sitrep_gc,
@@ -1365,8 +1370,10 @@ impl BackgroundTasksInitializer {
             activator: task_populate_switch_ports,
         });
 
-        let vmm_mark_stop_for_update =
-            VmmMarkStopForUpdate::new(datastore.clone());
+        let vmm_mark_stop_for_update = VmmMarkStopForUpdate::new(
+            datastore.clone(),
+            config.vmm_mark_stop_for_update.disable,
+        );
         let vmm_mark_stop_for_update_watcher =
             vmm_mark_stop_for_update.watcher();
         driver.register(TaskDefinition {
@@ -1392,6 +1399,7 @@ impl BackgroundTasksInitializer {
             task_impl: Box::new(vmm_stop_for_update::VmmStopForUpdate::new(
                 datastore,
                 sagas.clone(),
+                config.vmm_stop_for_update.disable,
             )),
             opctx: opctx.child(BTreeMap::new()),
             // Like the vmm_mark_stop_for_update task, this task will be
@@ -1431,6 +1439,8 @@ pub struct BackgroundTasksData {
     pub tuf_artifact_replication_rx: mpsc::Receiver<Repository>,
     /// Channel for exposing the latest loaded blueprint
     pub blueprint_load_tx: watch::Sender<Option<LoadedTargetBlueprint>>,
+    /// Channel for exposing the latest results from the blueprint planner
+    pub blueprint_planner_latest_tx: watch::Sender<BlueprintPlannerLatest>,
     /// [`ExternalHttpClient`] for webhook delivery requests.
     ///
     /// This is shared with the external API as it's also used when sending
@@ -1635,7 +1645,8 @@ pub mod test {
         let dns_config_client = dns_service_client::Client::new(
             &format!("http://{}", initial_dns_dropshot_server.local_addr()),
             cptestctx.logctx.log.clone(),
-        );
+        )
+        .expect("DNS config client");
         let config = dns_config_client
             .dns_config_get()
             .await
@@ -1807,7 +1818,8 @@ pub mod test {
         let client = dns_service_client::Client::new(
             &format!("http://{}", addr),
             log.clone(),
-        );
+        )
+        .expect("DNS config client");
         let poll_max = Duration::from_secs(30);
         let result = poll::wait_for_condition(
             || async {

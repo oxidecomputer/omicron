@@ -29,7 +29,6 @@ use crate::planner::image_source::NoopConvertZoneStatus;
 use crate::planner::omicron_zone_placement::PlacementError;
 use iddqd::IdOrdMap;
 use itertools::Either;
-use itertools::Itertools;
 use nexus_types::deployment::Blueprint;
 use nexus_types::deployment::BlueprintExpungedZoneAccessReason;
 use nexus_types::deployment::BlueprintMeasurements;
@@ -45,10 +44,12 @@ use nexus_types::deployment::CockroachDbPreserveDowngrade;
 use nexus_types::deployment::CockroachDbSettings;
 use nexus_types::deployment::DiskFilter;
 use nexus_types::deployment::PlanningInput;
+use nexus_types::deployment::ReflectsCollection;
 use nexus_types::deployment::SledDetails;
 use nexus_types::deployment::SledFilter;
 use nexus_types::deployment::TufRepoContentsError;
 use nexus_types::deployment::ZpoolFilter;
+use nexus_types::deployment::planning_report::AddUpdateBlockedReason;
 use nexus_types::deployment::{
     NexusGenerationBumpWaitingOn, PlanningAddStepReport,
     PlanningCockroachdbSettingsStepReport, PlanningDecommissionStepReport,
@@ -81,8 +82,6 @@ use std::collections::BTreeSet;
 use std::iter;
 use std::str::FromStr;
 use std::sync::Arc;
-use swrite::SWrite;
-use swrite::swriteln;
 
 pub(crate) use self::image_source::NoopConvertGlobalIneligibleReason;
 pub(crate) use self::image_source::NoopConvertInfo;
@@ -126,6 +125,9 @@ mod zone_safety;
 /// concurrently without taking volumes down; and/or be willing to update
 /// multiple sleds as long as they don't have overlapping control plane
 /// services, etc.).
+///
+/// Note that a change here probably requires rethinking how the operator status
+/// summarizes the contents of a planning report.
 const NUM_CONCURRENT_MGS_UPDATES: usize = 1;
 
 // Details of how a zone's status differs between the blueprint and the sled
@@ -192,10 +194,11 @@ impl<'a> Planner<'a> {
         let mut blueprint = BlueprintBuilder::new_based_on(
             &log,
             input.parent_blueprint(),
+            ReflectsCollection::from(inventory),
             creator,
             rng,
         )?;
-        Self::update_builder_from_planning_input(&mut blueprint, input);
+        Self::update_builder_from_planning_input(&mut blueprint, input)?;
         Ok(Planner { log, input, blueprint, inventory })
     }
 
@@ -210,16 +213,33 @@ impl<'a> Planner<'a> {
     /// entities (`reconfigurator-cli` and tests) can easily reuse it if they
     /// want to update a `BlueprintBuilder` they're using without running
     /// through the planner proper.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `input` is inconsistent with the state of `builder` in some way
+    /// that should never happen in practice (e.g., the same sled ID appears in
+    /// both but with a different sled subnet).
     pub fn update_builder_from_planning_input(
         builder: &mut BlueprintBuilder,
         input: &PlanningInput,
-    ) {
-        // Ensure we have an entry for every commissioned sled.
+    ) -> anyhow::Result<()> {
+        // Ensure we have an entry for every commissioned sled, and that it has
+        // the expected fleet-level wicket SSH auth setting. This may make
+        // changes to `OmicronSledConfig`s even if we would otherwise avoid
+        // making most changes (e.g., if we're waiting for mupdate recovery);
+        // the wicket SSH auth setting can safely be applied even if we don't
+        // end up doing any other planning, and our job in this case is solely
+        // to broadcast whatever the latest setting from an operator is to all
+        // commissioned sleds.
         //
         // If `input` has new sleds that weren't in `builder`'s parent
         // blueprint, this will create empty configs for them.
         for (sled_id, details) in input.all_sleds(SledFilter::Commissioned) {
-            builder.ensure_sled_exists(sled_id, details.resources.subnet);
+            builder.ensure_sled_exists(
+                sled_id,
+                details.resources.subnet,
+                input.wicket_ssh_auth().clone(),
+            )?;
         }
 
         // Update various blueprint fields that track changes to the system but
@@ -234,6 +254,7 @@ impl<'a> Planner<'a> {
             oximeter_read_policy.version.into(),
             oximeter_read_policy.mode,
         );
+        Ok(())
     }
 
     pub fn plan(mut self) -> Result<Blueprint, Error> {
@@ -1668,11 +1689,10 @@ impl<'a> Planner<'a> {
                 self.blueprint.comment(update.description());
             }
         }
-        for (sled_id, new_disposition) in
-            pending_update_disposition_changes.iter()
-        {
+        for change in pending_update_disposition_changes.iter() {
             self.blueprint.comment(format!(
-                "setting sled {sled_id} update disposition to {new_disposition}"
+                "setting sled {} update disposition to {}",
+                change.sled_id, change.kind,
             ));
         }
         self.blueprint
@@ -1686,7 +1706,7 @@ impl<'a> Planner<'a> {
         report.pending_mgs_updates = pending_updates;
         report.blocked_mgs_updates = blocked_mgs_updates;
         report.update_disposition_changes =
-            pending_update_disposition_changes.into_map();
+            pending_update_disposition_changes.into_inner();
         Ok(report)
     }
 
@@ -1799,7 +1819,12 @@ impl<'a> Planner<'a> {
                 "zones_currently_updating" => ?zones_currently_updating,
             );
             return Ok(PlanningZoneUpdatesStepReport::waiting_on(
-                ZoneUpdatesWaitingOn::InventoryPropagation,
+                ZoneUpdatesWaitingOn::InventoryPropagation {
+                    kinds: zones_currently_updating
+                        .iter()
+                        .map(|z| z.zone_kind)
+                        .collect(),
+                },
             ));
         }
 
@@ -1823,7 +1848,7 @@ impl<'a> Planner<'a> {
                 if let Some(reason) =
                     zone_safety_checks.zone_unsafe_shutdown_reason(&zone.id)
                 {
-                    report.unsafe_zones.insert(zone.id, reason.clone());
+                    report.unsafe_zone(zone, reason.clone());
                     false
                 } else {
                     self.are_zones_ready_for_updates(mgs_updates)
@@ -2101,7 +2126,7 @@ impl<'a> Planner<'a> {
     fn should_plan_add_or_update(
         &self,
         actions_by_sled: &BTreeMap<SledUuid, EnsureMupdateOverrideAction>,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<Vec<AddUpdateBlockedReason>, Error> {
         // We need to determine whether to also perform other actions like
         // updating or adding zones. We have to be careful here:
         //
@@ -2150,12 +2175,12 @@ impl<'a> Planner<'a> {
         if self.blueprint.target_release_minimum_generation()
             > self.input.tuf_repo().target_release_generation
         {
-            reasons.push(format!(
-                "current target release generation ({}) is lower than \
-                 minimum required by blueprint ({})",
-                self.input.tuf_repo().target_release_generation,
-                self.blueprint.target_release_minimum_generation(),
-            ));
+            reasons.push(
+                AddUpdateBlockedReason::TargetReleaseGenerationTooLow {
+                    current: self.input.tuf_repo().target_release_generation,
+                    minimum: self.blueprint.target_release_minimum_generation(),
+                },
+            );
         }
 
         // Condition 2 above.
@@ -2172,10 +2197,11 @@ impl<'a> Planner<'a> {
             }
 
             if !sleds_with_override.is_empty() {
-                reasons.push(format!(
-                    "sleds have remove mupdate override set in blueprint: {}",
-                    sleds_with_override.iter().join(", ")
-                ));
+                reasons.push(
+                    AddUpdateBlockedReason::SledsWithMupdateOverride {
+                        sled_ids: sleds_with_override,
+                    },
+                );
             }
         }
 
@@ -2202,10 +2228,11 @@ impl<'a> Planner<'a> {
                     })
                     .collect();
             if !sleds_with_mupdate_override_errors.is_empty() {
-                reasons.push(format!(
-                    "sleds have mupdate override errors: {}",
-                    sleds_with_mupdate_override_errors.iter().join(", ")
-                ));
+                reasons.push(
+                    AddUpdateBlockedReason::SledsWithMupdateOverrideErrors {
+                        sled_ids: sleds_with_mupdate_override_errors,
+                    },
+                );
             }
         }
 
@@ -2227,8 +2254,7 @@ impl<'a> Planner<'a> {
 
                 match self.blueprint.current_sled_measurements(sled_id)? {
                     BlueprintMeasurements::InstallDataset => {
-                        sleds_with_measurements_non_artifact
-                            .insert((sled_id, "install dataset"));
+                        sleds_with_measurements_non_artifact.insert(sled_id);
                     }
                     BlueprintMeasurements::Unknown => {
                         // We cannot consider this a hard error because
@@ -2264,37 +2290,20 @@ impl<'a> Planner<'a> {
             }
 
             if !sleds_with_zone_non_artifact.is_empty() {
-                let mut reason =
-                    "sleds have deployment units with image sources \
-                     not set to Artifact:\n"
-                        .to_owned();
-                for (sled_id, zones_with_non_artifact) in
-                    &sleds_with_zone_non_artifact
-                {
-                    swriteln!(
-                        reason,
-                        "- sled {sled_id}: {} {}",
-                        zones_with_non_artifact.len(),
-                        if zones_with_non_artifact.len() == 1 {
-                            "zone"
-                        } else {
-                            "zones"
-                        }
-                    );
-                }
-                reasons.push(reason);
+                reasons.push(AddUpdateBlockedReason::ZonesNotFromArtifacts {
+                    zone_counts_by_sled: sleds_with_zone_non_artifact
+                        .iter()
+                        .map(|(sled_id, zones)| (*sled_id, zones.len()))
+                        .collect(),
+                });
             }
 
             if !sleds_with_measurements_non_artifact.is_empty() {
-                let mut reason = "sleds have measurements with image sources \
-                     not set to Artifact:\n"
-                    .to_owned();
-
-                for (sled_id, which) in &sleds_with_measurements_non_artifact {
-                    swriteln!(reason, "- sled {sled_id} set to {which}");
-                }
-
-                reasons.push(reason);
+                reasons.push(
+                    AddUpdateBlockedReason::MeasurementsNotFromArtifacts {
+                        sled_ids: sleds_with_measurements_non_artifact,
+                    },
+                );
             }
         }
 

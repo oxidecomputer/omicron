@@ -16,11 +16,14 @@ use nexus_db_model::Vmm;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
 use nexus_db_queries::db::datastore::SQL_BATCH_SIZE;
+use nexus_db_queries::db::datastore::VmmStoppableForUpdate;
 use nexus_db_queries::db::pagination::Paginator;
+use nexus_types::external_api::instance::InstanceShutdownPolicy;
 use nexus_types::instance::SledVmmState;
 use nexus_types::instance::VmmFailureReason;
 use nexus_types::instance::VmmRuntimeState;
 use nexus_types::instance::VmmState;
+use nexus_types::internal_api::background::VmmStopForUpdateDetails;
 use nexus_types::internal_api::background::VmmStopForUpdateStatus;
 use nexus_types::internal_api::background::VmmsBySled;
 use omicron_common::api::external::Error;
@@ -95,6 +98,7 @@ impl VmmStopForUpdateResult {
 pub struct VmmStopForUpdate {
     datastore: Arc<DataStore>,
     sagas: Arc<dyn StartSaga>,
+    disabled: bool,
     reqwest_client: Option<ReqwestClient>,
 }
 
@@ -102,8 +106,9 @@ impl VmmStopForUpdate {
     pub(crate) fn new(
         datastore: Arc<DataStore>,
         sagas: Arc<dyn StartSaga>,
+        disabled: bool,
     ) -> Self {
-        Self { datastore, sagas, reqwest_client: None }
+        Self { datastore, sagas, disabled, reqwest_client: None }
     }
 
     /// Retrieves a list of VMMs marked to be stopped for update by sled, and
@@ -153,7 +158,7 @@ impl VmmStopForUpdate {
             dropshot::PaginationOrder::Ascending,
         );
         while let Some(p) = paginator.next() {
-            let vmms = match self
+            let stoppable_vmms = match self
                 .datastore
                 .vmm_list_stoppable_for_update_by_sled_id(
                     opctx,
@@ -167,12 +172,13 @@ impl VmmStopForUpdate {
                     break;
                 }
             };
-            paginator = p.found_batch(&vmms, &|vmm| {
+            paginator = p.found_batch(&stoppable_vmms, &|stoppable_vmm| {
+                let vmm = &stoppable_vmm.vmm;
                 (vmm.sled_id().into_untyped_uuid(), vmm.id)
             });
 
             self.stop_batch(
-                &vmms,
+                &stoppable_vmms,
                 &reqwest_client,
                 &task_opctx,
                 &mut tasks,
@@ -191,26 +197,32 @@ impl VmmStopForUpdate {
     /// Stops a batch of VMMs
     async fn stop_batch(
         &self,
-        vmms: &[Vmm],
+        stoppable_vmms: &[VmmStoppableForUpdate],
         reqwest_client: &ReqwestClient,
         opctx: &Arc<OpContext>,
         tasks: &mut ParallelTaskSet<VmmStopForUpdateResult>,
         result: &mut VmmStopForUpdateResult,
     ) {
-        for vmms_per_sled in vmms.chunk_by(|a, b| a.sled_id() == b.sled_id()) {
+        for stoppable_vmms_per_sled in
+            stoppable_vmms.chunk_by(|a, b| a.vmm.sled_id() == b.vmm.sled_id())
+        {
             // We only retrieve the first VMM in order to get the sled id.
             // The slice is constructed by VMMs with the same sled id, so it's
             // fine to just check the first one
-            let Some(first_vmm) = vmms_per_sled.first() else {
+            let Some(sled_id) = stoppable_vmms_per_sled
+                .first()
+                .map(|stoppable_vmm| stoppable_vmm.vmm.sled_id())
+            else {
                 // `chunk_by` never returns an empty slice, so this should never
                 // be `None`. We handle the case regardless
                 continue;
             };
-            let sled_id = first_vmm.sled_id();
 
-            let vmm_ids: Vec<PropolisUuid> = vmms_per_sled
+            let vmm_ids: Vec<PropolisUuid> = stoppable_vmms_per_sled
                 .iter()
-                .map(|vmm| PropolisUuid::from_untyped_uuid(vmm.id))
+                .map(|stoppable_vmm| {
+                    PropolisUuid::from_untyped_uuid(stoppable_vmm.vmm.id)
+                })
                 .collect();
 
             slog::info!(
@@ -247,9 +259,13 @@ impl VmmStopForUpdate {
                 }
             };
 
-            for vmm in vmms_per_sled {
-                let stop =
-                    self.stop_vmm(opctx, sled_client.clone(), vmm.clone());
+            for stoppable_vmm in stoppable_vmms_per_sled {
+                let stop = self.stop_vmm(
+                    opctx,
+                    sled_client.clone(),
+                    stoppable_vmm.vmm.clone(),
+                    stoppable_vmm.shutdown_policy,
+                );
                 if let Some(vmm_result) = tasks.spawn(stop).await {
                     result.merge(vmm_result);
                 }
@@ -263,6 +279,7 @@ impl VmmStopForUpdate {
         opctx: &Arc<OpContext>,
         sled_client: sled_agent_client::Client,
         vmm: Vmm,
+        shutdown_policy: InstanceShutdownPolicy,
     ) -> impl Future<Output = VmmStopForUpdateResult> + Send + 'static + use<>
     {
         let datastore = self.datastore.clone();
@@ -277,7 +294,11 @@ impl VmmStopForUpdate {
             let response = match sled_client
                 .vmm_put_state(
                     &vmm_id,
-                    &VmmPutStateBody { state: VmmStateRequested::Stopped },
+                    &VmmPutStateBody {
+                        state: VmmStateRequested::Stopped {
+                            method: shutdown_policy,
+                        },
+                    },
                 )
                 .await
             {
@@ -468,7 +489,10 @@ impl VmmStopForUpdate {
                         | VmmState::Starting
                         | VmmState::Running
                         | VmmState::Creating
-                        | VmmState::SagaUnwound => {
+                        // We should not see Cancelling or SagaUnwound from the
+                        // sled-agent, as those are internal-only states.
+                        | VmmState::SagaUnwound
+                        | VmmState::Cancelling => {
                             slog::warn!(
                                 opctx.log,
                                 "Failed to mark VMM as Stopped, \
@@ -500,6 +524,14 @@ impl VmmStopForUpdate {
         &mut self,
         opctx: &OpContext,
     ) -> VmmStopForUpdateStatus {
+        if self.disabled {
+            slog::debug!(
+                &opctx.log,
+                "vmm_stop_for_update disabled by config, doing nothing";
+            );
+            return VmmStopForUpdateStatus::Disabled;
+        }
+
         let VmmStopForUpdateResult {
             vmms_stopped_by_sled,
             vmms_failed_to_stop_by_sled,
@@ -551,11 +583,11 @@ impl VmmStopForUpdate {
             );
         }
 
-        VmmStopForUpdateStatus {
+        VmmStopForUpdateStatus::Enabled(VmmStopForUpdateDetails {
             vmms_stopped_by_sled,
             vmms_failed_to_stop_by_sled,
             error_messages,
-        }
+        })
     }
 }
 
@@ -688,6 +720,7 @@ mod tests {
     use nexus_test_utils::resource_helpers::create_project;
     use nexus_test_utils::resource_helpers::object_create;
     use nexus_types::external_api::instance::InstanceCreate;
+    use nexus_types::external_api::instance::StopTimeoutSeconds;
     use nexus_types_versions::latest::instance::Instance;
     use nexus_types_versions::latest::instance::InstanceNetworkInterfaceAttachment;
     use nexus_types_versions::latest::instance::InstanceSelector;
@@ -748,6 +781,7 @@ mod tests {
                 )],
                 multicast_groups: Vec::new(),
                 enable_jumbo_frames: false,
+                stop_timeout_seconds: StopTimeoutSeconds::ZERO,
             },
         )
         .await;
@@ -770,7 +804,7 @@ mod tests {
             )
             .expect("instance lookup should succeed");
         nexus
-            .instance_reboot(&opctx, &lookup)
+            .instance_reboot(&opctx, &lookup, false)
             .await
             .expect("instance should reboot");
     }
@@ -884,10 +918,20 @@ mod tests {
                 .customize_nexus_config(&|config| {
                     let one_day = Duration::from_secs(86_400);
                     let tasks = &mut config.pkg.background_tasks;
+                    // The `instance-update` saga activates the real
+                    // `instance_reincarnation` background task when an
+                    // instance's state changes to `SledEvacuating`. Disable
+                    // that task so we can accurately verify the instance
+                    // ends up in that state after the `vmm_stop_for_update`
+                    // task runs.
+                    tasks.instance_reincarnation.disable = true;
                     tasks.instance_watcher.period_secs = one_day;
                     tasks.abandoned_vmm_reaper.period_secs = one_day;
-                    tasks.vmm_mark_stop_for_update.period_secs = one_day;
-                    tasks.vmm_stop_for_update.period_secs = one_day;
+                    // Disable the `vmm_mark_stop_for_update` and `vmm_stop_for_update`
+                    // tasks rather than merely increasing their intervals, since the
+                    // task could be activated by the data it depends on.
+                    tasks.vmm_mark_stop_for_update.disable = true;
+                    tasks.vmm_stop_for_update.disable = true;
                 })
                 .start::<crate::Server>()
                 .await;
@@ -980,13 +1024,24 @@ mod tests {
 
         let vmms = fetch_vmms(&conn, &vmm_ids).await;
 
-        // There should be 40 VMM rows:
+        // There should be 44 VMM rows:
         //  - 6 VMMs registered with sled agent (one in each of the 3
         //    `REAL_VMM_STATES` on each of the 2 sleds)
         //  - 20 unmarked VMMs (one in every state on each sled)
-        //  - 14 marked VMMs (one in each of the states *not* in
+        //  - 18 marked VMMs (one in each of the states *not* in
         //    `REAL_VMM_STATES` on each sled)
-        assert_eq!(vmms.len(), 40);
+        const TOTAL_VMMS: usize = 44;
+        assert_eq!(
+            vmms.len(),
+            TOTAL_VMMS,
+            "if this assertion fails, it probably means that you added a new \
+            VMM state, because this test creates VMMs by iterating over all \
+            VMM states. you will need to update the value of `TOTAL_VMMS` to \
+            include the fact that there will be 4 additional VMMs in the new \
+            state. you will also need to update the test to expect that the \
+            new VMM state is, or is not, marked to stop for evacuation, as \
+            appropriate."
+        );
 
         // Collect which VMMs we expect the task will stop and which it won't.
         let should_be_stopped = |vmm: &Vmm| {
@@ -1018,9 +1073,16 @@ mod tests {
         }
 
         // Run the task.
-        let mut task =
-            VmmStopForUpdate::new(datastore.clone(), nexus.sagas.clone());
-        let status = task.actually_activate(&opctx).await;
+        let mut task = VmmStopForUpdate::new(
+            datastore.clone(),
+            nexus.sagas.clone(),
+            false,
+        );
+        let VmmStopForUpdateStatus::Enabled(status) =
+            task.actually_activate(&opctx).await
+        else {
+            panic!("vmm_stop_for_update task should be enabled");
+        };
 
         // No errors are expected
         assert_eq!(
@@ -1076,7 +1138,7 @@ mod tests {
         // are finished
         wait_for_running_sagas(&cptestctx).await;
         let vmms_after = fetch_vmms(&conn, &vmm_ids).await;
-        assert_eq!(vmms_after.len(), 40);
+        assert_eq!(vmms_after.len(), TOTAL_VMMS);
 
         // Every VMM we expected to stop should be destroyed at this point
         for expected in &expected_rows_to_be_stopped {
@@ -1112,7 +1174,11 @@ mod tests {
         }
 
         // Run the task again.
-        let status_second_run = task.actually_activate(&opctx).await;
+        let VmmStopForUpdateStatus::Enabled(status_second_run) =
+            task.actually_activate(&opctx).await
+        else {
+            panic!("vmm_stop_for_update task should be enabled");
+        };
 
         // No new VMMs were marked to be stopped so nothing is stopped
         assert!(status_second_run.vmms_stopped_by_sled.is_empty());

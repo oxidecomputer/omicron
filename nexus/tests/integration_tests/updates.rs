@@ -9,6 +9,7 @@ use dropshot::ResultsPage;
 use dropshot::test_util::ClientTestContext;
 use http::{Method, StatusCode};
 use nexus_db_model::SemverVersion;
+use nexus_db_queries::authn::USER_TEST_UNPRIVILEGED;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::pub_test_utils::helpers::insert_test_tuf_repo;
 use nexus_test_interface::NexusServer;
@@ -16,13 +17,16 @@ use nexus_test_utils::background::activate_background_task;
 use nexus_test_utils::background::run_tuf_artifact_replication_step;
 use nexus_test_utils::background::wait_tuf_artifact_replication_step;
 use nexus_test_utils::http_testing::{AuthnMode, NexusRequest, RequestBuilder};
+use nexus_test_utils::resource_helpers::grant_iam;
 use nexus_test_utils::resource_helpers::object_get;
 use nexus_test_utils::resource_helpers::object_get_error;
 use nexus_test_utils::resource_helpers::objects_list_page_authz;
 use nexus_test_utils_macros::nexus_test;
+use nexus_types::external_api::policy::FleetRole;
 use nexus_types::external_api::update;
 use nexus_types::external_api::update::TufRepoUpload;
 use nexus_types::external_api::update::TufRepoUploadStatus;
+use nexus_types::identity::Asset;
 use pretty_assertions::assert_eq;
 use semver::Version;
 use serde::Deserialize;
@@ -610,6 +614,35 @@ fn assert_error_message_contains(
 }
 
 #[nexus_test]
+async fn test_repo_upload_requires_fleet_admin(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    let client = &cptestctx.external_client;
+
+    // Fleet collaborator is the highest role that can't upload a repo. Pass a
+    // malformed body to verify that Nexus rejects the request with 403 before
+    // validating the body (which would fail with 400).
+    grant_iam(
+        client,
+        "/v1/system",
+        FleetRole::Collaborator,
+        USER_TEST_UNPRIVILEGED.id(),
+        AuthnMode::PrivilegedUser,
+    )
+    .await;
+    let url = "/v1/system/update/repositories?file_name=repo.zip";
+    NexusRequest::new(
+        RequestBuilder::new(client, Method::PUT, url)
+            .raw_body(Some("not a zip".to_string()))
+            .expect_status(Some(StatusCode::FORBIDDEN)),
+    )
+    .authn_as(AuthnMode::UnprivilegedUser)
+    .execute()
+    .await
+    .unwrap();
+}
+
+#[nexus_test]
 async fn test_trust_root_operations(cptestctx: &ControlPlaneTestContext) {
     let client = &cptestctx.external_client;
     let trust_root =
@@ -692,7 +725,7 @@ async fn test_update_status() -> Result<()> {
     // initial status
     let status: update::UpdateStatus =
         object_get(client, "/v1/system/update/status").await;
-    assert_eq!(status.target_release.0, None);
+    assert_eq!(status.target_release, None);
     // does not start suspended because the DB migration initialized the
     // target_release table with a row with gen 1, and the initial target
     // blueprint also has gen 1
@@ -704,6 +737,37 @@ async fn test_update_status() -> Result<()> {
 
     // hold onto this to compare it to later values
     let time_last_step_planned = status.time_last_step_planned;
+
+    // The planner is disabled by default in the test context.  Once it has run
+    // with its config loaded, the operator notes should say that the status is
+    // unknown because planning failed.  (Until the config is loaded, the
+    // planner reports a different status, so keep activating it until it
+    // reports that it is disabled.)
+    wait_for_condition(
+        || async {
+            match run_blueprint_planner(&cptestctx.lockstep_client).await {
+                BlueprintPlannerStatus::Disabled => Ok(()),
+                other => Err(CondCheckError::<()>::NotYet {
+                    status: Some(format!("planner status: {other:?}")),
+                }),
+            }
+        },
+        &std::time::Duration::from_millis(500),
+        &std::time::Duration::from_secs(60),
+    )
+    .await
+    .expect("planner should have reported being disabled within 60s");
+    let status: update::UpdateStatus =
+        object_get(client, "/v1/system/update/status").await;
+    assert_eq!(status.notes.status, update::OperatorStatus::Unknown);
+    assert_eq!(
+        status.notes.status_summary,
+        "Unknown: automatic system changes are disabled"
+    );
+    assert_eq!(
+        status.notes.status_support_details.as_deref(),
+        Some("blueprint planning is disabled")
+    );
 
     // Upload a fake TUF repo and set it as the target release
     let trust_root = TestTrustRoot::generate().await?;
@@ -724,7 +788,7 @@ async fn test_update_status() -> Result<()> {
 
     let status: update::UpdateStatus =
         object_get(client, "/v1/system/update/status").await;
-    assert_eq!(status.target_release.0.unwrap().version, v1);
+    assert_eq!(status.target_release.unwrap().version, v1);
     assert!(!status.suspended, "should not be suspended after setting v1");
 
     // blueprint time doesn't change
@@ -753,7 +817,7 @@ async fn test_update_status() -> Result<()> {
     let status: update::UpdateStatus =
         object_get(client, "/v1/system/update/status").await;
 
-    assert_eq!(status.target_release.0.unwrap().version, v2);
+    assert_eq!(status.target_release.unwrap().version, v2);
     assert!(!status.suspended, "should not be suspended after setting v2");
 
     // blueprint time doesn't change
@@ -772,6 +836,49 @@ async fn test_update_status() -> Result<()> {
     // The task that checks for enabled not online SMF services isn't running on
     // a simulated system; the contact_support field should be true
     assert!(status.contact_support, "should need to contact support");
+
+    // Enable the planner.  Once it runs, the status should include operator
+    // notes from that run.
+    let time_enabled = Utc::now();
+    let nexus_client = cptestctx.lockstep_client();
+    let config_initial = nexus_client
+        .reconfigurator_config_show_current()
+        .await
+        .expect("load initial reconfigurator config")
+        .into_inner();
+    nexus_client
+        .reconfigurator_config_set(&ReconfiguratorConfigParam {
+            version: config_initial.version + 1,
+            config: ReconfiguratorConfig {
+                planner_enabled: true,
+                ..config_initial.config
+            },
+        })
+        .await
+        .expect("enable blueprint planner");
+
+    // The config change ought to activate the planner, but it may take some
+    // time for it to actually run.
+    let (time_updated, notes) = wait_for_condition(
+        || async {
+            let status: update::UpdateStatus =
+                object_get(client, "/v1/system/update/status").await;
+            let notes = status.notes;
+            if notes.status == update::OperatorStatus::Unknown {
+                Err(CondCheckError::<()>::NotYet {
+                    status: Some(format!("operator notes: {notes:?}")),
+                })
+            } else {
+                Ok((notes.time_updated, notes))
+            }
+        },
+        &std::time::Duration::from_millis(500),
+        &std::time::Duration::from_secs(60),
+    )
+    .await
+    .expect("operator notes should have appeared within 60s");
+    assert!(time_updated >= time_enabled);
+    assert!(!notes.status_summary.is_empty());
 
     cptestctx.teardown().await;
     Ok(())
@@ -1071,7 +1178,7 @@ async fn test_request_without_api_version(cptestctx: &ControlPlaneTestContext) {
     let req =
         NexusRequest::new(req_builder).authn_as(AuthnMode::PrivilegedUser);
     let status: update::UpdateStatus = req.execute_and_parse_unwrap().await;
-    assert_eq!(status.target_release.0, None);
+    assert_eq!(status.target_release, None);
 }
 
 /// Tests creation of debug files by the autoplanner and blueprint APIs
