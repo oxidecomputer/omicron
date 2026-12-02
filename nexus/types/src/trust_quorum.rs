@@ -465,9 +465,14 @@ impl SledTqRemovalStatus {
         removal_config: &TrustQuorumConfig,
     ) -> Result<Self, Error> {
         Ok(match removal_config.state {
-            TrustQuorumConfigState::Preparing
-            | TrustQuorumConfigState::PreparingLrtqUpgrade => {
-                Self::RemovalPreparing
+            TrustQuorumConfigState::Preparing => Self::RemovalPreparing,
+            TrustQuorumConfigState::PreparingLrtqUpgrade => {
+                // It's not possible to remove a sled during an LRTQ upgrade.
+                return Err(Error::internal_error(format!(
+                    "trust quorum config for rack {} at epoch {} is an LRTQ \
+                     upgrade, not a sled removal",
+                    removal_config.rack_id, removal_config.epoch,
+                )));
             }
             TrustQuorumConfigState::Committing
             | TrustQuorumConfigState::Committed

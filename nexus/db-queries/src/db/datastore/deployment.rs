@@ -115,6 +115,7 @@ use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::OmicronZoneUuid;
 use omicron_uuid_kinds::SledUuid;
 use omicron_uuid_kinds::TypedUuid;
+use sled_agent_types::inventory::WicketSshAuth;
 use sled_hardware_types::BaseboardId;
 use slog::Logger;
 use slog_error_chain::InlineErrorChain;
@@ -255,44 +256,70 @@ impl DataStore {
             .sleds
             .iter()
             .map(|(&sled_id, sled)| {
+                let BlueprintSledConfig {
+                    state,
+                    subnet,
+                    last_allocated_ip_subnet_offset,
+                    sled_agent_generation,
+                    remove_mupdate_override,
+                    host_phase_2,
+                    measurements,
+                    update_disposition,
+                    wicket_ssh_auth,
+                    // These are not part of `BpSledMetadata`; we peel them out
+                    // and store them in separate tables below.
+                    disks: _,
+                    datasets: _,
+                    zones: _,
+                } = sled;
+
+                // TODO omicron#11821 We don't yet store `wicket_ssh_auth` in
+                // the database, and reading a blueprint always fills in
+                // `WicketSshAuth::initial()`. As a small seatbelt until we
+                // finish this work, refuse to _insert_ any blueprint whose
+                // setting doesn't match.
+                if *wicket_ssh_auth != WicketSshAuth::initial() {
+                    return Err(Error::internal_error(format!(
+                        "blueprint {blueprint_id} sled {sled_id} \
+                         has unexpected wicket_ssh_auth: {} \
+                         (all sleds are expected to have the initial value \
+                          until omicron#11821 is fully implemented)",
+                        wicket_ssh_auth.display()
+                    )));
+                }
+
                 let (
                     update_disposition_generation,
                     update_availability,
                     update_disruption_policy,
                 ) = BpSledMetadata::update_disposition_columns(
-                    sled.update_disposition,
+                    *update_disposition,
                 );
-                BpSledMetadata {
+                Ok(BpSledMetadata {
                     blueprint_id: blueprint_id.into(),
                     sled_id: sled_id.into(),
-                    sled_state: sled.state.into(),
+                    sled_state: (*state).into(),
                     update_disposition_generation,
                     update_availability,
                     update_disruption_policy,
-                    sled_agent_generation: sled.sled_agent_generation.into(),
-                    remove_mupdate_override: sled
-                        .remove_mupdate_override
+                    sled_agent_generation: (*sled_agent_generation).into(),
+                    remove_mupdate_override: remove_mupdate_override
                         .map(|id| id.into()),
-                    host_phase_2_desired_slot_a: sled
-                        .host_phase_2
+                    host_phase_2_desired_slot_a: host_phase_2
                         .slot_a
                         .artifact_hash()
                         .map(ArtifactHash),
-                    host_phase_2_desired_slot_b: sled
-                        .host_phase_2
+                    host_phase_2_desired_slot_b: host_phase_2
                         .slot_b
                         .artifact_hash()
                         .map(ArtifactHash),
-                    subnet: Ipv6Network::from(sled.subnet).into(),
-                    last_allocated_ip_subnet_offset: sled
-                        .last_allocated_ip_subnet_offset
-                        .into_u16()
-                        .into(),
-
-                    measurements: (&sled.measurements).into(),
-                }
+                    subnet: Ipv6Network::from(*subnet).into(),
+                    last_allocated_ip_subnet_offset:
+                        last_allocated_ip_subnet_offset.into_u16().into(),
+                    measurements: measurements.into(),
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, _>>()?;
 
         let measurements = blueprint
             .sleds
@@ -1373,6 +1400,9 @@ impl DataStore {
                     .map(|id| id.into()),
                 host_phase_2: s.host_phase_2(slot_a_version, slot_b_version),
                 measurements,
+                // TODO omicron#11821 We should load this from the db, once it
+                // exists. For now every value is set to gen 1, unauth.
+                wicket_ssh_auth: WicketSshAuth::initial(),
             };
             let old = sled_configs.insert(s.sled_id.into(), config);
             bail_unless!(
@@ -2231,7 +2261,7 @@ impl DataStore {
         &self,
         opctx: &OpContext,
         target: BlueprintTarget,
-    ) -> Result<(), Error> {
+    ) -> Result<(), BlueprintTargetSetError> {
         let conn = self.pool_connection_authorized(opctx).await?;
         Self::blueprint_target_set_current_on_connection(&conn, opctx, target)
             .await
@@ -2243,7 +2273,7 @@ impl DataStore {
         conn: &async_bb8_diesel::Connection<DbConnection>,
         opctx: &OpContext,
         target: BlueprintTarget,
-    ) -> Result<(), Error> {
+    ) -> Result<(), BlueprintTargetSetError> {
         opctx
             .authorize(authz::Action::Modify, &authz::BLUEPRINT_CONFIG)
             .await?;
@@ -2255,9 +2285,7 @@ impl DataStore {
         )
         .execute_async(conn)
         .await
-        .map_err(|e| {
-            Error::from(decode_target_insert_error(target.target_id, e))
-        })?;
+        .map_err(|e| decode_target_insert_error(target.target_id, e))?;
 
         Ok(())
     }
@@ -3273,34 +3301,49 @@ fn authz_blueprint_from_id(blueprint_id: BlueprintUuid) -> authz::Blueprint {
     )
 }
 
-/// Errors related to inserting a target blueprint
-#[derive(Debug)]
-enum InsertTargetError {
+/// Errors returned by [`DataStore::blueprint_target_set_current`]
+#[derive(Debug, Error, PartialEq)]
+pub enum BlueprintTargetSetError {
     /// The requested target blueprint ID does not exist in the blueprint table.
+    #[error("blueprint {0} does not exist")]
     NoSuchBlueprint(BlueprintUuid),
     /// The requested target blueprint's parent does not match the current
     /// target.
+    ///
+    /// This is expected when multiple Nexus instances plan concurrently from
+    /// the same parent blueprint and another one made its blueprint the target
+    /// first.
+    #[error(
+        "blueprint {0}'s parent blueprint is not the current target blueprint"
+    )]
     ParentNotTarget(BlueprintUuid),
     /// Any other error
-    Other(DieselError),
+    #[error(transparent)]
+    Other(Error),
 }
 
-impl From<InsertTargetError> for Error {
-    fn from(value: InsertTargetError) -> Self {
+impl From<Error> for BlueprintTargetSetError {
+    fn from(error: Error) -> Self {
+        BlueprintTargetSetError::Other(error)
+    }
+}
+
+impl From<BlueprintTargetSetError> for Error {
+    fn from(value: BlueprintTargetSetError) -> Self {
         match value {
-            InsertTargetError::NoSuchBlueprint(id) => Error::not_found_by_id(
-                ResourceType::Blueprint,
-                id.as_untyped_uuid(),
-            ),
-            InsertTargetError::ParentNotTarget(id) => {
+            BlueprintTargetSetError::NoSuchBlueprint(id) => {
+                Error::not_found_by_id(
+                    ResourceType::Blueprint,
+                    id.as_untyped_uuid(),
+                )
+            }
+            BlueprintTargetSetError::ParentNotTarget(id) => {
                 Error::invalid_request(format!(
                     "Blueprint {id}'s parent blueprint is not the current \
                      target blueprint"
                 ))
             }
-            InsertTargetError::Other(e) => {
-                public_error_from_diesel(e, ErrorHandler::Server)
-            }
+            BlueprintTargetSetError::Other(e) => e,
         }
     }
 }
@@ -3322,19 +3365,22 @@ const PARENT_NOT_TARGET_ERROR_MESSAGE: &str = "could not parse \"parent-not-targ
 fn decode_target_insert_error(
     target_id: BlueprintUuid,
     err: DieselError,
-) -> InsertTargetError {
+) -> BlueprintTargetSetError {
     match err {
         DieselError::DatabaseError(DatabaseErrorKind::Unknown, info)
             if info.message() == NO_SUCH_BLUEPRINT_ERROR_MESSAGE =>
         {
-            InsertTargetError::NoSuchBlueprint(target_id)
+            BlueprintTargetSetError::NoSuchBlueprint(target_id)
         }
         DieselError::DatabaseError(DatabaseErrorKind::Unknown, info)
             if info.message() == PARENT_NOT_TARGET_ERROR_MESSAGE =>
         {
-            InsertTargetError::ParentNotTarget(target_id)
+            BlueprintTargetSetError::ParentNotTarget(target_id)
         }
-        other => InsertTargetError::Other(other),
+        other => BlueprintTargetSetError::Other(public_error_from_diesel(
+            other,
+            ErrorHandler::Server,
+        )),
     }
 }
 
@@ -4090,7 +4136,8 @@ mod tests {
         Planner::update_builder_from_planning_input(
             &mut builder,
             &planning_input,
-        );
+        )
+        .expect("updated builder from planning input");
 
         // Ensure disks on our sled
         assert_eq!(
@@ -4652,9 +4699,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err,
-            Error::from(InsertTargetError::NoSuchBlueprint(
-                nonexistent_blueprint_id
-            ))
+            BlueprintTargetSetError::NoSuchBlueprint(nonexistent_blueprint_id)
         );
 
         // There should be no current target; this is never expected in a real
@@ -4723,7 +4768,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err,
-            Error::from(InsertTargetError::ParentNotTarget(blueprint2.id))
+            BlueprintTargetSetError::ParentNotTarget(blueprint2.id)
         );
 
         // There should be no current target; this is never expected in a real
@@ -4766,7 +4811,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err,
-            Error::from(InsertTargetError::ParentNotTarget(blueprint1.id))
+            BlueprintTargetSetError::ParentNotTarget(blueprint1.id)
         );
         let err = datastore
             .blueprint_target_set_current(&opctx, bp2_target)
@@ -4774,7 +4819,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err,
-            Error::from(InsertTargetError::ParentNotTarget(blueprint2.id))
+            BlueprintTargetSetError::ParentNotTarget(blueprint2.id)
         );
 
         // Create a child of blueprint3, and ensure when we set it as the target

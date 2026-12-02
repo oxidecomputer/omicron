@@ -21,7 +21,6 @@ use chrono::Utc;
 use diesel::dsl::And;
 use diesel::dsl::NotEq;
 use diesel::prelude::*;
-use diesel::result::DatabaseErrorKind;
 use diesel::result::Error as DieselError;
 use iddqd::IdOrdMap;
 use iddqd::id_ord_map;
@@ -32,21 +31,20 @@ use nexus_db_errors::public_error_from_diesel;
 use nexus_db_lookup::DbConnection;
 use nexus_db_lookup::LookupPath;
 use nexus_db_model::DbSledExpungeRequestState;
-use nexus_db_model::DbSledExpungeSpSlotSource;
 use nexus_db_model::DbTypedGeneration;
 use nexus_db_model::HwBaseboardId;
 use nexus_db_model::SledExpungeRequest as DbSledExpungeRequest;
 use nexus_db_model::SledExpungeRequestChanges;
-use nexus_db_model::SpMgsSlot;
 use nexus_db_schema::schema::hw_baseboard_id;
 use nexus_db_schema::schema::sled_expunge_request::dsl;
 use nexus_types::external_api::sled::SledPolicy;
 use nexus_types::identity::Asset;
 use nexus_types::sled_expunge::FinishedSledExpungeRequest;
 use nexus_types::sled_expunge::SledExpungeCreationPresence;
+use nexus_types::sled_expunge::SledExpungePowerOffOutcome;
+use nexus_types::sled_expunge::SledExpungeRecordedCubby;
 use nexus_types::sled_expunge::SledExpungeRefusal;
 use nexus_types::sled_expunge::SledExpungeRequest;
-use nexus_types::sled_expunge::SledExpungeRequestAdvance;
 use nexus_types::sled_expunge::SledExpungeRequestCreateError;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
 use nexus_types::sled_expunge::SledExpungeRequestTransition;
@@ -92,7 +90,8 @@ pub enum SledExpungeRequestCreateOutcome {
     },
 }
 
-/// The result of [`DataStore::sled_expunge_request_advance`],
+/// The result of [`DataStore::sled_expunge_request_to_powering_off`],
+/// [`DataStore::sled_expunge_request_to_expunging`],
 /// [`DataStore::sled_expunge_request_record_sp_slot`],
 /// [`DataStore::sled_expunge_request_set_last_error`],
 /// [`DataStore::sled_expunge_request_abort`], or
@@ -268,7 +267,36 @@ impl DataStore {
     /// Creates a sled expunge request (RFD 747), or returns the
     /// sled's unfinished request if it already has one.
     ///
-    /// This performs a series of checks to ensure the request is valid, then:
+    /// This performs a series of checks to ensure the request is valid. In
+    /// order:
+    ///
+    /// 1. Check that the sled exists.
+    /// 2. Check that the sled's serial number was acknowledged.
+    /// 3. Check for an unfinished request for this sled ID. (If there is
+    ///    one, then return it.)
+    /// 4. Check that the sled is in service (whether provisionable or not)
+    ///    and active.
+    /// 5. Check for an unfinished request for this baseboard ID.
+    /// 6. Check that there isn't an in-progress TQ reconfiguration (either
+    ///    still preparing or without enough commit acks).
+    /// 7. Check that the rack has a committed trust quorum configuration.
+    ///    (Racks on LRTQ are not supported.)
+    /// 8. Check that the sled is a member of the trust quorum.
+    /// 9. Check that removing the sled from trust quorum leaves enough
+    ///    members in it.
+    ///
+    /// Does the order matter? For the most part, no, but:
+    ///
+    /// * Check 2 comes before check 3, so that an incorrect serial number is
+    ///   refused even when the sled has a request.
+    /// * Check 3 comes before checks 4 and 8, so if a request is retried,
+    ///   the existing request is returned even after the sled has been
+    ///   expunged or removed from the trust quorum.
+    ///
+    /// These order-dependent checks are validated in
+    /// `test_sled_expunge_request_create_refusals`.
+    ///
+    /// On success, it:
     ///
     /// * Adds the sled to the list of unfinished expunge requests.
     /// * Starts preparing a trust quorum reconfiguration.
@@ -293,7 +321,6 @@ impl DataStore {
             .pool_connection_authorized(opctx)
             .await
             .map_err(SledExpungeRequestCreateError::Other)?;
-        let sled_id = authz_sled.id();
 
         let err = OptionalError::new();
         let result = self
@@ -321,31 +348,94 @@ impl DataStore {
             return Err(error);
         }
 
-        // In some rare cases (e.g. a concurrent TQ reconfiguration) one could
-        // imagine a TOCTOU race occurring. We protect against that in the
-        // database but don't bother producing the best possible error messages.
-        if let DieselError::DatabaseError(
-            DatabaseErrorKind::UniqueViolation,
-            info,
-        ) = &error
-        {
-            warn!(
-                opctx.log,
-                "unique violation creating a sled expunge request";
-                "sled_id" => %sled_id,
-                "constraint" => ?info.constraint_name(),
-            );
-            return Err(SledExpungeRequestCreateError::Refused(
-                SledExpungeRefusal::Raced { sled_id },
-            ));
-        }
+        // A unique violation here is a programming error because we already
+        // ensure uniqueness in application logic in the same transaction. If
+        // there truly is a concurrent change, CockroachDB returns a retryable
+        // serialization error.
         Err(SledExpungeRequestCreateError::Other(public_error_from_diesel(
             error,
             ErrorHandler::Server,
         )))
     }
 
+    /// Runs the sled expunge request creation checks that don't need to know
+    /// the location of the sled.
+    ///
+    /// From the doc comment for [`Self::sled_expunge_request_create`], this
+    /// performs checks 1-4.
+    ///
+    /// Separating these checks out allows the caller to do these checks before
+    /// potentially probing MGS for the location. After the location is
+    /// determined, checks are performed again inside a transaction.
+    async fn sled_expunge_request_validate_conn(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        authz_sled: &authz::Sled,
+        acknowledged_serial: &str,
+        err: &OptionalError<SledExpungeRequestCreateError>,
+    ) -> Result<SledExpungeValidation, DieselError> {
+        let sled_id = authz_sled.id();
+
+        // 1. Check that the sled exists.
+        let sled = Self::sled_get_live_conn(conn, sled_id).await?;
+        let Some(sled) = sled else {
+            return Err(err.bail(SledExpungeRequestCreateError::Other(
+                authz_sled.not_found(),
+            )));
+        };
+
+        // 2. Check that the sled's serial number was acknowledged.
+        check_sled_expunge_serial_acknowledged(
+            sled_id,
+            sled.serial_number(),
+            acknowledged_serial,
+        )
+        .map_err(|refusal| {
+            err.bail(SledExpungeRequestCreateError::Refused(refusal))
+        })?;
+
+        // 3. Check for an unfinished request for this sled ID.
+        if let Some(row) =
+            Self::sled_expunge_request_unfinished_for_sled_conn(conn, sled_id)
+                .await?
+        {
+            let request =
+                load_and_decode_conn(conn, row).await?.map_err(|error| {
+                    err.bail(SledExpungeRequestCreateError::Other(error))
+                })?;
+            return Ok(SledExpungeValidation::Existing(request));
+        }
+
+        // 4. Check that the sled is in service and active.
+        let (policy, state) = (sled.policy(), sled.state().into());
+        if !is_sled_expungeable(policy, state) {
+            let latest_finished =
+                Self::sled_expunge_request_latest_finished_for_sled_conn(
+                    conn, sled_id,
+                )
+                .await?
+                .and_then(|request| {
+                    let state =
+                        SledExpungeRequestStateKind::from(request.state)
+                            .as_finished()?;
+                    Some(FinishedSledExpungeRequest { id: request.id(), state })
+                });
+            return Err(err.bail(SledExpungeRequestCreateError::Refused(
+                SledExpungeRefusal::NotExpungeable {
+                    sled_id,
+                    policy,
+                    state,
+                    latest_finished_request: latest_finished,
+                },
+            )));
+        }
+
+        Ok(SledExpungeValidation::Proceed { sled })
+    }
+
     /// The main logic for creating a sled expunge request.
+    ///
+    /// From the doc comment for [`Self::sled_expunge_request_create`], this
+    /// performs checks 1-4 (again), then the remaining checks (5-9).
     async fn sled_expunge_request_create_conn(
         conn: &async_bb8_diesel::Connection<DbConnection>,
         authz_sled: &authz::Sled,
@@ -357,8 +447,8 @@ impl DataStore {
         let sled_id = authz_sled.id();
         let rack_id = authz_tq.rack().id();
 
-        // Rerun the validation checks, since their results might have changed
-        // after the initial determination.
+        // Rerun the validation checks (1-4), since their results might have
+        // changed after the initial determination.
         let sled = match Self::sled_expunge_request_validate_conn(
             conn,
             authz_sled,
@@ -376,7 +466,7 @@ impl DataStore {
         };
         let baseboard_id = sled.baseboard_id();
 
-        // Check for an unfinished request for this baseboard ID.
+        // 5. Check for an unfinished request for this baseboard ID.
         let hw_baseboard = hw_baseboard_id::table
             .filter(
                 hw_baseboard_id::part_number
@@ -412,6 +502,11 @@ impl DataStore {
         }
 
         // The initial checks are done. Start preparing for TQ reconfiguration.
+        //
+        // This does:
+        //
+        // 6. Check that there isn't an in-progress TQ reconfiguration (either
+        //    still preparing or without enough commit acks).
         let base = Self::tq_load_reconfiguration_base_conn(conn, rack_id)
             .await
             .map_err(|error| match error {
@@ -420,6 +515,9 @@ impl DataStore {
                     err.bail(SledExpungeRequestCreateError::Other(error))
                 }
             })?;
+
+        // 7. Check that the rack has a committed trust quorum configuration.
+        //    (Done by `base_for_next_config`.)
         let (last_committed_config, latest_epoch) =
             base.base_for_next_config().map_err(|error| {
                 err.bail(SledExpungeRequestCreateError::Other(error))
@@ -433,6 +531,7 @@ impl DataStore {
         )
         .map_err(|error| {
             err.bail(match error {
+                // 8. Check that the sled is a member of the trust quorum.
                 RemoveSledError::NotMember { sled } => {
                     SledExpungeRequestCreateError::Refused(
                         SledExpungeRefusal::NotTrustQuorumMember {
@@ -443,6 +542,8 @@ impl DataStore {
                         },
                     )
                 }
+                // 9. Check that removing the sled from trust quorum leaves
+                //    enough members in it.
                 RemoveSledError::InvalidMembership {
                     rack_id,
                     sled: _,
@@ -528,76 +629,6 @@ impl DataStore {
         })
     }
 
-    /// Runs the sled expunge request creation checks that don't need to know
-    /// the location of the sled.
-    ///
-    /// Separating these checks out allows the caller to do these checks before
-    /// potentially probing MGS for the location. After the location is
-    /// determined, checks are performed again inside a transaction.
-    async fn sled_expunge_request_validate_conn(
-        conn: &async_bb8_diesel::Connection<DbConnection>,
-        authz_sled: &authz::Sled,
-        acknowledged_serial: &str,
-        err: &OptionalError<SledExpungeRequestCreateError>,
-    ) -> Result<SledExpungeValidation, DieselError> {
-        let sled_id = authz_sled.id();
-
-        let sled = Self::sled_get_live_conn(conn, sled_id).await?;
-        let Some(sled) = sled else {
-            return Err(err.bail(SledExpungeRequestCreateError::Other(
-                authz_sled.not_found(),
-            )));
-        };
-
-        // Check that the sled's serial number was acknowledged.
-        check_sled_expunge_serial_acknowledged(
-            sled_id,
-            sled.serial_number(),
-            acknowledged_serial,
-        )
-        .map_err(|refusal| {
-            err.bail(SledExpungeRequestCreateError::Refused(refusal))
-        })?;
-
-        // Check for an unfinished request for this sled ID.
-        if let Some(row) =
-            Self::sled_expunge_request_unfinished_for_sled_conn(conn, sled_id)
-                .await?
-        {
-            let request =
-                load_and_decode_conn(conn, row).await?.map_err(|error| {
-                    err.bail(SledExpungeRequestCreateError::Other(error))
-                })?;
-            return Ok(SledExpungeValidation::Existing(request));
-        }
-
-        // Check that the sled is in service and active.
-        let (policy, state) = (sled.policy(), sled.state().into());
-        if !is_sled_expungeable(policy, state) {
-            let latest_finished =
-                Self::sled_expunge_request_latest_finished_for_sled_conn(
-                    conn, sled_id,
-                )
-                .await?
-                .and_then(|request| {
-                    let state =
-                        SledExpungeRequestStateKind::from(request.state)
-                            .as_finished()?;
-                    Some(FinishedSledExpungeRequest { id: request.id(), state })
-                });
-            return Err(err.bail(SledExpungeRequestCreateError::Refused(
-                SledExpungeRefusal::NotExpungeable {
-                    sled_id,
-                    policy,
-                    state,
-                    latest_finished_request: latest_finished,
-                },
-            )));
-        }
-
-        Ok(SledExpungeValidation::Proceed { sled })
-    }
-
     async fn sled_expunge_request_unfinished_for_sled_conn(
         conn: &async_bb8_diesel::Connection<DbConnection>,
         sled_id: SledUuid,
@@ -638,17 +669,33 @@ impl DataStore {
             .optional()
     }
 
-    /// Advances a sled expunge request to the next state.
-    pub async fn sled_expunge_request_advance(
+    /// Moves a sled expunge request from `waiting_for_trust_quorum` to
+    /// `powering_off`.
+    pub async fn sled_expunge_request_to_powering_off(
         &self,
         opctx: &OpContext,
         request: &SledExpungeRequest,
-        advance: SledExpungeRequestAdvance,
     ) -> Result<SledExpungeRequestUpdateOutcome, Error> {
         self.sled_expunge_request_transition(
             opctx,
             request,
-            SledExpungeRequestTransition::Advance(advance),
+            SledExpungeRequestTransition::ToPoweringOff,
+        )
+        .await
+    }
+
+    /// Moves a sled expunge request from `powering_off` to `expunging`,
+    /// recording how the power-off step was settled.
+    pub async fn sled_expunge_request_to_expunging(
+        &self,
+        opctx: &OpContext,
+        request: &SledExpungeRequest,
+        outcome: SledExpungePowerOffOutcome,
+    ) -> Result<SledExpungeRequestUpdateOutcome, Error> {
+        self.sled_expunge_request_transition(
+            opctx,
+            request,
+            SledExpungeRequestTransition::ToExpunging { outcome },
         )
         .await
     }
@@ -799,13 +846,9 @@ impl DataStore {
             &conn,
             request,
             now_db_precision(),
-            SledExpungeRequestChanges {
-                sp_slot: Some(Some(SpMgsSlot::from(found))),
-                sp_slot_source: Some(Some(DbSledExpungeSpSlotSource::from(
-                    source,
-                ))),
-                ..SledExpungeRequestChanges::default()
-            },
+            SledExpungeRequestChanges::for_recorded_cubby(
+                SledExpungeRecordedCubby { slot: found, source },
+            ),
         )
         .await;
         Self::sled_expunge_request_update_outcome(
@@ -998,10 +1041,7 @@ impl DataStore {
             &conn,
             request,
             now_db_precision(),
-            SledExpungeRequestChanges {
-                last_error: Some(Some(last_error)),
-                ..SledExpungeRequestChanges::default()
-            },
+            SledExpungeRequestChanges::for_last_error(last_error),
         )
         .await;
         Self::sled_expunge_request_update_outcome(
@@ -1179,16 +1219,16 @@ mod tests {
     use crate::db::pub_test_utils::sled_expunge_request::new_sled_expunge_request;
     use crate::db::pub_test_utils::trust_quorum::TrustQuorumConfigDriver;
     use crate::db::pub_test_utils::trust_quorum::make_authz_tq;
+    use diesel::result::DatabaseErrorKind;
     use itertools::iproduct;
     use nexus_db_model::DbSledExpungePowerOffOutcome;
+    use nexus_db_model::DbSledExpungeSpSlotSource;
     use nexus_db_model::SledExpungeRequestIdentity;
     use nexus_db_model::SpMgsSlot;
     use nexus_types::external_api::sled::SledProvisionPolicy;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
     use nexus_types::sled_expunge::SledExpungePowerOff;
-    use nexus_types::sled_expunge::SledExpungePowerOffOutcome;
     use nexus_types::sled_expunge::SledExpungePowerOffProgress;
-    use nexus_types::sled_expunge::SledExpungeRecordedCubby;
     use nexus_types::sled_expunge::SledExpungeRequestFinishedState;
     use nexus_types::sled_expunge::SledExpungeRequestState;
     use nexus_types::sled_expunge::SledExpungeSpSlotSource;
@@ -1579,7 +1619,7 @@ mod tests {
             for other in &decoded_states[index + 1..] {
                 assert_ne!(
                     state, other,
-                    "two different accepted rows decode to the same state",
+                    "different accepted rows decode to different states",
                 );
             }
         }
@@ -1821,11 +1861,7 @@ mod tests {
         );
         let denied = [
             datastore
-                .sled_expunge_request_advance(
-                    &opctx,
-                    &request,
-                    SledExpungeRequestAdvance::ToPoweringOff,
-                )
+                .sled_expunge_request_to_powering_off(&opctx, &request)
                 .await,
             datastore
                 .sled_expunge_request_abort(
@@ -2102,20 +2138,6 @@ mod tests {
             CreateWrites { requests, configs }
         }
 
-        async fn expect_create_refused(
-            &self,
-            db: &TestDatabase,
-            input: &CreateInput<'_>,
-            expected: SledExpungeRequestCreateError,
-        ) {
-            let before = self.create_writes(db).await;
-            assert_eq!(
-                create(db, input).await.expect_err("creation is refused"),
-                expected,
-            );
-            assert_eq!(self.create_writes(db).await, before, "{expected:?}");
-        }
-
         async fn expunge_sled(&self, db: &TestDatabase) {
             db.datastore()
                 .sled_set_policy_to_expunged(
@@ -2241,7 +2263,9 @@ mod tests {
                 removal_config,
             } => (request, *removal_config),
             SledExpungeRequestCreateOutcome::Existing { request } => {
-                panic!("expected a new request, found existing {request:?}")
+                panic!(
+                    "created a new request, not an existing one: {request:?}"
+                )
             }
         }
     }
@@ -2400,17 +2424,24 @@ mod tests {
             SledExpungeRequestStateKind::Done,
         )
         .await;
-        fixture
-            .expect_create_refused(
-                &db,
-                &fixture.create_input(opctx),
-                SledExpungeRequestCreateError::Refused(
-                    SledExpungeRefusal::Raced { sled_id: fixture.sled_id },
-                ),
-            )
-            .await;
+        let before = fixture.create_writes(&db).await;
+        let error = create(&db, &fixture.create_input(opctx))
+            .await
+            .expect_err("the test-only index rejects the request row");
+        let SledExpungeRequestCreateError::Other(Error::InternalError {
+            internal_message,
+        }) = &error
+        else {
+            panic!("a unique violation is an internal error: {error:?}");
+        };
+        assert!(
+            internal_message.contains(TEST_REJECT_INDEX),
+            "the internal error names {TEST_REJECT_INDEX}: {internal_message}",
+        );
+        let after = fixture.create_writes(&db).await;
+        assert_eq!(after, before);
         assert_eq!(
-            fixture.create_writes(&db).await.configs,
+            after.configs,
             vec![
                 (1, TrustQuorumConfigState::Committed),
                 (2, TrustQuorumConfigState::Committing),
@@ -2444,7 +2475,7 @@ mod tests {
 
     /// A way in which a test scenario differs from the default
     /// fixture.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, VariantArray)]
     enum Condition {
         /// The sled is marked non-provisionable. (This has no impact.)
         NonProvisionable,
@@ -2802,6 +2833,15 @@ mod tests {
             ),
         ];
 
+        for condition in Condition::VARIANTS {
+            assert!(
+                cases
+                    .iter()
+                    .any(|(conditions, _)| conditions.contains(condition)),
+                "condition {condition:?} is covered by at least one case",
+            );
+        }
+
         for &(conditions, expect) in cases {
             let setup = CaseSetup::new(&db, conditions).await;
             let fixture = &setup.fixture;
@@ -2948,11 +2988,7 @@ mod tests {
         )
         .await;
         let outcome = datastore
-            .sled_expunge_request_advance(
-                opctx,
-                &before,
-                SledExpungeRequestAdvance::ToPoweringOff,
-            )
+            .sled_expunge_request_to_powering_off(opctx, &before)
             .await
             .expect("advanced to powering_off");
         assert_updated(
@@ -2974,12 +3010,10 @@ mod tests {
         )
         .await;
         let outcome = datastore
-            .sled_expunge_request_advance(
+            .sled_expunge_request_to_expunging(
                 opctx,
                 &before,
-                SledExpungeRequestAdvance::ToExpunging {
-                    outcome: SledExpungePowerOffOutcome::PoweredOff,
-                },
+                SledExpungePowerOffOutcome::PoweredOff,
             )
             .await
             .expect("advanced to expunging");
@@ -3007,12 +3041,10 @@ mod tests {
         )
         .await;
         let outcome = datastore
-            .sled_expunge_request_advance(
+            .sled_expunge_request_to_expunging(
                 opctx,
                 &before,
-                SledExpungeRequestAdvance::ToExpunging {
-                    outcome: SledExpungePowerOffOutcome::NotFound,
-                },
+                SledExpungePowerOffOutcome::NotFound,
             )
             .await
             .expect("advanced to expunging");
@@ -3181,11 +3213,7 @@ mod tests {
         let current_row = fetch_row(datastore, &current).await;
         assert_eq!(
             datastore
-                .sled_expunge_request_advance(
-                    opctx,
-                    &stale,
-                    SledExpungeRequestAdvance::ToPoweringOff,
-                )
+                .sled_expunge_request_to_powering_off(opctx, &stale,)
                 .await
                 .expect("a stale write returns Ok"),
             SledExpungeRequestUpdateOutcome::Stale { current: current.clone() },
@@ -3224,16 +3252,17 @@ mod tests {
         .await;
         let no_cubby_row = fetch_row(datastore, &no_cubby).await;
         let result = datastore
-            .sled_expunge_request_advance(
+            .sled_expunge_request_to_expunging(
                 opctx,
                 &no_cubby,
-                SledExpungeRequestAdvance::ToExpunging {
-                    outcome: SledExpungePowerOffOutcome::PoweredOff,
-                },
+                SledExpungePowerOffOutcome::PoweredOff,
             )
             .await;
         let Err(Error::InternalError { .. }) = result else {
-            panic!("powered_off with no recorded cubby: {result:?}");
+            panic!(
+                "moving to expunging with powered_off and no recorded \
+                 cubby is an internal error: {result:?}"
+            );
         };
         assert_eq!(fetch_row(datastore, &no_cubby).await, no_cubby_row);
 
@@ -3331,7 +3360,8 @@ mod tests {
             if !records {
                 let Err(Error::InternalError { .. }) = result else {
                     panic!(
-                        "{context}: expected an internal error, got {result:?}"
+                        "{context}: recording a slot in this state is an \
+                         internal error: {result:?}"
                     );
                 };
                 assert_eq!(
