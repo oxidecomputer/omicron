@@ -20,11 +20,13 @@ use crate::v24::inventory::InventoryZpool;
 use crate::v40::inventory::{FmdInventory, FmdInventoryError};
 use crate::v46::inventory::SvcsEnabledNotOnlineResult;
 use crate::v53::inventory::InstanceManagerStatus;
-use crate::v55::inventory::{
-    ConfigReconcilerInventory, ConfigReconcilerInventoryStatus,
-    OmicronFileSourceResolverInventory, OmicronSledConfig,
-};
+use crate::v55::inventory::OmicronFileSourceResolverInventory;
 use crate::v65;
+use crate::v67;
+use crate::v67::inventory::{
+    ConfigReconcilerInventory, ConfigReconcilerInventoryStatus,
+    OmicronSledConfig, WicketSshAuthStatus,
+};
 
 /// The health of an NVMe disk, from the Critical Warning field of its
 /// controller's SMART / Health Information log page.
@@ -169,9 +171,10 @@ pub struct Inventory {
         schema_with = "SnakeCaseResult::<FmdInventory, FmdInventoryError>::json_schema"
     )]
     pub fmd: Result<FmdInventory, FmdInventoryError>,
+    pub wicket_ssh_auth_status: WicketSshAuthStatus,
 }
 
-impl From<Inventory> for v65::inventory::Inventory {
+impl From<Inventory> for v67::inventory::Inventory {
     fn from(new: Inventory) -> Self {
         let Inventory {
             sled_id,
@@ -194,6 +197,7 @@ impl From<Inventory> for v65::inventory::Inventory {
             smf_services_enabled_not_online,
             reference_measurements,
             fmd,
+            wicket_ssh_auth_status,
         } = new;
         Self {
             sled_id,
@@ -216,6 +220,7 @@ impl From<Inventory> for v65::inventory::Inventory {
             smf_services_enabled_not_online,
             reference_measurements,
             fmd,
+            wicket_ssh_auth_status,
         }
     }
 }
