@@ -31,7 +31,10 @@ use omicron_common::api::external::Error;
 use omicron_uuid_kinds::{GenericUuid, MulticastGroupUuid};
 
 use super::{ActionRegistry, NexusActionContext, NexusSaga, SagaInitError};
-use crate::app::multicast::dataplane::MulticastDataplaneClient;
+use crate::app::multicast::dataplane::{
+    MulticastDataplaneClient, group_source_filter, ssm_without_sources,
+};
+use crate::app::multicast::invalid_stored_address;
 use crate::app::sagas::declare_saga_actions;
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -169,7 +172,7 @@ async fn mgde_fetch_group_data(
     }
 
     // Fetch member source filter state for DPD.
-    // SSM addresses (232.x.x.x, ff3x::/32) require at least one source.
+    // SSM addresses (see `is_ssm_address`) require at least one source.
     // ASM addresses can have empty sources (any source allowed).
     let group_id =
         MulticastGroupUuid::from_untyped_uuid(params.external_group_id);
@@ -182,6 +185,13 @@ async fn mgde_fetch_group_data(
         .get(&params.external_group_id)
         .cloned()
         .unwrap_or_default();
+
+    let group_ip = external_group
+        .dpd_multicast_ip()
+        .map_err(|e| saga_action_failed(invalid_stored_address(e)))?;
+    group_source_filter(group_ip, &source_filter)
+        .and_then(|filter| filter.ok_or_else(|| ssm_without_sources(group_ip)))
+        .map_err(saga_action_failed)?;
 
     debug!(
         osagactx.log(),
@@ -338,9 +348,13 @@ mod test {
 
     use std::net::{IpAddr, Ipv4Addr};
 
+    use dpd_types::mcast::ExternalMulticastIp;
     use omicron_uuid_kinds::GenericUuid;
 
     use nexus_db_queries::authn::saga::Serialized;
+    use nexus_db_queries::db::datastore::multicast::{
+        MulticastGroupAllocationParams, MulticastIpAllocation,
+    };
     use nexus_db_queries::db::fixed_data::silo::DEFAULT_SILO;
     use nexus_test_utils::resource_helpers::{
         create_default_ip_pools, link_ip_pool, object_create,
@@ -349,7 +363,6 @@ mod test {
     use nexus_types::external_api::ip_pool::{
         IpPool, IpPoolAssignment, IpPoolCreate, IpPoolRange, IpPoolType,
     };
-    use nexus_types::multicast::MulticastGroupCreate;
     use omicron_common::address::{IpRange, IpVersion, Ipv4Range};
     use omicron_common::api::external::IdentityMetadataCreateParams;
 
@@ -504,18 +517,21 @@ mod test {
         )
         .await;
 
-        let group_params = MulticastGroupCreate {
+        let group_params = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "saga-reject-test".parse().unwrap(),
                 description: "Test saga state validation".to_string(),
             },
-            multicast_ip: Some(IpAddr::V4(Ipv4Addr::new(224, 70, 0, 100))),
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Explicit {
+                ip: ExternalMulticastIp::new(IpAddr::V4(Ipv4Addr::new(
+                    224, 70, 0, 100,
+                )))
+                .unwrap(),
+            },
         };
 
-        let external_group = datastore
-            .multicast_group_create(&opctx, &group_params)
+        let (external_group, _) = datastore
+            .allocate_external_multicast_group(&opctx, &group_params)
             .await
             .expect("Multicast group should be created");
         let group_id =

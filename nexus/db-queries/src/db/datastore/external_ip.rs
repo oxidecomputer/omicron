@@ -1401,6 +1401,7 @@ impl DataStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::datastore::multicast::range::MulticastRange;
     use crate::db::pub_test_utils::TestDatabase;
     use crate::db::pub_test_utils::helpers::{
         create_project, create_service_ip_pool, create_stopped_instance_record,
@@ -1694,11 +1695,11 @@ mod tests {
             LookupType::ById(multicast_pool.id()),
         );
         datastore
-            .ip_pool_add_range(
+            .ip_pool_add_multicast_range(
                 &opctx,
                 &authz_multicast_pool,
                 &multicast_pool,
-                &multicast_range,
+                &MulticastRange::new(&multicast_range).unwrap(),
             )
             .await
             .expect("Should add multicast range");
@@ -1951,11 +1952,11 @@ mod tests {
             LookupType::ById(multicast_pool.id()),
         );
         datastore
-            .ip_pool_add_range(
+            .ip_pool_add_multicast_range(
                 &opctx,
                 &authz_multicast_pool,
                 &multicast_pool,
-                &multicast_range,
+                &MulticastRange::new(&multicast_range).unwrap(),
             )
             .await
             .expect("Should add multicast range");

@@ -469,54 +469,36 @@ impl super::Nexus {
             "current_group_ids" => ?current_group_ids
         );
 
-        // Resolve multicast group identifiers to group IDs.
-        //
-        // For existing memberships (group already in current_group_ids), we just
-        // need the ID - no validation needed since source_ips: None means
-        // "preserve existing sources".
-        //
-        // For new memberships, we resolve (which creates groups if needed) and
-        // validation (address family + SSM) happens inside resolve.
+        // Existing memberships keep their sources. For new memberships we
+        // resolve or create the group and validate the sources before
+        // attaching.
         let mut new_group_ids = HashSet::new();
-        let mut group_source_ips: HashMap<Uuid, Option<Vec<std::net::IpAddr>>> =
-            HashMap::new();
+        let mut joins_by_group_id = HashMap::new();
         for spec in multicast_groups {
-            // Check if this is an existing membership by looking up the group ID first
-            let group_uuid = match self
+            let resolved_join = match self
                 .resolve_multicast_group_identifier(opctx, &spec.group)
                 .await
             {
-                Ok(id) => {
-                    let uuid = id.into_untyped_uuid();
-                    // If already a member, skip validation (None = preserve)
-                    if !current_group_ids.contains(&uuid) {
-                        // New membership - validate (address family + SSM)
-                        self.resolve_multicast_group_identifier_with_sources(
-                            opctx,
-                            &spec.group,
-                            spec.source_ips.as_deref(),
-                            spec.ip_version,
-                        )
-                        .await?;
-                    }
-                    uuid
+                Ok(id)
+                    if current_group_ids.contains(&id.into_untyped_uuid()) =>
+                {
+                    new_group_ids.insert(id.into_untyped_uuid());
+                    continue;
                 }
-                Err(Error::ObjectNotFound { .. }) => {
-                    // Group doesn't exist: resolve will create it (and validate accordingly)
-                    let id = self
-                        .resolve_multicast_group_identifier_with_sources(
-                            opctx,
-                            &spec.group,
-                            spec.source_ips.as_deref(),
-                            spec.ip_version,
-                        )
-                        .await?;
-                    id.into_untyped_uuid()
+                Ok(_) | Err(Error::ObjectNotFound { .. }) => {
+                    self.resolve_multicast_group_identifier_with_sources(
+                        opctx,
+                        &spec.group,
+                        spec.source_ips.as_deref(),
+                        spec.ip_version,
+                    )
+                    .await?
                 }
                 Err(e) => return Err(e),
             };
+            let group_uuid = resolved_join.group_id().into_untyped_uuid();
             new_group_ids.insert(group_uuid);
-            group_source_ips.insert(group_uuid, spec.source_ips.clone());
+            joins_by_group_id.insert(group_uuid, resolved_join);
         }
 
         // Validate no duplicate groups were specified
@@ -560,10 +542,10 @@ impl super::Nexus {
         // Add members to new groups with their source_ips.
         // Validation (address family + SSM) already happened in resolve.
         for group_id in groups_to_join {
-            let source_ips = group_source_ips
-                .get(&group_id)
-                .cloned()
-                .expect("group_id must be in group_source_ips");
+            let resolved_join = joins_by_group_id
+                .remove(&group_id)
+                .expect("missing resolved join for new multicast membership");
+            let source_ips = resolved_join.source_ips();
 
             debug!(
                 opctx.log,
@@ -575,7 +557,7 @@ impl super::Nexus {
             self.datastore()
                 .multicast_group_member_attach_to_instance(
                     opctx,
-                    MulticastGroupUuid::from_untyped_uuid(group_id),
+                    resolved_join.group_id(),
                     InstanceUuid::from_untyped_uuid(instance_id),
                     source_ips.as_deref(),
                 )
