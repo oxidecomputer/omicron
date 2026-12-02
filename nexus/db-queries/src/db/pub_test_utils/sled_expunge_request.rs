@@ -261,10 +261,7 @@ pub async fn backdate_sled_expunge_request(
         &conn,
         request,
         request.time_modified - backdate,
-        SledExpungeRequestChanges {
-            time_state_updated: Some(time_state_updated),
-            ..SledExpungeRequestChanges::default()
-        },
+        SledExpungeRequestChanges::for_time_state_updated(time_state_updated),
     )
     .await
     .expect("backdated time_modified")
