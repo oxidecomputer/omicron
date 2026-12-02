@@ -57,6 +57,7 @@ use sled_agent_types::disk::PerDiskDatasetKind;
 use sled_agent_types::inventory::MupdateOverrideBootInventory;
 use sled_agent_types::inventory::ZoneKind;
 use std::mem;
+use std::net::IpAddr;
 use std::net::Ipv6Addr;
 use strum::IntoEnumIterator;
 use underlay_ip_allocator::SledUnderlayIpAllocator;
@@ -560,6 +561,16 @@ impl SledEditor {
         image_source: BlueprintZoneImageSource,
     ) -> Result<BlueprintZoneImageSource, SledEditError> {
         Ok(self.zones.set_zone_image_source(zone_id, image_source)?)
+    }
+
+    /// Set the upstream DNS servers on every zone on this sled that has
+    /// them, returning the IDs of the zones that changed.
+    pub fn set_upstream_dns_servers(
+        &mut self,
+        dns_servers: &[IpAddr],
+        reason: BlueprintExpungedZoneAccessReason,
+    ) -> Vec<OmicronZoneUuid> {
+        self.zones.set_upstream_dns_servers(dns_servers, reason)
     }
 
     pub fn set_measurements(

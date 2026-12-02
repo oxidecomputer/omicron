@@ -82,6 +82,7 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::fmt::{self, Write};
 use std::io::IsTerminal;
+use std::net::IpAddr;
 use std::num::ParseIntError;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -994,6 +995,23 @@ enum BlueprintEditCommands {
     SetTargetReleaseMinimumGeneration {
         /// the minimum target release generation
         generation: TargetReleaseGeneration,
+    },
+    /// set the upstream DNS servers on all Nexus and boundary NTP zones
+    ///
+    /// These are the ones provided at RSS. Nexus uses them to resolve
+    /// external hostnames and provides them to instances via DHCP;
+    /// boundary NTP uses them to resolve upstream NTP server names.
+    ///
+    /// All zones carrying them are updated, including expunged ones,
+    /// otherwise config might carry over wrong, older record from the
+    /// expunged zones.
+    ///
+    /// sled-agent restarts affected in-service zones when the new
+    /// blueprint is executed.
+    SetUpstreamDnsServers {
+        /// the DNS servers to use, in order of preference
+        #[clap(required = true, num_args = 1..)]
+        dns_servers: Vec<IpAddr>,
     },
     /// expunge a zone
     ExpungeZones { zone_ids: Vec<OmicronZoneUuid> },
@@ -2867,6 +2885,26 @@ fn cmd_blueprint_edit(
             builder
                 .sled_set_host_phase_2_slot(sled_id, slot, source)
                 .context("failed to set host phase 2 source")?;
+            rv
+        }
+        BlueprintEditCommands::SetUpstreamDnsServers { dns_servers } => {
+            let changed = builder
+                .set_upstream_dns_servers(
+                    &dns_servers,
+                    BlueprintExpungedZoneAccessReason::ReconfiguratorCli,
+                )
+                .context("failed to set upstream DNS servers")?;
+
+            let mut rv = String::new();
+            swriteln!(rv, "set upstream DNS servers to {dns_servers:?}");
+            if changed.is_empty() {
+                swriteln!(rv, "no zones changed");
+            }
+            for (sled_id, zone_ids) in changed {
+                for zone_id in zone_ids {
+                    swriteln!(rv, "  sled {sled_id}: zone {zone_id}");
+                }
+            }
             rv
         }
         BlueprintEditCommands::ExpungeZones { zone_ids } => {
