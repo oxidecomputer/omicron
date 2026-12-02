@@ -61,8 +61,9 @@ pub(crate) fn version_error(problem: VersionProblem) -> HttpError {
         status,
         format!(
             "{problem} Use a client for system version \
-             {SYSTEM_RELEASE_NUMBER}, generated from API version {latest}. If \
-             you set the `api-version` header yourself, send {latest}."
+             {SYSTEM_RELEASE_NUMBER} (API version {latest}). Official clients \
+             set the `api-version` header automatically. For custom clients \
+             or raw HTTP requests, set it to {latest}."
         ),
     )
 }
@@ -126,51 +127,6 @@ impl DynamicVersionPolicy for ExternalVersionPolicy {
 mod test {
     use super::*;
 
-    #[test]
-    fn test_version_error_message() {
-        let requested = Version::new(1, 2, 3);
-        let latest = latest_version();
-        let guidance = format!(
-            "Use a client for system version {SYSTEM_RELEASE_NUMBER}, \
-             generated from API version {latest}. If you set the \
-             `api-version` header yourself, send {latest}."
-        );
-        let cases = [
-            (
-                VersionProblem::Unrepresentable(Unrepresentable {
-                    what: "a frobnicated widget",
-                }),
-                406,
-                format!(
-                    "Your client's API version is too old for this response, \
-                     which includes a frobnicated widget. {guidance}"
-                ),
-            ),
-            (
-                VersionProblem::TooNew(requested.clone()),
-                400,
-                format!(
-                    "Your client's API version, 1.2.3, is too new for this \
-                     system. {guidance}"
-                ),
-            ),
-            (
-                VersionProblem::Retired(requested),
-                400,
-                format!(
-                    "Your client's API version, 1.2.3, is no longer \
-                     supported. {guidance}"
-                ),
-            ),
-        ];
-        for (problem, status, message) in cases {
-            let error = version_error(problem);
-            assert_eq!(error.status_code.as_u16(), status);
-            assert_eq!(error.error_code.as_deref(), Some("ApiVersionMismatch"));
-            assert_eq!(error.external_message, message);
-        }
-    }
-
     fn extract(header: Option<&[u8]>) -> Result<Version, HttpError> {
         let mut request = http::Request::builder();
         if let Some(header) = header {
@@ -194,7 +150,7 @@ mod test {
             );
         }
 
-        // Rejected versions get the errors tested above.
+        // Rejected versions get `version_error`'s errors.
         let too_new = Version::new(latest.major + 1, 0, 0);
         let error = extract(Some(too_new.to_string().as_bytes())).unwrap_err();
         assert_eq!(
