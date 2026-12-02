@@ -121,10 +121,9 @@ pub struct FmProblemRevisionRequest {
 ///
 /// The referenced alert need not be one requested in the same sitrep, and
 /// rendezvous may create the externally-visible association-table record before
-/// the alert itself exists. Listing a problem's support bundles will select
-/// from the `support_bundle` table and filter or INNER JOIN with the link
-/// table, so a link referencing a support bundle that doesn't exist will not be
-/// selected.
+/// the alert itself exists. Listing a problem's alerts will select from the
+/// `alert` table and filter or INNER JOIN with the link table, so a link
+/// referencing an alert that doesn't exist will not be selected.
 ///
 /// Once the problem is no longer part of the sitrep *and* rendezvous has
 /// created the link, this record need not be carried forward into subsequent
