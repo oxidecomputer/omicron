@@ -1083,9 +1083,9 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         fn encode(self) -> u32 {
             (self.cache_type as u32)
                 | (self.cache_level as u32) << 5
-                | (self.self_initialization as u32) << 8
-                | (self.fully_associative as u32) << 9
-                | (self.num_sharing_cache as u32 - 1) << 14
+                | u32::from(self.self_initialization) << 8
+                | u32::from(self.fully_associative) << 9
+                | (u32::from(self.num_sharing_cache) - 1) << 14
         }
     }
 
@@ -1097,9 +1097,9 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
 
     impl CachePropertiesEbx {
         fn encode(self) -> u32 {
-            self.cache_line_size as u32 - 1
-                | (self.cache_phys_partitions as u32 - 1) << 12
-                | (self.cache_num_ways as u32 - 1) << 22
+            (u32::from(self.cache_line_size) - 1)
+                | (u32::from(self.cache_phys_partitions) - 1) << 12
+                | (u32::from(self.cache_num_ways) - 1) << 22
         }
     }
 
@@ -1120,7 +1120,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
 
     impl CachePropertiesEdx {
         fn encode(self) -> u32 {
-            self.wbinvd as u32 | (self.cache_inclusive as u32) << 1
+            u32::from(self.wbinvd) | u32::from(self.cache_inclusive) << 1
         }
     }
 
