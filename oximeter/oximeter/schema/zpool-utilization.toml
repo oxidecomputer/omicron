@@ -5,7 +5,7 @@ name = "zpool_utilization"
 description = "Storage capacity and reservation for a zpool"
 authz_scope = "fleet"
 versions = [
-    { version = 1, fields = [ "nexus_id", "pool_id", "physical_disk_id", "rack_id", "sled_id", "sled_model", "sled_revision", "sled_serial" ] }
+    { version = 1, fields = [ "nexus_id", "pool_id", "physical_disk_id", "rack_id", "sled_id", "sled_model", "sled_revision", "sled_serial", "sled_cpu_family", "sled_provision_policy" ] }
 ]
 
 [fields.nexus_id]
@@ -39,6 +39,14 @@ description = "Revision number of the zpool's sled"
 [fields.sled_serial]
 type = "string"
 description = "Serial number of the zpool's sled"
+
+[fields.sled_cpu_family]
+type = "string"
+description = "CPU family of the zpool's sled"
+
+[fields.sled_provision_policy]
+type = "string"
+description = "Provision policy of the zpool's sled"
 
 [[metrics]]
 name = "total_size"

@@ -108,24 +108,42 @@ impl CapacityMetrics {
                 slog::warn!(opctx.log, "failed to collect project metrics"; "error" => format!("{error:#}"));
             }
         };
-        match self.fetch_sled_samples(opctx, nexus_id, now).await {
-            Ok(samples) => {
-                status.sled_samples = samples.len();
-                self.enqueue_samples(opctx, samples);
+
+        match self
+            .datastore
+            .sled_list_all_batched(opctx, SledFilter::InService)
+            .await
+        {
+            Ok(sleds) => {
+                match self
+                    .fetch_sled_samples(opctx, nexus_id, &sleds, now)
+                    .await
+                {
+                    Ok(samples) => {
+                        status.sled_samples = samples.len();
+                        self.enqueue_samples(opctx, samples);
+                    }
+                    Err(error) => {
+                        slog::warn!(opctx.log, "failed to collect sled capacity/reservation metrics"; "error" => format!("{error:#}"));
+                    }
+                }
+                match self
+                    .fetch_zpool_samples(opctx, nexus_id, &sleds, now)
+                    .await
+                {
+                    Ok(samples) => {
+                        status.zpool_samples = samples.len();
+                        self.enqueue_samples(opctx, samples);
+                    }
+                    Err(error) => {
+                        slog::warn!(opctx.log, "failed to collect zpool capacity/reservation metrics"; "error" => format!("{error:#}"));
+                    }
+                }
             }
             Err(error) => {
-                slog::warn!(opctx.log, "failed to collect sled capacity/reservation metrics"; "error" => format!("{error:#}"));
+                slog::warn!(opctx.log, "failed to list sleds"; "error" => format!("{error:#}"));
             }
-        }
-        match self.fetch_zpool_samples(opctx, nexus_id, now).await {
-            Ok(samples) => {
-                status.zpool_samples = samples.len();
-                self.enqueue_samples(opctx, samples);
-            }
-            Err(error) => {
-                slog::warn!(opctx.log, "failed to collect zpool capacity/reservation metrics"; "error" => format!("{error:#}"));
-            }
-        }
+        };
 
         status
     }
@@ -134,14 +152,11 @@ impl CapacityMetrics {
         &self,
         opctx: &OpContext,
         nexus_id: Uuid,
+        sleds: &[Sled],
         now: chrono::DateTime<chrono::Utc>,
     ) -> anyhow::Result<Vec<Sample>> {
         let mut samples = Vec::<Sample>::new();
 
-        let sleds = self
-            .datastore
-            .sled_list_all_batched(opctx, SledFilter::InService)
-            .await?;
         let sled_ids: Vec<SledUuid> =
             sleds.iter().map(|sled| sled.id()).collect();
         let reservations: HashMap<SledUuid, Resources> = self
@@ -162,13 +177,7 @@ impl CapacityMetrics {
                 sled_revision: sled.revision(),
                 sled_serial: sled.serial_number().to_string().into(),
                 sled_cpu_family: sled.cpu_family.as_str().into(),
-                sled_provision_policy: match sled.policy().provision_policy() {
-                    Some(SledProvisionPolicy::Provisionable) => "provisionable",
-                    Some(SledProvisionPolicy::NonProvisionable) | None => {
-                        "non_provisionable"
-                    }
-                }
-                .into(),
+                sled_provision_policy: provision_policy_label(sled).into(),
             };
             samples.extend([
                 Sample::new_with_timestamp(
@@ -239,14 +248,11 @@ impl CapacityMetrics {
         &self,
         opctx: &OpContext,
         nexus_id: Uuid,
+        sleds: &[Sled],
         now: chrono::DateTime<chrono::Utc>,
     ) -> anyhow::Result<Vec<Sample>> {
         let mut samples = Vec::<Sample>::new();
 
-        let sleds = self
-            .datastore
-            .sled_list_all_batched(opctx, SledFilter::InService)
-            .await?;
         let sled_ids: HashMap<SledUuid, &Sled> =
             sleds.iter().map(|sled| (sled.id(), sled)).collect();
 
@@ -309,6 +315,8 @@ impl CapacityMetrics {
                 sled_model: sled.part_number().to_string().into(),
                 sled_revision: sled.revision(),
                 sled_serial: sled.serial_number().to_string().into(),
+                sled_cpu_family: sled.cpu_family.as_str().into(),
+                sled_provision_policy: provision_policy_label(sled).into(),
             };
 
             let crucible_reservation =
@@ -569,6 +577,15 @@ impl oximeter::Producer for Producer {
     ) -> Result<Box<dyn Iterator<Item = Sample>>, MetricsError> {
         let samples = self.0.lock().unwrap().drain();
         Ok(Box::new(samples.into_iter()))
+    }
+}
+
+fn provision_policy_label(sled: &Sled) -> &'static str {
+    match sled.policy().provision_policy() {
+        Some(SledProvisionPolicy::Provisionable) => "provisionable",
+        Some(SledProvisionPolicy::NonProvisionable) | None => {
+            "non_provisionable"
+        }
     }
 }
 
