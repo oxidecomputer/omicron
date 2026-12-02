@@ -57,9 +57,9 @@ pub enum InstanceCpuPlatform {
     /// An AMD Milan-like CPU platform.
     AmdMilan,
 
-    /// An AMD Turin-like CPU platform. Prefer `amd_turin_v2` over this; this
+    /// An AMD Turin-like CPU platform. Prefer `amd_turin_v3` over this; this
     /// CPU platform is retained for instances that specifically requested it
-    /// before `amd_turin_v2` was added.
+    /// before `amd_turin_v3` was added.
     ///
     /// This initial version of the Turin CPU platform includes no cache
     /// or TLB information in CPUID leaf `8000_0006`. While this was
@@ -79,30 +79,46 @@ pub enum InstanceCpuPlatform {
     ///
     /// This version of the Turin CPU platform includes cache and TLB
     /// information in CPUID leaf `8000_0006`, similar to the cache information
-    /// included in the initial Milan-like CPU platform. Instances selecting
-    /// `AmdTurinV2` explicitly should consider moving to `AmdTurinV3`.
+    /// included in the initial Milan-like CPU platform.
     ///
-    /// L2 and L3 cache associativity is described incorrectly in this CPU
-    /// version, with both corrected in `AmdTurinV3`. Likewise, L2 TLB sizes
+    /// Users with instances explicitly selecting earlier versions of the
+    /// Turin-like CPU platform should consider moving to `amd_turin_v3`.
+    /// `amd_turin_v2` and `amd_turin` have all-zeros for extended cache
+    /// topology leaf 8000_001D. Some guest software would read this zeroed
+    /// leaf as representative regardless of leaf 8000_0001's
+    /// `TopologyExtensions` bit being clear to indicate these leaves have no
+    /// semantic value. Affected software's outcomes range from application
+    /// crashes to numerical incorrectness. [See
+    /// [Propolis#1258](https://github.com/oxidecomputer/propolis/issues/1258)
+    /// for some known-affected software and versions.
+    ///
+    /// Additionally, L3 caches as described in `amd_turin_v2` imply much larger
+    /// L3 caches than are actually available to any core; software which uses
+    /// L3 cache size to determine non-temporal memory operation thresholds
+    /// would choose much higher thresholds than are appropriate. Bulk memory
+    /// operations which would be more efficient with non-temporal instructions
+    /// instead would eviect L3 contents more aggressively than the
+    /// guest-indicated size would suggest. `amd_turin_v3` has a more restricted
+    /// description of L3 caches to better advise guests about non-temporal
+    /// instruction thresholds. The consequence of `amd_turin_v2`'s L3 cache
+    /// descriptions is only known to be degraded performance for some workloads.
+    ///
+    /// Finally, L2 cache associativity is described incorrectly in this
+    /// CPU version, and is corrected in `amd_turin_v3`. Likewise, L2 TLB sizes
     /// were scaled by 32 without the corresponding L2TlbSizeX32 bit set in the
     /// "Extended Feature Identification 2" leaf. L2TlbSizeX32 is set in
     /// `AmdTurinV3` and later. Neither of these errors are known to cause
     /// issues for guest software.
-    ///
-    /// Additionally, this and the initial version of the Turin CPU platform
-    /// has all-zeros for extended cache topology leaf 8000_001D. Some guest
-    /// software would read these zeroed leaves as representative regardless of
-    /// leaf 8000_0001's `TopologyExtensions` bit being clear to indicate these
-    /// leaves must not be read. Affected software's outcomes range from
-    /// application crashes to numerical incorrectness. [See
-    /// [Propolis#1258](https://github.com/oxidecomputer/propolis/issues/1258)
-    /// for some known-affected software and versions.
     AmdTurinV2,
 
     /// An AMD Turin-like CPU platform.
     ///
-    /// This version of the Turin CPU platform describes the same caches as
-    /// `AmdTurinV2`, both in CPUID leaves `8000_0006` and `8000_001D`.
+    /// This version of the Turin CPU platform includes cache information in
+    /// both CPUID leaves `8000_0006` and `8000_001D`.
+    ///
+    /// L3 caches as described in `amd_turin_v3` more closely resemble hardware:
+    /// L3 caches are reported as 32 MiB shared across up to 16 cores, repeated
+    /// across all vCPUs.
     AmdTurinV3,
 }
 
