@@ -277,7 +277,11 @@ pub async fn sled_upsert_for_baseboard(
     sled_upsert_expect_written(datastore, sled_update).await
 }
 
-/// Insert `count` unique baseboards and returns them in `BaseboardId` order.
+/// Insert `count` unique baseboards and return them in `BaseboardId` order.
+///
+/// Serial numbers are of the form "serial-00000000", "serial-00000001", etc.
+/// They are ascending for the lifetime of the process (with nextest's
+/// process-per-test model, for the lifetime of the test).
 pub async fn create_hw_baseboard_ids(
     db: &TestDatabase,
     count: usize,
