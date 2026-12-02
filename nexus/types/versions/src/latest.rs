@@ -202,10 +202,10 @@ pub mod instance {
 
     pub use crate::v2026_11_30_00::instance::StopTimeoutSeconds;
 
-    pub use crate::v2026_12_01_01::instance::Instance;
-    pub use crate::v2026_12_01_01::instance::InstanceCpuPlatform;
-    pub use crate::v2026_12_01_01::instance::InstanceCreate;
-    pub use crate::v2026_12_01_01::instance::InstanceUpdate;
+    pub use crate::v2026_12_03_00::instance::Instance;
+    pub use crate::v2026_12_03_00::instance::InstanceCpuPlatform;
+    pub use crate::v2026_12_03_00::instance::InstanceCreate;
+    pub use crate::v2026_12_03_00::instance::InstanceUpdate;
 }
 
 pub mod internet_gateway {
@@ -489,10 +489,12 @@ pub mod update {
     pub use crate::v2025_11_20_00::update::UpdatesPutRepositoryParams;
     pub use crate::v2025_11_20_00::update::UpdatesTrustRoot;
 
-    pub use crate::v2026_05_20_00::update::UpdateStatus;
-
     pub use crate::v2026_10_13_00::update::TufRepo;
     pub use crate::v2026_10_13_00::update::TufRepoUpload;
+
+    pub use crate::v2026_12_02_00::update::OperatorNotes;
+    pub use crate::v2026_12_02_00::update::OperatorStatus;
+    pub use crate::v2026_12_02_00::update::UpdateStatus;
 }
 
 pub mod vpc {
