@@ -971,10 +971,10 @@ pub fn turin_v2(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
 }
 
 pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
-    // Turin V3, like Turin V2 before it, is a result of discovering that some
-    // guest software reads cache information in unanticipated ways. This time,
-    // see https://github.com/oxidecomputer/propolis/issues/1258 for some
-    // background.
+    // Like Turin V2 before it, Turin V3 includes fixes around cache information
+    // from discoveries that guest software reads CPUID in unanticipated ways.
+    // This time, see https://github.com/oxidecomputer/propolis/issues/1258 for
+    // some background.
     //
     // There were typos in both L2 and L3 cache associativity, in the earlier
     // Turin V2 leaf 8000_0006h. L2 cache associativity is fixed here, and the
@@ -1031,6 +1031,12 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     //      VMs (and many others) don't divide evenly, so some L3s would have 5
     //      cores and some would have 6, with attendant varying sizes.
     let mut cpuid = CpuId::with_cpuid_reader(turin_v2(vcpu_count)?);
+
+    // In addition to the cache sadness above, Turin V3 excitingly enables
+    // x2APIC! This is actaully the top-line point for most guest uses.
+    let mut feature_info = cpuid.get_feature_info().expect("can get leaf 1");
+    feature_info.set_x2apic(true);
+    cpuid.set_feature_info(Some(feature_info)).expect("can set leaf 1");
 
     let mut l2_l3_info = cpuid
         .get_l2_l3_cache_and_tlb_info()

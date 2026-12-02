@@ -113,8 +113,13 @@ pub enum InstanceCpuPlatform {
 
     /// An AMD Turin-like CPU platform.
     ///
-    /// This version of the Turin CPU platform includes cache information in
-    /// both CPUID leaves `8000_0006` and `8000_001D`.
+    /// This version of the Turin CPU platform supports x2APIC, which can result
+    /// in improved guest performance and reduced latencies for some workloads.
+    ///
+    /// This version of the Turin CPU platform also includes cache information
+    /// in both CPUID leaves `8000_0006` and `8000_001D`, addressing some guest
+    /// software incompatibilities seen in prior versions of the Turin CPU
+    /// platform.
     ///
     /// L3 caches as described in `amd_turin_v3` more closely resemble hardware:
     /// L3 caches are up to 32 MiB, each shared across up to 16 vCPUs.
