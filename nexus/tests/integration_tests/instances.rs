@@ -7288,7 +7288,8 @@ async fn test_can_start_instance_with_cpu_platform(
         expect_instance_stop_ok(client, instance.identity.name.as_str(), true)
             .await;
         instance_simulate(nexus, &instance_id).await;
-        instance_wait_for_state(client, instance_id, InstanceState::Stopped).await;
+        instance_wait_for_state(client, instance_id, InstanceState::Stopped)
+            .await;
 
         let instance = expect_instance_reconfigure_ok(
             &client,
@@ -7399,7 +7400,8 @@ async fn test_can_start_turin_dense_instance_with_cpu_platform(
         expect_instance_stop_ok(client, instance.identity.name.as_str(), true)
             .await;
         instance_simulate(nexus, &instance_id).await;
-        instance_wait_for_state(client, instance_id, InstanceState::Stopped).await;
+        instance_wait_for_state(client, instance_id, InstanceState::Stopped)
+            .await;
 
         let instance = expect_instance_reconfigure_ok(
             &client,
