@@ -401,6 +401,19 @@ impl DataStore {
         opctx: &OpContext,
         group_ids: &[MulticastGroupUuid],
     ) -> Result<HashMap<Uuid, SourceFilterState>, external::Error> {
+        if group_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let conn = self.pool_connection_authorized(opctx).await?;
+        Self::multicast_groups_source_filter_state_on_conn(&conn, group_ids)
+            .await
+            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
+    }
+
+    pub async fn multicast_groups_source_filter_state_on_conn(
+        conn: &async_bb8_diesel::Connection<nexus_db_lookup::DbConnection>,
+        group_ids: &[MulticastGroupUuid],
+    ) -> Result<HashMap<Uuid, SourceFilterState>, diesel::result::Error> {
         use nexus_db_schema::schema::multicast_group_member::dsl;
 
         if group_ids.is_empty() {
@@ -419,9 +432,8 @@ impl DataStore {
             .filter(dsl::time_deleted.is_null())
             .filter(dsl::external_group_id.eq_any(group_uuids))
             .select((dsl::external_group_id, dsl::source_ips))
-            .load_async(&*self.pool_connection_authorized(opctx).await?)
-            .await
-            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
+            .load_async(conn)
+            .await?;
 
         for (group_id, source_ips) in rows {
             if let Some(state) = res.get_mut(&group_id) {
