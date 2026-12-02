@@ -1005,8 +1005,8 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     //
     // Turin V3 tries to find a better resting point by indicating L3 caches as
     // 32 MiB, shared across up to 16 vCPUs. Because vcpu_count may not divide
-    // evenly into a number of "CCDs", in VMs with more than 16 cores, the
-    // vcpu_count % 16 "remainder" cores end up sharing another 32 MiB L3 of
+    // evenly into a number of "CCDs", in VMs with more than 16 vCPUs, the
+    // vcpu_count % 16 "remainder" vCPUs end up sharing another 32 MiB L3 of
     // their own. This strictly-speaking overstates cache, compared to Turin V2,
     // and admits the possibility that the total of guests on a sled could see
     // more L3 than actually present in hardware[1]. It also implies particular
@@ -1014,8 +1014,9 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     //
     // Finally, this "16 threads per CCD" assumption, for now, rests on Propolis
     // and Nexus implicitly agreeing there are 8 cores/16 threads per CCD and
-    // each CCD has 32 MiB of memory. This will change in Venice, and must be
-    // moved to configuration for a more accurate future Venice platform.
+    // each CCD has 32 MiB of L3. This is wrong today for Dense Turin, and will
+    // be more wrong in the future with Venice. This will need to be moved to
+    // configuration for more representative CPU platforms as the need arises.
     //
     // [1]: Imagine a CPU with 6 CCDs each having a 32 MiB L3 cache, and four
     //      20-core VMs. Each VM would have "16-processor-shared" L3s of 32MiB.
@@ -1250,19 +1251,17 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     // `num_sharing_cache`, period. Propolis, for now, assumes 8 cores per L3,
     // times SMT. Here we use `VCPU_PER_CCD=16` as Nexus only knows how to make
     // has_smt=true VMs for now. This happens to work for now as Milan, Turin,
-    // and Turin Dense CCDs all have 32 MiB of L3.
+    // and Turin Dense CCDs all have 32 MiB of L3.  Making `num_sharing_cache`
+    // entirely a Propolis concern keeps us from needing both Nexus and Propolis
+    // to process it in different ways.
     //
     // This is OK because for the thread-per-socket vCPU topology, we'll not
-    // have set TopologyExtensions, we'll have set 1 here, and it's equivalent
-    // to AmdTurinV2's 8000_0006 description. Even though `has_smt` will be true
-    // in the API description, it is effectively not applied for specialization.
-    // For the single-socket topology, we'll set TopologyExtensions and Propolis
-    // will specialize `num_sharing_cache` based on the number of CPUs.
-    //
-    // Making `num_sharing_cache` entirely a Propolis concern keeps us from
-    // needing both Nexus and Propolis to process it in different ways.
-    // Something here will need to be updated for Venice, which has 12-core or
-    // 32-core CCDs with 48 MiB or 128 MiB L3s, respectively.
+    // have set TopologyExtensions, we'll have set 1 here, and the computed L3
+    // size from 8000_001D will match what is reported in 8000_0006. Even though
+    // `has_smt` will be true in the API description, it is effectively not
+    // applied for specialization. For the single-socket topology, we'll set
+    // TopologyExtensions and Propolis will specialize `num_sharing_cache` based
+    // on the number of CPUs.
     const NUM_SHARING_L3: u16 = 1;
 
     let l3_desc = CpuIdResult {
