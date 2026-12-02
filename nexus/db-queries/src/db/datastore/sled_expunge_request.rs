@@ -3552,7 +3552,7 @@ mod tests {
         assert_eq!(
             found,
             vec![queried_unfinished],
-            "only the queried unfinished request should be returned",
+            "only the queried unfinished request is returned",
         );
 
         let found =
