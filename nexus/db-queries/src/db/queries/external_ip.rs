@@ -1139,6 +1139,7 @@ mod tests {
                 anti_affinity_groups: Vec::new(),
                 multicast_groups: Vec::new(),
                 enable_jumbo_frames: false,
+                stop_timeout_seconds: Default::default(),
             });
 
             let conn = self
@@ -2693,6 +2694,7 @@ mod tests {
             anti_affinity_groups: Vec::new(),
             multicast_groups: Vec::new(),
             enable_jumbo_frames: false,
+            stop_timeout_seconds: Default::default(),
         });
 
         let conn = context

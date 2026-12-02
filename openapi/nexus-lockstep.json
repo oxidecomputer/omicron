@@ -4879,7 +4879,10 @@
                 ]
               },
               "value": {
-                "type": "string"
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ZoneUnsafeToShutdown"
+                }
               }
             },
             "required": [
@@ -4986,11 +4989,15 @@
                   },
                   "details": {
                     "$ref": "#/components/schemas/WaitingOnSledEvacuationDetails"
+                  },
+                  "sled_id": {
+                    "$ref": "#/components/schemas/SledUuid"
                   }
                 },
                 "required": [
                   "component",
-                  "details"
+                  "details",
+                  "sled_id"
                 ]
               }
             },
@@ -5199,7 +5206,10 @@
                 ]
               },
               "value": {
-                "type": "string"
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ZoneUnsafeToShutdown"
+                }
               }
             },
             "required": [
@@ -5823,6 +5833,14 @@
           "run_state": {
             "$ref": "#/components/schemas/InstanceState"
           },
+          "stop_timeout_seconds": {
+            "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nIf the timeout period is configured for zero seconds, the instance is stopped as if power was immediately pulled; no notification is sent to the guest.\n\nThis timeout period applies when the instance is non-forcefully stopped for any reason, including when waiting for a guest to stop as part of a call to the `instance_reboot` API. A stop or reboot request with `force: true` bypasses this timeout.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StopTimeoutSeconds"
+              }
+            ]
+          },
           "time_created": {
             "description": "Timestamp when this resource was created",
             "type": "string",
@@ -5855,6 +5873,7 @@
           "ncpus",
           "project_id",
           "run_state",
+          "stop_timeout_seconds",
           "time_created",
           "time_modified",
           "time_run_state_updated"
@@ -8138,10 +8157,22 @@
             "$ref": "#/components/schemas/PendingMgsUpdates"
           },
           "update_disposition_changes": {
-            "type": "object",
-            "additionalProperties": {
-              "$ref": "#/components/schemas/BlueprintSledUpdateDispositionKind"
-            }
+            "title": "IdOrdMap",
+            "x-rust-type": {
+              "crate": "iddqd",
+              "parameters": [
+                {
+                  "$ref": "#/components/schemas/SledUpdateDispositionChange"
+                }
+              ],
+              "path": "iddqd::IdOrdMap",
+              "version": "*"
+            },
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SledUpdateDispositionChange"
+            },
+            "uniqueItems": true
           }
         },
         "required": [
@@ -10114,6 +10145,41 @@
           }
         ]
       },
+      "SledUpdateDispositionChange": {
+        "description": "Describes a change to a sled's update disposition (e.g., marking it for evacuation so that it can be updated)",
+        "type": "object",
+        "properties": {
+          "baseboard_id": {
+            "description": "id of the sled's baseboard",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BaseboardId"
+              }
+            ]
+          },
+          "kind": {
+            "description": "the sled's new update disposition",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BlueprintSledUpdateDispositionKind"
+              }
+            ]
+          },
+          "sled_id": {
+            "description": "id of the sled whose update disposition is changing",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SledUuid"
+              }
+            ]
+          }
+        },
+        "required": [
+          "baseboard_id",
+          "kind",
+          "sled_id"
+        ]
+      },
       "SledUpdateRebootPolicy": {
         "description": "Controls how the planner interacts with sleds that it needs to reboot to perform an update (e.g., of the SP or host OS).",
         "oneOf": [
@@ -10249,6 +10315,13 @@
           "target",
           "weight"
         ]
+      },
+      "StopTimeoutSeconds": {
+        "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nA timeout period of zero seconds results in no power button signal, instead stopping the instance immediately. This is analogous to simply pulling power from the instance; no notification is sent to the guest.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0,
+        "maximum": 900
       },
       "SupportBundleCreate": {
         "type": "object",
@@ -11310,6 +11383,14 @@
             "description": "Waiting on zones to propagate to inventory.",
             "type": "object",
             "properties": {
+              "kinds": {
+                "description": "kinds of the zones whose blueprint config is not yet reflected in inventory",
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ZoneKind"
+                },
+                "uniqueItems": true
+              },
               "type": {
                 "type": "string",
                 "enum": [
@@ -11318,6 +11399,7 @@
               }
             },
             "required": [
+              "kinds",
               "type"
             ]
           },

@@ -16,7 +16,7 @@ use std::{collections::BTreeMap, sync::LazyLock};
 ///
 /// This must be updated when you change the database schema.  Refer to
 /// schema/crdb/README.adoc in the root of this repository for details.
-pub const SCHEMA_VERSION: Version = Version::new(323, 0, 0);
+pub const SCHEMA_VERSION: Version = Version::new(328, 0, 0);
 
 /// List of all past database schema versions, in *reverse* order
 ///
@@ -28,8 +28,13 @@ pub static KNOWN_VERSIONS: LazyLock<Vec<KnownVersion>> = LazyLock::new(|| {
         // |  leaving the first copy as an example for the next person.
         // v
         // KnownVersion::new(next_int, "unique-dirname-with-the-sql-files"),
-        KnownVersion::new(323, "fm-disk-nvme-health-warning-fact"),
-        KnownVersion::new(322, "inv-physical-disk-nvme-health"),
+        KnownVersion::new(328, "fm-disk-nvme-health-warning-fact"),
+        KnownVersion::new(327, "inv-physical-disk-nvme-health"),
+        KnownVersion::new(326, "inv-discovered-rack-join-service-port"),
+        KnownVersion::new(325, "vmm-state-cancelling"),
+        KnownVersion::new(324, "fm-sitrep-problems"),
+        KnownVersion::new(323, "acpi-shutdown"),
+        KnownVersion::new(322, "remove-cross-project-affinity-memberships"),
         KnownVersion::new(321, "inv-physical-disk-location"),
         KnownVersion::new(320, "widen-lldp-system-description"),
         KnownVersion::new(319, "drop-multicast-deleted-state"),

@@ -70,7 +70,7 @@ use sled_agent_config_reconciler::{
 use sled_agent_health_monitor::handle::HealthMonitorHandle;
 use sled_agent_measurements::MeasurementsHandle;
 use sled_agent_scrimlet_reconcilers::{
-    ScrimletReconcilersMode, SledAgentNetworkingInfo,
+    ScrimletReconcilersMode, SledAgentNetworkingInfo, WicketSshAuthReconciler,
 };
 use sled_agent_types::attached_subnet::AttachedSubnet;
 use sled_agent_types::attached_subnet::AttachedSubnets;
@@ -355,7 +355,7 @@ impl From<Error> for dropshot::HttpError {
                 InlineErrorChain::new(&err).to_string(),
             ),
             Error::ZoneBundle(ref inner) => match inner {
-                BundleError::NoStorage | BundleError::Unavailable { .. } => {
+                BundleError::Unavailable { .. } => {
                     HttpError::for_unavail(None, inner.to_string())
                 }
                 BundleError::NoSuchZone { .. } => {
@@ -374,11 +374,8 @@ impl From<Error> for dropshot::HttpError {
                     )
                 }
                 err @ (BundleError::Command { .. }
-                | BundleError::CreateDirectory { .. }
                 | BundleError::OpenBundleFile { .. }
-                | BundleError::AddBundleData { .. }
                 | BundleError::ReadBundleData { .. }
-                | BundleError::CopyArchive { .. }
                 | BundleError::ReadDirectory { .. }
                 | BundleError::Metadata { .. }
                 | BundleError::Serialization(_)
@@ -390,14 +387,11 @@ impl From<Error> for dropshot::HttpError {
                 | BundleError::Zone(_)
                 | BundleError::PathBuf(_)
                 | BundleError::Cleanup(_)
-                | BundleError::CreateSnapshot(_)
                 | BundleError::DestroySnapshot(_)
                 | BundleError::ListSnapshot(_)
                 | BundleError::EnsureDataset(_)
                 | BundleError::DestroyDataset(_)
-                | BundleError::ListDatasets(_)
                 | BundleError::SetProperty(_)
-                | BundleError::GetProperty(_)
                 | BundleError::WalkDir(_)) => HttpError::for_internal_error(
                     InlineErrorChain::new(&err).to_string(),
                 ),
@@ -495,6 +489,9 @@ struct SledAgentInner {
     // The request that was used to start the sled-agent
     // This is used for idempotence checks during RSS/Add-Sled internal APIs
     start_request: StartSledAgentRequest,
+
+    // Handle to the reconciler for wicket SSH authentication.
+    wicket_ssh_auth_reconciler: Arc<WicketSshAuthReconciler>,
 
     // Handle to the sled-agent-config-reconciler system.
     config_reconciler: Arc<ConfigReconcilerHandle>,
@@ -733,10 +730,10 @@ impl SledAgent {
             port_manager.clone(),
             config_reconciler.currently_managed_zpools_rx().clone(),
             config_reconciler.available_datasets_rx(),
-            long_running_task_handles.zone_bundler.clone(),
             vmm_reservoir_manager.clone(),
             metrics_manager.request_queue(),
             config_reconciler_spawn_token.subscribe_update_disposition(),
+            config_reconciler_spawn_token.former_zone_root_archiver(),
         )?;
 
         let svc_config = services::Config::new(
@@ -886,6 +883,9 @@ impl SledAgent {
                 id: request.body.id,
                 subnet: request.body.subnet,
                 start_request: request,
+                wicket_ssh_auth_reconciler: long_running_task_handles
+                    .wicket_ssh_auth_reconciler
+                    .clone(),
                 config_reconciler,
                 instances,
                 probes,
@@ -1435,6 +1435,10 @@ impl SledAgent {
             smf_services_enabled_not_online,
             reference_measurements: self.inner.measurements.to_inventory(),
             fmd,
+            wicket_ssh_auth_status: self
+                .inner
+                .wicket_ssh_auth_reconciler
+                .status(),
         })
     }
 

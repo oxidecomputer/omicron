@@ -1255,7 +1255,10 @@ impl BackgroundTasksInitializer {
             name: "fm_sitrep_gc",
             description: "garbage collects fault management situation reports",
             period: config.fm.sitrep_gc_period_secs,
-            task_impl: Box::new(fm_sitrep_gc::SitrepGc::new(datastore.clone())),
+            task_impl: Box::new(fm_sitrep_gc::SitrepGc::new(
+                datastore.clone(),
+                config.fm.sitrep_gc_disable,
+            )),
             opctx: opctx.child(BTreeMap::new()),
             watchers: vec![Box::new(sitrep_watcher)],
             activator: task_fm_sitrep_gc,
@@ -1638,7 +1641,8 @@ pub mod test {
         let dns_config_client = dns_service_client::Client::new(
             &format!("http://{}", initial_dns_dropshot_server.local_addr()),
             cptestctx.logctx.log.clone(),
-        );
+        )
+        .expect("DNS config client");
         let config = dns_config_client
             .dns_config_get()
             .await
@@ -1810,7 +1814,8 @@ pub mod test {
         let client = dns_service_client::Client::new(
             &format!("http://{}", addr),
             log.clone(),
-        );
+        )
+        .expect("DNS config client");
         let poll_max = Duration::from_secs(30);
         let result = poll::wait_for_condition(
             || async {
