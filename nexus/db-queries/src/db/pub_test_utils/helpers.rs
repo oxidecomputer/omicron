@@ -279,7 +279,11 @@ pub async fn sled_upsert_for_baseboard(
     sled_upsert_expect_written(datastore, sled_update).await
 }
 
-/// Insert `count` unique baseboards and returns them in `BaseboardId` order.
+/// Insert `count` unique baseboards and return them in `BaseboardId` order.
+///
+/// Serial numbers are of the form "serial-00000000", "serial-00000001", etc.
+/// They are ascending for the lifetime of the process (with nextest's
+/// process-per-test model, for the lifetime of the test).
 pub async fn create_hw_baseboard_ids(
     db: &TestDatabase,
     count: usize,
@@ -882,15 +886,15 @@ pub fn expect_constraint_violation<'a, T: std::fmt::Debug>(
 ) -> &'a str {
     let Err(diesel::result::Error::DatabaseError(actual_kind, info)) = result
     else {
-        panic!("expected {kind:?} ({context})\nresult: {result:#?}");
+        panic!(
+            "{context}: the result is a {kind:?} database error: {result:#?}"
+        );
     };
     assert_eq!(
         *actual_kind, kind,
-        "expected {kind:?} ({context}), got {actual_kind:?}: {info:?}",
+        "{context}: the database error is {kind:?}: {info:?}",
     );
     info.constraint_name().unwrap_or_else(|| {
-        panic!(
-            "{kind:?} should populate a constraint name ({context}): {info:?}"
-        )
+        panic!("{context}: the {kind:?} error names a constraint: {info:?}")
     })
 }
