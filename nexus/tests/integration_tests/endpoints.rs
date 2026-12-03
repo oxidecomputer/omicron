@@ -4027,7 +4027,7 @@ pub static VERIFY_ENDPOINTS: LazyLock<Vec<VerifyEndpoint>> = LazyLock::new(
             },
             // wicket SSH auth configuration
             VerifyEndpoint {
-                url: "/v1/system/wicket-ssh-auth",
+                url: "/v1/system/wicket/ssh-auth",
                 visibility: Visibility::Public,
                 unprivileged_access: UnprivilegedAccess::None,
                 allowed_methods: vec![
@@ -4038,13 +4038,13 @@ pub static VERIFY_ENDPOINTS: LazyLock<Vec<VerifyEndpoint>> = LazyLock::new(
                 ],
             },
             VerifyEndpoint {
-                url: "/v1/system/wicket-ssh-auth/generation/1",
+                url: "/v1/system/wicket/ssh-auth/generation/1",
                 visibility: Visibility::Public,
                 unprivileged_access: UnprivilegedAccess::None,
                 allowed_methods: vec![AllowedMethod::Get],
             },
             VerifyEndpoint {
-                url: "/v1/system/wicket-ssh-auth/status",
+                url: "/v1/system/wicket/ssh-auth/status",
                 visibility: Visibility::Public,
                 unprivileged_access: UnprivilegedAccess::None,
                 // This endpoint's response includes timestamps from an

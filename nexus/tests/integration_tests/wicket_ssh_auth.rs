@@ -38,8 +38,8 @@ use std::time::Duration;
 type ControlPlaneTestContext =
     nexus_test_utils::ControlPlaneTestContext<omicron_nexus::Server>;
 
-const URL: &str = "/v1/system/wicket-ssh-auth";
-const STATUS_URL: &str = "/v1/system/wicket-ssh-auth/status";
+const URL: &str = "/v1/system/wicket/ssh-auth";
+const STATUS_URL: &str = "/v1/system/wicket/ssh-auth/status";
 
 // Public keys generated via `ssh-keygen -t ed25519 -N '' -C ''`; the private
 // keys were discarded.

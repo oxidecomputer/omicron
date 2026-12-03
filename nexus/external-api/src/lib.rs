@@ -442,6 +442,12 @@ const PUT_UPDATE_REPOSITORY_MAX_BYTES: usize = 4 * GIB;
                     url = "http://docs.oxide.computer/api/system-update"
                 }
             },
+            "system/wicket" = {
+                description = "Control and status of access to `wicket` on the technican port.",
+                external_docs = {
+                    url = "http://docs.oxide.computer/api/system-wicket"
+                }
+            },
         }
     }
 }]
@@ -10476,8 +10482,8 @@ pub trait NexusExternalApi {
     /// endpoint to view the setting in effect on all sleds.
     #[endpoint {
         method = POST,
-        path = "/v1/system/wicket-ssh-auth",
-        tags = ["system/update"], // right tag? wicket is kinda for updates...
+        path = "/v1/system/wicket/ssh-auth",
+        tags = ["system/wicket"],
         versions = VERSION_WICKET_SSH_AUTH..,
     }]
     async fn wicket_ssh_auth_create(
@@ -10494,8 +10500,8 @@ pub trait NexusExternalApi {
     /// endpoint to view the status of applying this setting to the system.
     #[endpoint {
         method = GET,
-        path = "/v1/system/wicket-ssh-auth",
-        tags = ["system/update"], // right tag? wicket is kinda for updates...
+        path = "/v1/system/wicket/ssh-auth",
+        tags = ["system/wicket"],
         versions = VERSION_WICKET_SSH_AUTH..,
     }]
     async fn wicket_ssh_auth_view_latest(
@@ -10505,8 +10511,8 @@ pub trait NexusExternalApi {
     /// View the details of a specific `wicket` SSH setting
     #[endpoint {
         method = GET,
-        path = "/v1/system/wicket-ssh-auth/generation/{generation}",
-        tags = ["system/update"], // right tag? wicket is kinda for updates...
+        path = "/v1/system/wicket/ssh-auth/generation/{generation}",
+        tags = ["system/wicket"],
         versions = VERSION_WICKET_SSH_AUTH..,
     }]
     async fn wicket_ssh_auth_view_generation(
@@ -10529,8 +10535,8 @@ pub trait NexusExternalApi {
     ///    effect for new SSH connections to `wicket`.
     #[endpoint {
         method = GET,
-        path = "/v1/system/wicket-ssh-auth/status",
-        tags = ["system/update"], // right tag? wicket is kinda for updates...
+        path = "/v1/system/wicket/ssh-auth/status",
+        tags = ["system/wicket"],
         versions = VERSION_WICKET_SSH_AUTH..,
     }]
     async fn wicket_ssh_auth_status(
