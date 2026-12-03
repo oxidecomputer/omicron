@@ -5,25 +5,12 @@
 //! Functional code for wicket SSH authentication types.
 
 use crate::latest::wicket_ssh_auth::WicketSshAuth;
-use crate::latest::wicket_ssh_auth::WicketSshAuthKeysCreate;
 use crate::latest::wicket_ssh_auth::WicketSshAuthKind;
-use crate::latest::wicket_ssh_auth::WicketSshAuthKindCreate;
 use crate::latest::wicket_ssh_auth::WicketSshAuthStatusSledLatest;
 use crate::latest::wicket_ssh_auth::WicketSshAuthSwitchZoneStatus;
 use crate::latest::wicket_ssh_auth::WicketSshKey;
-use crate::latest::wicket_ssh_auth::WicketSshKeyCreate;
 use omicron_generation_kinds::WicketSshAuthGeneration;
 use sled_agent_types_versions::latest::inventory as sled_agent_types;
-
-impl WicketSshAuthKeysCreate {
-    pub fn empty() -> Self {
-        Self(Vec::new())
-    }
-
-    pub fn into_keys(self) -> impl Iterator<Item = WicketSshKeyCreate> {
-        self.0.into_iter()
-    }
-}
 
 impl From<WicketSshAuth> for sled_agent_types::WicketSshAuth {
     fn from(value: WicketSshAuth) -> Self {
@@ -53,27 +40,6 @@ impl From<WicketSshAuthKind> for sled_agent_types::WicketSshAuthKind {
                     .map(|ak| {
                         let WicketSshKey { key, description: _ } = ak;
                         key
-                    })
-                    .collect(),
-                allow_support_keys,
-            },
-        }
-    }
-}
-
-impl From<WicketSshAuthKindCreate> for WicketSshAuthKind {
-    fn from(value: WicketSshAuthKindCreate) -> Self {
-        match value {
-            WicketSshAuthKindCreate::Unauthenticated => Self::Unauthenticated,
-            WicketSshAuthKindCreate::PublicKeys {
-                authorized_keys,
-                allow_support_keys,
-            } => Self::PublicKeys {
-                authorized_keys: authorized_keys
-                    .into_keys()
-                    .map(|ak| WicketSshKey {
-                        key: ak.key.into_string(),
-                        description: ak.description,
                     })
                     .collect(),
                 allow_support_keys,

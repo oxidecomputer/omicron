@@ -1649,7 +1649,7 @@ pub static DEMO_WICKET_SSH_AUTH: LazyLock<
     wicket_ssh_auth::WicketSshAuthCreate,
 > = LazyLock::new(|| wicket_ssh_auth::WicketSshAuthCreate {
     description: "".to_string(),
-    kind: wicket_ssh_auth::WicketSshAuthKindCreate::Unauthenticated,
+    kind: wicket_ssh_auth::WicketSshAuthKind::Unauthenticated,
 });
 
 pub static AUDIT_LOG_URL: LazyLock<String> = LazyLock::new(|| {

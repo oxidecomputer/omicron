@@ -35,25 +35,20 @@ impl WicketSshAuth {
     /// the initial `WicketSshAuth` setting (generation 1, unauthenticated).
     pub fn initial() -> Self {
         let generation = WicketSshAuthGeneration::new();
-        let kind = nexus_types::WicketSshAuthKindCreate::Unauthenticated;
-        let description = "initial setting (unauthenticated)";
+        let (db_wicket_ssh_auth, keys) = Self::new(
+            nexus_types::ValidatedWicketSshAuth::unauthenticated(
+                "initial setting (unauthenticated)",
+            ),
+            generation,
+        );
 
         // Confirm we don't drift away from the sled-agent type's `initial()`,
         // used by RSS.
         debug_assert_eq!(
-            sled_agent_types::inventory::WicketSshAuth {
-                generation,
-                kind: nexus_types::WicketSshAuthKind::from(kind.clone()).into()
-            },
+            sled_agent_types::inventory::WicketSshAuth::from(
+                db_wicket_ssh_auth.to_wicket_ssh_auth_without_operator_keys()
+            ),
             sled_agent_types::inventory::WicketSshAuth::initial(),
-        );
-
-        let (db_wicket_ssh_auth, keys) = Self::new(
-            nexus_types::WicketSshAuthCreate {
-                description: description.into(),
-                kind,
-            },
-            generation,
         );
 
         // `Unauthenticated` has no keys.
@@ -62,27 +57,29 @@ impl WicketSshAuth {
         db_wicket_ssh_auth
     }
 
-    /// Converts an API-shaped `WicketSshAuthCreate` into its db row(s).
+    /// Converts a validated wicket SSH auth setting into its db row(s).
     ///
     /// Returns both the primary row and any keys that need to be inserted; the
     /// list of keys may be empty.
     pub fn new(
-        wicket_ssh_auth: nexus_types::WicketSshAuthCreate,
+        wicket_ssh_auth: nexus_types::ValidatedWicketSshAuth,
         generation: WicketSshAuthGeneration,
     ) -> (Self, Vec<WicketSshAuthKey>) {
-        let (allow_support_keys, operator_keys) = match wicket_ssh_auth.kind {
-            nexus_types::WicketSshAuthKindCreate::Unauthenticated => {
+        let nexus_types::WicketSshAuthCreate { description, kind } =
+            wicket_ssh_auth.into_inner();
+        let (allow_support_keys, operator_keys) = match kind {
+            nexus_types::WicketSshAuthKind::Unauthenticated => {
                 (None, Vec::new())
             }
-            nexus_types::WicketSshAuthKindCreate::PublicKeys {
+            nexus_types::WicketSshAuthKind::PublicKeys {
                 authorized_keys,
                 allow_support_keys,
             } => {
                 let operator_keys = authorized_keys
-                    .into_keys()
+                    .into_iter()
                     .map(|operator_key| WicketSshAuthKey {
                         generation: generation.into(),
-                        authorized_key: operator_key.key.into_string(),
+                        authorized_key: operator_key.key,
                         description: operator_key.description,
                     })
                     .collect();
@@ -93,7 +90,7 @@ impl WicketSshAuth {
             Self {
                 generation: generation.into(),
                 time_created: now_db_precision(),
-                description: wicket_ssh_auth.description.clone(),
+                description,
                 allow_support_keys,
             },
             operator_keys,

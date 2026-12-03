@@ -667,17 +667,14 @@ pub mod path_params {
 }
 
 pub mod wicket_ssh_auth {
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::ValidatedWicketSshAuth;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuth;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthCreate;
-    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthKeysCreate;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthKind;
-    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthKindCreate;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthPath;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthStatus;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthStatusSled;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthStatusSledLatest;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthSwitchZoneStatus;
-    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthorizedKey;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshKey;
-    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshKeyCreate;
 }
