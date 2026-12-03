@@ -46,7 +46,7 @@ const KEY_2: &str = "ssh-ed25519 \
     AAAAC3NzaC1lZDI1NTE5AAAAIDGiUgLjX0nF+WGTZ/gR7yvKe2k6TMYLhOoIISEPBRtm";
 
 fn generation_url(generation: &str) -> String {
-    format!("{URL}/generation/{generation}")
+    format!("{URL}?generation={generation}")
 }
 
 // Build a `public_keys` create request from `(key, description)` pairs.

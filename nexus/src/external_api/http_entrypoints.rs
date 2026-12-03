@@ -9718,8 +9718,9 @@ impl NexusExternalApi for NexusExternalApiImpl {
         .await
     }
 
-    async fn wicket_ssh_auth_view_latest(
+    async fn wicket_ssh_auth_view(
         rqctx: RequestContext<Self::Context>,
+        query_params: Query<wicket_ssh_auth::WicketSshAuthGenerationSelector>,
     ) -> Result<HttpResponseOk<wicket_ssh_auth::WicketSshAuth>, HttpError> {
         let apictx = rqctx.context();
         let handler = async {
@@ -9727,31 +9728,16 @@ impl NexusExternalApi for NexusExternalApiImpl {
             let opctx =
                 crate::context::op_context_for_external_api(&rqctx).await?;
 
-            let wicket_ssh_auth =
-                nexus.wicket_ssh_auth_view_latest(&opctx).await?;
-            Ok(HttpResponseOk(wicket_ssh_auth))
-        };
-        apictx
-            .context
-            .external_latencies
-            .instrument_dropshot_handler(&rqctx, handler)
-            .await
-    }
+            let wicket_ssh_auth::WicketSshAuthGenerationSelector { generation } =
+                query_params.into_inner();
 
-    async fn wicket_ssh_auth_view_generation(
-        rqctx: RequestContext<Self::Context>,
-        path_params: Path<wicket_ssh_auth::WicketSshAuthPath>,
-    ) -> Result<HttpResponseOk<wicket_ssh_auth::WicketSshAuth>, HttpError> {
-        let apictx = rqctx.context();
-        let handler = async {
-            let nexus = &apictx.context.nexus;
-            let opctx =
-                crate::context::op_context_for_external_api(&rqctx).await?;
+            let wicket_ssh_auth = match generation {
+                Some(generation) => {
+                    nexus.wicket_ssh_auth_view(&opctx, generation).await?
+                }
+                None => nexus.wicket_ssh_auth_view_latest(&opctx).await?,
+            };
 
-            let path_params = path_params.into_inner();
-            let wicket_ssh_auth = nexus
-                .wicket_ssh_auth_view(&opctx, path_params.generation)
-                .await?;
             Ok(HttpResponseOk(wicket_ssh_auth))
         };
         apictx

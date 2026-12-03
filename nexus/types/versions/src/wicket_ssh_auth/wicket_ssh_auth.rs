@@ -10,14 +10,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// Unique identifier for a `wicket` SSH authentication setting
+/// Query parameters for selecting a `wicket` SSH auth setting to view
 #[derive(
     Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq,
 )]
-pub struct WicketSshAuthPath {
+pub struct WicketSshAuthGenerationSelector {
     /// Generation of the `wicket` SSH authentication setting
-    #[schemars(with = "u64")]
-    pub generation: WicketSshAuthGeneration,
+    ///
+    /// If not provided, treated as a request for the latest setting.
+    #[schemars(with = "Option<u64>")]
+    pub generation: Option<WicketSshAuthGeneration>,
 }
 
 /// Description of a `wicket` SSH authentication setting

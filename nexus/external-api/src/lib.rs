@@ -10519,30 +10519,18 @@ pub trait NexusExternalApi {
         HttpError,
     >;
 
-    /// View the details of the latest `wicket` SSH setting
-    ///
-    /// This setting may not yet be in effect. Use the `wicket` SSH auth status
-    /// endpoint to view the status of applying this setting to the system.
+    /// View the details of a `wicket` SSH setting
     #[endpoint {
         method = GET,
         path = "/v1/system/wicket/ssh-auth",
         tags = ["system/wicket"],
         versions = VERSION_WICKET_SSH_AUTH..,
     }]
-    async fn wicket_ssh_auth_view_latest(
+    async fn wicket_ssh_auth_view(
         rqctx: RequestContext<Self::Context>,
-    ) -> Result<HttpResponseOk<latest::wicket_ssh_auth::WicketSshAuth>, HttpError>;
-
-    /// View the details of a specific `wicket` SSH setting
-    #[endpoint {
-        method = GET,
-        path = "/v1/system/wicket/ssh-auth/generation/{generation}",
-        tags = ["system/wicket"],
-        versions = VERSION_WICKET_SSH_AUTH..,
-    }]
-    async fn wicket_ssh_auth_view_generation(
-        rqctx: RequestContext<Self::Context>,
-        path_params: Path<latest::wicket_ssh_auth::WicketSshAuthPath>,
+        query_params: Query<
+            latest::wicket_ssh_auth::WicketSshAuthGenerationSelector,
+        >,
     ) -> Result<HttpResponseOk<latest::wicket_ssh_auth::WicketSshAuth>, HttpError>;
 
     /// View the status of `wicket` SSH authentication across the system
