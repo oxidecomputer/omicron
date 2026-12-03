@@ -14624,10 +14624,10 @@
         }
       }
     },
-    "/v1/system/wicket-ssh-auth": {
+    "/v1/system/wicket/ssh-auth": {
       "get": {
         "tags": [
-          "system/update"
+          "system/wicket"
         ],
         "summary": "View the details of the latest `wicket` SSH setting",
         "description": "This setting may not yet be in effect. Use the `wicket` SSH auth status endpoint to view the status of applying this setting to the system.",
@@ -14653,7 +14653,7 @@
       },
       "post": {
         "tags": [
-          "system/update"
+          "system/wicket"
         ],
         "summary": "Add an SSH authentication setting for access to `wicket`",
         "description": "This setting is applied system-wide to SSH connections to `wicket` via the technician port. Application of the requested setting happens asynchronously in the background. Use the `wicket` SSH auth status endpoint to view the setting in effect on all sleds.",
@@ -14688,10 +14688,10 @@
         }
       }
     },
-    "/v1/system/wicket-ssh-auth/generation/{generation}": {
+    "/v1/system/wicket/ssh-auth/generation/{generation}": {
       "get": {
         "tags": [
-          "system/update"
+          "system/wicket"
         ],
         "summary": "View the details of a specific `wicket` SSH setting",
         "operationId": "wicket_ssh_auth_view_generation",
@@ -14728,10 +14728,10 @@
         }
       }
     },
-    "/v1/system/wicket-ssh-auth/status": {
+    "/v1/system/wicket/ssh-auth/status": {
       "get": {
         "tags": [
-          "system/update"
+          "system/wicket"
         ],
         "summary": "View the status of `wicket` SSH authentication across the system",
         "description": "The returned status includes four levels of generation number, each of which uniquely identifies a setting:\n\n1. The latest setting known to the control plane. This will always match the most recent setting sent to the `wicket` SSH auth create endpoint. 2. Per-sled (all sleds): the generation the control plane is attempting to configure for that sled. 3. Per-sled (all sleds): the generation the sled has locally persisted. 4. Per-sled (only sleds connected to switches): the generation number in effect for new SSH connections to `wicket`.",
@@ -34187,19 +34187,22 @@
               "$ref": "#/components/schemas/WicketSshAuthStatusSled"
             }
           },
-          "status_time_collected": {
-            "description": "Time at which the status was collected from each sled",
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/WicketSshAuthStatusTimeCollected"
-              }
-            ]
+          "time_collection_done": {
+            "description": "Time at which the status finished being collected from each sled",
+            "type": "string",
+            "format": "date-time"
+          },
+          "time_collection_started": {
+            "description": "Time at which the status began being collected from each sled",
+            "type": "string",
+            "format": "date-time"
           }
         },
         "required": [
           "current_generation",
           "sleds",
-          "status_time_collected"
+          "time_collection_done",
+          "time_collection_started"
         ]
       },
       "WicketSshAuthStatusSled": {
@@ -34277,26 +34280,6 @@
           }
         ]
       },
-      "WicketSshAuthStatusTimeCollected": {
-        "description": "Time range covering the collection of statuses from all sleds",
-        "type": "object",
-        "properties": {
-          "time_done": {
-            "description": "Time status collection finished",
-            "type": "string",
-            "format": "date-time"
-          },
-          "time_started": {
-            "description": "Time status collection started",
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "time_done",
-          "time_started"
-        ]
-      },
       "WicketSshAuthSwitchZoneStatus": {
         "description": "Status of `wicket`'s SSH auth settings in a sled's switch zone, if it has one",
         "oneOf": [
@@ -34345,7 +34328,7 @@
         ]
       },
       "WicketSshAuthorizedKey": {
-        "description": "SSH key eligible to access `wicket`\n\nThis is a single line of an OpenSSH `authorized_keys` file. Options are not allowed. Supported key algorithms are:\n\n* `ecdsa-sha2-nistp256` * `ecdsa-sha2-nistp384` * `ecdsa-sha2-nistp521` * `sk-ssh-ed25519@openssh.com` * `sk-ecdsa-sha2-nistp256@openssh.com` * `ssh-ed25519` * `ssh-rsa`",
+        "description": "SSH key eligible to access `wicket`\n\nThis is a single line of an OpenSSH `authorized_keys` file. Options are not allowed. Supported key algorithms are: `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`, `ssh-ed25519`, `ssh-rsa`.",
         "type": "string"
       },
       "WicketSshKey": {
@@ -34722,6 +34705,13 @@
       "description": "Upload and manage system updates",
       "externalDocs": {
         "url": "http://docs.oxide.computer/api/system-update"
+      }
+    },
+    {
+      "name": "system/wicket",
+      "description": "Control and status of access to `wicket` on the technican port.",
+      "externalDocs": {
+        "url": "http://docs.oxide.computer/api/system-wicket"
       }
     },
     {
