@@ -347,24 +347,26 @@ mod region_replacement {
 
             // Verify that the expunge precheck identifies this replacement.
             let status = expunge_precheck_get(client).await;
-            assert!(!status.ok, "{status:#?}");
+            assert!(!status.ok(), "{status:#?}");
             assert_eq!(
-                status.distributed_storage.expunged_disks_with_data, 0,
+                status.distributed_storage().expunged_disks_with_data,
+                0,
                 "{status:#?}"
             );
             assert_eq!(
-                status.distributed_storage.region_replacements_in_progress, 1,
+                status.distributed_storage().region_replacements_in_progress,
+                1,
                 "{status:#?}"
             );
             assert_eq!(
                 status
-                    .distributed_storage
+                    .distributed_storage()
                     .region_snapshot_replacements_in_progress,
                 0,
                 "{status:#?}"
             );
             assert_eq!(
-                status.distributed_storage.risks.len(),
+                status.distributed_storage().risks.len(),
                 1,
                 "{status:#?}"
             );
@@ -2092,7 +2094,7 @@ async fn test_replacement_sanity(cptestctx: &ControlPlaneTestContext) {
     // control plane check does not pass in this environment because the
     // blueprint planner is disabled.)
     let status = expunge_precheck_get(client).await;
-    assert!(status.distributed_storage.risks.is_empty(), "{status:#?}");
+    assert!(status.distributed_storage().risks.is_empty(), "{status:#?}");
 
     // Before expunging the physical disk, save the DB model
     let Disk::Crucible(db_disk) =
@@ -2145,14 +2147,15 @@ async fn test_replacement_sanity(cptestctx: &ControlPlaneTestContext) {
     assert_eq!(disk_counts.num_region_snapshots, 1, "{counts:?}");
 
     let status = expunge_precheck_get(client).await;
-    assert!(!status.ok, "{status:#?}");
+    assert!(!status.ok(), "{status:#?}");
     assert_eq!(
-        status.distributed_storage.expunged_disks_with_data, 1,
+        status.distributed_storage().expunged_disks_with_data,
+        1,
         "{status:#?}"
     );
     assert!(
         status
-            .distributed_storage
+            .distributed_storage()
             .risks
             .iter()
             .any(|p| p.contains(&physical_disk_id.to_string())),
@@ -2193,7 +2196,7 @@ async fn test_replacement_sanity(cptestctx: &ControlPlaneTestContext) {
     // Now that all replacements have finished, the distributed storage check
     // passes again.
     let status = expunge_precheck_get(client).await;
-    assert!(status.distributed_storage.risks.is_empty(), "{status:#?}");
+    assert!(status.distributed_storage().risks.is_empty(), "{status:#?}");
 }
 
 /// Tests that multiple replacements can occur until completion
@@ -2683,13 +2686,16 @@ async fn test_read_only_replacement_sanity(
 
         // Verify that the expunge precheck reports this replacement.
         let status = expunge_precheck_get(client).await;
-        assert!(!status.ok, "{status:#?}");
+        assert!(!status.ok(), "{status:#?}");
         assert_eq!(
-            status.distributed_storage.expunged_disks_with_data, 0,
+            status.distributed_storage().expunged_disks_with_data,
+            0,
             "{status:#?}"
         );
         assert_eq!(
-            status.distributed_storage.region_snapshot_replacements_in_progress,
+            status
+                .distributed_storage()
+                .region_snapshot_replacements_in_progress,
             1,
             "{status:#?}"
         );
@@ -2739,7 +2745,7 @@ async fn test_read_only_replacement_sanity(
     assert!(disk_counts.num_read_only_regions >= 1, "{counts:?}");
 
     let status = expunge_precheck_get(client).await;
-    assert!(!status.ok, "{status:#?}");
+    assert!(!status.ok(), "{status:#?}");
 
     wait_for_all_replacements(&datastore, &lockstep_client).await;
 
@@ -2762,7 +2768,7 @@ async fn test_read_only_replacement_sanity(
     // Now that all replacements have finished, the distributed storage check
     // passes.
     let status = expunge_precheck_get(client).await;
-    assert!(status.distributed_storage.risks.is_empty(), "{status:#?}");
+    assert!(status.distributed_storage().risks.is_empty(), "{status:#?}");
 }
 
 /// `test_replacement_sanity_twice`, but delete the snapshot before doing the

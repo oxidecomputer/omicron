@@ -11,26 +11,38 @@
 //! running and their services are healthy.  This check passes only if all of
 //! these are true:
 //!
-//! 1. The planner has accounted for every expungement.  The most recent
-//!    blueprint produced by this Nexus's planner has no in-service zones on
+//! 1. The planner has accounted for every expungement.  To determine this, we
+//!    check that the most recent target blueprint has no in-service zones on
 //!    expunged sleds and no in-service disks that are expunged.  If this is not
 //!    true, the other checks would be evaluating a stale plan, so we skip them.
-//! 2. The planner's report for that blueprint shows that it is not still
-//!    placing zones.  The planner ran its step for adding zones, placed none,
-//!    and found nothing missing.  (It's possible for the planner to be doing
+//! 2. The planner has placed all discretionary control plane zones that it
+//!    wants to.  Specifically, the report for the blueprint shows that the
+//!    planner was able to add new zones if it wanted to (i.e., wasn't blocked
+//!    by MUPdate) and that it didn't run into problems placing zones (e.g.,
+//!    being out of eligible sleds).  It's possible for the planner to be doing
 //!    something else -- like doing MUPdate resolution or an upgrade -- and
-//!    still pass this check.)
-//! 3. Every in-service zone in the blueprint appears in the latest inventory
-//!    collection without a reconciliation error.
+//!    still pass this check.
+//! 3. All zone deployments have been completed.  Concretely, every in-service
+//!    zone in the blueprint appears in the latest inventory collection without
+//!    a reconciliation error.
 //! 4. Using that same inventory collection, the planner's zone safety checks
 //!    pass.  These check that CockroachDB, boundary NTP, and internal DNS have
 //!    the redundancy that they need.
 //!
-//! These conditions ensure that we're looking at a report from a planner run
-//! that's accounted for the expungement, it's deployed any new zones it needs,
-//! and they're healthy.  It's possible that services became unhealthy again
-//! after that (not due to an expungement), but we're just looking to verify
-//! that expungement repairs are complete, not that everything is healthy.
+//! There's a notable gap here, which is that it's possible that the blueprint
+//! we found is so old that it predates the addition of a sled or physical disk
+//! in the first place.  In that case, we could miss components that were
+//! deployed on that sled concurrently by another Nexus.  If that sled or disk
+//! were then expunged, and _then_ somebody ran this check, we'd erroneously
+//! report no repairs in progress.  This gap would be good to close, but also
+//! seems quite unlikely to happen in practice.
+//!
+//! That issue aside, these conditions ensure that we're looking at a report
+//! from a planner run that's accounted for the expungement, it's deployed any
+//! new zones it needs, and they're healthy.  It's possible that services became
+//! unhealthy again after that (not due to an expungement), but we're just
+//! looking to verify that expungement repairs are complete, not that everything
+//! is healthy.
 
 use dropshot::HttpError;
 use nexus_db_model::DnsGroup;
@@ -62,6 +74,7 @@ use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::PhysicalDiskUuid;
 use omicron_uuid_kinds::SledUuid;
 use sled_agent_types::inventory::ZoneKind;
+use slog_error_chain::InlineErrorChain;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -94,7 +107,7 @@ pub(super) async fn check(
                 warn!(
                     opctx.log,
                     "expunge precheck: failed to load control plane inputs";
-                    error,
+                    InlineErrorChain::new(error),
                 );
             }
             vec![ControlPlaneRisk::PrecheckError(error)]
@@ -108,7 +121,7 @@ pub(super) async fn check(
 /// Everything that the control plane check looks at
 struct ExpungePrecheckInput {
     /// blueprint that this Nexus's planner most recently planned from or
-    /// produced
+    /// produced (always a current or former target blueprint)
     blueprint: Arc<Blueprint>,
     /// report from that planning run
     report: Arc<PlanningReport>,
@@ -243,7 +256,7 @@ impl fmt::Display for PrecheckError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             PrecheckError::PlannerNotYetRun => {
-                write!(f, "the blueprint planner has not run",)
+                write!(f, "the blueprint planner has not run")
             }
             PrecheckError::PlannerFailed(reason) => {
                 write!(f, "the most recent planning attempt failed: ")?;
@@ -259,7 +272,15 @@ impl fmt::Display for PrecheckError {
                         "the system has reached its limit of {limit} \
                          blueprints"
                     ),
-                    PlannerFailure::Error(error) => write!(f, "{error}"),
+                    // This message may contain internal details, so we
+                    // don't report it here.  Operators can find it in the
+                    // support details of the operator notes in the update
+                    // status API.
+                    PlannerFailure::Error(_) => write!(
+                        f,
+                        "the planner encountered an error (see the operator \
+                         notes in the update status for details)"
+                    ),
                 }
             }
             PrecheckError::InventoryMissing => {
@@ -301,8 +322,11 @@ enum ControlPlaneRisk {
     ExpungedSledNotAccountedFor { sled_id: SledUuid },
     /// an expunged disk is still active (in service) in the planned blueprint
     ExpungedDiskNotAccountedFor { sled_id: SledUuid, disk_id: PhysicalDiskUuid },
-    /// repairs are in progress, but something is blocking the planner from
-    /// adding zones
+    /// the check cannot determine whether repairs are needed because MUPdate
+    /// resolution is blocking the planner from adding zones
+    MupdateResolutionPending,
+    /// the check cannot determine whether repairs are needed because something
+    /// other than MUPdate resolution is blocking the planner from adding zones
     ZoneAddsBlocked,
     /// repairs are blocked because there are not enough eligible sleds for all
     /// of the zones that the planner wanted to place
@@ -340,9 +364,15 @@ impl fmt::Display for ControlPlaneRisk {
                 "physical disk {disk_id} (on sled {sled_id}) is expunged but \
                  still contains active resources",
             ),
+            ControlPlaneRisk::MupdateResolutionPending => write!(
+                f,
+                "cannot determine whether expungement is safe while MUPdate \
+                 resolution is pending"
+            ),
             ControlPlaneRisk::ZoneAddsBlocked => write!(
                 f,
-                "control plane repairs in progress (adding zones is blocked)"
+                "cannot determine whether expungement is safe while adding \
+                 control plane zones is blocked"
             ),
             ControlPlaneRisk::OutOfEligibleSleds => write!(
                 f,
@@ -356,7 +386,7 @@ impl fmt::Display for ControlPlaneRisk {
                 )
             }
             ControlPlaneRisk::ZoneDeploymentsFailed => {
-                write!(f, "control plane repair failed (will retry)",)
+                write!(f, "control plane repair failed (will retry)")
             }
             ControlPlaneRisk::ServiceLacksRedundancy(reason) => {
                 write!(f, "{reason}")
@@ -451,9 +481,7 @@ fn check_zones_being_deployed(
     // planner is still placing zones.
     let PlanningAddStepReport {
         waiting_on,
-        // We don't report specific "add" blockers.  An operator who wants more
-        // detail can get it from the update status API.
-        add_update_blocked_reasons: _,
+        add_update_blocked_reasons,
         target_release_generation_is_one: _,
         // We don't need to consider sleds waiting for their own NTP zones.
         // That's not part of control plane repair after sled expungement.
@@ -473,17 +501,24 @@ fn check_zones_being_deployed(
         discretionary_zones_placed: _,
     } = add;
 
-    // If zone adds are blocked, that means there are zones still to-be-added.
-    // These could be zones that need to be replaced after a previous disk or
-    // sled failure so we report this as a risk.
-    // <review>
-    // XXX-dap verify that this doesn't trigger if there's no need to add more
-    // zones
-    // </review>
+    // If zone adds are blocked, the planner skips the add step entirely.  It
+    // never determines whether any zones are missing, so we can't tell whether
+    // repairs are needed.  We report that as a risk.  An operator who wants to
+    // know the specific blockers can get them from the update status API.
     match waiting_on {
         None => (),
         Some(ZoneAddWaitingOn::Blockers) => {
-            risks.push(ControlPlaneRisk::ZoneAddsBlocked);
+            // Today, every blocker is related to a MUPdate, but we check rather
+            // than assume so that the message stays accurate if that changes.
+            let all_mupdate_related = !add_update_blocked_reasons.is_empty()
+                && add_update_blocked_reasons
+                    .iter()
+                    .all(|reason| reason.is_mupdate_related());
+            risks.push(if all_mupdate_related {
+                ControlPlaneRisk::MupdateResolutionPending
+            } else {
+                ControlPlaneRisk::ZoneAddsBlocked
+            });
         }
     }
 
@@ -653,8 +688,9 @@ mod test {
         let report = PlanningAddStepReport::new();
         assert_eq!(check_zones_being_deployed(&report), []);
 
-        // Blockers stop the planner from adding zones.  That counts as
-        // recovery still being in progress.
+        // Blockers stop the planner from adding zones, so the check can't tell
+        // whether repairs are needed.  When every blocker is related to a
+        // MUPdate, the check says so.
         let blocked_reasons =
             vec![AddUpdateBlockedReason::SledsWithMupdateOverride {
                 sled_ids: BTreeSet::from([SledUuid::new_v4()]),
@@ -662,6 +698,16 @@ mod test {
         let mut report =
             PlanningAddStepReport::waiting_on(ZoneAddWaitingOn::Blockers);
         report.add_update_blocked_reasons = blocked_reasons.clone();
+        assert_eq!(
+            check_zones_being_deployed(&report),
+            [ControlPlaneRisk::MupdateResolutionPending]
+        );
+
+        // Every blocker is related to a MUPdate today, so we can't construct
+        // one that isn't.  If the planner reports that it's waiting on
+        // blockers without naming any, the check uses the generic message.
+        let report =
+            PlanningAddStepReport::waiting_on(ZoneAddWaitingOn::Blockers);
         assert_eq!(
             check_zones_being_deployed(&report),
             [ControlPlaneRisk::ZoneAddsBlocked]
@@ -1038,6 +1084,9 @@ mod test {
                         .parse()
                         .unwrap(),
                 }]
+            }
+            ControlPlaneRiskDiscriminants::MupdateResolutionPending => {
+                vec![ControlPlaneRisk::MupdateResolutionPending]
             }
             ControlPlaneRiskDiscriminants::ZoneAddsBlocked => {
                 vec![ControlPlaneRisk::ZoneAddsBlocked]

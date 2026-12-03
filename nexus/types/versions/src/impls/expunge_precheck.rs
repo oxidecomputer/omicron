@@ -20,4 +20,19 @@ impl ExpungePrecheck {
             && control_plane.risks.is_empty();
         ExpungePrecheck { ok, distributed_storage, control_plane }
     }
+
+    /// Returns whether all checks passed (none found any risks)
+    pub fn ok(&self) -> bool {
+        self.ok
+    }
+
+    /// Returns the result of the distributed storage check
+    pub fn distributed_storage(&self) -> &DistributedStoragePrecheck {
+        &self.distributed_storage
+    }
+
+    /// Returns the result of the control plane check
+    pub fn control_plane(&self) -> &ControlPlanePrecheck {
+        &self.control_plane
+    }
 }

@@ -1721,10 +1721,11 @@ pub enum AddUpdateBlockedReason {
 impl AddUpdateBlockedReason {
     /// Returns true if this reason results from a MUPdate.
     // This is used in messaging to the user about what the system is waiting
-    // on.  Currently, all `AddUpdateBlockedReason`s are MUPdate-related.  This
-    // helper exists so that callers don't have to assume that.  Instead, if you
-    // add a new reason, you need to determine if it's MUPdate-related.
-    fn is_mupdate_related(&self) -> bool {
+    // on, including by the expunge precheck in Nexus.  Currently, all
+    // `AddUpdateBlockedReason`s are MUPdate-related.  This helper exists so
+    // that callers don't have to assume that.  Instead, if you add a new
+    // reason, you need to determine if it's MUPdate-related.
+    pub fn is_mupdate_related(&self) -> bool {
         match self {
             AddUpdateBlockedReason::TargetReleaseGenerationTooLow {
                 ..

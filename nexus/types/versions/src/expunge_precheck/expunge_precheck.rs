@@ -12,16 +12,18 @@ use serde::{Deserialize, Serialize};
 ///
 /// If `ok` is `true`, no check found any risks. Otherwise, each check lists the
 /// risks that it found.
+// The fields are not `pub` so that code outside this crate can't construct a
+// value whose `ok` disagrees with the checks' risks.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ExpungePrecheck {
     /// Whether all checks passed
     ///
     /// This is `true` if and only if none of the checks below found any
     /// risks.
-    pub ok: bool,
+    pub(crate) ok: bool,
     /// Whether data in distributed storage that was stored on expunged
     /// physical disks has been fully re-replicated
-    pub distributed_storage: DistributedStoragePrecheck,
+    pub(crate) distributed_storage: DistributedStoragePrecheck,
 }
 
 /// Result of the check that data in distributed storage that was stored on

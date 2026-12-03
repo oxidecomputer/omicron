@@ -11,7 +11,7 @@ PrecheckError(PlannerFailed(LimitReached { limit: 20000 }))
     failed to determine if control plane has pending repairs: the most recent planning attempt failed: the system has reached its limit of 20000 blueprints
 
 PrecheckError(PlannerFailed(Error("failed to assemble planning input")))
-    failed to determine if control plane has pending repairs: the most recent planning attempt failed: failed to assemble planning input
+    failed to determine if control plane has pending repairs: the most recent planning attempt failed: the planner encountered an error (see the operator notes in the update status for details)
 
 PrecheckError(InventoryMissing)
     failed to determine if control plane has pending repairs: no inventory collection is available
@@ -28,8 +28,11 @@ ExpungedSledNotAccountedFor { sled_id: 4e8a87a0-3102-4014-99d3-e1bf486685bd (sle
 ExpungedDiskNotAccountedFor { sled_id: 4e8a87a0-3102-4014-99d3-e1bf486685bd (sled), disk_id: 2d0a6a0c-8a7d-4e0e-9d5e-6a0b8d1f3c21 (physical_disk) }
     physical disk 2d0a6a0c-8a7d-4e0e-9d5e-6a0b8d1f3c21 (on sled 4e8a87a0-3102-4014-99d3-e1bf486685bd) is expunged but still contains active resources
 
+MupdateResolutionPending
+    cannot determine whether expungement is safe while MUPdate resolution is pending
+
 ZoneAddsBlocked
-    control plane repairs in progress (adding zones is blocked)
+    cannot determine whether expungement is safe while adding control plane zones is blocked
 
 OutOfEligibleSleds
     control plane repairs blocked on having enough eligible sleds

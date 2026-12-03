@@ -14,19 +14,23 @@ use serde::{Deserialize, Serialize};
 ///
 /// If `ok` is `true`, no check found any risks. Otherwise, each check lists the
 /// risks that it found.
+// The fields are not `pub` so that code outside this crate can't construct a
+// value whose `ok` disagrees with the checks' risks.  Use
+// `ExpungePrecheck::new()` to construct one and the accessor methods to read
+// it.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ExpungePrecheck {
     /// Whether all checks passed
     ///
     /// This is `true` if and only if none of the checks below found any
     /// risks.
-    pub ok: bool,
+    pub(crate) ok: bool,
     /// Whether data in distributed storage that was stored on expunged
     /// physical disks has been fully re-replicated
-    pub distributed_storage: DistributedStoragePrecheck,
+    pub(crate) distributed_storage: DistributedStoragePrecheck,
     /// Whether the control plane has finished recovering from previous
     /// expungements
-    pub control_plane: ControlPlanePrecheck,
+    pub(crate) control_plane: ControlPlanePrecheck,
 }
 
 /// Result of the check that the control plane has finished recovering from
