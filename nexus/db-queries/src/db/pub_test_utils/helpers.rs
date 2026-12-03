@@ -12,6 +12,7 @@ use nexus_db_lookup::LookupPath;
 
 use anyhow::Result;
 use chrono::Utc;
+use diesel::result::DatabaseErrorKind;
 use nexus_db_model::AffinityGroup;
 use nexus_db_model::AntiAffinityGroup;
 use nexus_db_model::BlockSize;
@@ -788,4 +789,29 @@ pub async fn create_service_ip_pool(
     let authz_pool =
         authz::IpPool::new(authz::FLEET, id, external::LookupType::ById(id));
     ServiceIpPool { authz_pool, db_pool }
+}
+
+/// Assert that `result` failed with a constraint violation error of kind `kind`
+/// (such as a `CHECK` or `UNIQUE` constraint violation), and return the name of
+/// the constraint that was violated.
+///
+/// Panics if the database error doesn't have an associated constraint name.
+pub fn expect_constraint_violation<'a, T: std::fmt::Debug>(
+    result: &'a Result<T, diesel::result::Error>,
+    kind: DatabaseErrorKind,
+    context: &str,
+) -> &'a str {
+    let Err(diesel::result::Error::DatabaseError(actual_kind, info)) = result
+    else {
+        panic!(
+            "{context}: the result is a {kind:?} database error: {result:#?}"
+        );
+    };
+    assert_eq!(
+        *actual_kind, kind,
+        "{context}: the database error is {kind:?}: {info:?}",
+    );
+    info.constraint_name().unwrap_or_else(|| {
+        panic!("{context}: the {kind:?} error names a constraint: {info:?}")
+    })
 }
