@@ -4198,6 +4198,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "fm-sim"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "camino",
+ "camino-tempfile",
+ "clap",
+ "datatest-stable",
+ "expectorate",
+ "fm-sim-lib",
+ "omicron-repl-utils",
+ "omicron-test-utils",
+ "omicron-workspace-hack",
+ "subprocess",
+]
+
+[[package]]
+name = "fm-sim-lib"
+version = "0.1.0"
+dependencies = [
+ "assert_matches",
+ "chrono",
+ "clap",
+ "humantime",
+ "nexus-fm-simulation",
+ "nonempty",
+ "omicron-workspace-hack",
+ "proptest",
+ "sapling-renderdag",
+ "shell-words",
+ "test-strategy",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "fmd-adm"
 version = "0.3.0"
 source = "git+https://github.com/oxidecomputer/fmd-adm?rev=5b57d8dd36f96778d0c067ec9647ddde9b58ace7#5b57d8dd36f96778d0c067ec9647ddde9b58ace7"
@@ -7641,6 +7676,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-crucible-health"
+version = "0.1.0"
+dependencies = [
+ "crucible-pantry-client",
+ "omicron-workspace-hack",
+ "propolis-client",
+ "slog",
+ "uuid",
+]
+
+[[package]]
 name = "nexus-db-errors"
 version = "0.1.0"
 dependencies = [
@@ -7752,6 +7798,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "trust-quorum-protocol",
+ "trust-quorum-types",
  "tufaceous-artifact 0.2.0",
  "uuid",
 ]
@@ -7940,6 +7987,7 @@ dependencies = [
  "nexus-types",
  "nexus-types-versions",
  "omicron-common",
+ "omicron-pins",
  "omicron-workspace-hack",
  "openapiv3",
  "oximeter-types-versions",
@@ -7948,6 +7996,7 @@ dependencies = [
  "scim2-rs",
  "serde",
  "serde_json",
+ "slog",
  "slog-error-chain 0.1.0 (git+https://github.com/oxidecomputer/slog-error-chain?branch=main)",
  "uuid",
 ]
@@ -8023,6 +8072,16 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+]
+
+[[package]]
+name = "nexus-fm-simulation"
+version = "0.1.0"
+dependencies = [
+ "assert_matches",
+ "chrono",
+ "omicron-workspace-hack",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -8794,7 +8853,6 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "daft",
- "dropshot 0.18.0",
  "http",
  "mg-admin-client",
  "mg-api-types",
@@ -9759,6 +9817,7 @@ dependencies = [
  "nexus-background-task-interface",
  "nexus-client",
  "nexus-config",
+ "nexus-crucible-health",
  "nexus-db-lookup",
  "nexus-db-model",
  "nexus-db-queries",
@@ -9799,7 +9858,6 @@ dependencies = [
  "omicron-generation-kinds",
  "omicron-git-version",
  "omicron-passwords",
- "omicron-pins",
  "omicron-rpaths",
  "omicron-sled-agent",
  "omicron-test-utils",
@@ -9973,6 +10031,7 @@ dependencies = [
  "itertools 0.14.0",
  "multimap",
  "nexus-config",
+ "nexus-crucible-health",
  "nexus-db-errors",
  "nexus-db-lookup",
  "nexus-db-model",
@@ -17918,7 +17977,7 @@ dependencies = [
 [[package]]
 name = "tufaceous"
 version = "0.2.0"
-source = "git+https://github.com/oxidecomputer/tufaceous?rev=f3b8f10795aa4865cc63638c03d05a64bd7c105f#f3b8f10795aa4865cc63638c03d05a64bd7c105f"
+source = "git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56#b77fe3e0a23f4af617a23cd16a184abc9ab5ab56"
 dependencies = [
  "atomicwrites",
  "aws-lc-rs",
@@ -17970,7 +18029,7 @@ dependencies = [
 [[package]]
 name = "tufaceous-artifact"
 version = "0.2.0"
-source = "git+https://github.com/oxidecomputer/tufaceous?rev=f3b8f10795aa4865cc63638c03d05a64bd7c105f#f3b8f10795aa4865cc63638c03d05a64bd7c105f"
+source = "git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56#b77fe3e0a23f4af617a23cd16a184abc9ab5ab56"
 dependencies = [
  "byte-wrapper",
  "daft",
@@ -17998,7 +18057,7 @@ dependencies = [
 [[package]]
 name = "tufaceous-brand-metadata"
 version = "0.2.0"
-source = "git+https://github.com/oxidecomputer/tufaceous?rev=f3b8f10795aa4865cc63638c03d05a64bd7c105f#f3b8f10795aa4865cc63638c03d05a64bd7c105f"
+source = "git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56#b77fe3e0a23f4af617a23cd16a184abc9ab5ab56"
 dependencies = [
  "serde",
  "serde_json",

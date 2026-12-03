@@ -140,9 +140,6 @@ use super::{
     ACTION_GENERATE_ID, ActionRegistry, NexusActionContext, NexusSaga,
     SagaInitError,
 };
-use crate::app::crucible::UpstairsHealth;
-use crate::app::crucible::UpstairsHealthDegradedDetails;
-use crate::app::crucible::propolis_client_upstairs_health;
 use crate::app::db::datastore::CrucibleDisk;
 use crate::app::db::datastore::InstanceAndActiveVmm;
 use crate::app::sagas::common_storage::get_pantry_address;
@@ -150,6 +147,9 @@ use crate::app::sagas::declare_saga_actions;
 use crate::app::{authn, authz, db};
 use chrono::DateTime;
 use chrono::Utc;
+use nexus_crucible_health::UpstairsHealth;
+use nexus_crucible_health::UpstairsHealthDegradedDetails;
+use nexus_crucible_health::propolis_client_upstairs_health;
 use nexus_db_lookup::LookupPath;
 use nexus_db_model::VmmState;
 use nexus_types::saga::saga_action_failed;

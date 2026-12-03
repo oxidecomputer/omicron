@@ -6,8 +6,8 @@
 //! because they convert to/from `omicron-common` types (orphan rule).
 
 use api_identity::ObjectIdentity;
+use nexus_types_versions::Unrepresentable;
 use omicron_common::api::external;
-use omicron_common::api::external::Error;
 use omicron_common::api::external::IdentityMetadata;
 use omicron_common::api::external::L4PortRange;
 use omicron_common::api::external::Name;
@@ -69,9 +69,11 @@ pub struct VpcFirewallRuleFilter {
 }
 
 impl TryFrom<external::VpcFirewallRuleFilter> for VpcFirewallRuleFilter {
-    type Error = Error;
+    type Error = Unrepresentable;
 
-    fn try_from(f: external::VpcFirewallRuleFilter) -> Result<Self, Error> {
+    fn try_from(
+        f: external::VpcFirewallRuleFilter,
+    ) -> Result<Self, Unrepresentable> {
         let protocols = f
             .protocols
             .map(|ps| {
@@ -87,13 +89,10 @@ impl TryFrom<external::VpcFirewallRuleFilter> for VpcFirewallRuleFilter {
                             Ok(VpcFirewallRuleProtocol::Icmp(v))
                         }
                         external::VpcFirewallRuleProtocol::Icmp6(_) => {
-                            Err(Error::invalid_value(
-                                "vpc_firewall_rule_protocol",
-                                format!(
-                                    "unrecognized protocol: {}",
-                                    p.to_api_string()
-                                ),
-                            ))
+                            Err(Unrepresentable {
+                                what: "a firewall rule with the `icmp6` \
+                                       protocol",
+                            })
                         }
                     })
                     .collect::<Result<Vec<_>, _>>()
@@ -141,9 +140,9 @@ pub struct VpcFirewallRule {
 }
 
 impl TryFrom<external::VpcFirewallRule> for VpcFirewallRule {
-    type Error = Error;
+    type Error = Unrepresentable;
 
-    fn try_from(r: external::VpcFirewallRule) -> Result<Self, Error> {
+    fn try_from(r: external::VpcFirewallRule) -> Result<Self, Unrepresentable> {
         Ok(Self {
             identity: r.identity,
             status: r.status,
@@ -167,9 +166,11 @@ pub struct VpcFirewallRules {
 }
 
 impl TryFrom<external::VpcFirewallRules> for VpcFirewallRules {
-    type Error = Error;
+    type Error = Unrepresentable;
 
-    fn try_from(r: external::VpcFirewallRules) -> Result<Self, Error> {
+    fn try_from(
+        r: external::VpcFirewallRules,
+    ) -> Result<Self, Unrepresentable> {
         let rules = r
             .rules
             .into_iter()
