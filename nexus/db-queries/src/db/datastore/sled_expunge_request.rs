@@ -165,6 +165,8 @@ impl DataStore {
     /// Lists every unfinished sled expunge request for the `sled_expunge`
     /// background task.
     ///
+    /// Requests are returned in order of creation.
+    ///
     /// The read is paginated and not inside a transaction so it isn't
     /// necessarily a consistent snapshot. This is fine because every write
     /// to a request is a compare-and-swap on the generation number.
@@ -211,6 +213,9 @@ impl DataStore {
                 requests.push(row.into_sled_expunge_request(&baseboards)?);
             }
         }
+        // We've paginated by sled ID but returning requests in order of
+        // creation is more helpful (particular for omdb).
+        requests.sort_by_key(|request| (request.time_created, request.id));
         Ok(requests)
     }
 
@@ -235,7 +240,8 @@ impl DataStore {
     /// order:
     ///
     /// 1. Check that the sled exists.
-    /// 2. Check that the sled's serial number was acknowledged.
+    /// 2. Check that the sled's serial number was acknowledged by the
+    ///    operator.
     /// 3. Check for an unfinished request for this sled ID. (If there is
     ///    one, then return it.)
     /// 4. Check that the sled is in service (whether provisionable or not)
@@ -370,7 +376,8 @@ impl DataStore {
         }
 
         // 4. Check that the sled is in service and active.
-        let (policy, state) = (sled.policy(), sled.state().into());
+        let policy = sled.policy();
+        let state = sled.state().into();
         if !is_sled_expungeable(policy, state) {
             let latest_finished =
                 Self::sled_expunge_request_latest_finished_for_sled_conn(
@@ -1578,7 +1585,7 @@ mod tests {
                 .insert_unique(baseboard)
                 .expect("each test baseboard is unique");
         }
-        let expected: Vec<_> = rows
+        let mut expected: Vec<_> = rows
             .iter()
             .filter(|request| {
                 !SledExpungeRequestStateKind::from(request.state).is_finished()
@@ -1591,6 +1598,7 @@ mod tests {
             })
             .collect();
         assert_eq!(expected.len(), 5);
+        expected.sort_by_key(|request| (request.time_created, request.id));
 
         let conn = datastore.pool_connection_for_tests().await.unwrap();
         diesel::insert_into(dsl::sled_expunge_request)
@@ -2639,6 +2647,9 @@ mod tests {
         }
 
         for &(conditions, expect) in cases {
+            // Note that each case starts with a new rack ID, which effectively
+            // provides a clean slate -- there are no data dependencies between
+            // the cases.
             let setup = CaseSetup::new(&db, conditions).await;
             let fixture = &setup.fixture;
             let input = setup.input(db.opctx(), conditions);
