@@ -461,6 +461,7 @@ impl Saga {
     // saga in an abandoned state, this method should be used.
     //
     // Other than for testing, there should be no other use for this method.
+    #[cfg(feature = "testing")]
     pub fn new_abandoned(
         creator: SecId,
         saga_id: SagaId,
