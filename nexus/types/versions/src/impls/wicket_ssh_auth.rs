@@ -6,6 +6,8 @@
 
 use crate::latest::wicket_ssh_auth::WicketSshAuth;
 use crate::latest::wicket_ssh_auth::WicketSshAuthKind;
+use crate::latest::wicket_ssh_auth::WicketSshAuthStatus;
+use crate::latest::wicket_ssh_auth::WicketSshAuthStatusSled;
 use crate::latest::wicket_ssh_auth::WicketSshAuthStatusSledLatest;
 use crate::latest::wicket_ssh_auth::WicketSshAuthSwitchZoneStatus;
 use crate::latest::wicket_ssh_auth::WicketSshKey;
@@ -93,6 +95,149 @@ impl WicketSshAuthStatusSledLatest {
                     last_error: _,
                 } => Some(*effective_generation),
             },
+        }
+    }
+}
+
+impl WicketSshAuthStatus {
+    /// Summarize the effective generation across `sleds`
+    ///
+    /// This is the minimum of every sled's
+    /// [`WicketSshAuthStatusSledLatest::effective_generation()`]: the
+    /// generation in effect in the switch zone for sleds that have one, and
+    /// the persisted generation for sleds that don't. Sleds with no effective
+    /// generation (unknown status, or no switch zone and nothing persisted
+    /// yet) are skipped.
+    ///
+    /// Returns `None` if no sled has an effective generation.
+    pub fn summarize_effective_generation(
+        sleds: &[WicketSshAuthStatusSled],
+    ) -> Option<WicketSshAuthGeneration> {
+        sleds.iter().filter_map(|sled| sled.latest.effective_generation()).min()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omicron_uuid_kinds::SledUuid;
+
+    fn no_switch_zone(
+        persisted_generation: Option<WicketSshAuthGeneration>,
+    ) -> WicketSshAuthStatusSledLatest {
+        WicketSshAuthStatusSledLatest::Known {
+            persisted_generation,
+            switch_zone_status: WicketSshAuthSwitchZoneStatus::NoSwitchZone,
+        }
+    }
+
+    fn switch_zone(
+        persisted_generation: Option<WicketSshAuthGeneration>,
+        effective_generation: WicketSshAuthGeneration,
+    ) -> WicketSshAuthStatusSledLatest {
+        WicketSshAuthStatusSledLatest::Known {
+            persisted_generation,
+            switch_zone_status: WicketSshAuthSwitchZoneStatus::SwitchZone {
+                effective_generation,
+                last_error: None,
+            },
+        }
+    }
+
+    #[test]
+    fn test_sled_latest_effective_generation() {
+        let g1 = WicketSshAuthGeneration::new();
+        let g2 = g1.next();
+        let g3 = g2.next();
+
+        for (latest, expected) in [
+            (WicketSshAuthStatusSledLatest::Unknown, None),
+            (no_switch_zone(None), None),
+            (no_switch_zone(Some(g2)), Some(g2)),
+            // A switch zone's generation wins over the persisted generation,
+            // whichever is newer. In practice the switch zone generation can
+            // never be newer than the persisted generation, but our calculation
+            // here doesn't know that.
+            (switch_zone(Some(g3), g2), Some(g2)),
+            (switch_zone(Some(g2), g3), Some(g3)),
+            (switch_zone(None, g2), Some(g2)),
+        ] {
+            assert_eq!(
+                latest.effective_generation(),
+                expected,
+                "unexpected effective generation for {latest:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_summarize_effective_generation() {
+        let g1 = WicketSshAuthGeneration::new();
+        let g2 = g1.next();
+        let g3 = g2.next();
+        let unknown = WicketSshAuthStatusSledLatest::Unknown;
+
+        for (label, sleds, expected) in [
+            ("no sleds", vec![], None),
+            (
+                "no sled has an effective generation",
+                vec![unknown.clone(), no_switch_zone(None)],
+                None,
+            ),
+            (
+                "all sleds agree",
+                vec![
+                    switch_zone(Some(g2), g2),
+                    switch_zone(Some(g2), g2),
+                    no_switch_zone(Some(g2)),
+                ],
+                Some(g2),
+            ),
+            (
+                "one switch zone is behind",
+                vec![
+                    switch_zone(Some(g3), g3),
+                    switch_zone(Some(g3), g2),
+                    no_switch_zone(Some(g3)),
+                ],
+                Some(g2),
+            ),
+            (
+                "a sled without a switch zone is behind",
+                vec![
+                    switch_zone(Some(g3), g3),
+                    switch_zone(Some(g3), g3),
+                    no_switch_zone(Some(g2)),
+                ],
+                Some(g2),
+            ),
+            (
+                "sleds with no effective generation are skipped",
+                vec![
+                    unknown.clone(),
+                    no_switch_zone(None),
+                    switch_zone(Some(g2), g2),
+                    no_switch_zone(Some(g3)),
+                ],
+                Some(g2),
+            ),
+        ] {
+            let sleds = sleds
+                .into_iter()
+                .map(|latest| WicketSshAuthStatusSled {
+                    sled_id: SledUuid::new_v4(),
+                    // `configured_generation` is not part of the effective
+                    // generation calculation; it's only a reflection of what
+                    // Nexus has inserted into the blueprint for each sled
+                    configured_generation: WicketSshAuthGeneration::new(),
+                    latest,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                WicketSshAuthStatus::summarize_effective_generation(&sleds),
+                expected,
+                "{label}"
+            );
         }
     }
 }

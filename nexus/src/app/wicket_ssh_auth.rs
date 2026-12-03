@@ -115,18 +115,14 @@ impl super::Nexus {
             })
             .collect::<Vec<_>>();
 
-        // Summarize the "effective generation" by taking the minimum of all
-        // switch zones' effective generations.
-        let effective_generation = sleds
-            .iter()
-            .filter_map(|sled| sled.latest.effective_generation())
-            .min()
-            .ok_or_else(|| {
-                Error::internal_error(
-                    "wicket SSH auth status contains \
-                     no sleds with a known effective generation",
-                )
-            })?;
+        let effective_generation =
+            WicketSshAuthStatus::summarize_effective_generation(&sleds)
+                .ok_or_else(|| {
+                    Error::internal_error(
+                        "wicket SSH auth status contains \
+                         no sleds with a known effective generation",
+                    )
+                })?;
 
         Ok(WicketSshAuthStatus {
             target_generation: current_wicket_ssh_auth.generation,

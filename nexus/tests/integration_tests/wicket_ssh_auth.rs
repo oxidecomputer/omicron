@@ -206,7 +206,9 @@ impl WicketStatusGenerations {
 // generations, asserting that the target generation matches `expected_target`.
 //
 // We discard the switch zone status; the simulated sled-agents never report
-// anything other than `NoSwitchZone`.
+// anything other than `NoSwitchZone`. That also means the overall effective
+// generation must be the oldest generation persisted by any sled; we assert
+// that here, so it's checked every time a test fetches the status.
 async fn fetch_persisted_generations(
     client: &ClientTestContext,
     expected_target: WicketSshAuthGeneration,
@@ -214,7 +216,7 @@ async fn fetch_persisted_generations(
     let status: WicketSshAuthStatus = object_get(client, STATUS_URL).await;
     assert_eq!(status.target_generation, expected_target);
     assert!(!status.sleds.is_empty(), "status should report on some sleds");
-    status
+    let generations: BTreeMap<_, _> = status
         .sleds
         .iter()
         .map(|sled| match &sled.latest {
@@ -235,7 +237,18 @@ async fn fetch_persisted_generations(
                 )
             }
         })
-        .collect()
+        .collect();
+    assert_eq!(
+        generations.len(),
+        status.sleds.len(),
+        "status reported a sled more than once: {status:?}"
+    );
+    assert_eq!(
+        Some(status.effective_generation),
+        generations.values().filter_map(|sled| sled.persisted).min(),
+        "unexpected effective generation: {status:?}"
+    );
+    generations
 }
 
 #[nexus_test]
