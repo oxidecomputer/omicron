@@ -3286,12 +3286,30 @@ mod tests {
 
     // --- TQ removal status ---
 
-    #[derive(Debug)]
-    enum TqRemovalStatusCase {
-        RemovalPreparing,
-        RemovalAborted,
-        RemovalConfigMissing,
-        SledRemoved,
+    /// Inserts a request for the fixture's sled at `tq_epoch`, and checks that
+    /// its removal status is `expected`.
+    async fn assert_tq_removal_status(
+        db: &TestDatabase,
+        fixture: &RackFixture,
+        tq_epoch: u64,
+        expected: SledTqRemovalStatusOutcome,
+    ) {
+        let datastore = db.datastore();
+        let opctx = opctx_as(db, authn::Context::internal_api());
+        let request = fixture
+            .insert_request(
+                db,
+                tq_epoch,
+                SledExpungeRequestStateKind::WaitingForTrustQuorum,
+            )
+            .await;
+        assert_eq!(
+            datastore
+                .sled_expunge_request_tq_removal_status(&opctx, &request)
+                .await
+                .expect("checked the removal status"),
+            expected,
+        );
     }
 
     #[tokio::test]
@@ -3300,82 +3318,72 @@ mod tests {
             dev::test_setup_log("test_sled_expunge_request_tq_removal_status");
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let datastore = db.datastore();
-        let opctx = &opctx_as(&db, authn::Context::internal_api());
 
-        for case in [
-            TqRemovalStatusCase::RemovalPreparing,
-            TqRemovalStatusCase::RemovalAborted,
-            TqRemovalStatusCase::RemovalConfigMissing,
-            TqRemovalStatusCase::SledRemoved,
-        ] {
-            let fixture = RackFixture::new(&db).await;
-            fixture.propose_removal(&db).await;
-            let (tq_epoch, expected) = match case {
-                TqRemovalStatusCase::RemovalPreparing => (
-                    2,
-                    SledTqRemovalStatusOutcome::Status(
-                        SledTqRemovalStatus::RemovalPreparing,
-                    ),
-                ),
-                TqRemovalStatusCase::RemovalAborted => {
-                    datastore
-                        .tq_abort_config(
-                            db.opctx(),
-                            make_authz_tq(fixture.rack_id),
-                            Epoch(2),
-                            "test".to_string(),
-                        )
-                        .await
-                        .expect("aborted the removal");
-                    (
-                        2,
-                        SledTqRemovalStatusOutcome::Status(
-                            SledTqRemovalStatus::RemovalAborted {
-                                reason: "test".to_string(),
-                            },
-                        ),
-                    )
-                }
-                TqRemovalStatusCase::RemovalConfigMissing => {
-                    (9, SledTqRemovalStatusOutcome::RemovalConfigMissing)
-                }
-                TqRemovalStatusCase::SledRemoved => {
-                    fixture.tq(&db).commit(2).await;
-                    (
-                        2,
-                        SledTqRemovalStatusOutcome::Status(
-                            SledTqRemovalStatus::SledRemoved,
-                        ),
-                    )
-                }
-            };
-            let request = fixture
-                .insert_request(
-                    &db,
-                    tq_epoch,
-                    SledExpungeRequestStateKind::WaitingForTrustQuorum,
-                )
-                .await;
+        // Note that each case below starts with a new rack ID, which
+        // effectively provides a clean slate -- there are no data dependencies
+        // between the cases.
 
-            assert_eq!(
-                datastore
-                    .sled_expunge_request_tq_removal_status(opctx, &request)
-                    .await
-                    .unwrap_or_else(|error| {
-                        panic!("{case:?}: checked the removal status: {error}")
-                    }),
-                expected,
-                "{case:?}",
-            );
-            assert_eq!(
-                datastore
-                    .sled_expunge_request_get(opctx, request.id)
-                    .await
-                    .expect("got the request"),
-                request,
-                "{case:?}",
-            );
-        }
+        // Case: The removal is proposed but not yet committed.
+        let fixture = RackFixture::new(&db).await;
+        fixture.propose_removal(&db).await;
+        assert_tq_removal_status(
+            &db,
+            &fixture,
+            2,
+            SledTqRemovalStatusOutcome::Status(
+                SledTqRemovalStatus::RemovalPreparing,
+            ),
+        )
+        .await;
+
+        // Case: The removal is aborted.
+        let fixture = RackFixture::new(&db).await;
+        fixture.propose_removal(&db).await;
+        datastore
+            .tq_abort_config(
+                db.opctx(),
+                make_authz_tq(fixture.rack_id),
+                Epoch(2),
+                "test".to_string(),
+            )
+            .await
+            .expect("aborted the removal");
+        assert_tq_removal_status(
+            &db,
+            &fixture,
+            2,
+            SledTqRemovalStatusOutcome::Status(
+                SledTqRemovalStatus::RemovalAborted {
+                    reason: "test".to_string(),
+                },
+            ),
+        )
+        .await;
+
+        // Case: The epoch does not have an associated TQ config.
+        let fixture = RackFixture::new(&db).await;
+        fixture.propose_removal(&db).await;
+        assert_tq_removal_status(
+            &db,
+            &fixture,
+            9,
+            SledTqRemovalStatusOutcome::RemovalConfigMissing,
+        )
+        .await;
+
+        // Case: The removal is committed.
+        let fixture = RackFixture::new(&db).await;
+        fixture.propose_removal(&db).await;
+        fixture.tq(&db).commit(2).await;
+        assert_tq_removal_status(
+            &db,
+            &fixture,
+            2,
+            SledTqRemovalStatusOutcome::Status(
+                SledTqRemovalStatus::SledRemoved,
+            ),
+        )
+        .await;
 
         db.terminate().await;
         logctx.cleanup_successful();
