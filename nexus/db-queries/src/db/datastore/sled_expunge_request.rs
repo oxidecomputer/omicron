@@ -723,10 +723,10 @@ impl DataStore {
         let conn = self.pool_connection_authorized(opctx).await?;
         if !transition.applies_to(&request.state) {
             return Err(Error::internal_error(format!(
-                "{}: {transition:?} doesn't apply to the caller's copy, which \
-                 is {}",
+                "{}: the caller's copy is {}, which cannot transition to {}",
                 sled_expunge_request_context(request),
                 request.state.kind(),
+                transition.target_kind(),
             )));
         }
         let updated = Self::sled_expunge_request_transition_conn(
@@ -1026,13 +1026,10 @@ mod tests {
     use crate::db::pub_test_utils::sled_expunge_request::TEST_ABORT_REASON;
     use crate::db::pub_test_utils::sled_expunge_request::TEST_INVARIANT_VIOLATION_REASON;
     use crate::db::pub_test_utils::sled_expunge_request::TEST_SP_SLOT;
+    use crate::db::pub_test_utils::sled_expunge_request::TestSledExpungeRequest;
     use crate::db::pub_test_utils::sled_expunge_request::backdate_sled_expunge_request;
     use crate::db::pub_test_utils::sled_expunge_request::decode;
     use crate::db::pub_test_utils::sled_expunge_request::decode_with_baseboard_of;
-    use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request;
-    use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request_for_sled;
-    use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request_with_sp_slot;
-    use crate::db::pub_test_utils::sled_expunge_request::new_sled_expunge_request;
     use crate::db::pub_test_utils::trust_quorum::TrustQuorumConfigDriver;
     use crate::db::pub_test_utils::trust_quorum::make_authz_tq;
     use diesel::result::DatabaseErrorKind;
@@ -1144,13 +1141,11 @@ mod tests {
         hw_baseboard_id: DbBaseboardUuid,
         state: SledExpungeRequestStateKind,
     ) -> DbSledExpungeRequest {
-        new_sled_expunge_request(
-            RackUuid::new_v4(),
+        TestSledExpungeRequest {
             sled_id,
-            hw_baseboard_id,
-            Epoch(2),
-            state,
-        )
+            ..TestSledExpungeRequest::new(Epoch(2), state)
+        }
+        .build(hw_baseboard_id)
     }
 
     async fn insert(
@@ -1632,21 +1627,23 @@ mod tests {
 
         let rack_id = RackUuid::new_v4();
         let baseboard_id = unique_baseboard();
-        let done = insert_sled_expunge_request(
-            datastore,
+        let done = TestSledExpungeRequest {
             rack_id,
-            baseboard_id.clone(),
-            Epoch(1),
-            SledExpungeRequestStateKind::Done,
-        )
+            ..TestSledExpungeRequest::new(
+                Epoch(1),
+                SledExpungeRequestStateKind::Done,
+            )
+        }
+        .insert(datastore, &baseboard_id)
         .await;
-        let request = insert_sled_expunge_request(
-            datastore,
+        let request = TestSledExpungeRequest {
             rack_id,
-            baseboard_id.clone(),
-            Epoch(1),
-            SledExpungeRequestStateKind::WaitingForTrustQuorum,
-        )
+            ..TestSledExpungeRequest::new(
+                Epoch(1),
+                SledExpungeRequestStateKind::WaitingForTrustQuorum,
+            )
+        }
+        .insert(datastore, &baseboard_id)
         .await;
         assert_eq!(done.baseboard_id, baseboard_id);
         assert_eq!(request.baseboard_id, baseboard_id);
@@ -1863,14 +1860,12 @@ mod tests {
             tq_epoch: u64,
             state: SledExpungeRequestStateKind,
         ) -> SledExpungeRequest {
-            insert_sled_expunge_request_for_sled(
-                db.datastore(),
-                self.rack_id,
+            TestSledExpungeRequest {
                 sled_id,
-                &self.target,
-                Epoch(tq_epoch),
-                state,
-            )
+                rack_id: self.rack_id,
+                ..TestSledExpungeRequest::new(Epoch(tq_epoch), state)
+            }
+            .insert(db.datastore(), &self.target)
             .await
         }
 
@@ -2220,13 +2215,14 @@ mod tests {
         .execute_async(&*conn)
         .await
         .expect("created the test-only unique index");
-        let at_epoch = insert_sled_expunge_request(
-            datastore,
-            fixture.rack_id,
-            unique_baseboard(),
-            Epoch(3),
-            SledExpungeRequestStateKind::Done,
-        )
+        let at_epoch = TestSledExpungeRequest {
+            rack_id: fixture.rack_id,
+            ..TestSledExpungeRequest::new(
+                Epoch(3),
+                SledExpungeRequestStateKind::Done,
+            )
+        }
+        .insert(datastore, &unique_baseboard())
         .await;
         let before = fixture.create_writes(&db).await;
         let error = create(&db, &fixture.create_input(opctx))
@@ -2399,13 +2395,11 @@ mod tests {
                 .contains(&Condition::BaseboardHasUnfinishedRequest)
             {
                 Some(
-                    insert_sled_expunge_request(
-                        datastore,
-                        RackUuid::new_v4(),
-                        fixture.target.clone(),
+                    TestSledExpungeRequest::new(
                         Epoch(99),
                         SledExpungeRequestStateKind::PoweringOff,
                     )
+                    .insert(datastore, &fixture.target)
                     .await,
                 )
             } else {
@@ -2712,14 +2706,11 @@ mod tests {
         sp_slot: Option<u16>,
     ) -> SledExpungeRequest {
         let datastore = db.datastore();
-        let request = insert_sled_expunge_request_with_sp_slot(
-            datastore,
-            RackUuid::new_v4(),
-            &unique_baseboard(),
+        let request = TestSledExpungeRequest {
             sp_slot,
-            Epoch(1),
-            state,
-        )
+            ..TestSledExpungeRequest::new(Epoch(1), state)
+        }
+        .insert(datastore, &unique_baseboard())
         .await;
         let request =
             set_last_error(db, opctx, &request, PREVIOUS_LAST_ERROR).await;
@@ -3013,9 +3004,9 @@ mod tests {
             Some(TEST_SP_SLOT),
         )
         .await;
-        // (Simulate a stale read by writing to the row again -- we choose
+        // Simulate a stale read by writing to the row again -- we choose
         // backdating for convenience but any other generation bump would also
-        // work.)
+        // work.
         let current = backdate_sled_expunge_request(datastore, &stale).await;
         let current_row = fetch_row(datastore, &current).await;
         assert_eq!(
@@ -3076,13 +3067,11 @@ mod tests {
         // A request that doesn't exist.
         let missing_baseboard = HwBaseboardId::from(unique_baseboard());
         let missing = decode(
-            new_sled_expunge_request(
-                RackUuid::new_v4(),
-                SledUuid::new_v4(),
-                missing_baseboard.id(),
+            TestSledExpungeRequest::new(
                 Epoch(2),
                 SledExpungeRequestStateKind::PoweringOff,
-            ),
+            )
+            .build(missing_baseboard.id()),
             missing_baseboard,
         );
         let not_found = Error::ObjectNotFound {
@@ -3129,14 +3118,11 @@ mod tests {
             SledExpungeRequestStateKind::ALL,
             [None, Some(TEST_SP_SLOT)]
         ) {
-            let request = insert_sled_expunge_request_with_sp_slot(
-                datastore,
-                RackUuid::new_v4(),
-                &unique_baseboard(),
+            let request = TestSledExpungeRequest {
                 sp_slot,
-                Epoch(1),
-                state,
-            )
+                ..TestSledExpungeRequest::new(Epoch(1), state)
+            }
+            .insert(datastore, &unique_baseboard())
             .await;
             let request = match state.as_unfinished() {
                 Some(_) => {

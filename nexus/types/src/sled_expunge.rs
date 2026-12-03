@@ -606,6 +606,21 @@ impl SledExpungeRequestTransition {
             Self::InvariantViolation { reason: _ } => !kind.is_finished(),
         }
     }
+
+    /// Returns the transition target's state discriminant.
+    pub fn target_kind(&self) -> SledExpungeRequestStateKind {
+        match self {
+            Self::ToPoweringOff => SledExpungeRequestStateKind::PoweringOff,
+            Self::ToExpunging { outcome: _ } => {
+                SledExpungeRequestStateKind::Expunging
+            }
+            Self::Done => SledExpungeRequestStateKind::Done,
+            Self::Abort { reason: _ } => SledExpungeRequestStateKind::Aborted,
+            Self::InvariantViolation { reason: _ } => {
+                SledExpungeRequestStateKind::InvariantViolation
+            }
+        }
+    }
 }
 
 #[cfg(test)]
