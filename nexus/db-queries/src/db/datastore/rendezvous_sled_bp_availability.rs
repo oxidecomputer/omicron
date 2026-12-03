@@ -495,6 +495,7 @@ impl DataStore {
 mod tests {
     use super::*;
     use crate::db::pub_test_utils::TestDatabase;
+    use crate::db::pub_test_utils::helpers::expect_constraint_violation;
     use async_bb8_diesel::AsyncSimpleConnection;
     use iddqd::id_ord_map;
     use nexus_db_model::ActiveSledBpAvailability;
@@ -887,27 +888,15 @@ mod tests {
                   gen_random_uuid(), now(), now())",
             ),
         ] {
-            let err = diesel::sql_query(sql)
-                .execute_async(&*conn)
-                .await
-                .expect_err("insert of an inconsistent row was rejected");
-            match err {
-                diesel::result::Error::DatabaseError(
+            let result = diesel::sql_query(sql).execute_async(&*conn).await;
+            assert_eq!(
+                expect_constraint_violation(
+                    &result,
                     diesel::result::DatabaseErrorKind::CheckViolation,
-                    info,
-                ) => {
-                    assert_eq!(
-                        info.constraint_name(),
-                        Some("decommissioned_has_no_generation"),
-                        "case {case:?} must be rejected by the \
-                         decommissioned_has_no_generation constraint",
-                    );
-                }
-                other => panic!(
-                    "case {case:?}: expected a check-constraint violation, \
-                     got {other:?}"
+                    &format!("case {case:?}"),
                 ),
-            }
+                "decommissioned_has_no_generation",
+            );
         }
 
         db.terminate().await;
