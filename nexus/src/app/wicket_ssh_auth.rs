@@ -77,12 +77,12 @@ impl super::Nexus {
             return Err(Error::unavail("No inventory collection found"));
         };
 
-        // Get the list of sleds from the current target blueprint; this way we
-        // can report "unknown" for sleds that aren't in the latest inventory
-        // collection at all.
-        let blueprint = self.blueprint_current_loaded()?.blueprint;
-
-        let sleds = blueprint
+        // Get the list of sleds from the currently-loaded target blueprint;
+        // this way we can report "unknown" for sleds that aren't in the latest
+        // inventory collection at all.
+        let sleds = self
+            .blueprint_current_loaded()?
+            .blueprint
             .active_sled_configs()
             .map(|(sled_id, bp_sled_config)| {
                 let latest = match inventory.sled_agents.get(&sled_id) {
@@ -111,10 +111,24 @@ impl super::Nexus {
                     latest,
                 }
             })
-            .collect();
+            .collect::<Vec<_>>();
+
+        // Summarize the "effective generation" by taking the minimum of all
+        // switch zones' effective generations.
+        let effective_generation = sleds
+            .iter()
+            .filter_map(|sled| sled.latest.effective_generation())
+            .min()
+            .ok_or_else(|| {
+                Error::internal_error(
+                    "wicket SSH auth status contains \
+                     no sleds with a known effective generation",
+                )
+            })?;
 
         Ok(WicketSshAuthStatus {
             target_generation: current_wicket_ssh_auth.generation,
+            effective_generation,
             time_collection_started: inventory.time_started,
             time_collection_done: inventory.time_done,
             sleds,

@@ -292,13 +292,25 @@ impl TryFrom<String> for WicketSshAuthorizedKey {
 /// Overall status of `wicket` SSH authentication on this system
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 pub struct WicketSshAuthStatus {
-    /// Generation of the current (i.e., latest) setting
+    /// Generation of the setting that the control plane is trying to apply
     ///
     /// The setting identified by this generation may not yet be in effect; to
-    /// confirm the in-effect setting, inspect the remaining fields of this
-    /// status.
+    /// confirm the in-effect setting, compare this against the
+    /// `effective_generation` field.
     #[schemars(with = "u64")]
     pub target_generation: WicketSshAuthGeneration,
+
+    /// Generation of the setting that is in currently in effect
+    ///
+    /// This should generally match `target_generation`, except when a new
+    /// setting has recently been created and is still in the process of being
+    /// applied.
+    ///
+    /// Ignores any powered-off or unavailable sleds. If that matters (e.g.,
+    /// you're going to physically swap sleds), the `sleds` field contains the
+    /// full details for every sled.
+    #[schemars(with = "u64")]
+    pub effective_generation: WicketSshAuthGeneration,
 
     /// Time at which the status began being collected from each sled
     pub time_collection_started: DateTime<Utc>,
@@ -306,7 +318,7 @@ pub struct WicketSshAuthStatus {
     /// Time at which the status finished being collected from each sled
     pub time_collection_done: DateTime<Utc>,
 
-    /// Status collected from each sled
+    /// Detailed status collected from each sled
     pub sleds: Vec<WicketSshAuthStatusSled>,
 }
 

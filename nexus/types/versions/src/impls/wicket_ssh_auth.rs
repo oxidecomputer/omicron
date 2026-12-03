@@ -8,9 +8,11 @@ use crate::latest::wicket_ssh_auth::WicketSshAuth;
 use crate::latest::wicket_ssh_auth::WicketSshAuthKeysCreate;
 use crate::latest::wicket_ssh_auth::WicketSshAuthKind;
 use crate::latest::wicket_ssh_auth::WicketSshAuthKindCreate;
+use crate::latest::wicket_ssh_auth::WicketSshAuthStatusSledLatest;
 use crate::latest::wicket_ssh_auth::WicketSshAuthSwitchZoneStatus;
 use crate::latest::wicket_ssh_auth::WicketSshKey;
 use crate::latest::wicket_ssh_auth::WicketSshKeyCreate;
+use omicron_generation_kinds::WicketSshAuthGeneration;
 use sled_agent_types_versions::latest::inventory as sled_agent_types;
 
 impl WicketSshAuthKeysCreate {
@@ -94,6 +96,36 @@ impl From<sled_agent_types::WicketSshAuthStatus>
             } => Self::SwitchZone {
                 effective_generation: effective_auth_gen,
                 last_error,
+            },
+        }
+    }
+}
+
+impl WicketSshAuthStatusSledLatest {
+    /// Get the effective generation reported by this sled
+    ///
+    /// For sleds with a switch zone, this is the generation in effect in the
+    /// switch zone. For sleds without a switch zone, this is their persisted
+    /// generation.
+    ///
+    /// Returns `None` if this status is "unknown" (e.g., the sled wasn't
+    /// present in inventory because it's powered off) or if the sled doesn't
+    /// yet have a persisted generation (e.g., if it's recently been added to
+    /// the control plane and hasn't been set up yet).
+    pub fn effective_generation(&self) -> Option<WicketSshAuthGeneration> {
+        match self {
+            WicketSshAuthStatusSledLatest::Unknown => None,
+            WicketSshAuthStatusSledLatest::Known {
+                persisted_generation,
+                switch_zone_status,
+            } => match switch_zone_status {
+                WicketSshAuthSwitchZoneStatus::NoSwitchZone => {
+                    *persisted_generation
+                }
+                WicketSshAuthSwitchZoneStatus::SwitchZone {
+                    effective_generation,
+                    last_error: _,
+                } => Some(*effective_generation),
             },
         }
     }
