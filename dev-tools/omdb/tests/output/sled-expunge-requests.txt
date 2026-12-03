@@ -9,7 +9,7 @@ ID                                   RACK_ID                              SLED_I
 00000000-0000-0000-0000-00005e1e0005 00000000-0000-0000-0000-000000c0ffee 00000000-0000-0000-0000-000051ed0005 SimGimlet05 cubby 5 (source: inventory)          invariant_violation      -          6        2027-01-15T08:08:20.000Z 2027-01-15T08:09:20.000Z 
 00000000-0000-0000-0000-00005e1e0006 00000000-0000-0000-0000-000000c0ffee 00000000-0000-0000-0000-000051ed0006 SimGimlet06 cubby 6 (source: relocated)          expunging                no         7        2027-01-15T08:10:00.000Z 2027-01-15T08:10:30.000Z 
 00000000-0000-0000-0000-00005e1e0007 00000000-0000-0000-0000-000000c0ffee 00000000-0000-0000-0000-000051ed0007 SimGimlet07 cubby 7 (source: inventory)          expunging                no         8        2027-01-15T08:11:40.000Z 2027-01-15T08:12:10.000Z 
-00000000-0000-0000-0000-00005e1e0008 00000000-0000-0000-0000-000000c0ffee 00000000-0000-0000-0000-000051ed0008 SimGimlet08 cubby 8 (source: inventory)          expunging                no         9        2027-01-15T08:13:20.000Z 2027-01-15T08:13:50.000Z 
+00000000-0000-0000-0000-00005e1e0008 00000000-0000-0000-0000-000000c0ffee 00000000-0000-0000-0000-000051ed0008 SimGimlet08 -                                    expunging                yes        9        2027-01-15T08:13:20.000Z 2027-01-15T08:13:50.000Z 
 00000000-0000-0000-0000-00005e1e0009 00000000-0000-0000-0000-000000c0ffee 00000000-0000-0000-0000-000051ed0009 SimGimlet09 -                                    done                     -          10       2027-01-15T08:15:00.000Z 2027-01-15T08:16:00.000Z 
 00000000-0000-0000-0000-00005e1e000a 00000000-0000-0000-0000-000000c0ffee 00000000-0000-0000-0000-000051ed000a SimGimlet10 cubby 10 (source: inventory)         aborted                  -          11       2027-01-15T08:16:40.000Z 2027-01-15T08:17:40.000Z 
 === show: waiting_for_trust_quorum ===
@@ -49,7 +49,7 @@ ID                                   RACK_ID                              SLED_I
                          baseboard serial number: SimGimlet05
                                 last known cubby: cubby 5 (source: inventory)
                                            state: invariant_violation
-                                     stop reason: test invariant violation reason: the removal configuration is missing
+                      invariant violation reason: test invariant violation reason: the removal configuration is missing
                                power-off outcome: -
     trust quorum epoch (rack membership version): 6
                                       created at: 2027-01-15T08:08:20.000Z
@@ -57,6 +57,21 @@ ID                                   RACK_ID                              SLED_I
                            state last changed at: 2027-01-15T08:09:20.000Z
                                     completed at: 2027-01-15T08:09:20.000Z
                                       generation: 6
+=== show: expunging ===
+                                              ID: 00000000-0000-0000-0000-00005e1e0008
+                                         rack ID: 00000000-0000-0000-0000-000000c0ffee
+                                         sled ID: 00000000-0000-0000-0000-000051ed0008
+                           baseboard part number: 913-0000019
+                         baseboard serial number: SimGimlet08
+                                last known cubby: -
+                                           state: expunging
+                                      last error: test last error: the sled could not be expunged
+                               power-off outcome: not_found
+    trust quorum epoch (rack membership version): 9
+                                      created at: 2027-01-15T08:13:20.000Z
+                                last modified at: 2027-01-15T08:13:50.000Z
+                           state last changed at: 2027-01-15T08:13:40.000Z
+                                      generation: 9
 === show: done ===
                                               ID: 00000000-0000-0000-0000-00005e1e0009
                                          rack ID: 00000000-0000-0000-0000-000000c0ffee
@@ -80,7 +95,7 @@ ID                                   RACK_ID                              SLED_I
                          baseboard serial number: SimGimlet10
                                 last known cubby: cubby 10 (source: inventory)
                                            state: aborted
-                                     stop reason: test abort reason: the removal configuration was aborted
+                                    abort reason: test abort reason: the removal configuration was aborted
     trust quorum epoch (rack membership version): 11
                                       created at: 2027-01-15T08:16:40.000Z
                                 last modified at: 2027-01-15T08:17:40.000Z

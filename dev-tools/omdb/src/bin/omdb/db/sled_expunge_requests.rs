@@ -12,14 +12,11 @@ use clap::Args;
 use clap::Subcommand;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
-use nexus_db_queries::db::datastore::SQL_BATCH_SIZE;
-use nexus_db_queries::db::pagination::Paginator;
 use nexus_types::sled_expunge::SledExpungePowerOff;
 use nexus_types::sled_expunge::SledExpungePowerOffProgress;
 use nexus_types::sled_expunge::SledExpungeRequest;
 use nexus_types::sled_expunge::SledExpungeRequestState;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
-use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SledExpungeRequestUuid;
 use omicron_uuid_kinds::SledUuid;
@@ -38,9 +35,16 @@ enum SledExpungeRequestsCommands {
     /// List sled expunge requests.
     ///
     /// Requests are listed in order of creation, with the oldest first.
-    List,
+    List(SledExpungeRequestListArgs),
     /// Show information about a sled expunge request.
     Show(SledExpungeRequestShowArgs),
+}
+
+#[derive(Debug, Args, Clone)]
+struct SledExpungeRequestListArgs {
+    /// Only list unfinished requests.
+    #[clap(long)]
+    unfinished: bool,
 }
 
 #[derive(Debug, Args, Clone)]
@@ -55,8 +59,8 @@ pub(super) async fn cmd_db_sled_expunge_requests(
     args: &SledExpungeRequestsArgs,
 ) -> Result<(), anyhow::Error> {
     match &args.command {
-        SledExpungeRequestsCommands::List => {
-            cmd_db_sled_expunge_requests_list(opctx, datastore).await
+        SledExpungeRequestsCommands::List(args) => {
+            cmd_db_sled_expunge_requests_list(opctx, datastore, args).await
         }
         SledExpungeRequestsCommands::Show(args) => {
             cmd_db_sled_expunge_requests_show(opctx, datastore, args).await
@@ -67,20 +71,19 @@ pub(super) async fn cmd_db_sled_expunge_requests(
 async fn cmd_db_sled_expunge_requests_list(
     opctx: &OpContext,
     datastore: &DataStore,
+    args: &SledExpungeRequestListArgs,
 ) -> Result<(), anyhow::Error> {
-    let mut requests = Vec::new();
-    let mut paginator =
-        Paginator::new(SQL_BATCH_SIZE, dropshot::PaginationOrder::Ascending);
-    while let Some(p) = paginator.next() {
-        let batch = datastore
-            .sled_expunge_request_list(opctx, &p.current_pagparams())
+    let requests = if args.unfinished {
+        datastore
+            .sled_expunge_request_list_unfinished_batched(opctx)
             .await
-            .context("listing sled expunge requests")?;
-        paginator = p.found_batch(&batch, &|r: &SledExpungeRequest| {
-            (r.time_created, r.id.into_untyped_uuid())
-        });
-        requests.extend(batch);
-    }
+            .context("listing unfinished sled expunge requests")?
+    } else {
+        datastore
+            .sled_expunge_request_list_batched(opctx)
+            .await
+            .context("listing sled expunge requests")?
+    };
     print!("{}", SledExpungeRequestsListDisplay { requests: &requests });
     Ok(())
 }
@@ -117,13 +120,20 @@ impl fmt::Display for RecordedCubbyDisplay<'_> {
     }
 }
 
+// TODO-RAINCLAUDE: Why a finished request stopped without being done. Each
+// variant has its own label in `show`.
+enum StopReason<'a> {
+    Abort(&'a str),
+    InvariantViolation(&'a str),
+}
+
 /// State-related fields, projected for display convenience.
 ///
 /// Each field is `None` when it is not relevant to the state.
 struct StateFields<'a> {
     power_off: Option<Option<SledExpungePowerOff>>,
     last_error: Option<Option<&'a str>>,
-    stop_reason: Option<&'a str>,
+    stop_reason: Option<StopReason<'a>>,
 }
 
 impl<'a> StateFields<'a> {
@@ -155,7 +165,7 @@ impl<'a> StateFields<'a> {
             SledExpungeRequestState::Aborted { cubby: _, reason } => Self {
                 power_off: None,
                 last_error: None,
-                stop_reason: Some(reason),
+                stop_reason: Some(StopReason::Abort(reason)),
             },
             SledExpungeRequestState::InvariantViolation {
                 power_off,
@@ -168,7 +178,7 @@ impl<'a> StateFields<'a> {
                     }
                 }),
                 last_error: None,
-                stop_reason: Some(reason),
+                stop_reason: Some(StopReason::InvariantViolation(reason)),
             },
         }
     }
@@ -245,7 +255,8 @@ impl fmt::Display for SledExpungeRequestShowDisplay<'_> {
         const TIME_COMPLETED: &str = "completed at";
         const GENERATION: &str = "generation";
         const LAST_ERROR: &str = "last error";
-        const STOP_REASON: &str = "stop reason";
+        const ABORT_REASON: &str = "abort reason";
+        const INVARIANT_VIOLATION_REASON: &str = "invariant violation reason";
         const WIDTH: usize = const_max_len(&[
             ID,
             RACK_ID,
@@ -254,7 +265,8 @@ impl fmt::Display for SledExpungeRequestShowDisplay<'_> {
             SERIAL_NUMBER,
             SP_SLOT,
             STATE,
-            STOP_REASON,
+            ABORT_REASON,
+            INVARIANT_VIOLATION_REASON,
             LAST_ERROR,
             POWER_OFF_OUTCOME,
             TQ_EPOCH,
@@ -298,8 +310,17 @@ impl fmt::Display for SledExpungeRequestShowDisplay<'_> {
         writeln!(f, "    {SERIAL_NUMBER:>WIDTH$}: {serial_number}")?;
         writeln!(f, "    {SP_SLOT:>WIDTH$}: {sp_slot}")?;
         writeln!(f, "    {STATE:>WIDTH$}: {state}")?;
-        if let Some(stop_reason) = stop_reason {
-            writeln!(f, "    {STOP_REASON:>WIDTH$}: {stop_reason}")?;
+        match stop_reason {
+            None => {}
+            Some(StopReason::Abort(reason)) => {
+                writeln!(f, "    {ABORT_REASON:>WIDTH$}: {reason}")?;
+            }
+            Some(StopReason::InvariantViolation(reason)) => {
+                writeln!(
+                    f,
+                    "    {INVARIANT_VIOLATION_REASON:>WIDTH$}: {reason}"
+                )?;
+            }
         }
         if let Some(last_error) = last_error {
             let last_error = last_error.unwrap_or("-");
@@ -478,12 +499,11 @@ mod tests {
                 8,
                 SledExpungeRequestState::Expunging {
                     power_off: SledExpungePowerOff::NotFound {
-                        last_known_cubby: Some(SledExpungeRecordedCubby {
-                            slot: 8,
-                            source: Source::AtCreation(Creation::Inventory),
-                        }),
+                        last_known_cubby: None,
                     },
-                    last_error: None,
+                    last_error: Some(String::from(
+                        "test last error: the sled could not be expunged",
+                    )),
                 },
             ),
             request(
@@ -550,6 +570,7 @@ mod tests {
             &requests[0],
             &requests[3],
             &requests[4],
+            &requests[7],
             &requests[8],
             &requests[9],
         ] {
