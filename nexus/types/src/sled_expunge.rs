@@ -13,6 +13,8 @@ use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SledExpungeRequestUuid;
 use omicron_uuid_kinds::SledUuid;
+use serde::Deserialize;
+use serde::Serialize;
 use sled_hardware_types::BaseboardId;
 use std::fmt;
 use trust_quorum_types::membership::TRUST_QUORUM_MIN_MEMBERS;
@@ -283,7 +285,13 @@ pub struct SledExpungeRequest {
 /// shown to operators as is, so they must not contain raw MGS or SQL errors.
 #[derive(Clone, Debug, PartialEq, Eq, strum::EnumDiscriminants)]
 #[strum_discriminants(name(SledExpungeRequestStateKind))]
-#[strum_discriminants(derive(strum::VariantArray, strum::IntoStaticStr))]
+#[strum_discriminants(derive(
+    Deserialize,
+    Serialize,
+    strum::VariantArray,
+    strum::IntoStaticStr,
+))]
+#[strum_discriminants(serde(rename_all = "snake_case"))]
 #[strum_discriminants(strum(serialize_all = "snake_case"))]
 #[strum_discriminants(doc = "The state of a sled expunge request without the \
                              data. This is what the `state` column stores.")]
@@ -343,6 +351,19 @@ impl SledExpungeRequestState {
             Self::InvariantViolation { power_off, reason: _ } => {
                 power_off.cubby()
             }
+        }
+    }
+
+    pub fn last_error(&self) -> Option<&str> {
+        match self {
+            Self::WaitingForTrustQuorum { cubby: _, last_error }
+            | Self::PoweringOff { cubby: _, last_error }
+            | Self::Expunging { power_off: _, last_error } => {
+                last_error.as_deref()
+            }
+            Self::Done { power_off: _ }
+            | Self::Aborted { cubby: _, reason: _ }
+            | Self::InvariantViolation { power_off: _, reason: _ } => None,
         }
     }
 
