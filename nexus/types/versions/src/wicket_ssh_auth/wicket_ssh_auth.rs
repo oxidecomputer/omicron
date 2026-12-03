@@ -306,20 +306,14 @@ pub struct WicketSshAuthStatus {
     #[schemars(with = "u64")]
     pub current_generation: WicketSshAuthGeneration,
 
-    /// Time at which the status was collected from each sled
-    pub status_time_collected: WicketSshAuthStatusTimeCollected,
+    /// Time at which the status began being collected from each sled
+    pub time_collection_started: DateTime<Utc>,
+
+    /// Time at which the status finished being collected from each sled
+    pub time_collection_done: DateTime<Utc>,
 
     /// Status collected from each sled
     pub sleds: BTreeMap<Uuid, WicketSshAuthStatusSled>,
-}
-
-/// Time range covering the collection of statuses from all sleds
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
-pub struct WicketSshAuthStatusTimeCollected {
-    /// Time status collection started
-    pub time_started: DateTime<Utc>,
-    /// Time status collection finished
-    pub time_done: DateTime<Utc>,
 }
 
 /// Status of `wicket` SSH authentication for a single sled

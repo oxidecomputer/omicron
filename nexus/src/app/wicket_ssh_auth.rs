@@ -11,7 +11,6 @@ use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthCreate;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthStatus;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthStatusSled;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthStatusSledLatest;
-use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthStatusTimeCollected;
 use omicron_common::api::external::CreateResult;
 use omicron_common::api::external::Error;
 use omicron_common::api::external::LookupResult;
@@ -118,10 +117,8 @@ impl super::Nexus {
 
         Ok(WicketSshAuthStatus {
             current_generation: current_wicket_ssh_auth.generation,
-            status_time_collected: WicketSshAuthStatusTimeCollected {
-                time_started: inventory.time_started,
-                time_done: inventory.time_done,
-            },
+            time_collection_started: inventory.time_started,
+            time_collection_done: inventory.time_done,
             sleds,
         })
     }
