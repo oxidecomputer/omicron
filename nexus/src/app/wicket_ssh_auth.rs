@@ -6,12 +6,12 @@
 
 use nexus_auth::context::OpContext;
 use nexus_db_queries::db::datastore::WicketSshAuthGenerationDescription;
-use nexus_types::external_api::wicket_ssh_auth::ValidatedWicketSshAuth;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuth;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthCreate;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthStatus;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthStatusSled;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthStatusSledLatest;
+use nexus_types::wicket_ssh_auth::ValidatedWicketSshAuth;
 use omicron_common::api::external::CreateResult;
 use omicron_common::api::external::Error;
 use omicron_common::api::external::LookupResult;

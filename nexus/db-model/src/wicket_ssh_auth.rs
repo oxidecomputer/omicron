@@ -6,6 +6,7 @@
 //! the database
 
 use crate::DbTypedGeneration;
+use ::nexus_types::wicket_ssh_auth::ValidatedWicketSshAuth;
 use chrono::DateTime;
 use chrono::Utc;
 use nexus_db_schema::schema::{wicket_ssh_auth, wicket_ssh_auth_key};
@@ -36,7 +37,7 @@ impl WicketSshAuth {
     pub fn initial() -> Self {
         let generation = WicketSshAuthGeneration::new();
         let (db_wicket_ssh_auth, keys) = Self::new(
-            nexus_types::ValidatedWicketSshAuth::unauthenticated(
+            ValidatedWicketSshAuth::unauthenticated(
                 "initial setting (unauthenticated)",
             ),
             generation,
@@ -62,7 +63,7 @@ impl WicketSshAuth {
     /// Returns both the primary row and any keys that need to be inserted; the
     /// list of keys may be empty.
     pub fn new(
-        wicket_ssh_auth: nexus_types::ValidatedWicketSshAuth,
+        wicket_ssh_auth: ValidatedWicketSshAuth,
         generation: WicketSshAuthGeneration,
     ) -> (Self, Vec<WicketSshAuthKey>) {
         let nexus_types::WicketSshAuthCreate { description, kind } =
