@@ -92,6 +92,8 @@ impl DataStore {
     /// Lists every unfinished sled expunge request for the `sled_expunge`
     /// background task.
     ///
+    /// Requests are returned in order of creation.
+    ///
     /// The read is paginated and not inside a transaction so it isn't
     /// necessarily a consistent snapshot. Callers must always compare-and-set
     /// against the current values.
@@ -138,6 +140,9 @@ impl DataStore {
                 requests.push(row.into_sled_expunge_request(&baseboards)?);
             }
         }
+        // We've paginated by sled ID but returning requests in order of
+        // creation is more helpful (particular for omdb).
+        requests.sort_by_key(|request| (request.time_created, request.id));
         Ok(requests)
     }
 
@@ -696,7 +701,7 @@ mod tests {
                 .insert_unique(baseboard)
                 .expect("each test baseboard is unique");
         }
-        let expected: Vec<_> = rows
+        let mut expected: Vec<_> = rows
             .iter()
             .filter(|request| {
                 !SledExpungeRequestStateKind::from(request.state).is_finished()
@@ -709,6 +714,7 @@ mod tests {
             })
             .collect();
         assert_eq!(expected.len(), 5);
+        expected.sort_by_key(|request| (request.time_created, request.id));
 
         let conn = datastore.pool_connection_for_tests().await.unwrap();
         diesel::insert_into(dsl::sled_expunge_request)
