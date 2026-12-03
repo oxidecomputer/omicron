@@ -29,7 +29,6 @@ use nexus_types::external_api::wicket_ssh_auth::WicketSshKey;
 use omicron_generation_kinds::WicketSshAuthGeneration;
 use omicron_test_utils::dev::poll::CondCheckError;
 use omicron_test_utils::dev::poll::wait_for_condition;
-use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::SledUuid;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -227,19 +226,22 @@ async fn fetch_persisted_generations(
     status
         .sleds
         .iter()
-        .map(|(sled_id, sled)| match &sled.latest {
+        .map(|sled| match &sled.latest {
             WicketSshAuthStatusSledLatest::Known {
                 persisted_generation,
                 switch_zone_status: _,
             } => (
-                SledUuid::from_untyped_uuid(*sled_id),
+                sled.sled_id,
                 WicketStatusGenerations {
                     configured: sled.configured_generation,
                     persisted: *persisted_generation,
                 },
             ),
             WicketSshAuthStatusSledLatest::Unknown => {
-                panic!("sled {sled_id} missing from inventory: {status:?}")
+                panic!(
+                    "sled {} missing from inventory: {status:?}",
+                    sled.sled_id
+                )
             }
         })
         .collect()

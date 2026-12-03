@@ -15,7 +15,6 @@ use omicron_common::api::external::CreateResult;
 use omicron_common::api::external::Error;
 use omicron_common::api::external::LookupResult;
 use omicron_generation_kinds::WicketSshAuthGeneration;
-use omicron_uuid_kinds::GenericUuid;
 
 impl super::Nexus {
     pub async fn wicket_ssh_auth_insert(
@@ -104,14 +103,13 @@ impl super::Nexus {
                     }
                 };
 
-                let status = WicketSshAuthStatusSled {
+                WicketSshAuthStatusSled {
+                    sled_id,
                     configured_generation: bp_sled_config
                         .wicket_ssh_auth
                         .generation,
                     latest,
-                };
-
-                (sled_id.into_untyped_uuid(), status)
+                }
             })
             .collect();
 

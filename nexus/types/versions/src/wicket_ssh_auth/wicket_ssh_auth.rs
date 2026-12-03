@@ -9,11 +9,11 @@ use chrono::DateTime;
 use chrono::Utc;
 use omicron_common::api::external::Error;
 use omicron_generation_kinds::WicketSshAuthGeneration;
+use omicron_uuid_kinds::SledUuid;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use slog_error_chain::InlineErrorChain;
 use ssh_key::AuthorizedKeys;
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -307,12 +307,16 @@ pub struct WicketSshAuthStatus {
     pub time_collection_done: DateTime<Utc>,
 
     /// Status collected from each sled
-    pub sleds: BTreeMap<Uuid, WicketSshAuthStatusSled>,
+    pub sleds: Vec<WicketSshAuthStatusSled>,
 }
 
 /// Status of `wicket` SSH authentication for a single sled
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 pub struct WicketSshAuthStatusSled {
+    /// ID of this sled
+    #[schemars(with = "Uuid")]
+    pub sled_id: SledUuid,
+
     /// The generation that the control plane has configured for this sled
     ///
     /// This generation may be behind the overall system generation if the
