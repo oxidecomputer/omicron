@@ -15,10 +15,12 @@ use iddqd::IdOrdMap;
 use nexus_db_schema::schema::sled_expunge_request;
 use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
 use nexus_types::sled_expunge::SledExpungePowerOff;
+use nexus_types::sled_expunge::SledExpungePowerOffOutcome;
 use nexus_types::sled_expunge::SledExpungePowerOffProgress;
 use nexus_types::sled_expunge::SledExpungeRecordedCubby;
 use nexus_types::sled_expunge::SledExpungeRequestState;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
+use nexus_types::sled_expunge::SledExpungeRequestTransition;
 use nexus_types::sled_expunge::SledExpungeSpSlotSource;
 use omicron_common::api::external::Error;
 use omicron_generation_kinds::SledExpungeRequestGeneration;
@@ -207,13 +209,106 @@ impl_enum_type!(
 
 impl From<SledExpungePowerOff> for DbSledExpungePowerOffOutcome {
     fn from(power_off: SledExpungePowerOff) -> Self {
-        match power_off {
-            SledExpungePowerOff::PoweredOff { cubby: _ } => Self::PoweredOff,
-            SledExpungePowerOff::AlreadyOff { cubby: _ } => Self::AlreadyOff,
-            SledExpungePowerOff::NotFound { last_known_cubby: _ } => {
-                Self::NotFound
-            }
+        Self::from(SledExpungePowerOffOutcome::from(power_off))
+    }
+}
+
+impl From<SledExpungePowerOffOutcome> for DbSledExpungePowerOffOutcome {
+    fn from(outcome: SledExpungePowerOffOutcome) -> Self {
+        match outcome {
+            SledExpungePowerOffOutcome::PoweredOff => Self::PoweredOff,
+            SledExpungePowerOffOutcome::AlreadyOff => Self::AlreadyOff,
+            SledExpungePowerOffOutcome::NotFound => Self::NotFound,
         }
+    }
+}
+
+/// The columns changed by an update to a request row other than `time_modified`
+/// and `generation`.
+///
+/// For each field, `None` means the respective column is unchanged. For fields
+/// which support it, `Some(None)` means the column is set to NULL.
+///
+/// See `update_at_generation_read` in nexus-db-queries for where `time_modified`
+/// and `generation` are updated.
+#[derive(AsChangeset, Clone, Debug, Default, PartialEq, Eq)]
+#[diesel(table_name = sled_expunge_request)]
+pub struct SledExpungeRequestChanges {
+    state: Option<DbSledExpungeRequestState>,
+    power_off_outcome: Option<DbSledExpungePowerOffOutcome>,
+    stop_reason: Option<Option<String>>,
+    last_error: Option<Option<String>>,
+    time_state_updated: Option<DateTime<Utc>>,
+    sp_slot: Option<Option<SpMgsSlot>>,
+    sp_slot_source: Option<Option<DbSledExpungeSpSlotSource>>,
+}
+
+impl SledExpungeRequestChanges {
+    /// Creates a new changeset from the provided transition.
+    ///
+    /// All transitions:
+    ///
+    /// * Clear `last_error`.
+    /// * Set `time_state_updated` to `now` (which is also what `time_modified`
+    ///   is set to).
+    ///
+    /// Writes that aren't transitions, such as recording an error or a cubby,
+    /// do not update `time_state_updated`.
+    pub fn for_transition(
+        transition: SledExpungeRequestTransition,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let state = DbSledExpungeRequestState::from(transition.target_kind());
+        let (power_off_outcome, stop_reason) = match transition {
+            SledExpungeRequestTransition::ToPoweringOff => (None, None),
+            SledExpungeRequestTransition::ToExpunging { outcome } => {
+                (Some(DbSledExpungePowerOffOutcome::from(outcome)), None)
+            }
+            SledExpungeRequestTransition::Done => (None, None),
+            SledExpungeRequestTransition::Abort { reason } => {
+                (None, Some(reason))
+            }
+            SledExpungeRequestTransition::InvariantViolation { reason } => {
+                (None, Some(reason))
+            }
+        };
+        Self {
+            state: Some(state),
+            power_off_outcome,
+            stop_reason: Some(stop_reason),
+            last_error: Some(None),
+            time_state_updated: Some(now),
+            sp_slot: None,
+            sp_slot_source: None,
+        }
+    }
+
+    /// Creates a new changeset that only sets `last_error` and otherwise leaves
+    /// the state alone.
+    pub fn for_last_error(last_error: String) -> Self {
+        Self { last_error: Some(Some(last_error)), ..Self::default() }
+    }
+
+    /// Creates a new changeset that only sets the recorded cubby and otherwise
+    /// leaves the state alone.
+    pub fn for_recorded_cubby(cubby: SledExpungeRecordedCubby) -> Self {
+        Self {
+            sp_slot: Some(Some(SpMgsSlot::from(cubby.slot))),
+            sp_slot_source: Some(Some(DbSledExpungeSpSlotSource::from(
+                cubby.source,
+            ))),
+            ..Self::default()
+        }
+    }
+
+    /// Creates a new changeset that only sets `time_state_updated` and
+    /// otherwise leaves the state alone.
+    ///
+    /// This is only used by tests for backdating timestamps. Production code
+    /// should not use it.
+    #[cfg(feature = "testing")]
+    pub fn for_time_state_updated(time_state_updated: DateTime<Utc>) -> Self {
+        Self { time_state_updated: Some(time_state_updated), ..Self::default() }
     }
 }
 
