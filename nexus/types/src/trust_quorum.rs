@@ -444,12 +444,13 @@ pub fn check_trust_quorum_allows_expunge(
     }
 }
 
-/// Whether the trust quorum configuration that removes a sled
-/// has taken effect.
+/// Whether the trust quorum reconfiguration that removes a sled has taken
+/// effect.
 ///
-/// Once it is past `Preparing` it can't abort, and the sled can't be added back
-/// while its expunge request is unfinished. So if the TQ config is past
-/// `Preparing`, the sled has been irrevocably removed.
+/// Once the trust quorum reconfiguration is past `Preparing` it can't abort,
+/// and the sled can't be added back while its expunge request is unfinished. So
+/// if the TQ config is past `Preparing`, the sled has been irrevocably removed
+/// from the trust quorum.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum SledTqRemovalStatus {
@@ -480,7 +481,7 @@ impl SledTqRemovalStatus {
             TrustQuorumConfigState::Aborted => {
                 // TODO: make invalid states unrepresentable for
                 // removal_config.abort_reason? Currently this is enforced by a
-                // CHECK constraint in the DB.
+                // CHECK constraint in the DB. See #11986.
                 let reason =
                     removal_config.abort_reason.clone().ok_or_else(|| {
                         Error::internal_error(format!(

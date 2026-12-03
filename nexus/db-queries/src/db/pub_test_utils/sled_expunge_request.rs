@@ -79,53 +79,85 @@ fn sled_expunge_request_with_state(
     }
 }
 
-pub(crate) fn new_sled_expunge_request(
-    rack_id: RackUuid,
-    sled_id: SledUuid,
-    hw_baseboard_id: DbBaseboardUuid,
-    tq_epoch: Epoch,
-    state: SledExpungeRequestStateKind,
-) -> DbSledExpungeRequest {
-    new_sled_expunge_request_with_sp_slot(
-        rack_id,
-        sled_id,
-        hw_baseboard_id,
-        Some(TEST_SP_SLOT),
-        tq_epoch,
-        state,
-    )
+/// A sled expunge request for a test.
+///
+/// Tests can use this to:
+///
+/// * Build corresponding DB rows.
+/// * Insert into the DB.
+///
+/// To change the defaults, use FRU syntax with `..TestSledExpungeRequest::new()`.
+pub struct TestSledExpungeRequest {
+    pub rack_id: RackUuid,
+    pub sled_id: SledUuid,
+    pub sp_slot: Option<u16>,
+    pub tq_epoch: Epoch,
+    pub state: SledExpungeRequestStateKind,
 }
 
-/// Build a sled expunge request row in the given state, optionally recording
-/// the given slot as the sled's cubby.
-///
-/// A real request also records the location the cubby number came from. But
-/// that is only for debugging and not used as part of any decision making, so
-/// this helper always records the source as inventory (which is the most common
-/// situation).
-pub(crate) fn new_sled_expunge_request_with_sp_slot(
-    rack_id: RackUuid,
-    sled_id: SledUuid,
-    hw_baseboard_id: DbBaseboardUuid,
-    sp_slot: Option<u16>,
-    tq_epoch: Epoch,
-    state: SledExpungeRequestStateKind,
-) -> DbSledExpungeRequest {
-    let cubby = sp_slot.map(|slot| SledExpungeRecordedCubby {
-        slot,
-        source: SledExpungeSpSlotSource::AtCreation(
-            SledExpungeCreationSpSlotSource::Inventory,
-        ),
-    });
-    let request = DbSledExpungeRequest::new(
-        rack_id,
-        sled_id,
-        hw_baseboard_id,
-        cubby,
-        tq_epoch,
-    )
-    .expect("test epoch fits in the database");
-    sled_expunge_request_with_state(request, state)
+impl TestSledExpungeRequest {
+    /// Return a new test request with:
+    ///
+    /// * A new rack ID.
+    /// * A new sled ID.
+    /// * The recorded cubby being [`TEST_SP_SLOT`].
+    pub fn new(tq_epoch: Epoch, state: SledExpungeRequestStateKind) -> Self {
+        Self {
+            rack_id: RackUuid::new_v4(),
+            sled_id: SledUuid::new_v4(),
+            sp_slot: Some(TEST_SP_SLOT),
+            tq_epoch,
+            state,
+        }
+    }
+
+    /// Build a sled expunge request row in the given state, optionally
+    /// recording the given slot as the sled's cubby.
+    ///
+    /// A real request also records the location the cubby number came from.
+    /// But that is only for debugging and not used as part of any decision
+    /// making, so this helper always records the source as inventory (which is
+    /// the most common situation).
+    pub(crate) fn build(
+        &self,
+        hw_baseboard_id: DbBaseboardUuid,
+    ) -> DbSledExpungeRequest {
+        let cubby = self.sp_slot.map(|slot| SledExpungeRecordedCubby {
+            slot,
+            source: SledExpungeSpSlotSource::AtCreation(
+                SledExpungeCreationSpSlotSource::Inventory,
+            ),
+        });
+        let request = DbSledExpungeRequest::new(
+            self.rack_id,
+            self.sled_id,
+            hw_baseboard_id,
+            cubby,
+            self.tq_epoch,
+        )
+        .expect("test epoch fits in the database");
+        sled_expunge_request_with_state(request, self.state)
+    }
+
+    pub async fn insert(
+        &self,
+        datastore: &DataStore,
+        baseboard_id: &BaseboardId,
+    ) -> SledExpungeRequest {
+        let baseboard =
+            ensure_hw_baseboard_id(datastore, baseboard_id.clone()).await;
+        let conn = datastore
+            .pool_connection_for_tests()
+            .await
+            .expect("got a database connection");
+        let row = diesel::insert_into(dsl::sled_expunge_request)
+            .values(self.build(baseboard.id()))
+            .returning(DbSledExpungeRequest::as_returning())
+            .get_result_async(&*conn)
+            .await
+            .expect("inserted a sled expunge request");
+        decode(row, baseboard)
+    }
 }
 
 pub(crate) fn decode(
@@ -149,95 +181,6 @@ pub(crate) fn decode_with_baseboard_of(
             serial_number: request.baseboard_id.serial_number.clone(),
         },
     )
-}
-
-pub async fn insert_sled_expunge_request(
-    datastore: &DataStore,
-    rack_id: RackUuid,
-    baseboard_id: BaseboardId,
-    tq_epoch: Epoch,
-    state: SledExpungeRequestStateKind,
-) -> SledExpungeRequest {
-    let baseboard = ensure_hw_baseboard_id(datastore, baseboard_id).await;
-    insert_request(
-        datastore,
-        new_sled_expunge_request(
-            rack_id,
-            SledUuid::new_v4(),
-            baseboard.id(),
-            tq_epoch,
-            state,
-        ),
-        baseboard,
-    )
-    .await
-}
-
-pub async fn insert_sled_expunge_request_for_sled(
-    datastore: &DataStore,
-    rack_id: RackUuid,
-    sled_id: SledUuid,
-    baseboard_id: &BaseboardId,
-    tq_epoch: Epoch,
-    state: SledExpungeRequestStateKind,
-) -> SledExpungeRequest {
-    let baseboard =
-        ensure_hw_baseboard_id(datastore, baseboard_id.clone()).await;
-    insert_request(
-        datastore,
-        new_sled_expunge_request(
-            rack_id,
-            sled_id,
-            baseboard.id(),
-            tq_epoch,
-            state,
-        ),
-        baseboard,
-    )
-    .await
-}
-
-pub async fn insert_sled_expunge_request_with_sp_slot(
-    datastore: &DataStore,
-    rack_id: RackUuid,
-    baseboard_id: &BaseboardId,
-    sp_slot: Option<u16>,
-    tq_epoch: Epoch,
-    state: SledExpungeRequestStateKind,
-) -> SledExpungeRequest {
-    let baseboard =
-        ensure_hw_baseboard_id(datastore, baseboard_id.clone()).await;
-    insert_request(
-        datastore,
-        new_sled_expunge_request_with_sp_slot(
-            rack_id,
-            SledUuid::new_v4(),
-            baseboard.id(),
-            sp_slot,
-            tq_epoch,
-            state,
-        ),
-        baseboard,
-    )
-    .await
-}
-
-async fn insert_request(
-    datastore: &DataStore,
-    request: DbSledExpungeRequest,
-    baseboard: HwBaseboardId,
-) -> SledExpungeRequest {
-    let conn = datastore
-        .pool_connection_for_tests()
-        .await
-        .expect("got a database connection");
-    let row = diesel::insert_into(dsl::sled_expunge_request)
-        .values(request)
-        .returning(DbSledExpungeRequest::as_returning())
-        .get_result_async(&*conn)
-        .await
-        .expect("inserted a sled expunge request");
-    decode(row, baseboard)
 }
 
 /// Moves `time_modified` and `time_state_updated` an hour into the past, so
