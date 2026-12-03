@@ -9,7 +9,8 @@ use crate::DbTypedGeneration;
 use chrono::DateTime;
 use chrono::Utc;
 use nexus_db_schema::schema::{wicket_ssh_auth, wicket_ssh_auth_key};
-use nexus_types::external_api::wicket_ssh_auth as nexus_types;
+use nexus_types::external_api::wicket_ssh_auth as nexus_external;
+use nexus_types::wicket_ssh_auth::ValidatedWicketSshAuth;
 use omicron_common::now_db_precision;
 use omicron_generation_kinds::WicketSshAuthGeneration;
 use omicron_generation_kinds::WicketSshAuthGenerationKind;
@@ -36,7 +37,7 @@ impl WicketSshAuth {
     pub fn initial() -> Self {
         let generation = WicketSshAuthGeneration::new();
         let (db_wicket_ssh_auth, keys) = Self::new(
-            nexus_types::ValidatedWicketSshAuth::unauthenticated(
+            ValidatedWicketSshAuth::unauthenticated(
                 "initial setting (unauthenticated)",
             ),
             generation,
@@ -62,16 +63,16 @@ impl WicketSshAuth {
     /// Returns both the primary row and any keys that need to be inserted; the
     /// list of keys may be empty.
     pub fn new(
-        wicket_ssh_auth: nexus_types::ValidatedWicketSshAuth,
+        wicket_ssh_auth: ValidatedWicketSshAuth,
         generation: WicketSshAuthGeneration,
     ) -> (Self, Vec<WicketSshAuthKey>) {
-        let nexus_types::WicketSshAuthCreate { description, kind } =
+        let nexus_external::WicketSshAuthCreate { description, kind } =
             wicket_ssh_auth.into_inner();
         let (allow_support_keys, operator_keys) = match kind {
-            nexus_types::WicketSshAuthKind::Unauthenticated => {
+            nexus_external::WicketSshAuthKind::Unauthenticated => {
                 (None, Vec::new())
             }
-            nexus_types::WicketSshAuthKind::PublicKeys {
+            nexus_external::WicketSshAuthKind::PublicKeys {
                 authorized_keys,
                 allow_support_keys,
             } => {
@@ -107,18 +108,18 @@ impl WicketSshAuth {
     /// appropriate generation of keys via [`WicketSshAuthKey`].
     pub fn to_wicket_ssh_auth_without_operator_keys(
         &self,
-    ) -> nexus_types::WicketSshAuth {
+    ) -> nexus_external::WicketSshAuth {
         let kind = match self.allow_support_keys {
-            None => nexus_types::WicketSshAuthKind::Unauthenticated,
+            None => nexus_external::WicketSshAuthKind::Unauthenticated,
             Some(allow_support_keys) => {
-                nexus_types::WicketSshAuthKind::PublicKeys {
+                nexus_external::WicketSshAuthKind::PublicKeys {
                     authorized_keys: Vec::new(),
                     allow_support_keys,
                 }
             }
         };
 
-        nexus_types::WicketSshAuth {
+        nexus_external::WicketSshAuth {
             generation: self.generation.into(),
             kind,
             time_created: self.time_created,
@@ -135,7 +136,7 @@ pub struct WicketSshAuthKey {
     pub description: String,
 }
 
-impl From<WicketSshAuthKey> for nexus_types::WicketSshKey {
+impl From<WicketSshAuthKey> for nexus_external::WicketSshKey {
     fn from(value: WicketSshAuthKey) -> Self {
         Self { key: value.authorized_key, description: value.description }
     }

@@ -667,7 +667,6 @@ pub mod path_params {
 }
 
 pub mod wicket_ssh_auth {
-    pub use crate::v2026_12_02_01::wicket_ssh_auth::ValidatedWicketSshAuth;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuth;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthCreate;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthKind;
