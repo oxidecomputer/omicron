@@ -65,6 +65,9 @@ sled-agent-types.workspace = true
 omicron-workspace-hack.workspace = true
 tufaceous-artifact.workspace = true
 
+[features]
+testing = []
+
 [dev-dependencies]
 camino-tempfile.workspace = true
 expectorate.workspace = true
