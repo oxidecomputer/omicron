@@ -593,7 +593,7 @@ mod tests {
                 .expect("found closing delimiter for algorithm");
             doc_algorithms.insert(&remainder[..end]);
 
-            remainder = &remainder[end+1..];
+            remainder = &remainder[end + 1..];
 
             // we should either see a ", " to the next algorith, or a "." if
             // this is the end.
