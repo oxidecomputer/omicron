@@ -12,9 +12,13 @@ chrono.workspace = true
 clap.workspace = true
 humantime.workspace = true
 nexus-fm-simulation.workspace = true
+nonempty.workspace = true
 omicron-workspace-hack.workspace = true
+sapling-renderdag.workspace = true
 shell-words.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 assert_matches.workspace = true
+proptest.workspace = true
+test-strategy.workspace = true

@@ -4223,8 +4223,12 @@ dependencies = [
  "clap",
  "humantime",
  "nexus-fm-simulation",
+ "nonempty",
  "omicron-workspace-hack",
+ "proptest",
+ "sapling-renderdag",
  "shell-words",
+ "test-strategy",
  "thiserror 2.0.18",
 ]
 
