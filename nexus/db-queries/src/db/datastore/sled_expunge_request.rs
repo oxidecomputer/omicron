@@ -198,8 +198,13 @@ impl DataStore {
             .collect()
     }
 
-    // TODO-RAINCLAUDE: Lists every sled expunge request, finished or not, in
-    // order of creation. omdb uses this so that it doesn't have to paginate.
+    /// Lists all sled expunge requests.
+    ///
+    /// Requests are returned in order of creation.
+    ///
+    /// The read is paginated and not inside a transaction so it isn't
+    /// necessarily a consistent snapshot. This is fine because every write to a
+    /// request is a compare-and-swap on the generation number.
     pub async fn sled_expunge_request_list_batched(
         &self,
         opctx: &OpContext,

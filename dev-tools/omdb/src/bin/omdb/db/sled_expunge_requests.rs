@@ -120,8 +120,6 @@ impl fmt::Display for RecordedCubbyDisplay<'_> {
     }
 }
 
-// TODO-RAINCLAUDE: Why a finished request stopped without being done. Each
-// variant has its own label in `show`.
 enum StopReason<'a> {
     Abort(&'a str),
     InvariantViolation(&'a str),
