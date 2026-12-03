@@ -66,7 +66,7 @@ pub(crate) async fn remove_local_storage_allocation(
 
     let sled_agent_client = {
         let log = log.new(o!("SledAgent" => sled_id.to_string()));
-        sled_agent_client::Client::new(&sled_agent_url, log)
+        sled_agent_client::Client::new(&sled_agent_url, log)?
     };
 
     // Ensure that the local storage is deleted
