@@ -10,8 +10,17 @@ a power-off with no MGS for the rack:
 a power-off that failed in every way, with repeats:
   Nexus could not power off this sled (a management gateway could not reach the sled's service processor; a management gateway did not confirm the power-off; a management gateway found another baseboard in the cubby; a request to a management gateway for the sled's state failed). Nexus will keep retrying.
 
-a power-off with no recorded cubby:
-  This sled was not found when the request was created, so Nexus does not know which cubby to power off.
+a sled absent at creation, with no usable ignition list:
+  This sled was not found when the request was created, and Nexus cannot yet confirm that it is still gone. Confirming this needs the rack's ignition state, but no management gateway could read it. Nexus will keep retrying.
+
+a sled not in its recorded cubby, with no usable ignition list:
+  Nexus did not find this sled in cubby 3, where it was last known to be, and cannot yet confirm that it is gone from the rack. Confirming this needs the rack's ignition state, but no management gateway could read it. Nexus will keep retrying.
+
+a sled absent at creation, with one unidentified cubby:
+  This sled was not found when the request was created, and Nexus cannot yet confirm that it is still gone: the baseboard in sled cubby 2 could not be identified, so the sled may still be running in it. Nexus will keep retrying.
+
+a sled not in its recorded cubby, with an unidentified cubby of each kind:
+  Nexus did not find this sled in cubby 3, where it was last known to be, and cannot yet confirm that it is gone from the rack: the baseboards in sled cubbies 2, 5, 9 could not be identified, so the sled may still be running in one of them. Nexus will keep retrying.
 
 a missing removal configuration:
   This request's rack membership change (version 2) could not be found, so the sled was not expunged. Contact Oxide support.

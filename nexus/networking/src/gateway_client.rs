@@ -10,6 +10,7 @@ use iddqd::IdHashMap;
 use iddqd::IdOrdMap;
 use nexus_types::sled_expunge::CubbyUnidentified;
 use nexus_types::sled_expunge::MgsPowerOffFailure;
+use nexus_types::sled_expunge::SledCubbyIgnition;
 use omicron_common::backoff::{self, BackoffError};
 use omicron_common::http_client::internal_http_client;
 use omicron_uuid_kinds::RackUuid;
@@ -151,6 +152,46 @@ impl GatewayClient {
             serial_number: state.serial_number,
         };
         Ok(SpReading { baseboard_id, power_state: state.power_state })
+    }
+
+    // TODO-RAINCLAUDE: Fetches the sled cubbies' entries in this MGS's
+    // ignition list, in the order MGS returned them. A cubby that MGS lists
+    // more than once is returned more than once, so that the caller can reject
+    // the list.
+    pub async fn fetch_sled_cubby_ignition(
+        &self,
+        log: &Logger,
+    ) -> Result<Vec<SledCubbyIgnition>, String> {
+        match self.client.ignition_list().await {
+            Ok(response) => {
+                info!(
+                    log,
+                    "fetched the rack's ignition state";
+                    "mgs_addr" => %self.addr,
+                );
+                Ok(response
+                    .into_inner()
+                    .into_iter()
+                    .filter_map(|info| match info.id.typ {
+                        SpType::Sled => Some(SledCubbyIgnition {
+                            slot: info.id.slot,
+                            ignition: info.details,
+                        }),
+                        SpType::Switch | SpType::Power => None,
+                    })
+                    .collect())
+            }
+            Err(error) => {
+                let error = InlineErrorChain::new(&error).to_string();
+                warn!(
+                    log,
+                    "failed to fetch the rack's ignition state";
+                    "mgs_addr" => %self.addr,
+                    "error" => &error,
+                );
+                Err(error)
+            }
+        }
     }
 
     /// Sends an ignition power-off to the sled in sled cubby `slot` through

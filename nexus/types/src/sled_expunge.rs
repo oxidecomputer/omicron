@@ -9,7 +9,11 @@ use crate::internal_api::background::SledExpungeMgsPowerOffFailure;
 use crate::internal_api::background::SledPoweredDown;
 use chrono::DateTime;
 use chrono::Utc;
+use gateway_types::ignition::SpIgnition;
+use gateway_types::ignition::SpIgnitionSystemType;
+use iddqd::IdOrdItem;
 use iddqd::IdOrdMap;
+use iddqd::id_upcast;
 use omicron_common::api::external::Error;
 use omicron_generation_kinds::SledExpungeRequestGeneration;
 use omicron_uuid_kinds::DbBaseboardUuid;
@@ -786,6 +790,139 @@ impl SledExpungeRequestTransition {
     }
 }
 
+// TODO-RAINCLAUDE: Why the rack-wide scan could not identify the baseboard in a
+// sled cubby. `ReadFailed` means every `sp_get` of the cubby failed, and
+// `reason` is the failure from the MGS whose ignition list the scan used.
+// `UnexpectedSystemType` means the ignition list reported a sidecar or PSC in a
+// sled cubby, so the scan doesn't trust the list for that cubby. Only the scan
+// reads ignition system types, so powering off never produces
+// `UnexpectedSystemType`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RackScanCubbyUnidentified {
+    ReadFailed { reason: CubbyUnidentified },
+    UnexpectedSystemType { system_type: SpIgnitionSystemType },
+}
+
+impl fmt::Display for RackScanCubbyUnidentified {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReadFailed { reason } => write!(f, "{reason}"),
+            Self::UnexpectedSystemType { system_type } => {
+                write!(f, "ignition reports system type ")?;
+                match system_type {
+                    SpIgnitionSystemType::Gimlet => write!(f, "gimlet")?,
+                    SpIgnitionSystemType::Cosmo => write!(f, "cosmo")?,
+                    SpIgnitionSystemType::Sidecar => write!(f, "sidecar")?,
+                    SpIgnitionSystemType::Psc => write!(f, "PSC")?,
+                    SpIgnitionSystemType::Unknown { id } => {
+                        write!(f, "unknown (id {id})")?
+                    }
+                }
+                write!(f, "; not identified")
+            }
+        }
+    }
+}
+
+// TODO-RAINCLAUDE: One sled cubby's entry in an MGS's ignition list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SledCubbyIgnition {
+    pub slot: u16,
+    pub ignition: SpIgnition,
+}
+
+// TODO-RAINCLAUDE: The baseboard that was read in a sled cubby.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SledCubbyBaseboard {
+    pub slot: u16,
+    pub baseboard_id: BaseboardId,
+}
+
+impl IdOrdItem for SledCubbyBaseboard {
+    type Key<'a> = u16;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.slot
+    }
+
+    id_upcast!();
+}
+
+// TODO-RAINCLAUDE: A sled cubby whose baseboard could not be identified, and
+// why.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct UnidentifiedCubby {
+    pub slot: u16,
+    pub reason: RackScanCubbyUnidentified,
+}
+
+impl IdOrdItem for UnidentifiedCubby {
+    type Key<'a> = u16;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.slot
+    }
+
+    id_upcast!();
+}
+
+// TODO-RAINCLAUDE: A set of sled cubbies whose baseboard could not be
+// identified.
+//
+// The set is never empty, so a result that says the sled couldn't be ruled out
+// always names at least one cubby that could hold it. Both `new` and
+// deserializing enforce this.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(
+    try_from = "IdOrdMap<UnidentifiedCubby>",
+    into = "IdOrdMap<UnidentifiedCubby>"
+)]
+pub struct SledExpungeUnidentifiedCubbies(IdOrdMap<UnidentifiedCubby>);
+
+impl SledExpungeUnidentifiedCubbies {
+    pub fn new(
+        cubbies: IdOrdMap<UnidentifiedCubby>,
+    ) -> Result<Self, NoUnidentifiedCubbiesError> {
+        if cubbies.is_empty() {
+            Err(NoUnidentifiedCubbiesError)
+        } else {
+            Ok(Self(cubbies))
+        }
+    }
+
+    // TODO-RAINCLAUDE: Returns the number of cubbies in the set, which is never
+    // zero. There's no `is_empty`, because the set is never empty.
+    #[expect(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &UnidentifiedCubby> {
+        self.0.iter()
+    }
+}
+
+impl TryFrom<IdOrdMap<UnidentifiedCubby>> for SledExpungeUnidentifiedCubbies {
+    type Error = NoUnidentifiedCubbiesError;
+
+    fn try_from(
+        cubbies: IdOrdMap<UnidentifiedCubby>,
+    ) -> Result<Self, Self::Error> {
+        Self::new(cubbies)
+    }
+}
+
+impl From<SledExpungeUnidentifiedCubbies> for IdOrdMap<UnidentifiedCubby> {
+    fn from(cubbies: SledExpungeUnidentifiedCubbies) -> Self {
+        cubbies.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a list of unidentified sled cubbies must not be empty")]
+pub struct NoUnidentifiedCubbiesError;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1005,5 +1142,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    // --- Unidentified cubbies ---
+
+    #[test]
+    fn test_sled_expunge_unidentified_cubbies_non_empty() {
+        assert_eq!(
+            SledExpungeUnidentifiedCubbies::new(IdOrdMap::new()),
+            Err(NoUnidentifiedCubbiesError),
+        );
+        let error = serde_json::from_str::<SledExpungeUnidentifiedCubbies>(
+            "[]",
+        )
+        .expect_err(
+            "an empty list of unidentified cubbies does not deserialize",
+        );
+        assert_eq!(
+            error.to_string(),
+            "a list of unidentified sled cubbies must not be empty",
+        );
     }
 }
