@@ -74,9 +74,8 @@ impl BackgroundTask for SwitchPortSettingsManager {
             let mut status = SwitchPortSettingsManagerStatus::default();
 
             // TODO: https://github.com/oxidecomputer/omicron/issues/3090
-            // Here we're iterating over racks because that's technically the correct thing to do,
-            // but our logic for pulling switch ports and their related configurations
-            // *isn't* per-rack, so that's something we'll need to revisit in the future.
+            // BFD sessions, service zone NAT entries and the infra IP range
+            // aren't per-rack yet, so every rack gets the same for now.
             for rack in &racks {
                 let rack_id = rack.id().to_string();
                 let log = log.new(slog::o!("rack_id" => rack_id));
@@ -103,6 +102,7 @@ impl BackgroundTask for SwitchPortSettingsManager {
 
                 let scrimlet_clients = sleds
                     .into_iter()
+                    .filter(|s| s.rack_id() == rack.id())
                     .filter(|s| s.is_scrimlet())
                     .map(|s| {
                         sled_agent_client::Client::new_with_client(
@@ -120,6 +120,7 @@ impl BackgroundTask for SwitchPortSettingsManager {
                     &self.datastore,
                     opctx,
                     &log,
+                    rack.id(),
                     rack.rack_subnet,
                 )
                 .await
@@ -230,7 +231,11 @@ impl BackgroundTask for SwitchPortSettingsManager {
                 //   something is broken so we don't do anything.
                 let bootstore_needs_update = match self
                     .datastore
-                    .get_latest_bootstore_config(opctx, NETWORK_KEY.into())
+                    .get_latest_bootstore_config(
+                        opctx,
+                        rack.id(),
+                        NETWORK_KEY.into(),
+                    )
                     .await
                 {
                     Ok(Some(BootstoreConfig { data, .. })) => {
@@ -310,6 +315,7 @@ impl BackgroundTask for SwitchPortSettingsManager {
                     let generation = match self.datastore
                         .try_bump_bootstore_generation(
                             opctx,
+                            rack.id(),
                             NETWORK_KEY.into(),
                             expected_generation,
                         )
@@ -398,6 +404,7 @@ impl BackgroundTask for SwitchPortSettingsManager {
                             ),
                             time_created: chrono::Utc::now(),
                             time_deleted: None,
+                            rack_id: rack.id().into(),
                         };
                         if let Err(e) = self.datastore.ensure_bootstore_config(opctx, config.clone()).await {
                             // if this fails, worst case scenario is that we will send the bootstore
