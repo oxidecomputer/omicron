@@ -217,7 +217,8 @@ impl DataStore {
     /// order:
     ///
     /// 1. Check that the sled exists.
-    /// 2. Check that the sled's serial number was acknowledged.
+    /// 2. Check that the sled's serial number was acknowledged by the
+    ///    operator.
     /// 3. Check for an unfinished request for this sled ID. (If there is
     ///    one, then return it.)
     /// 4. Check that the sled is in service (whether provisionable or not)
@@ -352,7 +353,8 @@ impl DataStore {
         }
 
         // 4. Check that the sled is in service and active.
-        let (policy, state) = (sled.policy(), sled.state().into());
+        let policy = sled.policy();
+        let state = sled.state().into();
         if !is_sled_expungeable(policy, state) {
             let latest_finished =
                 Self::sled_expunge_request_latest_finished_for_sled_conn(
@@ -2197,6 +2199,9 @@ mod tests {
         }
 
         for &(conditions, expect) in cases {
+            // Note that each case starts with a new rack ID, which effectively
+            // provides a clean slate -- there are no data dependencies between
+            // the cases.
             let setup = CaseSetup::new(&db, conditions).await;
             let fixture = &setup.fixture;
             let input = setup.input(db.opctx(), conditions);
