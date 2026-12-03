@@ -345,6 +345,24 @@ impl SledExpungeRequestState {
             }
         }
     }
+
+    pub fn settled_power_off(&self) -> Option<SledExpungePowerOff> {
+        match self {
+            Self::WaitingForTrustQuorum { cubby: _, last_error: _ }
+            | Self::PoweringOff { cubby: _, last_error: _ }
+            | Self::Aborted { cubby: _, reason: _ }
+            | Self::InvariantViolation {
+                power_off: SledExpungePowerOffProgress::Pending { cubby: _ },
+                reason: _,
+            } => None,
+            Self::Expunging { power_off, last_error: _ }
+            | Self::Done { power_off }
+            | Self::InvariantViolation {
+                power_off: SledExpungePowerOffProgress::Settled(power_off),
+                reason: _,
+            } => Some(*power_off),
+        }
+    }
 }
 
 impl SledExpungeRequestStateKind {
@@ -452,9 +470,26 @@ pub enum SledExpungeCreationSpSlotSource {
     LiveScan,
 }
 
+impl fmt::Display for SledExpungeSpSlotSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::AtCreation(SledExpungeCreationSpSlotSource::Inventory) => {
+                "inventory"
+            }
+            Self::AtCreation(SledExpungeCreationSpSlotSource::LiveScan) => {
+                "live_scan"
+            }
+            Self::FoundAfterAbsent => "found_after_absent",
+            Self::Relocated => "relocated",
+        })
+    }
+}
+
 /// How the powering-off step settled.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, strum::EnumDiscriminants)]
 #[strum_discriminants(name(SledExpungePowerOffOutcome))]
+#[strum_discriminants(derive(strum::VariantArray, strum::IntoStaticStr))]
+#[strum_discriminants(strum(serialize_all = "snake_case"))]
 #[strum_discriminants(doc = "[`SledExpungePowerOff`] without associated data.")]
 pub enum SledExpungePowerOff {
     /// The sled was found powered on in the cubby, and the cubby's Ignition
@@ -481,6 +516,10 @@ impl SledExpungePowerOff {
             }
             Self::NotFound { last_known_cubby } => *last_known_cubby,
         }
+    }
+
+    pub fn label(&self) -> &'static str {
+        SledExpungePowerOffOutcome::from(self).label()
     }
 }
 
@@ -562,6 +601,12 @@ impl SledExpungeCreationPresence {
             }
             Self::Absent => None,
         }
+    }
+}
+
+impl SledExpungePowerOffOutcome {
+    pub fn label(&self) -> &'static str {
+        self.into()
     }
 }
 

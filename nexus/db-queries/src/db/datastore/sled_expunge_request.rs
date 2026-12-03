@@ -198,6 +198,43 @@ impl DataStore {
             .collect()
     }
 
+    /// Lists all sled expunge requests.
+    ///
+    /// Requests are returned in order of creation.
+    ///
+    /// The read is paginated and not inside a transaction so it isn't
+    /// necessarily a consistent snapshot. This is fine because every write to a
+    /// request is a compare-and-swap on the generation number.
+    pub async fn sled_expunge_request_list_batched(
+        &self,
+        opctx: &OpContext,
+    ) -> ListResultVec<SledExpungeRequest> {
+        self.sled_expunge_request_list_with_batch_size(opctx, SQL_BATCH_SIZE)
+            .await
+    }
+
+    async fn sled_expunge_request_list_with_batch_size(
+        &self,
+        opctx: &OpContext,
+        batch_size: NonZeroU32,
+    ) -> ListResultVec<SledExpungeRequest> {
+        opctx.check_complex_operations_allowed()?;
+        let mut requests = Vec::new();
+        let mut paginator =
+            Paginator::new(batch_size, dropshot::PaginationOrder::Ascending);
+        while let Some(p) = paginator.next() {
+            let batch = self
+                .sled_expunge_request_list(opctx, &p.current_pagparams())
+                .await?;
+            paginator =
+                p.found_batch(&batch, &|request: &SledExpungeRequest| {
+                    (request.time_created, request.id.into_untyped_uuid())
+                });
+            requests.extend(batch);
+        }
+        Ok(requests)
+    }
+
     /// Lists every unfinished sled expunge request for the `sled_expunge`
     /// background task.
     ///
@@ -1817,6 +1854,16 @@ mod tests {
             .collect();
         assert_eq!(expected.len(), 5);
         expected.sort_by_key(|request| (request.time_created, request.id));
+        let mut expected_all: Vec<_> = rows
+            .iter()
+            .map(|request| {
+                request
+                    .clone()
+                    .into_sled_expunge_request(&baseboards)
+                    .expect("decoded a test request")
+            })
+            .collect();
+        expected_all.sort_by_key(|request| (request.time_created, request.id));
 
         let conn = datastore.pool_connection_for_tests().await.unwrap();
         diesel::insert_into(dsl::sled_expunge_request)
@@ -1826,14 +1873,20 @@ mod tests {
             .expect("bulk-inserted the test requests");
 
         for batch_size in [1, 2, 3] {
+            let batch_size =
+                NonZeroU32::new(batch_size).expect("batch size is nonzero");
             let listed = datastore
                 .sled_expunge_request_list_unfinished_with_batch_size(
-                    opctx,
-                    NonZeroU32::new(batch_size).expect("batch size is nonzero"),
+                    opctx, batch_size,
                 )
                 .await
                 .expect("listed unfinished requests");
             assert_eq!(listed, expected, "batch size {batch_size}");
+            let listed = datastore
+                .sled_expunge_request_list_with_batch_size(opctx, batch_size)
+                .await
+                .expect("listed all requests");
+            assert_eq!(listed, expected_all, "batch size {batch_size}");
         }
 
         db.terminate().await;
@@ -1888,6 +1941,13 @@ mod tests {
                 .sled_expunge_request_list(&opctx, &DataPageParams::max_page())
                 .await
                 .expect("a fleet viewer can list requests"),
+            expected_list,
+        );
+        assert_eq!(
+            datastore
+                .sled_expunge_request_list_batched(&opctx)
+                .await
+                .expect("a fleet viewer can list all requests"),
             expected_list,
         );
         assert_eq!(
