@@ -2247,6 +2247,19 @@ dependencies = [
 [[package]]
 name = "crucible-client-types"
 version = "0.1.0"
+source = "git+https://github.com/oxidecomputer/crucible?rev=8f4f7c526b0ebfff97b3527720bc9b7f85a3fca0#8f4f7c526b0ebfff97b3527720bc9b7f85a3fca0"
+dependencies = [
+ "base64 0.23.1",
+ "crucible-workspace-hack",
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "crucible-client-types"
+version = "0.1.0"
 source = "git+https://github.com/oxidecomputer/crucible?rev=ab60c84355b9f2a8f83f3938d9395e636421a1f9#ab60c84355b9f2a8f83f3938d9395e636421a1f9"
 dependencies = [
  "base64 0.23.1",
@@ -10299,7 +10312,7 @@ dependencies = [
  "clap",
  "clickhouse-admin-types",
  "crucible-agent-client",
- "crucible-client-types",
+ "crucible-client-types 0.1.0 (git+https://github.com/oxidecomputer/crucible?rev=8f4f7c526b0ebfff97b3527720bc9b7f85a3fca0)",
  "derive_more 0.99.20",
  "dice-verifier 0.3.0-pre0 (git+https://github.com/oxidecomputer/dice-util?rev=994c3fcdb7e3897283f5082a892b67db397c0738)",
  "display-error-chain",
@@ -12872,7 +12885,7 @@ name = "propolis-api-types-versions"
 version = "0.0.0"
 source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce46529681e18452f9b6c7b9cd4c8#926606e05a4ce46529681e18452f9b6c7b9cd4c8"
 dependencies = [
- "crucible-client-types",
+ "crucible-client-types 0.1.0 (git+https://github.com/oxidecomputer/crucible?rev=ab60c84355b9f2a8f83f3938d9395e636421a1f9)",
  "propolis_types",
  "schemars 0.8.22",
  "serde",
@@ -12887,7 +12900,7 @@ source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce4652968
 dependencies = [
  "async-trait",
  "base64 0.21.7",
- "crucible-client-types",
+ "crucible-client-types 0.1.0 (git+https://github.com/oxidecomputer/crucible?rev=ab60c84355b9f2a8f83f3938d9395e636421a1f9)",
  "futures",
  "progenitor 0.16.1",
  "progenitor-client 0.16.1",
@@ -12941,7 +12954,7 @@ name = "propolis_api_types"
 version = "0.0.0"
 source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce46529681e18452f9b6c7b9cd4c8#926606e05a4ce46529681e18452f9b6c7b9cd4c8"
 dependencies = [
- "crucible-client-types",
+ "crucible-client-types 0.1.0 (git+https://github.com/oxidecomputer/crucible?rev=ab60c84355b9f2a8f83f3938d9395e636421a1f9)",
  "propolis-api-types-versions",
 ]
 
