@@ -230,6 +230,37 @@ impl ReconfigurationBase {
             }) => Some(config),
         }
     }
+
+    /// Returns the last committed config and the next epoch to use.
+    ///
+    /// Returns a 409 error if the rack doesn't have a committed config. (This
+    /// should only happen with LRTQ upgrades, which we are long overdue for
+    /// cleaning up; see #9311.)
+    pub(super) fn base_for_next_config(
+        &self,
+    ) -> Result<(&TrustQuorumConfig, Epoch), Error> {
+        let rack_id = self.rack_id;
+        match &self.latest {
+            None => Err(Error::conflict(format!(
+                "Missing trust quorum configurations for rack {rack_id}. \
+                 Upgrade to trust quorum required."
+            ))),
+            Some(LatestConfig::Aborted { epoch, last_committed: None }) => {
+                Err(Error::conflict(format!(
+                    "No committed trust quorum configuration for rack \
+                     {rack_id}: the upgrade from LRTQ at epoch {epoch} was \
+                     aborted. Retry the upgrade from LRTQ."
+                )))
+            }
+            Some(LatestConfig::LastCommitted(config)) => {
+                Ok((config, config.epoch))
+            }
+            Some(LatestConfig::Aborted {
+                epoch,
+                last_committed: Some(config),
+            }) => Ok((config, *epoch)),
+        }
+    }
 }
 
 /// The latest trust quorum configuration for a rack, once we've verified that a
@@ -1945,6 +1976,7 @@ mod tests {
     use crate::db::pub_test_utils::TestDatabase;
     use crate::db::pub_test_utils::helpers::create_hw_baseboard_ids;
     use crate::db::pub_test_utils::helpers::insert_sled_for_baseboard;
+    use crate::db::pub_test_utils::trust_quorum::make_authz_tq;
     use async_bb8_diesel::AsyncSimpleConnection;
     use diesel::result::Error as DieselError;
     use nexus_db_lookup::LookupPath;
@@ -1962,10 +1994,6 @@ mod tests {
     use omicron_uuid_kinds::PhysicalDiskUuid;
     use omicron_uuid_kinds::RackUuid;
     use omicron_uuid_kinds::SledUuid;
-
-    fn make_authz_tq(rack_id: RackUuid) -> authz::TrustQuorumConfig {
-        authz::TrustQuorumConfig::for_rack_id(rack_id)
-    }
 
     async fn insert_sleds_for_baseboards(
         datastore: &DataStore,
