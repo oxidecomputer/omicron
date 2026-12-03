@@ -31,6 +31,8 @@
 
 mod impls;
 pub mod latest;
+mod unrepresentable;
+pub use unrepresentable::Unrepresentable;
 #[path = "initial/mod.rs"]
 pub mod v2025_11_20_00;
 #[path = "local_storage/mod.rs"]

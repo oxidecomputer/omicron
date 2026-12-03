@@ -31,3 +31,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[build-dependencies]
+omicron-pins.workspace = true
