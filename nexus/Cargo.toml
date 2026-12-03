@@ -70,6 +70,7 @@ nexus-switch-config-preparation.workspace = true
 # Not under "dev-dependencies"; these also need to be implemented for
 # integration tests.
 nexus-config.workspace = true
+nexus-crucible-health.workspace = true
 nexus-external-api.workspace = true
 nexus-internal-api.workspace = true
 nexus-lockstep-api.workspace = true
