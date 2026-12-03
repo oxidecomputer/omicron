@@ -10,12 +10,15 @@ use iddqd::IdHashMap;
 use iddqd::IdOrdMap;
 use nexus_types::sled_expunge::CubbyUnidentified;
 use nexus_types::sled_expunge::IgnitionCommandFailure;
+use nexus_types::sled_expunge::SledCubbyIgnition;
 use omicron_common::backoff::{self, BackoffError};
 use omicron_common::http_client::internal_http_client;
 use omicron_uuid_kinds::RackUuid;
 use parallel_task_set::ParallelTaskSet;
 use sled_agent_types::early_networking::SwitchSlot;
 use sled_hardware_types::BaseboardId;
+use slog::info;
+use slog::warn;
 use slog::{Logger, o};
 use slog_error_chain::InlineErrorChain;
 use std::net::SocketAddrV6;
@@ -162,6 +165,46 @@ impl GatewayClient {
             .ignition_command(&sp_type, slot, IgnitionCommand::PowerOff)
             .await?;
         Ok(())
+    }
+
+    // TODO-RAINCLAUDE: Fetches the sled cubbies' entries in this MGS's
+    // ignition list, in the order MGS returned them. A cubby that MGS lists
+    // more than once is returned more than once, so that the caller can reject
+    // the list.
+    pub async fn fetch_sled_cubby_ignition(
+        &self,
+        log: &Logger,
+    ) -> Result<Vec<SledCubbyIgnition>, String> {
+        match self.client.ignition_list().await {
+            Ok(response) => {
+                info!(
+                    log,
+                    "fetched the rack's ignition state";
+                    "mgs_addr" => %self.addr,
+                );
+                Ok(response
+                    .into_inner()
+                    .into_iter()
+                    .filter_map(|info| match info.id.typ {
+                        SpType::Sled => Some(SledCubbyIgnition {
+                            slot: info.id.slot,
+                            ignition: info.details,
+                        }),
+                        SpType::Switch | SpType::Power => None,
+                    })
+                    .collect())
+            }
+            Err(error) => {
+                let error = InlineErrorChain::new(&error).to_string();
+                warn!(
+                    log,
+                    "failed to fetch the rack's ignition state";
+                    "mgs_addr" => %self.addr,
+                    "error" => &error,
+                );
+                Err(error)
+            }
+        }
     }
 }
 

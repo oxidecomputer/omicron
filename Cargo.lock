@@ -8633,12 +8633,16 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "expectorate",
+ "gateway-types",
  "iddqd",
  "nexus-types",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
+ "proptest",
  "sled-hardware-types",
  "swrite",
+ "test-strategy",
+ "thiserror 2.0.18",
  "trust-quorum-types",
 ]
 

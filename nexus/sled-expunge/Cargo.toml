@@ -9,13 +9,17 @@ workspace = true
 
 [dependencies]
 chrono.workspace = true
+gateway-types.workspace = true
 iddqd.workspace = true
 nexus-types.workspace = true
 omicron-uuid-kinds.workspace = true
 omicron-workspace-hack.workspace = true
 sled-hardware-types.workspace = true
 swrite.workspace = true
+thiserror.workspace = true
 trust-quorum-types.workspace = true
 
 [dev-dependencies]
 expectorate.workspace = true
+proptest.workspace = true
+test-strategy.workspace = true

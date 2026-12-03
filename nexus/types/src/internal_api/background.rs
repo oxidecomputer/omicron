@@ -5,9 +5,11 @@
 use crate::deployment::PlanningReport;
 use crate::external_api::alert;
 use crate::sled_expunge::MgsPowerOffFailure;
+use crate::sled_expunge::SledCubbyBaseboard;
 use crate::sled_expunge::SledExpungeRequest;
 use crate::sled_expunge::SledExpungeRequestStateKind;
 use crate::sled_expunge::SledExpungeSpSlotSource;
+use crate::sled_expunge::SledExpungeUnidentifiedCubbies;
 use chrono::DateTime;
 use chrono::Utc;
 use gateway_types::component::SpType;
@@ -2086,6 +2088,10 @@ pub enum SledExpungePowerCheck {
         located: SledExpungeCubbyLocated,
         powered_down: SledPoweredDown,
     },
+    Absent {
+        search: SledExpungeSearch,
+        absence: SledExpungeRackAbsence,
+    },
     Waiting {
         wait: SledExpungePowerOffWait,
     },
@@ -2097,7 +2103,17 @@ pub enum SledExpungePowerCheck {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SledExpungeCubbyLocated {
     /// This is the request's recorded cubby.
-    Recorded { source: SledExpungeSpSlotSource },
+    Recorded {
+        source: SledExpungeSpSlotSource,
+    },
+    // TODO-RAINCLAUDE: The sled was absent at creation, and the rack-wide
+    // check then found it in this cubby.
+    FoundAfterAbsent,
+    // TODO-RAINCLAUDE: The sled wasn't in `recorded_slot`, and the rack-wide
+    // check found it in this cubby instead.
+    Relocated {
+        recorded_slot: u16,
+    },
 }
 
 /// For the sled expunge background task's power-off step, how the sled came to
@@ -2109,6 +2125,17 @@ pub enum SledPoweredDown {
     PoweredOff { mgs: SocketAddrV6 },
     /// We found the sled to already be in A2.
     AlreadyOff { mgs: SocketAddrV6 },
+}
+
+// TODO-RAINCLAUDE: The evidence behind a decision that the sled can't be
+// running in any sled cubby of the rack. The decision needs one MGS's ignition
+// list, and an `sp_get` of every sled cubby whose target that list shows
+// powered on, each of which must have identified another baseboard. `mgs` is
+// the MGS whose ignition list was used.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SledExpungeRackAbsence {
+    pub mgs: SocketAddrV6,
+    pub other_baseboards: IdOrdMap<SledCubbyBaseboard>,
 }
 
 /// For the sled expunge background task's power-off step, the reason it is
@@ -2124,7 +2151,35 @@ pub enum SledExpungePowerOffWait {
         located: SledExpungeCubbyLocated,
         failed_attempts: IdOrdMap<SledExpungeMgsPowerOffFailure>,
     },
+    // TODO-RAINCLAUDE: `IgnitionUnavailable` and `CubbiesUnidentified` both
+    // mean that the rack-wide check couldn't rule the sled out, because the
+    // sled could still be running in a cubby the check couldn't see or
+    // identify.
+    IgnitionUnavailable {
+        search: SledExpungeSearch,
+        failed_attempts: IdOrdMap<SledExpungeMgsFailure>,
+    },
+    CubbiesUnidentified {
+        search: SledExpungeSearch,
+        cubbies: SledExpungeUnidentifiedCubbies,
+    },
+}
+
+// TODO-RAINCLAUDE: Why the rack-wide check ran. `AbsentAtCreation` means the
+// request has no recorded cubby to try first. `NotInRecordedCubby` means no
+// MGS read the sled's baseboard in the recorded cubby, `slot`. `source` says
+// where the recorded cubby came from, and `failed_attempts` holds each MGS that
+// was tried there and why it failed, including an MGS that read another
+// baseboard.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungeSearch {
     AbsentAtCreation,
+    NotInRecordedCubby {
+        slot: u16,
+        source: SledExpungeSpSlotSource,
+        failed_attempts: IdOrdMap<SledExpungeMgsPowerOffFailure>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -2151,6 +2206,8 @@ pub enum SledExpungeTaskOperation {
     FindingMgs,
     ReReadingRequest,
     SendingPowerOff,
+    SearchingRack,
+    RecordingSpSlot,
     AdvancingToPoweringOff,
     AdvancingToExpunging,
     Completing,
@@ -2173,6 +2230,8 @@ impl SledExpungeTaskOperation {
                 "re-reading the request before powering off"
             }
             Self::SendingPowerOff => "sending the power-off",
+            Self::SearchingRack => "checking the whole rack for the sled",
+            Self::RecordingSpSlot => "recording the sled's cubby",
             Self::AdvancingToPoweringOff => "advancing to powering_off",
             Self::AdvancingToExpunging => "advancing to expunging",
             Self::Completing => "completing the request",

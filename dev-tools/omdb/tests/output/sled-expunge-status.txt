@@ -1,5 +1,5 @@
     MGS [fd00:1122:3344:103::2]:12225 rack ID unknown: this MGS' rack ID has not been set
-    unfinished requests: 10
+    unfinished requests: 15
     request 00000000-0000-0000-0000-00005ab00000
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          waiting_for_trust_quorum
@@ -32,27 +32,66 @@
     request 00000000-0000-0000-0000-00005ab00005
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          powering_off
-        power check:           absent at creation
-        activity:              waiting to power off the sled
+        state after:           done
+        power check:           not found in recorded cubby 3 (source: inventory); not powered on in any sled cubby per ignition via MGS [fd00:1122:3344:101::2]:12225; every sled cubby to identify holds another baseboard (cubby 0: 913-0000019:BRM42220002, cubby 1: 913-0000019:BRM42220003)
+            via [fd00:1122:3344:101::2]:12225: found another baseboard (913-0000019:BRM42220004), so did not power off
+        activity:              expunged the sled; done
     request 00000000-0000-0000-0000-00005ab00006
+        sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
+        state before:          powering_off
+        state after:           done
+        power check:           already in A2 in cubby 4 (relocated from recorded cubby 3) per [fd00:1122:3344:101::2]:12225
+        activity:              expunged the sled; done
+    request 00000000-0000-0000-0000-00005ab00007
+        sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
+        state before:          powering_off
+        state after:           done
+        power check:           not found in recorded cubby 5 (source: found_after_absent); not powered on in any sled cubby per ignition via MGS [fd00:1122:3344:101::2]:12225; no sled cubby to identify
+            via [fd00:1122:3344:101::2]:12225: could not identify the baseboard: SP unreachable: Error Response: status: 503 Service Unavailable
+            via [fd00:1122:3344:102::2]:12225: could not identify the baseboard: SP unreachable: Error Response: status: 503 Service Unavailable
+        activity:              expunged the sled; done
+    request 00000000-0000-0000-0000-00005ab00008
+        sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
+        state before:          powering_off
+        state after:           done
+        power check:           powered off in cubby 6 (found after being absent at creation) via [fd00:1122:3344:101::2]:12225
+        activity:              expunged the sled; done
+    request 00000000-0000-0000-0000-00005ab00009
+        sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
+        state before:          powering_off
+        power check:           absent at creation; no MGS returned a usable ignition list
+            ignition via [fd00:1122:3344:101::2]:12225: Communication Error: timed out
+            ignition via [fd00:1122:3344:102::2]:12225: the ignition list names sled cubby 1 more than once
+        activity:              waiting to power off the sled
+    request 00000000-0000-0000-0000-00005ab0000a
+        sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
+        state before:          powering_off
+        power check:           not found in recorded cubby 3 (source: relocated); sled cubbies not identified
+            via [fd00:1122:3344:101::2]:12225: could not identify the baseboard: SP unreachable: Error Response: status: 503 Service Unavailable
+            via [fd00:1122:3344:102::2]:12225: could not identify the baseboard: SP unreachable: Error Response: status: 503 Service Unavailable
+            cubby 2: SP unreachable: Error Response: status: 503 Service Unavailable
+            cubby 8: MGS request failed: Communication Error: error sending request
+            cubby 9: ignition reports system type sidecar; not identified
+        activity:              waiting to power off the sled
+    request 00000000-0000-0000-0000-00005ab0000b
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          waiting_for_trust_quorum
         state after:           powering_off
         power check:           no MGS for the rack
         activity:              waiting to power off the sled
-    request 00000000-0000-0000-0000-00005ab00007
+    request 00000000-0000-0000-0000-00005ab0000c
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          expunging
         state after:           unknown
         activity:              operation failed
         error:                 completing the request: Internal Error: sled id 1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 has current policy "in service" and state "decommissioned" and the transition to policy "expunged" is not permitted
-    request 00000000-0000-0000-0000-00005ab00008
+    request 00000000-0000-0000-0000-00005ab0000d
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          waiting_for_trust_quorum
         state after:           unknown
         power check:           powered off in recorded cubby 3 (source: inventory) via [fd00:1122:3344:102::2]:12225
         activity:              timed out while advancing to expunging; retried next activation
-    request 00000000-0000-0000-0000-00005ab00009
+    request 00000000-0000-0000-0000-00005ab0000e
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          waiting_for_trust_quorum
         state after:           invariant_violation
