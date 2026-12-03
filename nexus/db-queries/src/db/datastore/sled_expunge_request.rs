@@ -201,6 +201,8 @@ impl DataStore {
     /// Lists every unfinished sled expunge request for the `sled_expunge`
     /// background task.
     ///
+    /// Requests are returned in order of creation.
+    ///
     /// The read is paginated and not inside a transaction so it isn't
     /// necessarily a consistent snapshot. This is fine because every write
     /// to a request is a compare-and-swap on the generation number.
@@ -247,6 +249,9 @@ impl DataStore {
                 requests.push(row.into_sled_expunge_request(&baseboards)?);
             }
         }
+        // We've paginated by sled ID but returning requests in order of
+        // creation is more helpful (particular for omdb).
+        requests.sort_by_key(|request| (request.time_created, request.id));
         Ok(requests)
     }
 
@@ -271,7 +276,8 @@ impl DataStore {
     /// order:
     ///
     /// 1. Check that the sled exists.
-    /// 2. Check that the sled's serial number was acknowledged.
+    /// 2. Check that the sled's serial number was acknowledged by the
+    ///    operator.
     /// 3. Check for an unfinished request for this sled ID. (If there is
     ///    one, then return it.)
     /// 4. Check that the sled is in service (whether provisionable or not)
@@ -406,7 +412,8 @@ impl DataStore {
         }
 
         // 4. Check that the sled is in service and active.
-        let (policy, state) = (sled.policy(), sled.state().into());
+        let policy = sled.policy();
+        let state = sled.state().into();
         if !is_sled_expungeable(policy, state) {
             let latest_finished =
                 Self::sled_expunge_request_latest_finished_for_sled_conn(
@@ -790,10 +797,10 @@ impl DataStore {
         let conn = self.pool_connection_authorized(opctx).await?;
         if !transition.applies_to(&request.state) {
             return Err(Error::internal_error(format!(
-                "{}: {transition:?} doesn't apply to the caller's copy, which \
-                 is {}",
+                "{}: the caller's copy is {}, which cannot transition to {}",
                 sled_expunge_request_context(request),
                 request.state.kind(),
+                transition.target_kind(),
             )));
         }
         let updated = Self::sled_expunge_request_transition_conn(
@@ -926,7 +933,7 @@ impl DataStore {
         })
     }
 
-    /// Expunges the request's sled and moves the request to `done`.
+    /// Expunges the request's sled and moves the request to `Done`.
     pub async fn sled_expunge_request_complete(
         &self,
         opctx: &OpContext,
@@ -947,9 +954,10 @@ impl DataStore {
         let context = sled_expunge_request_context(request);
         if !SledExpungeRequestTransition::Done.applies_to(&request.state) {
             return Err(Error::internal_error(format!(
-                "{context}: Done doesn't apply to the caller's copy, which is \
-                 {}",
+                "{context}: the caller's copy is {}, which cannot \
+                 transition to {}",
                 request.state.kind(),
+                SledExpungeRequestStateKind::Done,
             )));
         }
         let conn = self.pool_connection_authorized(opctx).await?;
@@ -968,26 +976,26 @@ impl DataStore {
                 }
             })
             .await;
-        match result {
-            Ok(outcome) => Ok(outcome),
-            Err(error) => match err.take() {
-                Some(CompleteRollbackReason::Stale) => {
-                    let current = self
-                        .sled_expunge_request_get(opctx, request.id)
-                        .await?;
-                    Ok(SledExpungeRequestCompleteOutcome::Stale {
-                        current: Box::new(current),
-                    })
-                }
-                Some(CompleteRollbackReason::SledAlreadyExpunged) => {
-                    Ok(SledExpungeRequestCompleteOutcome::SledAlreadyExpunged)
-                }
-                Some(CompleteRollbackReason::Error(error)) => Err(error),
-                None => Err(public_error_from_diesel(
-                    error,
-                    ErrorHandler::NotFoundByResource(&authz_request),
-                )),
-            },
+        let error = match result {
+            Ok(outcome) => return Ok(outcome),
+            Err(error) => error,
+        };
+        match err.take() {
+            Some(CompleteRollbackReason::Stale) => {
+                let current =
+                    self.sled_expunge_request_get(opctx, request.id).await?;
+                Ok(SledExpungeRequestCompleteOutcome::Stale {
+                    current: Box::new(current),
+                })
+            }
+            Some(CompleteRollbackReason::SledAlreadyExpunged) => {
+                Ok(SledExpungeRequestCompleteOutcome::SledAlreadyExpunged)
+            }
+            Some(CompleteRollbackReason::Error(error)) => Err(error),
+            None => Err(public_error_from_diesel(
+                error,
+                ErrorHandler::NotFoundByResource(&authz_request),
+            )),
         }
     }
 
@@ -1010,7 +1018,7 @@ impl DataStore {
 
         let sled_id = request.sled_id;
         let policy_err = OptionalError::new();
-        let previous_policy = match Self::sled_set_policy_conn(
+        let previous_policy = Self::sled_set_policy_conn(
             conn,
             sled_id,
             SledPolicy::Expunged,
@@ -1018,31 +1026,25 @@ impl DataStore {
             &policy_err,
         )
         .await
-        {
-            Ok(previous_policy) => previous_policy,
-            Err(error) => {
-                return Err(match policy_err.take() {
-                    None => error,
-                    Some(TransitionError::External(error)) => {
-                        err.bail(CompleteRollbackReason::Error(error))
-                    }
-                    Some(TransitionError::InvalidTransition {
-                        current,
-                        transition: _,
-                    }) if current.policy() == SledPolicy::Expunged => {
-                        err.bail(CompleteRollbackReason::SledAlreadyExpunged)
-                    }
-                    Some(error @ TransitionError::InvalidTransition { .. }) => {
-                        err.bail(CompleteRollbackReason::Error(
-                            Error::internal_error(
-                                &InlineErrorChain::new(&error).to_string(),
-                            )
-                            .internal_context(context.to_string()),
-                        ))
-                    }
-                });
+        .map_err(|error| match policy_err.take() {
+            None => error,
+            Some(TransitionError::External(error)) => {
+                err.bail(CompleteRollbackReason::Error(error))
             }
-        };
+            Some(TransitionError::InvalidTransition {
+                current,
+                transition: _,
+            }) if current.policy() == SledPolicy::Expunged => {
+                err.bail(CompleteRollbackReason::SledAlreadyExpunged)
+            }
+            Some(error @ TransitionError::InvalidTransition { .. }) => err
+                .bail(CompleteRollbackReason::Error(
+                    Error::internal_error(
+                        &InlineErrorChain::new(&error).to_string(),
+                    )
+                    .internal_context(context.to_string()),
+                )),
+        })?;
         match previous_policy {
             SledPolicy::InService { .. } => {
                 Ok(SledExpungeRequestCompleteOutcome::Completed)
@@ -1248,13 +1250,10 @@ mod tests {
     use crate::db::pub_test_utils::sled_expunge_request::TEST_ABORT_REASON;
     use crate::db::pub_test_utils::sled_expunge_request::TEST_INVARIANT_VIOLATION_REASON;
     use crate::db::pub_test_utils::sled_expunge_request::TEST_SP_SLOT;
+    use crate::db::pub_test_utils::sled_expunge_request::TestSledExpungeRequest;
     use crate::db::pub_test_utils::sled_expunge_request::backdate_sled_expunge_request;
     use crate::db::pub_test_utils::sled_expunge_request::decode;
     use crate::db::pub_test_utils::sled_expunge_request::decode_with_baseboard_of;
-    use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request;
-    use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request_for_sled;
-    use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request_with_sp_slot;
-    use crate::db::pub_test_utils::sled_expunge_request::new_sled_expunge_request;
     use crate::db::pub_test_utils::trust_quorum::TrustQuorumConfigDriver;
     use crate::db::pub_test_utils::trust_quorum::make_authz_tq;
     use diesel::result::DatabaseErrorKind;
@@ -1365,13 +1364,11 @@ mod tests {
         hw_baseboard_id: DbBaseboardUuid,
         state: SledExpungeRequestStateKind,
     ) -> DbSledExpungeRequest {
-        new_sled_expunge_request(
-            RackUuid::new_v4(),
+        TestSledExpungeRequest {
             sled_id,
-            hw_baseboard_id,
-            Epoch(2),
-            state,
-        )
+            ..TestSledExpungeRequest::new(Epoch(2), state)
+        }
+        .build(hw_baseboard_id)
     }
 
     async fn insert(
@@ -1806,7 +1803,7 @@ mod tests {
                 .insert_unique(baseboard)
                 .expect("each test baseboard is unique");
         }
-        let expected: Vec<_> = rows
+        let mut expected: Vec<_> = rows
             .iter()
             .filter(|request| {
                 !SledExpungeRequestStateKind::from(request.state).is_finished()
@@ -1819,6 +1816,7 @@ mod tests {
             })
             .collect();
         assert_eq!(expected.len(), 5);
+        expected.sort_by_key(|request| (request.time_created, request.id));
 
         let conn = datastore.pool_connection_for_tests().await.unwrap();
         diesel::insert_into(dsl::sled_expunge_request)
@@ -1852,21 +1850,23 @@ mod tests {
 
         let rack_id = RackUuid::new_v4();
         let baseboard_id = unique_baseboard();
-        let done = insert_sled_expunge_request(
-            datastore,
+        let done = TestSledExpungeRequest {
             rack_id,
-            baseboard_id.clone(),
-            Epoch(1),
-            SledExpungeRequestStateKind::Done,
-        )
+            ..TestSledExpungeRequest::new(
+                Epoch(1),
+                SledExpungeRequestStateKind::Done,
+            )
+        }
+        .insert(datastore, &baseboard_id)
         .await;
-        let request = insert_sled_expunge_request(
-            datastore,
+        let request = TestSledExpungeRequest {
             rack_id,
-            baseboard_id.clone(),
-            Epoch(1),
-            SledExpungeRequestStateKind::WaitingForTrustQuorum,
-        )
+            ..TestSledExpungeRequest::new(
+                Epoch(1),
+                SledExpungeRequestStateKind::WaitingForTrustQuorum,
+            )
+        }
+        .insert(datastore, &baseboard_id)
         .await;
         assert_eq!(done.baseboard_id, baseboard_id);
         assert_eq!(request.baseboard_id, baseboard_id);
@@ -2097,14 +2097,12 @@ mod tests {
             tq_epoch: u64,
             state: SledExpungeRequestStateKind,
         ) -> SledExpungeRequest {
-            insert_sled_expunge_request_for_sled(
-                db.datastore(),
-                self.rack_id,
+            TestSledExpungeRequest {
                 sled_id,
-                &self.target,
-                Epoch(tq_epoch),
-                state,
-            )
+                rack_id: self.rack_id,
+                ..TestSledExpungeRequest::new(Epoch(tq_epoch), state)
+            }
+            .insert(db.datastore(), &self.target)
             .await
         }
 
@@ -2454,13 +2452,14 @@ mod tests {
         .execute_async(&*conn)
         .await
         .expect("created the test-only unique index");
-        let at_epoch = insert_sled_expunge_request(
-            datastore,
-            fixture.rack_id,
-            unique_baseboard(),
-            Epoch(3),
-            SledExpungeRequestStateKind::Done,
-        )
+        let at_epoch = TestSledExpungeRequest {
+            rack_id: fixture.rack_id,
+            ..TestSledExpungeRequest::new(
+                Epoch(3),
+                SledExpungeRequestStateKind::Done,
+            )
+        }
+        .insert(datastore, &unique_baseboard())
         .await;
         let before = fixture.create_writes(&db).await;
         let error = create(&db, &fixture.create_input(opctx))
@@ -2633,13 +2632,11 @@ mod tests {
                 .contains(&Condition::BaseboardHasUnfinishedRequest)
             {
                 Some(
-                    insert_sled_expunge_request(
-                        datastore,
-                        RackUuid::new_v4(),
-                        fixture.target.clone(),
+                    TestSledExpungeRequest::new(
                         Epoch(99),
                         SledExpungeRequestStateKind::PoweringOff,
                     )
+                    .insert(datastore, &fixture.target)
                     .await,
                 )
             } else {
@@ -2881,6 +2878,9 @@ mod tests {
         }
 
         for &(conditions, expect) in cases {
+            // Note that each case starts with a new rack ID, which effectively
+            // provides a clean slate -- there are no data dependencies between
+            // the cases.
             let setup = CaseSetup::new(&db, conditions).await;
             let fixture = &setup.fixture;
             let input = setup.input(db.opctx(), conditions);
@@ -2943,14 +2943,11 @@ mod tests {
         sp_slot: Option<u16>,
     ) -> SledExpungeRequest {
         let datastore = db.datastore();
-        let request = insert_sled_expunge_request_with_sp_slot(
-            datastore,
-            RackUuid::new_v4(),
-            &unique_baseboard(),
+        let request = TestSledExpungeRequest {
             sp_slot,
-            Epoch(1),
-            state,
-        )
+            ..TestSledExpungeRequest::new(Epoch(1), state)
+        }
+        .insert(datastore, &unique_baseboard())
         .await;
         let request =
             set_last_error(db, opctx, &request, PREVIOUS_LAST_ERROR).await;
@@ -3244,9 +3241,9 @@ mod tests {
             Some(TEST_SP_SLOT),
         )
         .await;
-        // (Simulate a stale read by writing to the row again -- we choose
+        // Simulate a stale read by writing to the row again -- we choose
         // backdating for convenience but any other generation bump would also
-        // work.)
+        // work.
         let current = backdate_sled_expunge_request(datastore, &stale).await;
         let current_row = fetch_row(datastore, &current).await;
         assert_eq!(
@@ -3307,13 +3304,11 @@ mod tests {
         // A request that doesn't exist.
         let missing_baseboard = HwBaseboardId::from(unique_baseboard());
         let missing = decode(
-            new_sled_expunge_request(
-                RackUuid::new_v4(),
-                SledUuid::new_v4(),
-                missing_baseboard.id(),
+            TestSledExpungeRequest::new(
                 Epoch(2),
                 SledExpungeRequestStateKind::PoweringOff,
-            ),
+            )
+            .build(missing_baseboard.id()),
             missing_baseboard,
         );
         let not_found = Error::ObjectNotFound {
@@ -3360,14 +3355,11 @@ mod tests {
             SledExpungeRequestStateKind::ALL,
             [None, Some(TEST_SP_SLOT)]
         ) {
-            let request = insert_sled_expunge_request_with_sp_slot(
-                datastore,
-                RackUuid::new_v4(),
-                &unique_baseboard(),
+            let request = TestSledExpungeRequest {
                 sp_slot,
-                Epoch(1),
-                state,
-            )
+                ..TestSledExpungeRequest::new(Epoch(1), state)
+            }
+            .insert(datastore, &unique_baseboard())
             .await;
             let request = match state.as_unfinished() {
                 Some(_) => {
@@ -3570,12 +3562,30 @@ mod tests {
 
     // --- TQ removal status ---
 
-    #[derive(Debug)]
-    enum TqRemovalStatusCase {
-        RemovalPreparing,
-        RemovalAborted,
-        RemovalConfigMissing,
-        SledRemoved,
+    /// Inserts a request for the fixture's sled at `tq_epoch`, and checks that
+    /// its removal status is `expected`.
+    async fn assert_tq_removal_status(
+        db: &TestDatabase,
+        fixture: &RackFixture,
+        tq_epoch: u64,
+        expected: SledTqRemovalStatusOutcome,
+    ) {
+        let datastore = db.datastore();
+        let opctx = opctx_as(db, authn::Context::internal_api());
+        let request = fixture
+            .insert_request(
+                db,
+                tq_epoch,
+                SledExpungeRequestStateKind::WaitingForTrustQuorum,
+            )
+            .await;
+        assert_eq!(
+            datastore
+                .sled_expunge_request_tq_removal_status(&opctx, &request)
+                .await
+                .expect("checked the removal status"),
+            expected,
+        );
     }
 
     #[tokio::test]
@@ -3584,82 +3594,72 @@ mod tests {
             dev::test_setup_log("test_sled_expunge_request_tq_removal_status");
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let datastore = db.datastore();
-        let opctx = &opctx_as(&db, authn::Context::internal_api());
 
-        for case in [
-            TqRemovalStatusCase::RemovalPreparing,
-            TqRemovalStatusCase::RemovalAborted,
-            TqRemovalStatusCase::RemovalConfigMissing,
-            TqRemovalStatusCase::SledRemoved,
-        ] {
-            let fixture = RackFixture::new(&db).await;
-            fixture.propose_removal(&db).await;
-            let (tq_epoch, expected) = match case {
-                TqRemovalStatusCase::RemovalPreparing => (
-                    2,
-                    SledTqRemovalStatusOutcome::Status(
-                        SledTqRemovalStatus::RemovalPreparing,
-                    ),
-                ),
-                TqRemovalStatusCase::RemovalAborted => {
-                    datastore
-                        .tq_abort_config(
-                            db.opctx(),
-                            make_authz_tq(fixture.rack_id),
-                            Epoch(2),
-                            "test".to_string(),
-                        )
-                        .await
-                        .expect("aborted the removal");
-                    (
-                        2,
-                        SledTqRemovalStatusOutcome::Status(
-                            SledTqRemovalStatus::RemovalAborted {
-                                reason: "test".to_string(),
-                            },
-                        ),
-                    )
-                }
-                TqRemovalStatusCase::RemovalConfigMissing => {
-                    (9, SledTqRemovalStatusOutcome::RemovalConfigMissing)
-                }
-                TqRemovalStatusCase::SledRemoved => {
-                    fixture.tq(&db).commit(2).await;
-                    (
-                        2,
-                        SledTqRemovalStatusOutcome::Status(
-                            SledTqRemovalStatus::SledRemoved,
-                        ),
-                    )
-                }
-            };
-            let request = fixture
-                .insert_request(
-                    &db,
-                    tq_epoch,
-                    SledExpungeRequestStateKind::WaitingForTrustQuorum,
-                )
-                .await;
+        // Note that each case below starts with a new rack ID, which
+        // effectively provides a clean slate -- there are no data dependencies
+        // between the cases.
 
-            assert_eq!(
-                datastore
-                    .sled_expunge_request_tq_removal_status(opctx, &request)
-                    .await
-                    .unwrap_or_else(|error| {
-                        panic!("{case:?}: checked the removal status: {error}")
-                    }),
-                expected,
-                "{case:?}",
-            );
-            assert_eq!(
-                datastore
-                    .sled_expunge_request_get(opctx, request.id)
-                    .await
-                    .expect("got the request"),
-                request,
-                "{case:?}",
-            );
-        }
+        // Case: The removal is proposed but not yet committed.
+        let fixture = RackFixture::new(&db).await;
+        fixture.propose_removal(&db).await;
+        assert_tq_removal_status(
+            &db,
+            &fixture,
+            2,
+            SledTqRemovalStatusOutcome::Status(
+                SledTqRemovalStatus::RemovalPreparing,
+            ),
+        )
+        .await;
+
+        // Case: The removal is aborted.
+        let fixture = RackFixture::new(&db).await;
+        fixture.propose_removal(&db).await;
+        datastore
+            .tq_abort_config(
+                db.opctx(),
+                make_authz_tq(fixture.rack_id),
+                Epoch(2),
+                "test".to_string(),
+            )
+            .await
+            .expect("aborted the removal");
+        assert_tq_removal_status(
+            &db,
+            &fixture,
+            2,
+            SledTqRemovalStatusOutcome::Status(
+                SledTqRemovalStatus::RemovalAborted {
+                    reason: "test".to_string(),
+                },
+            ),
+        )
+        .await;
+
+        // Case: The epoch does not have an associated TQ config.
+        let fixture = RackFixture::new(&db).await;
+        fixture.propose_removal(&db).await;
+        assert_tq_removal_status(
+            &db,
+            &fixture,
+            9,
+            SledTqRemovalStatusOutcome::RemovalConfigMissing,
+        )
+        .await;
+
+        // Case: The removal is committed.
+        let fixture = RackFixture::new(&db).await;
+        fixture.propose_removal(&db).await;
+        fixture.tq(&db).commit(2).await;
+        assert_tq_removal_status(
+            &db,
+            &fixture,
+            2,
+            SledTqRemovalStatusOutcome::Status(
+                SledTqRemovalStatus::SledRemoved,
+            ),
+        )
+        .await;
 
         db.terminate().await;
         logctx.cleanup_successful();
