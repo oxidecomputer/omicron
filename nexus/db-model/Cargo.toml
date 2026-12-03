@@ -47,6 +47,7 @@ steno.workspace = true
 strum.workspace = true
 thiserror.workspace = true
 trust-quorum-protocol.workspace = true
+trust-quorum-types.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 
@@ -63,6 +64,9 @@ sled-agent-client.workspace = true
 sled-agent-types.workspace = true
 omicron-workspace-hack.workspace = true
 tufaceous-artifact.workspace = true
+
+[features]
+testing = []
 
 [dev-dependencies]
 camino-tempfile.workspace = true

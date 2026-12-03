@@ -12,6 +12,31 @@
 //! state of a problem is the revision whose `revision` number equals the
 //! problem's `current_revision`.
 //!
+//! ## Alerts and Support Bundles
+//!
+//! Alerts and support bundles attached to a problem are represented by the
+//! [`ProblemAlert`] and [`ProblemSupportBundle`] association tables. Rows in
+//! these tables record the ID of the attached alert or support bundle, the
+//! problem ID, and the revision of the problem at which the alert or support
+//! bundle was linked to the problem. Because alerts and support bundles may be
+//! attached to multiple problems, we must use a join table (rather than a
+//! foreign key on `alert` or `support_bundle`) to express this relationship.
+//!
+//! Records in these tables are logically "owned" by the problem, and are
+//! removed only when the problem itself is deleted. Because these records are
+//! not removed while the problem still exists, the alerts and support bundles
+//! attached to a problem at a given revision number are any records where the
+//! attachment's revision number is less than or equal to that revision number.
+//! Queries that list these resources for a given problem should always include
+//! a `WHERE` clause that selects only resources attached at the problem's
+//! current revision or earlier. This ensures that external API callers do not
+//! encounter revisions that have not yet been fully created.
+//!
+//! These association records may exist before the alert or support bundle is
+//! created, and may outlive it if it is deleted. Listing alerts or support
+//! bundles selects records from the alert or support bundle tables, so it will
+//! not return records that do not yet exist or have been deleted.
+//!
 //! [RFD 699]: https://rfd.shared.oxide.computer/rfd/0699
 
 use crate::DbTypedGeneration;
@@ -19,15 +44,21 @@ use crate::DbTypedUuid;
 use crate::SqlU32;
 use chrono::{DateTime, Utc};
 use db_macros::Asset;
-use nexus_db_schema::schema::{problem, problem_revision};
+use nexus_db_schema::schema::{
+    problem, problem_alert, problem_revision, problem_support_bundle,
+};
 use nexus_types::external_api::problem as api;
+use nexus_types::fm::problem::AlertLink;
 use nexus_types::fm::problem::ProblemCode;
+use nexus_types::fm::problem::SupportBundleLink;
 use nexus_types::identity::Asset;
 use omicron_common::api::external::Error;
-use omicron_generation_kinds::ProblemGeneration;
-use omicron_generation_kinds::ProblemGenerationKind;
+use omicron_generation_kinds::ProblemRevKind;
+use omicron_generation_kinds::ProblemRevNum;
+use omicron_uuid_kinds::AlertKind;
 use omicron_uuid_kinds::ProblemKind;
 use omicron_uuid_kinds::ProblemUuid;
+use omicron_uuid_kinds::SupportBundleKind;
 
 /// A problem.
 ///
@@ -43,7 +74,17 @@ pub struct Problem {
     ///
     /// This selects the current revision from the `problem_revision`
     /// table.
-    pub current_revision: DbTypedGeneration<ProblemGenerationKind>,
+    ///
+    /// A problem may have a current revision of zero if and only if it is in
+    /// the process of being created, before its first revision has been made
+    /// current. Such problems are not returned when listing problems.
+    pub current_revision: DbTypedGeneration<ProblemRevKind>,
+}
+
+impl Problem {
+    pub fn current_revision(&self) -> ProblemRevNum {
+        self.current_revision.into()
+    }
 }
 
 /// A revision of a problem.
@@ -53,7 +94,7 @@ pub struct Problem {
 #[diesel(table_name = problem_revision)]
 pub struct ProblemRevision {
     pub problem_id: DbTypedUuid<ProblemKind>,
-    pub revision: DbTypedGeneration<ProblemGenerationKind>,
+    pub revision: DbTypedGeneration<ProblemRevKind>,
     /// The time at which this revision was created.
     ///
     /// This is *not* the time at which the problem itself was created.
@@ -70,13 +111,105 @@ pub struct ProblemRevision {
     pub action_required: String,
 }
 
+/// An alert attached to a problem.
+///
+/// This corresponds to a record in the `problem_alert` table.
+///
+/// Records in this table are logically part of the problem itself, and are
+/// removed when it is deleted. They are created by FM rendezvous based on
+/// requests in the sitrep [`crate::fm::FmProblemAlert`] table.
+#[derive(Clone, Debug, PartialEq, Queryable, Insertable, Selectable)]
+#[diesel(table_name = problem_alert)]
+pub struct ProblemAlert {
+    pub problem_id: DbTypedUuid<ProblemKind>,
+    pub alert_id: DbTypedUuid<AlertKind>,
+    /// The revision of the problem in which the alert was attached.
+    ///
+    /// The alert remains attached to all subsequent revisions of the problem.
+    /// This must be greater than zero, which is enforced by a `CHECK`
+    /// constraint in the database.
+    pub revision: DbTypedGeneration<ProblemRevKind>,
+}
+
+impl ProblemAlert {
+    /// Constructs the `problem_alert` record that should be created for a
+    /// sitrep [`AlertLink`] requested by the problem with the specified
+    /// `problem_id`.
+    pub fn from_sitrep(problem_id: ProblemUuid, link: &AlertLink) -> Self {
+        let AlertLink {
+            alert_id,
+            revision,
+            // The sitrep in which the link was created and the comment
+            // explaining it are debugging information that's internal to the
+            // sitrep. These are not part of the externally-visible attachment
+            // record.
+            linked_sitrep_id: _,
+            comment: _,
+        } = link;
+        Self {
+            problem_id: problem_id.into(),
+            alert_id: (*alert_id).into(),
+            revision: (*revision).into(),
+        }
+    }
+}
+
+/// A support bundle attached to a problem.
+///
+/// This corresponds to a record in the `problem_support_bundle` table, and is
+/// used to list support bundles attached to the problem as of a particular
+/// revision.
+///
+/// Records in this table are logically owned by the problem, and are removed
+/// when the problem is deleted. Records in this table are created by FM
+/// rendezvous based on requests in the sitrep
+/// [`crate::fm::FmProblemSupportBundle`] table.
+#[derive(Clone, Debug, PartialEq, Queryable, Insertable, Selectable)]
+#[diesel(table_name = problem_support_bundle)]
+pub struct ProblemSupportBundle {
+    pub problem_id: DbTypedUuid<ProblemKind>,
+    pub support_bundle_id: DbTypedUuid<SupportBundleKind>,
+    /// The revision of the problem in which the support bundle was attached.
+    ///
+    /// The support bundle remains attached to all subsequent revisions of the
+    /// problem. This must be greater than zero, which is enforced by a `CHECK`
+    /// constraint in the database.
+    pub revision: DbTypedGeneration<ProblemRevKind>,
+}
+
+impl ProblemSupportBundle {
+    /// Constructs the `problem_support_bundle` record that should be created
+    /// for a sitrep [`SupportBundleLink`] requested by the problem with the
+    /// specified `problem_id`.
+    pub fn from_sitrep(
+        problem_id: ProblemUuid,
+        link: &SupportBundleLink,
+    ) -> Self {
+        let SupportBundleLink {
+            support_bundle_id,
+            revision,
+            // The sitrep in which the link was created and the comment
+            // explaining it are debugging information that's internal to the
+            // sitrep. These are not part of the externally-visible attachment
+            // record.
+            linked_sitrep_id: _,
+            comment: _,
+        } = link;
+        Self {
+            problem_id: problem_id.into(),
+            support_bundle_id: (*support_bundle_id).into(),
+            revision: (*revision).into(),
+        }
+    }
+}
+
 /// A view of a problem at its current revision.
 #[derive(Debug, Clone)]
 pub struct ProblemView {
     pub identity: ProblemIdentity,
     pub time_deleted: Option<DateTime<Utc>>,
     pub time_resolved: Option<DateTime<Utc>>,
-    pub revision: ProblemGeneration,
+    pub revision: ProblemRevNum,
     pub code: ProblemCode,
     pub summary: String,
     pub description: String,

@@ -287,6 +287,7 @@ impl_dyn_authorized_resource_for_resource!(authz::SiloGroup);
 impl_dyn_authorized_resource_for_resource!(authz::SiloImage);
 impl_dyn_authorized_resource_for_resource!(authz::SiloUser);
 impl_dyn_authorized_resource_for_resource!(authz::Sled);
+impl_dyn_authorized_resource_for_resource!(authz::SledExpungeRequest);
 impl_dyn_authorized_resource_for_resource!(authz::Snapshot);
 impl_dyn_authorized_resource_for_resource!(authz::SshKey);
 impl_dyn_authorized_resource_for_resource!(authz::SubnetPool);
@@ -320,6 +321,7 @@ impl_dyn_authorized_resource_for_global!(authz::QuiesceState);
 impl_dyn_authorized_resource_for_global!(authz::SubnetPoolList);
 impl_dyn_authorized_resource_for_global!(authz::TargetReleaseConfig);
 impl_dyn_authorized_resource_for_global!(authz::UpdateTrustRootList);
+impl_dyn_authorized_resource_for_global!(authz::WicketSshAuth);
 
 impl DynAuthorizedResource for authz::TrustQuorumConfig {
     fn do_authorize<'a, 'b>(

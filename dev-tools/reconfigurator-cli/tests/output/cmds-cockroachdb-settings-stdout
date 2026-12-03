@@ -43,6 +43,7 @@ no changes to cockroachdb settings:
 INFO skipping noop image source check for all sleds, reason: no target release is currently set
 generated blueprint 8da82a8e-bf97-4fbd-8ddd-9f6462732cf1 based on parent blueprint dbcbd3d6-41ff-48ae-ac0b-1becc9b2fd21
 blueprint source: planner with report:
+operator status: summary: Waiting for MUPdate resolution
 planning report:
 * zone adds and updates are blocked:
   - sleds have deployment units with image sources not set to Artifact:
@@ -141,6 +142,7 @@ result:
     loaded cockroachdb settings: fingerprint = abcdef0123456789abcdef0123456789abcdef01, version = 22.1, preserve downgrade = 22.1
     loaded internal DNS generations: (none)
     loaded external DNS generations: (none)
+    loaded wicket SSH auth: unauthenticated (generation 1)
   config:
     configured external DNS zone name: oxide.example
     configured silo names: example-silo
@@ -154,6 +156,7 @@ result:
 INFO skipping noop image source check for all sleds, reason: no target release is currently set
 generated blueprint af934083-59b5-4bf6-8966-6fb5292c29e1 based on parent blueprint 58d5e830-0884-47d8-a7cd-b2b3751adeb4
 blueprint source: planner with report:
+operator status: summary: Waiting for MUPdate resolution
 planning report:
 * zone adds and updates are blocked:
   - sleds have deployment units with image sources not set to Artifact:

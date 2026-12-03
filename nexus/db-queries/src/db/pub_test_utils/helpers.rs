@@ -8,15 +8,20 @@ use crate::authz;
 use crate::context::OpContext;
 use crate::db::DataStore;
 use crate::db::datastore::ServiceIpPool;
+use crate::db::pub_test_utils::TestDatabase;
 use nexus_db_lookup::LookupPath;
 
 use anyhow::Result;
+use async_bb8_diesel::AsyncRunQueryDsl;
 use chrono::Utc;
+use diesel::prelude::*;
+use diesel::result::DatabaseErrorKind;
 use nexus_db_model::AffinityGroup;
 use nexus_db_model::AntiAffinityGroup;
 use nexus_db_model::BlockSize;
 use nexus_db_model::ByteCount;
 use nexus_db_model::Generation;
+use nexus_db_model::HwBaseboardId;
 use nexus_db_model::Image;
 use nexus_db_model::Instance;
 use nexus_db_model::InstanceRuntimeState;
@@ -36,14 +41,17 @@ use nexus_db_model::Snapshot;
 use nexus_db_model::SnapshotIdentity;
 use nexus_db_model::SnapshotState;
 use nexus_db_model::Vmm;
+use nexus_db_schema::schema::hw_baseboard_id;
 use nexus_types::external_api::affinity;
 use nexus_types::external_api::instance as instance_types;
 use nexus_types::external_api::project;
+use nexus_types::identity::Asset;
 use nexus_types::identity::Resource;
 use nexus_types::tuf_repo::TufRepoDescription;
 use omicron_common::api::external;
 use omicron_generation_kinds::InstanceStateGeneration;
 use omicron_generation_kinds::SledRegistrationGeneration;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::InstanceUuid;
 use omicron_uuid_kinds::PropolisUuid;
@@ -56,6 +64,8 @@ use std::collections::BTreeMap;
 use std::net::Ipv6Addr;
 use std::net::SocketAddrV6;
 use std::str::FromStr;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering;
 use tufaceous_artifact::Artifact;
 use tufaceous_artifact::ArtifactHash;
 use tufaceous_artifact::ArtifactSet;
@@ -269,6 +279,80 @@ pub async fn sled_upsert_for_baseboard(
     sled_upsert_expect_written(datastore, sled_update).await
 }
 
+/// Insert `count` unique baseboards and return them in `BaseboardId` order.
+///
+/// Serial numbers are of the form "serial-00000000", "serial-00000001", etc.
+/// They are ascending for the lifetime of the process (with nextest's
+/// process-per-test model, for the lifetime of the test).
+pub async fn create_hw_baseboard_ids(
+    db: &TestDatabase,
+    count: usize,
+) -> Vec<HwBaseboardId> {
+    static NEXT_SERIAL: AtomicU32 = AtomicU32::new(0);
+
+    let (_, datastore) = (db.opctx(), db.datastore());
+    let conn = datastore.pool_connection_for_tests().await.unwrap();
+    use nexus_db_schema::schema::hw_baseboard_id::dsl;
+    let hw_baseboard_ids: Vec<_> = (0..count)
+        .map(|_| HwBaseboardId {
+            id: DbBaseboardUuid::new_v4().into(),
+            part_number: "test-part".to_string(),
+            serial_number: format!(
+                "serial-{:08}",
+                NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+            ),
+        })
+        .collect();
+
+    diesel::insert_into(dsl::hw_baseboard_id)
+        .values(hw_baseboard_ids.clone())
+        .execute_async(&*conn)
+        .await
+        .unwrap();
+
+    hw_baseboard_ids
+}
+
+/// Insert the `hw_baseboard_id` row for `baseboard_id` if it is missing, and
+/// returns the row.
+pub async fn ensure_hw_baseboard_id(
+    datastore: &DataStore,
+    baseboard_id: BaseboardId,
+) -> HwBaseboardId {
+    let conn = datastore
+        .pool_connection_for_tests()
+        .await
+        .expect("got a database connection");
+    DataStore::hw_baseboard_ids_insert_conn(
+        &conn,
+        vec![HwBaseboardId::from(baseboard_id.clone())],
+    )
+    .await
+    .expect("inserted the hw_baseboard_id row if it was missing");
+    hw_baseboard_id::table
+        .filter(hw_baseboard_id::part_number.eq(baseboard_id.part_number))
+        .filter(hw_baseboard_id::serial_number.eq(baseboard_id.serial_number))
+        .select(HwBaseboardId::as_select())
+        .get_result_async(&*conn)
+        .await
+        .expect("read back the hw_baseboard_id row")
+}
+
+/// Insert a sled whose baseboard matches `hw`.
+pub async fn insert_sled_for_baseboard(
+    datastore: &DataStore,
+    rack_id: RackUuid,
+    hw: &HwBaseboardId,
+) -> SledUuid {
+    sled_upsert_for_baseboard(
+        datastore,
+        rack_id,
+        &BaseboardId::from(hw.clone()),
+    )
+    .await
+    .id()
+}
+
 /// Asserts that a sled upsert was rejected by one or more of the ON
 /// CONFLICT filters.
 pub async fn sled_upsert_expect_filtered(
@@ -360,6 +444,7 @@ pub async fn create_stopped_instance_record(
             anti_affinity_groups: Vec::new(),
             multicast_groups: Vec::new(),
             enable_jumbo_frames: false,
+            stop_timeout_seconds: Default::default(),
         },
     );
 
@@ -787,4 +872,29 @@ pub async fn create_service_ip_pool(
     let authz_pool =
         authz::IpPool::new(authz::FLEET, id, external::LookupType::ById(id));
     ServiceIpPool { authz_pool, db_pool }
+}
+
+/// Assert that `result` failed with a constraint violation error of kind `kind`
+/// (such as a `CHECK` or `UNIQUE` constraint violation), and return the name of
+/// the constraint that was violated.
+///
+/// Panics if the database error doesn't have an associated constraint name.
+pub fn expect_constraint_violation<'a, T: std::fmt::Debug>(
+    result: &'a Result<T, diesel::result::Error>,
+    kind: DatabaseErrorKind,
+    context: &str,
+) -> &'a str {
+    let Err(diesel::result::Error::DatabaseError(actual_kind, info)) = result
+    else {
+        panic!(
+            "{context}: the result is a {kind:?} database error: {result:#?}"
+        );
+    };
+    assert_eq!(
+        *actual_kind, kind,
+        "{context}: the database error is {kind:?}: {info:?}",
+    );
+    info.constraint_name().unwrap_or_else(|| {
+        panic!("{context}: the {kind:?} error names a constraint: {info:?}")
+    })
 }

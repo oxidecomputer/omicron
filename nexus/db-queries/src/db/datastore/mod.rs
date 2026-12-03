@@ -116,7 +116,7 @@ mod oximeter;
 mod oximeter_read_policy;
 mod physical_disk;
 mod probe;
-mod problem;
+pub mod problem;
 mod project;
 mod quota;
 mod rack;
@@ -136,6 +136,7 @@ mod silo_auth_settings;
 mod silo_group;
 mod silo_user;
 pub mod sled;
+mod sled_expunge_request;
 mod sled_instance;
 mod snapshot;
 mod ssh_key;
@@ -153,11 +154,12 @@ mod user_data_export;
 mod utilization;
 mod v2p_mapping;
 mod virtual_provisioning_collection;
-mod vmm;
+pub mod vmm;
 mod volume;
 mod volume_repair;
 mod vpc;
 pub mod webhook_delivery;
+mod wicket_ssh_auth;
 mod zpool;
 
 pub use address_lot::AddressLotCreateResult;
@@ -166,6 +168,7 @@ pub use alert::FmRendezvousAlertCreateError;
 pub use bootstore::BootstoreGenerationBump;
 pub use db_metadata::DatastoreSetupAction;
 pub use db_metadata::ValidatedDatastoreSetupAction;
+pub use deployment::BlueprintTargetSetError;
 pub use deployment::BpTargetPruneable;
 pub use deployment::ExternalServiceNetworkingConfig;
 pub use deployment::KeepWhat;
@@ -186,6 +189,8 @@ pub use ip_pool::ServiceIpPools;
 use nexus_db_model::AllSchemaVersions;
 use nexus_types::internal_api::views::HeldDbClaimInfo;
 pub use oximeter::CollectorReassignment;
+pub use physical_disk::ExpungedPhysicalDiskResources;
+pub use physical_disk::ExpungedPhysicalDiskResourcesMap;
 pub use rack::RackInit;
 pub use rack::SledUnderlayAllocationResult;
 pub use region::RegionAllocationFor;
@@ -212,6 +217,12 @@ pub use silo_user::SiloUserLookup;
 pub use silo_user::SiloUserScim;
 pub use sled::SledTransition;
 pub use sled::TransitionError;
+pub use sled_expunge_request::SledExpungeRequestCompleteOutcome;
+pub use sled_expunge_request::SledExpungeRequestCreateOutcome;
+pub use sled_expunge_request::SledExpungeRequestUpdateOutcome;
+pub use sled_expunge_request::SledTqRemovalStatusOutcome;
+#[cfg(any(test, feature = "testing"))]
+pub(crate) use sled_expunge_request::update_at_generation_read;
 pub use support_bundle::FmSupportBundleCreateError;
 pub use support_bundle::SupportBundleCreateParams;
 pub use support_bundle::SupportBundleExpungementReport;
@@ -222,8 +233,10 @@ pub use user_data_export::*;
 pub use virtual_provisioning_collection::StorageType;
 pub use vmm::VmmBulkMarkStopForUpdateResult;
 pub use vmm::VmmStateUpdateResult;
+pub use vmm::VmmStoppableForUpdate;
 pub use volume::*;
 pub use webhook_delivery::WebhookDeliveryFilters;
+pub use wicket_ssh_auth::WicketSshAuthGenerationDescription;
 
 // Number of unique datasets required to back a region.
 // TODO: This should likely turn into a configuration option.
@@ -235,6 +248,15 @@ pub const REGION_REDUNDANCY_THRESHOLD: usize = 3;
 /// expensive.
 // unsafe: `new_unchecked` is only unsound if the argument is 0.
 pub const SQL_BATCH_SIZE: NonZeroU32 = NonZeroU32::new(1000).unwrap();
+
+/// Converts a row count returned by the database into a `u64`.
+fn count_to_u64(count: i64) -> Result<u64, Error> {
+    u64::try_from(count).map_err(|_| {
+        Error::internal_error(&format!(
+            "database returned negative count: {count}"
+        ))
+    })
+}
 
 // Represents a query that is ready to be executed.
 //

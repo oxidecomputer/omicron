@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "2026111000.0.0"
+    "version": "2026120200.0.0"
   },
   "paths": {
     "/device/auth": {
@@ -4591,6 +4591,15 @@
         "parameters": [
           {
             "in": "query",
+            "name": "force",
+            "description": "Whether to override the instance's configured shutdown timeout, if any, and instead hard-stop the instance as part of a stop or reboot request.",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
             "name": "project",
             "description": "Name or ID of the project",
             "schema": {
@@ -4888,6 +4897,15 @@
         "summary": "Stop instance",
         "operationId": "instance_stop",
         "parameters": [
+          {
+            "in": "query",
+            "name": "force",
+            "description": "Whether to override the instance's configured shutdown timeout, if any, and instead hard-stop the instance as part of a stop or reboot request.",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
+            }
+          },
           {
             "in": "query",
             "name": "project",
@@ -7894,6 +7912,34 @@
         }
       }
     },
+    "/v1/system/hardware/expunge-precheck": {
+      "get": {
+        "tags": [
+          "experimental"
+        ],
+        "summary": "Check whether expunging a working sled or physical disk will create",
+        "description": "a problem due to ongoing repairs\n\nThe system is designed to survive a limited number of concurrent failures. When a sled or physical disk is expunged, the system repairs itself by re-replicating both control plane data and data on users' distributed disks and by deploying replacement control plane components. Each expunged component counts as one failure until these repairs finish.  Before expunging a sled or disk that may currently be working, operators can use this API to verify that the system is not still recovering from previous expungements or repairs. Note that if a sled or physical disk is already not working, expunging it will not make things worse, so there's no need to use this API in that case.",
+        "operationId": "expunge_precheck_view",
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpungePrecheck"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/v1/system/hardware/rack-switch-port/{rack_id}/{switch_slot}/{port}/lldp/neighbors": {
       "get": {
         "tags": [
@@ -8037,6 +8083,41 @@
         },
         "x-dropshot-pagination": {
           "required": []
+        }
+      },
+      "post": {
+        "tags": [
+          "system/hardware"
+        ],
+        "summary": "Add an unadopted rack to the regional cluster",
+        "operationId": "rack_adopt",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RackToAdopt"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "successful creation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rack"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
         }
       }
     },
@@ -14897,6 +14978,34 @@
         }
       }
     },
+    "/v1/version": {
+      "get": {
+        "tags": [
+          "system/status"
+        ],
+        "summary": "Fetch version information",
+        "description": "Returns the latest API version this system supports and the release number of the system software serving the API. No authentication is required, so this endpoint can be called before logging in to find the right docs and CLI or SDK versions.",
+        "operationId": "system_version",
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemVersion"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/v1/vpc-firewall-rules": {
       "get": {
         "tags": [
@@ -21312,6 +21421,43 @@
           "local"
         ]
       },
+      "DistributedStoragePrecheck": {
+        "description": "Result of the check that data in distributed storage that was stored on expunged physical disks has been fully re-replicated\n\nDistributed storage includes distributed disks, snapshots, and images.  It does not include local disks.",
+        "type": "object",
+        "properties": {
+          "expunged_disks_with_data": {
+            "description": "Number of expunged physical disks that still hold data for distributed storage",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "region_replacements_in_progress": {
+            "description": "Number of region replacements that have not finished",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "region_snapshot_replacements_in_progress": {
+            "description": "Number of region snapshot replacements that have not finished",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "risks": {
+            "description": "Human-readable descriptions of risks found by this check\n\nIf this list is empty, this check passed.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "expunged_disks_with_data",
+          "region_replacements_in_progress",
+          "region_snapshot_replacements_in_progress",
+          "risks"
+        ]
+      },
       "Distributiondouble": {
         "description": "A distribution is a sequence of bins and counts in those bins, and some statistical information tracked to compute the mean, standard deviation, and quantile estimates.\n\nMin, max, and the p-* quantiles are treated as optional due to the possibility of distribution operations, like subtraction.",
         "type": "object",
@@ -21467,6 +21613,28 @@
         "required": [
           "message",
           "request_id"
+        ]
+      },
+      "ExpungePrecheck": {
+        "description": "Result of checking whether it'd be dangerous to expunge a working sled or physical disk\n\nIf `ok` is `true`, no check found any risks. Otherwise, each check lists the risks that it found.",
+        "type": "object",
+        "properties": {
+          "distributed_storage": {
+            "description": "Whether data in distributed storage that was stored on expunged physical disks has been fully re-replicated",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DistributedStoragePrecheck"
+              }
+            ]
+          },
+          "ok": {
+            "description": "Whether all checks passed\n\nThis is `true` if and only if none of the checks below found any risks.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "distributed_storage",
+          "ok"
         ]
       },
       "ExternalIp": {
@@ -23953,6 +24121,14 @@
           "run_state": {
             "$ref": "#/components/schemas/InstanceState"
           },
+          "stop_timeout_seconds": {
+            "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nIf the timeout period is configured for zero seconds, the instance is stopped as if power was immediately pulled; no notification is sent to the guest.\n\nThis timeout period applies when the instance is non-forcefully stopped for any reason, including when waiting for a guest to stop as part of a call to the `instance_reboot` API. A stop or reboot request with `force: true` bypasses this timeout.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StopTimeoutSeconds"
+              }
+            ]
+          },
           "time_created": {
             "description": "Timestamp when this resource was created",
             "type": "string",
@@ -23985,6 +24161,7 @@
           "ncpus",
           "project_id",
           "run_state",
+          "stop_timeout_seconds",
           "time_created",
           "time_modified",
           "time_run_state_updated"
@@ -24165,6 +24342,15 @@
             "description": "Should this instance be started upon creation; true by default.",
             "default": true,
             "type": "boolean"
+          },
+          "stop_timeout_seconds": {
+            "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nIf the timeout period is configured for zero seconds, the instance is stopped as if power was immediately pulled; no notification is sent to the guest.\n\nThis timeout period applies when the instance is non-forcefully stopped for any reason, including when waiting for a guest to stop as part of a call to the `instance_reboot` API. A stop or reboot request with `force: true` bypasses this timeout.\n\nIf not provided, the timeout period will be set to zero, meaning instance stop will be immediate with no notification.",
+            "default": 0,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StopTimeoutSeconds"
+              }
+            ]
           },
           "user_data": {
             "description": "User data for instance initialization systems (such as cloud-init). Must be a Base64-encoded string, as specified in RFC 4648 § 4 (+ and / characters with padding). Maximum 32 KiB unencoded data.",
@@ -24736,6 +24922,14 @@
                 "$ref": "#/components/schemas/InstanceCpuCount"
               }
             ]
+          },
+          "stop_timeout_seconds": {
+            "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nIf the timeout period is configured for zero seconds, the instance is stopped as if power was immediately pulled; no notification is sent to the guest.\n\nThis timeout period applies when the instance is non-forcefully stopped for any reason, including when waiting for a guest to stop as part of a call to the `instance_reboot` API. A stop or reboot request with `force: true` bypasses this timeout.\n\nThis timeout applies starting from the next instance stop after the update completes; if a shutdown is in progress when the instance is updated, that in-progress shutdown's timeout (if any) is not altered.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StopTimeoutSeconds"
+              }
+            ]
           }
         },
         "required": [
@@ -24744,7 +24938,8 @@
           "cpu_platform",
           "enable_jumbo_frames",
           "memory",
-          "ncpus"
+          "ncpus",
+          "stop_timeout_seconds"
         ]
       },
       "InterfaceNum": {
@@ -26567,6 +26762,79 @@
           }
         ]
       },
+      "OperatorNotes": {
+        "description": "Summary of what the system is doing, intended for operators\n\nThis is a best-effort debugging aid that may be incomplete or even misleading. (It should not be incorrect. However, the system is often waiting for multiple things to happen and the one reported here may not always be the most salient.)",
+        "type": "object",
+        "properties": {
+          "status": {
+            "description": "What the system is doing at a high level",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OperatorStatus"
+              }
+            ]
+          },
+          "status_summary": {
+            "description": "Human-readable summary of what the system is doing",
+            "type": "string"
+          },
+          "status_support_details": {
+            "nullable": true,
+            "description": "Additional details about `status` that may refer to undocumented system internals\n\nThis information is not expected to be useful for most operators aside from passing it along to Oxide support, but it may be useful for those familiar with system internals.",
+            "type": "string"
+          },
+          "time_updated": {
+            "description": "Time when these notes were last updated\n\nThe system updates these notes periodically, even when nothing has changed. By contrast, `time_last_step_planned` in `UpdateStatus` only changes when the system decides to take a new step.",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "status",
+          "status_summary",
+          "time_updated"
+        ]
+      },
+      "OperatorStatus": {
+        "description": "What the system is doing at a high level, as summarized for operators\n\nThe `status_summary` and `status_support_details` fields of `OperatorNotes` describe the status in more detail.",
+        "oneOf": [
+          {
+            "description": "The system is at rest because no changes are required",
+            "type": "string",
+            "enum": [
+              "at_rest"
+            ]
+          },
+          {
+            "description": "The system is busy with reconfigurations that don't have a more specific description",
+            "type": "string",
+            "enum": [
+              "busy"
+            ]
+          },
+          {
+            "description": "The system is waiting for resolution after having detected MUPdates",
+            "type": "string",
+            "enum": [
+              "waiting_for_mupdate_resolution"
+            ]
+          },
+          {
+            "description": "The system is working on an automated software update",
+            "type": "string",
+            "enum": [
+              "waiting_for_update"
+            ]
+          },
+          {
+            "description": "Unable to determine the current status",
+            "type": "string",
+            "enum": [
+              "unknown"
+            ]
+          }
+        ]
+      },
       "OxqlQueryResult": {
         "description": "The result of a successful OxQL query.",
         "type": "object",
@@ -28044,6 +28312,32 @@
         "required": [
           "items"
         ]
+      },
+      "RackToAdopt": {
+        "description": "Unadopted rack to add to the regional cluster.",
+        "type": "object",
+        "properties": {
+          "rack_id": {
+            "description": "ID of the unadopted rack to add",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RackUuid"
+              }
+            ]
+          }
+        },
+        "required": [
+          "rack_id"
+        ]
+      },
+      "RackUuid": {
+        "x-rust-type": {
+          "crate": "omicron-uuid-kinds",
+          "path": "omicron_uuid_kinds::RackUuid",
+          "version": "*"
+        },
+        "type": "string",
+        "format": "uuid"
       },
       "RelatedProblem": {
         "description": "A problem that is a cause or consequence of another problem",
@@ -29975,6 +30269,13 @@
           "items"
         ]
       },
+      "StopTimeoutSeconds": {
+        "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nA timeout period of zero seconds results in no power button signal, instead stopping the instance immediately. This is analogous to simply pulling power from the instance; no notification is sent to the guest.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0,
+        "maximum": 900
+      },
       "SubnetCreateDefaults": {
         "description": "Default resources to create in the default subnet\n\nIncluding this object in the request creates the default subnet. A subnet has no default resources yet, so the object is always empty.",
         "type": "object",
@@ -31248,6 +31549,25 @@
           }
         }
       },
+      "SystemVersion": {
+        "description": "Version information for the API and the system software serving it",
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "description": "The latest API version this system supports, e.g., `2026112100.0.0`, equal to `info.version` in its OpenAPI document. A request with no `api-version` header is handled at this version. A request for a newer one is rejected. Clients should send the version they were built for, which may be older than this one. The official CLI and SDKs do so automatically.",
+            "type": "string",
+            "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$"
+          },
+          "system_version": {
+            "description": "The release number of the system software serving this API, e.g., `24` for release 24. This number does not distinguish patch releases such as 24.1. Use it to find the right docs, release notes, and CLI or SDK versions.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "api_version",
+          "system_version"
+        ]
+      },
       "TargetRelease": {
         "description": "View of a system software target release",
         "type": "object",
@@ -31728,6 +32048,14 @@
             "description": "If true, the system has detected one or more known conditions that require Oxide support to resolve\n\nYou should contact support to resolve these issues before proceeding with an update, or after one has completed. The checks underlying this field are not exhaustive, so this being `false` does not mean the entire system is completely healthy.",
             "type": "boolean"
           },
+          "notes": {
+            "description": "Summary of what system is doing related to updates and repairs",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OperatorNotes"
+              }
+            ]
+          },
           "suspended": {
             "description": "Whether automatic update is suspended due to manual update activity\n\nAfter a manual support procedure that changes the system software, automatic update activity is suspended to avoid undoing the change. To resume automatic update, first upload the TUF repository matching the manually applied update, then set that as the target release.",
             "type": "boolean"
@@ -31750,8 +32078,8 @@
         "required": [
           "components_by_release_version",
           "contact_support",
+          "notes",
           "suspended",
-          "target_release",
           "time_last_step_planned"
         ]
       },

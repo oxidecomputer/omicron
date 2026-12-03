@@ -2871,6 +2871,9 @@
           "update_disposition": {
             "$ref": "#/components/schemas/BlueprintSledUpdateDisposition"
           },
+          "wicket_ssh_auth": {
+            "$ref": "#/components/schemas/WicketSshAuth"
+          },
           "zones": {
             "title": "IdOrdMap",
             "x-rust-type": {
@@ -2900,6 +2903,7 @@
           "state",
           "subnet",
           "update_disposition",
+          "wicket_ssh_auth",
           "zones"
         ]
       },
@@ -4879,7 +4883,10 @@
                 ]
               },
               "value": {
-                "type": "string"
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ZoneUnsafeToShutdown"
+                }
               }
             },
             "required": [
@@ -4986,11 +4993,15 @@
                   },
                   "details": {
                     "$ref": "#/components/schemas/WaitingOnSledEvacuationDetails"
+                  },
+                  "sled_id": {
+                    "$ref": "#/components/schemas/SledUuid"
                   }
                 },
                 "required": [
                   "component",
-                  "details"
+                  "details",
+                  "sled_id"
                 ]
               }
             },
@@ -5199,7 +5210,10 @@
                 ]
               },
               "value": {
-                "type": "string"
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ZoneUnsafeToShutdown"
+                }
               }
             },
             "required": [
@@ -5823,6 +5837,14 @@
           "run_state": {
             "$ref": "#/components/schemas/InstanceState"
           },
+          "stop_timeout_seconds": {
+            "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nIf the timeout period is configured for zero seconds, the instance is stopped as if power was immediately pulled; no notification is sent to the guest.\n\nThis timeout period applies when the instance is non-forcefully stopped for any reason, including when waiting for a guest to stop as part of a call to the `instance_reboot` API. A stop or reboot request with `force: true` bypasses this timeout.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StopTimeoutSeconds"
+              }
+            ]
+          },
           "time_created": {
             "description": "Timestamp when this resource was created",
             "type": "string",
@@ -5855,6 +5877,7 @@
           "ncpus",
           "project_id",
           "run_state",
+          "stop_timeout_seconds",
           "time_created",
           "time_modified",
           "time_run_state_updated"
@@ -8138,10 +8161,22 @@
             "$ref": "#/components/schemas/PendingMgsUpdates"
           },
           "update_disposition_changes": {
-            "type": "object",
-            "additionalProperties": {
-              "$ref": "#/components/schemas/BlueprintSledUpdateDispositionKind"
-            }
+            "title": "IdOrdMap",
+            "x-rust-type": {
+              "crate": "iddqd",
+              "parameters": [
+                {
+                  "$ref": "#/components/schemas/SledUpdateDispositionChange"
+                }
+              ],
+              "path": "iddqd::IdOrdMap",
+              "version": "*"
+            },
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SledUpdateDispositionChange"
+            },
+            "uniqueItems": true
           }
         },
         "required": [
@@ -10114,6 +10149,41 @@
           }
         ]
       },
+      "SledUpdateDispositionChange": {
+        "description": "Describes a change to a sled's update disposition (e.g., marking it for evacuation so that it can be updated)",
+        "type": "object",
+        "properties": {
+          "baseboard_id": {
+            "description": "id of the sled's baseboard",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BaseboardId"
+              }
+            ]
+          },
+          "kind": {
+            "description": "the sled's new update disposition",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BlueprintSledUpdateDispositionKind"
+              }
+            ]
+          },
+          "sled_id": {
+            "description": "id of the sled whose update disposition is changing",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SledUuid"
+              }
+            ]
+          }
+        },
+        "required": [
+          "baseboard_id",
+          "kind",
+          "sled_id"
+        ]
+      },
       "SledUpdateRebootPolicy": {
         "description": "Controls how the planner interacts with sleds that it needs to reboot to perform an update (e.g., of the SP or host OS).",
         "oneOf": [
@@ -10249,6 +10319,13 @@
           "target",
           "weight"
         ]
+      },
+      "StopTimeoutSeconds": {
+        "description": "How long the guest is given to shut itself down before it is forcibly powered off, after an ACPI power button press.\n\nA timeout period of zero seconds results in no power button signal, instead stopping the instance immediately. This is analogous to simply pulling power from the instance; no notification is sent to the guest.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0,
+        "maximum": 900
       },
       "SupportBundleCreate": {
         "type": "object",
@@ -11046,6 +11123,82 @@
           "next_attempt_time"
         ]
       },
+      "WicketSshAuth": {
+        "description": "Describes the authentication requirements for accessing the `wicket` captive shell over SSH.",
+        "type": "object",
+        "properties": {
+          "generation": {
+            "$ref": "#/components/schemas/WicketSshAuthGeneration"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/WicketSshAuthKind"
+          }
+        },
+        "required": [
+          "generation",
+          "kind"
+        ]
+      },
+      "WicketSshAuthGeneration": {
+        "description": "Generation numbers stored in the database, used for optimistic concurrency control",
+        "x-rust-type": {
+          "crate": "omicron-generation-kinds",
+          "path": "omicron_generation_kinds::WicketSshAuthGeneration",
+          "version": "*"
+        },
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0
+      },
+      "WicketSshAuthKind": {
+        "description": "Particular kind of authentication requirement for accessing the `wicket` captive shell over SSH.",
+        "oneOf": [
+          {
+            "description": "`wicket` is publicly accessible to any client.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "unauthenticated"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "description": "`wicket` is only accessible to clients supplying one of the specified SSH keys.",
+            "type": "object",
+            "properties": {
+              "allow_support_keys": {
+                "description": "Whether to allow the built-in support keys shipped with the release direct access to `wicket`.\n\nThis setting only controls the support keys' ability to SSH in as `wicket` directly; even if this is false, the support keys can still be used for support operations, including indirect access to wicket (support access is strictly more powerful than access to `wicket`).",
+                "type": "boolean"
+              },
+              "authorized_keys": {
+                "description": "Set of operator-specified keys allowed to access wicket.\n\nThis set may be empty. If it is empty and `allow_support_keys` is `false`, no SSH connections to `wicket` will succeed.\n\nEach item in this set is expected to be a single, valid `authorized_keys` line. Nexus is expected to perform suitable validation on incoming keys before passing them to sled-agent.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "uniqueItems": true
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "public_keys"
+                ]
+              }
+            },
+            "required": [
+              "allow_support_keys",
+              "authorized_keys",
+              "type"
+            ]
+          }
+        ]
+      },
       "ZoneAddWaitingOn": {
         "oneOf": [
           {
@@ -11310,6 +11463,14 @@
             "description": "Waiting on zones to propagate to inventory.",
             "type": "object",
             "properties": {
+              "kinds": {
+                "description": "kinds of the zones whose blueprint config is not yet reflected in inventory",
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ZoneKind"
+                },
+                "uniqueItems": true
+              },
               "type": {
                 "type": "string",
                 "enum": [
@@ -11318,6 +11479,7 @@
               }
             },
             "required": [
+              "kinds",
               "type"
             ]
           },

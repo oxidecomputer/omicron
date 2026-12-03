@@ -21,24 +21,26 @@ use nexus_db_model::saga_types::Saga;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::{datastore::SQL_BATCH_SIZE, pagination::Paginator};
 use nexus_types::deployment::Blueprint;
+use nexus_types::deployment::OperatorStatus;
+use nexus_types::deployment::OperatorStatusDescription;
+use nexus_types::deployment::QuiesceInfo;
 use nexus_types::deployment::SledFilter;
 use nexus_types::deployment::TargetReleaseDescription;
 use nexus_types::external_api::update;
 use nexus_types::external_api::update::TargetRelease;
 use nexus_types::external_api::update::TufSignedRootRole;
 use nexus_types::identity::Asset;
+use nexus_types::internal_api::background::BlueprintPlannerLatest;
 use nexus_types::internal_api::views as internal_views;
 use nexus_types::inventory::Collection;
 use nexus_types::inventory::Zpool;
 use nexus_types::inventory::is_propolis_zone;
 use nexus_types::tuf_repo::TufRepoDescription;
 use omicron_common::api::external::InternalContext;
-use omicron_common::api::external::Nullable;
 use omicron_common::api::external::{DataPageParams, Error};
 use omicron_uuid_kinds::{GenericUuid, SledUuid, TufTrustRootUuid};
 use semver::Version;
 use sled_agent_types::inventory::SvcsEnabledNotOnlineResult;
-use sled_hardware_types::BaseboardId;
 use slog::KV;
 use slog::Record;
 use slog::Serializer;
@@ -88,13 +90,15 @@ const STUCK_UPDATE_THRESHOLD: TimeDelta = TimeDelta::minutes(20);
 #[derive(Clone)]
 pub struct UpdateStatusHandle {
     latest_blueprint: watch::Receiver<Option<LoadedTargetBlueprint>>,
+    latest_planner: watch::Receiver<BlueprintPlannerLatest>,
 }
 
 impl UpdateStatusHandle {
     pub fn new(
         latest_blueprint: watch::Receiver<Option<LoadedTargetBlueprint>>,
+        latest_planner: watch::Receiver<BlueprintPlannerLatest>,
     ) -> Self {
-        Self { latest_blueprint }
+        Self { latest_blueprint, latest_planner }
     }
 }
 
@@ -435,6 +439,9 @@ impl super::Nexus {
         body: impl Stream<Item = Result<Bytes, HttpError>> + Send + Sync + 'static,
         file_name: String,
     ) -> Result<TufRepoUpload, HttpError> {
+        // `tuf_repo_insert` checks this too, but check it here so we don't
+        // stream and verify the whole repo before refusing the request.
+        opctx.authorize(authz::Action::Modify, &authz::FLEET).await?;
         let mut loader = RepositoryLoader::new();
         let mut paginator = Paginator::new(
             SQL_BATCH_SIZE,
@@ -667,13 +674,41 @@ impl super::Nexus {
             )
             .await?;
 
+        let notes = self.operator_notes();
+
         Ok(update::UpdateStatus {
-            target_release: Nullable(target_release),
+            target_release,
             components_by_release_version,
             time_last_step_planned,
             suspended,
             contact_support,
+            notes,
         })
+    }
+
+    /// Returns operator notes based on this Nexus's most recent planner
+    /// activation
+    fn operator_notes(&self) -> update::OperatorNotes {
+        let quiesce_state = self.quiesce.state();
+        let (time_updated, status) = {
+            // We borrow from the watch channel within this small block because
+            // the lock is held until this value is dropped.
+            let latest = self.update_status.latest_planner.borrow();
+            let time_updated = latest.time_updated();
+            let status = OperatorStatus::from_planner(
+                &latest,
+                QuiesceInfo::Known(&quiesce_state),
+            );
+            (time_updated, status)
+        };
+        let OperatorStatusDescription { summary, support_details } =
+            status.describe();
+        update::OperatorNotes {
+            time_updated,
+            status: update::OperatorStatus::from(&status),
+            status_summary: summary,
+            status_support_details: support_details,
+        }
     }
 
     /// Identify known reasons why we would want a customer to call support
@@ -806,15 +841,7 @@ impl super::Nexus {
             )
             .await?
             .iter()
-            .map(|sled| {
-                (
-                    BaseboardId {
-                        part_number: sled.part_number().to_string(),
-                        serial_number: sled.serial_number().to_string(),
-                    },
-                    sled.id(),
-                )
-            })
+            .map(|sled| (sled.baseboard_id(), sled.id()))
             .collect();
 
         // It's weird to use the internal view this way. It would feel more
@@ -918,7 +945,9 @@ mod test {
     use sled_agent_types::inventory::SvcsEnabledNotOnline;
     use sled_agent_types::inventory::SvcsEnabledNotOnlineResult;
     use sled_agent_types::inventory::SvcsError;
+    use sled_agent_types::inventory::WicketSshAuthStatus;
     use sled_agent_types::inventory::ZpoolHealth;
+    use sled_hardware_types::BaseboardId;
     use slog::Logger;
     use slog::o;
     use tufaceous_artifact::ArtifactHash;
@@ -957,6 +986,7 @@ mod test {
             smf_services_enabled_not_online: smf_services,
             reference_measurements: iddqd::IdOrdMap::new(),
             fmd: Ok(FmdInventory::default()),
+            wicket_ssh_auth_status: WicketSshAuthStatus::NoSwitchZone,
         }
     }
 

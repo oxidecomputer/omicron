@@ -140,9 +140,6 @@ use super::{
     ACTION_GENERATE_ID, ActionRegistry, NexusActionContext, NexusSaga,
     SagaInitError,
 };
-use crate::app::crucible::UpstairsHealth;
-use crate::app::crucible::UpstairsHealthDegradedDetails;
-use crate::app::crucible::propolis_client_upstairs_health;
 use crate::app::db::datastore::CrucibleDisk;
 use crate::app::db::datastore::InstanceAndActiveVmm;
 use crate::app::sagas::common_storage::get_pantry_address;
@@ -150,6 +147,9 @@ use crate::app::sagas::declare_saga_actions;
 use crate::app::{authn, authz, db};
 use chrono::DateTime;
 use chrono::Utc;
+use nexus_crucible_health::UpstairsHealth;
+use nexus_crucible_health::UpstairsHealthDegradedDetails;
+use nexus_crucible_health::propolis_client_upstairs_health;
 use nexus_db_lookup::LookupPath;
 use nexus_db_model::VmmState;
 use nexus_types::saga::saga_action_failed;
@@ -626,7 +626,8 @@ async fn check_from_previous_propolis_step(
             | VmmState::Stopped
             | VmmState::Failed
             | VmmState::Destroyed
-            | VmmState::SagaUnwound => {
+            | VmmState::SagaUnwound
+            | VmmState::Cancelling => {
                 // The VMM we sent the replacement request to is probably not
                 // operating on the request anymore. Wait to see where to send
                 // the next action: if the instance is migrating, eventually
@@ -953,7 +954,8 @@ async fn srrd_drive_region_replacement_prepare(
                             | VmmState::Failed
                             | VmmState::Destroyed
                             | VmmState::SagaUnwound
-                            | VmmState::Creating => {
+                            | VmmState::Creating
+                            | VmmState::Cancelling => {
                                 // Propolis server is not ok to receive volume
                                 // replacement requests, bail out
                                 return Err(saga_action_failed(

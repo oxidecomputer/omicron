@@ -1367,7 +1367,29 @@ CREATE TYPE IF NOT EXISTS omicron.public.vmm_state AS ENUM (
     'migrating',
     'failed',
     'destroyed',
-    'saga_unwound'
+    'saga_unwound',
+
+    /*
+     * The start or migrate saga that created this VMM either is unwinding or
+     * *should* be unwinding, and the VMM either has not yet been registered
+     * with the sled-agent or be unregistered shortly by the unwinding saga
+     * that created it.
+     *
+     * When a VMM is in this state, it is not guaranteed to be registered with
+     * the sled-agent. Attempting to act on an instance with a "cancelling"
+     * active VMM should not result in a request to the sled-agent, and the VMM
+     * should not be health-checked, because it either does not exist or will
+     * not exist shortly.
+     *
+     * An in-progress `instance_start` saga which has not yet transitioned the
+     * VMM's state from "creating" to "starting" may be cancelled by changing
+     * the state from "creating" to "cancelling",  provided the state generation
+     * has not changed since the VMM was observed to be "creating".
+     *
+     * Instances whose active VMMs are "cancelling" will appear as "stopping" in
+     * the external API.
+     */
+    'cancelling'
 );
 
 CREATE TYPE IF NOT EXISTS omicron.public.instance_auto_restart AS ENUM (
@@ -1410,6 +1432,17 @@ CREATE TYPE IF NOT EXISTS omicron.public.instance_intended_state AS ENUM (
 
     /* The instance should be destroyed. */
     'destroyed'
+);
+
+/*
+ * Represents the method by which an instance VM should be stopped.
+ */
+CREATE TYPE IF NOT EXISTS omicron.public.instance_shutdown_action AS ENUM (
+    /* Terminate the instance immediately, without giving the guest warning */
+    'hard_off',
+    /* Send the ACPI fixed power button signal, giving the VM guest up to a
+     * configured timeout to shut itself down gracefully. */
+    'power_button'
 );
 
 /*
@@ -1500,6 +1533,11 @@ CREATE TABLE IF NOT EXISTS omicron.public.instance (
      *
      * This may differ from its current state, and is used to determine what
      * action should be taken when the instance's VMM state changes.
+     *
+     * Note: This field's `guest_shutdown` enum variant is used when the
+     * guest OS *independently* shuts itself down while the control plane's
+     * intent was 'running'. If an ACPI shutdown is performed by way of the
+     * instance's `shutdown_policy_action`, the intended state is `stopped`.
      */
     intended_state omicron.public.instance_intended_state NOT NULL,
 
@@ -1524,9 +1562,33 @@ CREATE TABLE IF NOT EXISTS omicron.public.instance (
      */
     enable_jumbo_frames BOOL NOT NULL,
 
+    /*
+     * When shutdown_policy_action is 'power_button', this represents the time
+     * in seconds (the unit of `INTERVAL(0)`) propolis will wait for the guest
+     * to power itself down after sending it the power button event, before
+     * forcefully terminating it. Must be NULL if the action is 'hard_off'.
+     */
+    shutdown_policy_timeout INTERVAL(0),
+
+    /*
+     * The means by which to stop the instance.
+     */
+    shutdown_policy_action omicron.public.instance_shutdown_action NOT NULL,
+
     CONSTRAINT vmm_iff_active_propolis CHECK (
         ((state = 'vmm') AND (active_propolis_id IS NOT NULL)) OR
         ((state != 'vmm') AND (active_propolis_id IS NULL))
+    ),
+    CONSTRAINT shutdown_policy_valid CHECK (
+        (
+            (shutdown_policy_action = 'power_button')
+            AND (shutdown_policy_timeout IS NOT NULL)
+            AND (shutdown_policy_timeout >= INTERVAL '1' SECOND)
+            AND (shutdown_policy_timeout <= INTERVAL '900' SECOND)
+        ) OR (
+            (shutdown_policy_action = 'hard_off')
+            AND (shutdown_policy_timeout IS NULL)
+        )
     )
 );
 
@@ -4641,6 +4703,21 @@ CREATE TABLE IF NOT EXISTS omicron.public.inv_sled_agent (
     -- ID of the row in the `rack` table that corresponds to this sled's rack
     rack_id UUID NOT NULL,
 
+    -- Columns making up the wicket SSH auth status on this sled
+    --
+    -- NULL in this column maps to `WicketSshAuthStatus::NoSwitchZone`.
+    -- Non-NULL values map to `WicketSshAuthStatus::SwitchZone { .. }`.
+    -- `wicket_ssh_auth_last_error` must be NULL if
+    -- `wicket_ssh_auth_effective_gen` is NULL. It may or may not be NULL
+    -- otherwise (there isn't always a last error).
+    wicket_ssh_auth_effective_gen INT8,
+    wicket_ssh_auth_last_error TEXT,
+
+    CONSTRAINT wicket_ssh_auth_last_error_only_if_have_effective_gen CHECK (
+        wicket_ssh_auth_last_error IS NULL
+        OR wicket_ssh_auth_effective_gen IS NOT NULL
+    ),
+
     CONSTRAINT reconciler_status_sled_config_present_if_running CHECK (
         (reconciler_status_kind = 'running'
             AND reconciler_status_sled_config IS NOT NULL)
@@ -4981,6 +5058,12 @@ CREATE TABLE IF NOT EXISTS omicron.public.inv_omicron_sled_config (
     -- current update disposition, controlling whether new VMM registrations are
     -- accepted
     update_disposition omicron.public.inv_sled_update_disposition NOT NULL,
+
+    -- generation of wicket SSH auth settings recorded by this sled-config
+    --
+    -- to rehydrate this to the full settings, look up this generation in the
+    -- relevant `wicket_ssh_auth*` tables.
+    wicket_ssh_auth_generation INT8 NOT NULL,
 
     PRIMARY KEY (inv_collection_id, id)
 );
@@ -5749,6 +5832,10 @@ CREATE TABLE IF NOT EXISTS omicron.public.inv_discovered_rack (
     -- Underlay address of the sled running the multirack join service:
     join_service_ip INET NOT NULL,
 
+    -- Port the sled agent running the multirack join service is listening on:
+    join_service_port INT4 NOT NULL
+        CHECK (join_service_port BETWEEN 0 AND 65535) DEFAULT 12345,
+
     -- Only allow IPv6 INET values for rack_subnet:
     CONSTRAINT rack_subnet_family CHECK (
         family(rack_subnet) = 6
@@ -6058,6 +6145,10 @@ CREATE TABLE IF NOT EXISTS omicron.public.bp_sled_metadata (
         (update_availability = 'evacuating')
             = (update_disruption_policy IS NOT NULL)
     ),
+
+    -- wicket SSH auth generation; to hydrate this into the full wicket SSH auth
+    -- setting, consult the `wicket_ssh_auth*` tables.
+    wicket_ssh_auth_generation INT8 NOT NULL,
 
     PRIMARY KEY (blueprint_id, sled_id)
 );
@@ -6752,6 +6843,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS lookup_affinity_group_by_project ON omicron.pu
     time_deleted IS NULL;
 
 -- Describes an instance's membership within an affinity group
+--
+-- The instance and the group must be in the same project. This is enforced
+-- when memberships are created, not by this table.
 CREATE TABLE IF NOT EXISTS omicron.public.affinity_group_instance_membership (
     group_id UUID NOT NULL,
     instance_id UUID NOT NULL,
@@ -6787,6 +6881,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS lookup_anti_affinity_group_by_project ON omicr
     time_deleted IS NULL;
 
 -- Describes an instance's membership within an anti-affinity group
+--
+-- The instance and the group must be in the same project. This is enforced
+-- when memberships are created, not by this table.
 CREATE TABLE IF NOT EXISTS omicron.public.anti_affinity_group_instance_membership (
     group_id UUID NOT NULL,
     instance_id UUID NOT NULL,
@@ -8515,7 +8612,15 @@ CREATE TABLE IF NOT EXISTS omicron.public.fm_sitrep (
     -- from a stale sitrep. (It is the `rendezvous_support_bundle_created`
     -- marker, not this generation, that prevents a deleted bundle from being
     -- resurrected.)
-    support_bundle_generation INT8 NOT NULL
+    support_bundle_generation INT8 NOT NULL,
+
+    -- Generation counter for the set of requested Problems. This is incremented
+    -- every time the set of problems which exist in the sitrep differs from the
+    -- parent, like the alert and support bundle generations. Note that this
+    -- generation only applies to the set of problems which *exist*; changes to
+    -- problems once they are created are tracked by the individual problems'
+    -- revision counters.
+    problem_generation INT8 NOT NULL
 );
 
 -- Index for looking up all potential children of a given parent sitrep.
@@ -9923,6 +10028,9 @@ CREATE TABLE IF NOT EXISTS omicron.public.problem (
     -- select the current revision from the `problem_revision` table.
     current_revision INT8 NOT NULL,
 
+    -- A problem is allowed to exist at its zeroth revision if and only if it
+    -- is in the process of being created. Such problems are not returned when
+    -- listing problems.
     CONSTRAINT revision_is_non_negative CHECK (current_revision >= 0)
 );
 
@@ -9982,6 +10090,559 @@ CREATE TABLE IF NOT EXISTS omicron.public.problem_revision (
     PRIMARY KEY (problem_id, revision)
 );
 
+-- Alerts attached to a problem (see RFD 699).
+--
+-- This table is used to list the set of alerts attached to a problem as of a
+-- particular revision of that problem. Alerts may be attached to multiple
+-- problems, so a join table (rather than a foreign key on `alert`) is used to
+-- express this relationship.
+--
+-- Records in this table are logically "owned" by the problem, and are removed
+-- only when the problem itself is deleted. Because these records are not
+-- removed while the problem still exists, the alerts attached to a problem at a
+-- given revision number are any records where the attachment's revision number
+-- is less than or equal to that revision number. Queries that list alerts for a
+-- given problem should always include a `WHERE` clause that selects only rows
+-- attached at the problem's current revision or earlier. This ensures that
+-- external API callers do not encounter revisions that have not yet been fully
+-- created.
+--
+-- These association records may exist before the alert record is created, and
+-- may outlive it if it is deleted. Listing alerts for a problem selects records
+-- from the alert table, so it will not return records that do not yet exist or
+-- have been deleted.
+--
+-- Records in this table are created by FM rendezvous based on requests in the
+-- sitrep (represented by the `omicron.public.fm_problem_alert` table).
+CREATE TABLE IF NOT EXISTS omicron.public.problem_alert (
+    -- The ID of the problem.
+    problem_id UUID NOT NULL,
+    -- The ID of the attached alert.
+    alert_id UUID NOT NULL,
+    -- The revision of the problem in which the alert was attached.
+    revision INT8 NOT NULL,
+
+    CONSTRAINT revision_is_non_zero CHECK (revision > 0),
+
+    -- An alert may be attached to a given problem at most once, so the
+    -- revision is not part of the primary key.
+    PRIMARY KEY (problem_id, alert_id)
+);
+
+-- Support bundles attached to a problem (see RFD 699).
+--
+-- This table is used to list the set of support bundles attached to a problem
+-- as of a particular revision of that problem. Support bundles may be attached
+-- to multiple problems, so a join table (rather than a foreign key on
+-- `support_bundle`) is used to express this relationship.
+--
+-- Records in this table are logically "owned" by the problem, and are removed
+-- only when the problem itself is deleted. Because these records are not
+-- removed while the problem still exists, the support bundles attached to a
+-- problem at a given revision number are any records where the attachment's
+-- revision number is less than or equal to that revision number. Queries that
+-- list support bundles for a given problem should always include a `WHERE`
+-- clause that selects only rows attached at the problem's current revision or
+-- earlier. This ensures that external API callers do not encounter revisions
+-- that have not yet been fully created.
+--
+-- These association records may exist before the support bundle record is
+-- created, and may outlive it if it is deleted. Listing support bundles for a
+-- problem selects records from the support bundle table, so it will not return
+-- records that do not yet exist or have been deleted.
+--
+-- Records in this table are created by FM rendezvous based on requests in the
+-- sitrep (represented by the `omicron.public.fm_problem_support_bundle` table).
+CREATE TABLE IF NOT EXISTS omicron.public.problem_support_bundle (
+    -- The ID of the problem.
+    problem_id UUID NOT NULL,
+    -- The ID of the attached support bundle.
+    support_bundle_id UUID NOT NULL,
+    -- The revision of the problem in which the support bundle was attached.
+    revision INT8 NOT NULL,
+
+    CONSTRAINT revision_is_non_zero CHECK (revision > 0),
+
+    PRIMARY KEY (problem_id, support_bundle_id)
+);
+
+-- A request from a fault management diagnosis engine that an active problem be
+-- created if it does not already exist.
+--
+-- This is the sitrep's internal representation of a problem. The
+-- external-API-visible representation of the problem is an entry in the
+-- `omicron.public.problem` table. An entry in this table indicates that the
+-- sitrep wishes for a corresponding entry in the `omicron.public.problem` table
+-- to exist for this problem. Sitrep rendezvous creates entries in
+-- `omicron.public.problem` for all problems requested in the current sitrep.
+--
+-- Records in this table are inserted when a sitrep is created, and are deleted
+-- when the sitrep corresponding to the record's `sitrep_id` is deleted.
+--
+-- Problems are carried forwards into subsequent sitreps until *both* of the
+-- following conditions are met:
+--
+-- 1. The problem's latest revision has transitioned it to the `resolved` state
+--    (i.e. the revision's `time_resolved` is non-null), and,
+-- 2. All requested revisions of the problem have been created by rendezvous,
+--    including any alert link records, support bundle records, or impact list
+--    records in those revisions.
+--
+-- Once a problem has been resolved, diagnosis engines should no longer request
+-- further revisions of that problem. However, resolved problems must still be
+-- tracked by the sitrep until all records in the externally-visible tables have
+-- been created.
+CREATE TABLE IF NOT EXISTS omicron.public.fm_problem_request (
+    -- UUID of the problem.
+    id UUID NOT NULL,
+    -- UUID of the current sitrep that this record is part of.
+    sitrep_id UUID NOT NULL,
+    -- UUID of the original sitrep in which the problem was first requested.
+    requested_sitrep_id UUID NOT NULL,
+
+    -- A human-readable comment explaining why the diagnosis engine created
+    -- this problem. This is *not* part of the externally visible problem, and
+    -- is only used for debugging the sitrep itself.
+    comment TEXT NOT NULL,
+
+    PRIMARY KEY (sitrep_id, id)
+);
+
+-- Marker written by `SitrepGuardedInsert` atomically with a corresponding
+-- problem row when FM rendezvous successfully creates a problem requested by
+-- the sitrep. This serves as a guard against resurrection: if the problem is
+-- deleted after its initial creation, but an executing sitrep still contains an
+-- fm_problem_request record for the same problem, this marker prevents
+-- `SitrepGuardedInsert` from re-creating the problem.
+--
+-- A marker can be GC'ed in FM rendezvous when:
+--   * its problem_id is not present in any fm_problem_request record in
+--     the executing sitrep,
+--   * its created_at_generation is less than that of the
+--     problem_generation on the sitrep being executed.
+-- Taken together, these two conditions ensure that no sitrep will ever attempt
+-- to resurrect a deleted problem, meaning the marker is no longer needed.
+CREATE TABLE IF NOT EXISTS omicron.public.rendezvous_problem_created (
+    problem_id UUID PRIMARY KEY,
+    created_at_generation INT8 NOT NULL
+);
+
+-- A request from a fault management diagnosis engine to create a revision of
+-- an active problem if it does not already exist.
+--
+-- This table is part of the fault management sitrep, and is the sitrep's
+-- internal representation of a revision of a problem. The
+-- external-API-visible representation of the problem is an entry in the
+-- `omicron.public.problem_revision` table. An entry in *this* table indicates
+-- that the sitrep wishes for a corresponding entry in the
+-- `omicron.public.problem_revision` table to exist for this revision. Sitrep
+-- rendezvous creates entries in `omicron.public.problem_revision` for all
+-- revision requests in the current sitrep.
+--
+-- Records in this table are inserted when a sitrep is created, and are deleted
+-- when the sitrep corresponding to the record's `sitrep_id` is deleted.
+--
+-- Revision request records are carried forwards into subsequent sitreps until
+-- the problem has transitioned to the `resolved` state (i.e., its current
+-- revision has a non-NULL `time_resolved`), and the corresponding public
+-- revision record has been created by sitrep rendezvous.
+--
+-- Diagnosis engines may not request revisions that un-resolve a resolved
+-- problem. If the current revision of a problem has a non-NULL `time_resolved`,
+-- the sitrep builder should not permit additional revision requests for that
+-- problem.
+CREATE TABLE IF NOT EXISTS omicron.public.fm_problem_revision_request (
+    -- UUID of the problem.
+    problem_id UUID NOT NULL,
+    -- The revision number of this revision.
+    --
+    -- This is referenced by the `current_revision` field in the
+    -- `problem` table.
+    revision INT8 NOT NULL,
+
+    -- UUID of the current sitrep that this record is part of.
+    sitrep_id UUID NOT NULL,
+    -- UUID of the original sitrep in which this revision of the problem was
+    -- first requested.
+    requested_sitrep_id UUID NOT NULL,
+
+    -- If this is NULL, the problem is in the "active" state, and if it is
+    -- non-NULL, the problem is in the "resolved" state.
+    time_resolved TIMESTAMPTZ,
+
+    -- The problem's problem code as of this revision.
+    --
+    -- This determines the problem class as well as the problem's
+    -- documentation.
+    code INT8 NOT NULL,
+
+    -- A human-readable summary (one sentence) describing this problem at this
+    -- revision.
+    summary STRING NOT NULL,
+
+    -- A human-readable description (one or more paragraphs) describing the
+    -- problem at this revision.
+    description STRING NOT NULL,
+
+    -- A human-readable description (one or more paragraphs) of any operator
+    -- actions required to address this problem.
+    action_required STRING NOT NULL,
+
+    CONSTRAINT revision_is_non_zero CHECK (revision > 0),
+    CONSTRAINT problem_code_is_non_negative CHECK (code >= 0),
+
+    PRIMARY KEY (sitrep_id, problem_id, revision)
+);
+
+-- Associations (many-to-many) between cases and problems.
+--
+-- These are tracked for internal use by diagnosis engines, such as to determine
+-- which of their open cases have existing problems. Unlike problem revision
+-- requests, alert links, and support bundle links, these records do *not*
+-- correspond to any records in tables outside of the sitrep. They are used by
+-- diagnosis engines for internal bookkeeping only, and do not represent
+-- requests for rendezvous to perform any externally visible actions.
+--
+-- Entries in this table are part of a fault management sitrep, and live as long
+-- as the sitrep with `sitrep_id` exists.
+--
+-- The lifetime of this association is tied to that of the case: when the linked
+-- case is no longer present in the current sitrep, these associations are not
+-- carried forward into the next sitrep. However, they may outlive the presence
+-- of the linked *problem* in the sitrep: if the problem is resolved, this
+-- record should be kept to represent that a resolved problem was created for
+-- the case.
+CREATE TABLE IF NOT EXISTS omicron.public.fm_case_problem (
+    -- The ID of the case associated with this problem.
+    case_id UUID NOT NULL,
+    -- The ID of the problem associated with this case.
+    problem_id UUID NOT NULL,
+    -- The ID of the current sitrep in which this association exists.
+    sitrep_id UUID NOT NULL,
+    -- The ID of the *first* sitrep in which this association between the case
+    -- and the problem was created. This is *not* the sitrep in which either
+    -- the case or the problem was created.
+    linked_sitrep_id UUID NOT NULL,
+
+    -- A human-readable comment explaining why the problem is related to the
+    -- case.
+    comment TEXT NOT NULL,
+
+    PRIMARY KEY (sitrep_id, case_id, problem_id)
+);
+
+-- Links between problems and alerts in a sitrep.
+--
+-- An alert may be linked to a problem either in the sitrep that
+-- requests the alert, or in any later sitrep, so a link refers to the alert
+-- only by its ID and does not require a corresponding `fm_alert_request` row
+-- in the same sitrep.
+--
+-- A link exists for as long as the problem it belongs to remains in the
+-- sitrep, and is never removed or modified once created.
+-- Therefore, rendezvous can create link records without needing a separate
+-- generation counter: as long as the problem itself exists, its links
+-- may be created during execution.
+--
+-- If the problem with `problem_id` is no longer part of the next sitrep, *and
+-- the requested link record has been created by rendezvous*, these records need
+-- not be carried forward into the next sitrep.
+--
+-- Rendezvous may create the externally visible `problem_alert` record before
+-- the alert record itself has been created. Listing a problem's alerts selects
+-- from the `alert` table, so a link to an alert that does not exist is not
+-- visible.
+CREATE TABLE IF NOT EXISTS omicron.public.fm_problem_alert (
+    -- The ID of the problem.
+    problem_id UUID NOT NULL,
+    -- The ID of the linked alert.
+    alert_id UUID NOT NULL,
+    -- The ID of the current sitrep in which this link exists.
+    sitrep_id UUID NOT NULL,
+    -- The ID of the *first* sitrep in which this link was created. This is
+    -- *not* the sitrep that requested the alert.
+    linked_sitrep_id UUID NOT NULL,
+    -- The problem revision with which the alert is associated, used to
+    -- order a problem's alerts by revision.
+    revision INT8 NOT NULL,
+
+    -- A human-readable comment explaining why the alert is linked to the
+    -- problem.
+    comment TEXT NOT NULL,
+
+    CONSTRAINT revision_is_non_zero CHECK (revision > 0),
+
+    PRIMARY KEY (sitrep_id, problem_id, alert_id)
+);
+
+-- Links between problems and support bundles in a sitrep.
+--
+-- Like `fm_problem_alert`, a link may be created in the sitrep that
+-- requests the support bundle or in any later sitrep, and does not require a
+-- corresponding `fm_support_bundle_request` row in the same sitrep.
+--
+-- If the problem with `problem_id` is no longer part of the next sitrep, *and
+-- the requested link record has been created by rendezvous*, these records need
+-- not be carried forward into the next sitrep.
+--
+-- Rendezvous may create the externally visible `problem_support_bundle` record
+-- before the support bundle record itself has been created, so listing a
+-- problem's support bundles must select from the `support_bundle` table, so
+-- that a link to a support bundle that does not exist is not visible.
+CREATE TABLE IF NOT EXISTS omicron.public.fm_problem_support_bundle (
+    -- The ID of the problem.
+    problem_id UUID NOT NULL,
+    -- The ID of the linked support bundle.
+    support_bundle_id UUID NOT NULL,
+    -- The ID of the current sitrep in which this link exists.
+    sitrep_id UUID NOT NULL,
+    -- The ID of the *first* sitrep in which this link was created. This is
+    -- *not* the sitrep that requested the support bundle.
+    linked_sitrep_id UUID NOT NULL,
+    -- The problem revision with which the support bundle is associated.
+    revision INT8 NOT NULL,
+
+    -- A human-readable comment explaining why the support bundle is linked to
+    -- the problem.
+    comment TEXT NOT NULL,
+
+    CONSTRAINT revision_is_non_zero CHECK (revision > 0),
+
+    PRIMARY KEY (sitrep_id, problem_id, support_bundle_id)
+);
+
+-- Top-level table for operator-controlled wicket SSH auth settings (see RFD
+-- 785). Generation 1 is always "unauthenticated" and is inserted by Nexus when
+-- it populates its builtin data; all subsequent generations are created in
+-- response to operator changes. Rows in this table are immutable; if the
+-- operator changes the config, we record the new desired config as a new
+-- generation.
+--
+-- This table (and its partner, `wicket_ssh_auth_key`) is also used when
+-- reading blueprints and inventory collections. Both record a wicket SSH auth
+-- setting per sled config, but to avoid duplicating all the SSH keys for each
+-- sled in every blueprint and collection, they store _only_ the generation
+-- number (in `bp_sled_metadata` and `inv_omicron_sled_config`). Reading them
+-- "rehydrates" that generation number into the full auth settings via these
+-- tables.
+--
+-- These references mean any future pruning of this table must take into account
+-- any references by inventory collections/blueprints (deleting a generation
+-- they reference will render them unable to load), and inserting inventory
+-- collections/blueprints will fail if they reference an unknown generation
+-- (enforced at runtime; there's no conceivable reason this check should fail).
+CREATE TABLE IF NOT EXISTS omicron.public.wicket_ssh_auth (
+    -- Monotonically increasing generation
+    generation INT8 PRIMARY KEY CHECK (generation >= 1),
+
+    -- Time at which this generation was inserted.
+    time_created TIMESTAMPTZ NOT NULL,
+
+    -- A human-readable description of this generation's setting.
+    description STRING NOT NULL,
+
+    -- Column encoding the kind of auth applied in this setting:
+    --
+    -- NULL => unauthenticated
+    -- true => authenticated with baked-in keys plus any operator-specified keys
+    -- false => authenticated with only operator-specified keys
+    --
+    -- In either of the latter cases, look up all rows in
+    -- `wicket_ssh_auth_key` with this `generation` to find the
+    -- operator-specified keys.
+    allow_support_keys BOOL
+);
+
+-- Operator-specified wicket SSH keys for the setting of a given
+-- `wicket_ssh_auth` generation.
+CREATE TABLE IF NOT EXISTS omicron.public.wicket_ssh_auth_key (
+    -- Foreign key into `wicket_ssh_auth`
+    generation INT8 NOT NULL CHECK (generation >= 1),
+
+    -- The authorized_key line.
+    authorized_key STRING NOT NULL,
+
+    -- A human-readable description of this key.
+    description STRING NOT NULL,
+
+    PRIMARY KEY (generation, authorized_key)
+);
+
+-- The state of a sled expunge request.
+--
+-- These values mirror `SledExpungeRequestStateKind` in nexus-types. See that
+-- type for information on what each variant means.
+--
+-- The finished states are `done`, `aborted`, and `invariant_violation`.
+CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_request_state AS ENUM (
+    'waiting_for_trust_quorum',
+    'powering_off',
+    'expunging',
+    'done',
+    'aborted',
+    'invariant_violation'
+);
+
+-- The power-off outcome of a sled expunge request.
+--
+-- These values mirror `SledExpungePowerOff` in nexus-types. See that type for
+-- information on what each variant means.
+CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_power_off_outcome AS ENUM (
+    'powered_off',
+    'already_off',
+    'not_found'
+);
+
+-- The source from which a sled expunge request's `sp_slot` (last known cubby)
+-- was obtained.
+--
+-- These values mirror `SledExpungeSpSlotSource` in nexus-types. See that type
+-- for information on what each variant means.
+CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_sp_slot_source AS ENUM (
+    'inventory',
+    'live_scan',
+    'found_after_absent',
+    'relocated'
+);
+
+-- Sled expunge requests
+--
+-- Each row is one operator request to power off and expunge a sled (RFD 747).
+CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
+    id UUID PRIMARY KEY,
+    time_created TIMESTAMPTZ NOT NULL,
+    time_modified TIMESTAMPTZ NOT NULL,
+    generation INT8 NOT NULL,
+
+    rack_id UUID NOT NULL,
+    sled_id UUID NOT NULL,
+
+    -- The baseboard's ID (a foreign key into the `hw_baseboard_id` table) is
+    -- captured at creation time and stored here.
+    --
+    -- See `SledExpungeRequest::hw_baseboard_id` in nexus-types for why a
+    -- request records the baseboard and not just the sled.
+    hw_baseboard_id UUID NOT NULL,
+
+    -- The sled's last known cubby, and information on how we learned it.
+    -- `sp_slot` and `sp_slot_source` are either both set or both NULL.
+    --
+    -- See `SledExpungeRecordedCubby` in nexus-types for when this is
+    -- recorded.
+    sp_slot INT4,
+    sp_slot_source omicron.public.sled_expunge_sp_slot_source,
+
+    -- The version of the rack membership change that removes the sled.
+    tq_epoch INT8 NOT NULL,
+
+    state omicron.public.sled_expunge_request_state NOT NULL,
+    -- The time `state` was last modified.
+    --
+    -- Unlike `time_modified`, this isn't changed on writes that don't change
+    -- the state, such as recording a cubby or error. Finished states are
+    -- final, so in those cases this is the time at which it was completed.
+    time_state_updated TIMESTAMPTZ NOT NULL,
+
+    -- `power_off_outcome` is set once the powering-off step settles.
+    power_off_outcome omicron.public.sled_expunge_power_off_outcome,
+
+    -- * `last_error` describes a problem that is being retried. This is only
+    --   set for unfinished requests.
+    -- * `stop_reason` contains freeform information about why the request
+    --   ended in an unsuccessful (aborted or invariant_violation) state.
+    --
+    -- See `SledExpungeRequestState` in nexus-types for what these may contain.
+    last_error TEXT,
+    stop_reason TEXT,
+
+    CONSTRAINT stop_reason_iff_aborted_or_invariant_violation CHECK (
+        (state IN ('aborted', 'invariant_violation'))
+        = (stop_reason IS NOT NULL)
+    ),
+
+    -- An `invariant_violation` request may or may not have an outcome, because
+    -- an invariant can be found to be broken before the power-off step
+    -- finishes, or afterwards while the request is expunging.
+    CONSTRAINT power_off_outcome_matches_state CHECK (
+        (state IN ('waiting_for_trust_quorum', 'powering_off', 'aborted')
+            AND power_off_outcome IS NULL)
+        OR
+        (state IN ('expunging', 'done') AND power_off_outcome IS NOT NULL)
+        OR
+        state = 'invariant_violation'
+    ),
+
+    -- See the note on `lookup_unfinished_sled_expunge_request_by_sled` below
+    -- for why we use the != syntax over NOT IN. Strictly speaking, != syntax is
+    -- not necessary for CHECK constraints, but we use it anyway for
+    -- consistency.
+    CONSTRAINT last_error_only_if_unfinished CHECK (
+        (state != 'done'
+            AND state != 'aborted'
+            AND state != 'invariant_violation')
+        OR
+        last_error IS NULL
+    ),
+
+    CONSTRAINT sp_slot_source_iff_sp_slot CHECK (
+        (sp_slot IS NULL) = (sp_slot_source IS NULL)
+    ),
+
+    -- Sled cubbies are numbered 0 to 31, inclusive. The background task
+    -- decides what to power off based on the recorded cubby, so here we reject
+    -- an invalid cubby value.
+    CONSTRAINT sp_slot_is_sled_cubby CHECK (
+        sp_slot BETWEEN 0 AND 31
+    ),
+
+    -- Trust quorum epochs start at 1.
+    CONSTRAINT tq_epoch_is_positive CHECK (tq_epoch > 0),
+
+    -- Every outcome except `not_found` is with reference to a particular cubby.
+    CONSTRAINT power_off_outcome_matches_sp_slot CHECK (
+        power_off_outcome IS NULL
+        OR
+        power_off_outcome = 'not_found'
+        OR
+        sp_slot IS NOT NULL
+    )
+);
+
+-- At most one request per sled, and at most one per baseboard, can be
+-- unfinished.
+--
+-- Notes:
+--
+-- 1. You might notice that we're filtering by _finished_ states rather than
+--    unfinished ones. This is because we expect the set of finished states
+--    to be static and the set of unfinished ones to potentially grow in
+--    the future (e.g., for power cycling rather than merely turning off).
+--    If we filtered by unfinished states, we'd have to drop and recreate
+--    the indexes as new ones were added. (Maybe we'll add another finished
+--    state in the future and this assumption will be completely wrong,
+--    though!)
+--
+-- 2. We use != syntax rather than NOT IN. This is required to make
+--    CockroachDB 22.1 avoid full table scans with bound parameters.
+--    See `DbSledExpungeRequestState::FINISHED`.
+CREATE UNIQUE INDEX IF NOT EXISTS lookup_unfinished_sled_expunge_request_by_sled
+    ON omicron.public.sled_expunge_request (sled_id)
+    WHERE state != 'done'
+        AND state != 'aborted'
+        AND state != 'invariant_violation';
+
+CREATE INDEX IF NOT EXISTS lookup_sled_expunge_request_by_sled
+    ON omicron.public.sled_expunge_request (sled_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS lookup_unfinished_sled_expunge_request_by_baseboard
+    ON omicron.public.sled_expunge_request (hw_baseboard_id)
+    WHERE state != 'done'
+        AND state != 'aborted'
+        AND state != 'invariant_violation';
+
+CREATE UNIQUE INDEX IF NOT EXISTS lookup_sled_expunge_request_by_creation
+    ON omicron.public.sled_expunge_request (time_created, id);
+
 -- Keep this at the end of file so that the database does not contain a version
 -- until it is fully populated.
 INSERT INTO omicron.public.db_metadata (
@@ -9991,7 +10652,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '321.0.0', NULL)
+    (TRUE, NOW(), NOW(), '329.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;
