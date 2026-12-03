@@ -7674,6 +7674,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-crucible-health"
+version = "0.1.0"
+dependencies = [
+ "crucible-pantry-client",
+ "omicron-workspace-hack",
+ "propolis-client",
+ "slog",
+ "uuid",
+]
+
+[[package]]
 name = "nexus-db-errors"
 version = "0.1.0"
 dependencies = [
@@ -7785,6 +7796,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "trust-quorum-protocol",
+ "trust-quorum-types",
  "tufaceous-artifact 0.2.0",
  "uuid",
 ]
@@ -7973,6 +7985,7 @@ dependencies = [
  "nexus-types",
  "nexus-types-versions",
  "omicron-common",
+ "omicron-pins",
  "omicron-workspace-hack",
  "openapiv3",
  "oximeter-types-versions",
@@ -7981,6 +7994,7 @@ dependencies = [
  "scim2-rs",
  "serde",
  "serde_json",
+ "slog",
  "slog-error-chain 0.1.0 (git+https://github.com/oxidecomputer/slog-error-chain?branch=main)",
  "uuid",
 ]
@@ -8837,7 +8851,6 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "daft",
- "dropshot 0.18.0",
  "http",
  "mg-admin-client",
  "mg-api-types",
@@ -9802,6 +9815,7 @@ dependencies = [
  "nexus-background-task-interface",
  "nexus-client",
  "nexus-config",
+ "nexus-crucible-health",
  "nexus-db-lookup",
  "nexus-db-model",
  "nexus-db-queries",
@@ -9842,7 +9856,6 @@ dependencies = [
  "omicron-generation-kinds",
  "omicron-git-version",
  "omicron-passwords",
- "omicron-pins",
  "omicron-rpaths",
  "omicron-sled-agent",
  "omicron-test-utils",
@@ -10016,6 +10029,7 @@ dependencies = [
  "itertools 0.14.0",
  "multimap",
  "nexus-config",
+ "nexus-crucible-health",
  "nexus-db-errors",
  "nexus-db-lookup",
  "nexus-db-model",

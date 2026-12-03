@@ -10065,6 +10065,82 @@ CREATE TABLE IF NOT EXISTS omicron.public.problem_revision (
     PRIMARY KEY (problem_id, revision)
 );
 
+-- Alerts attached to a problem (see RFD 699).
+--
+-- This table is used to list the set of alerts attached to a problem as of a
+-- particular revision of that problem. Alerts may be attached to multiple
+-- problems, so a join table (rather than a foreign key on `alert`) is used to
+-- express this relationship.
+--
+-- Records in this table are logically "owned" by the problem, and are removed
+-- only when the problem itself is deleted. Because these records are not
+-- removed while the problem still exists, the alerts attached to a problem at a
+-- given revision number are any records where the attachment's revision number
+-- is less than or equal to that revision number. Queries that list alerts for a
+-- given problem should always include a `WHERE` clause that selects only rows
+-- attached at the problem's current revision or earlier. This ensures that
+-- external API callers do not encounter revisions that have not yet been fully
+-- created.
+--
+-- These association records may exist before the alert record is created, and
+-- may outlive it if it is deleted. Listing alerts for a problem selects records
+-- from the alert table, so it will not return records that do not yet exist or
+-- have been deleted.
+--
+-- Records in this table are created by FM rendezvous based on requests in the
+-- sitrep (represented by the `omicron.public.fm_problem_alert` table).
+CREATE TABLE IF NOT EXISTS omicron.public.problem_alert (
+    -- The ID of the problem.
+    problem_id UUID NOT NULL,
+    -- The ID of the attached alert.
+    alert_id UUID NOT NULL,
+    -- The revision of the problem in which the alert was attached.
+    revision INT8 NOT NULL,
+
+    CONSTRAINT revision_is_non_zero CHECK (revision > 0),
+
+    -- An alert may be attached to a given problem at most once, so the
+    -- revision is not part of the primary key.
+    PRIMARY KEY (problem_id, alert_id)
+);
+
+-- Support bundles attached to a problem (see RFD 699).
+--
+-- This table is used to list the set of support bundles attached to a problem
+-- as of a particular revision of that problem. Support bundles may be attached
+-- to multiple problems, so a join table (rather than a foreign key on
+-- `support_bundle`) is used to express this relationship.
+--
+-- Records in this table are logically "owned" by the problem, and are removed
+-- only when the problem itself is deleted. Because these records are not
+-- removed while the problem still exists, the support bundles attached to a
+-- problem at a given revision number are any records where the attachment's
+-- revision number is less than or equal to that revision number. Queries that
+-- list support bundles for a given problem should always include a `WHERE`
+-- clause that selects only rows attached at the problem's current revision or
+-- earlier. This ensures that external API callers do not encounter revisions
+-- that have not yet been fully created.
+--
+-- These association records may exist before the support bundle record is
+-- created, and may outlive it if it is deleted. Listing support bundles for a
+-- problem selects records from the support bundle table, so it will not return
+-- records that do not yet exist or have been deleted.
+--
+-- Records in this table are created by FM rendezvous based on requests in the
+-- sitrep (represented by the `omicron.public.fm_problem_support_bundle` table).
+CREATE TABLE IF NOT EXISTS omicron.public.problem_support_bundle (
+    -- The ID of the problem.
+    problem_id UUID NOT NULL,
+    -- The ID of the attached support bundle.
+    support_bundle_id UUID NOT NULL,
+    -- The revision of the problem in which the support bundle was attached.
+    revision INT8 NOT NULL,
+
+    CONSTRAINT revision_is_non_zero CHECK (revision > 0),
+
+    PRIMARY KEY (problem_id, support_bundle_id)
+);
+
 -- A request from a fault management diagnosis engine that an active problem be
 -- created if it does not already exist.
 --
@@ -10247,10 +10323,10 @@ CREATE TABLE IF NOT EXISTS omicron.public.fm_case_problem (
 -- the requested link record has been created by rendezvous*, these records need
 -- not be carried forward into the next sitrep.
 --
--- Rendezvous should not create externally-visible alert link records until both
--- the problem record *and* the alert record have already been created.
--- Otherwise, external API callers listing alerts for a problem may see alerts
--- that do not yet exist.
+-- Rendezvous may create the externally visible `problem_alert` record before
+-- the alert record itself has been created. Listing a problem's alerts selects
+-- from the `alert` table, so a link to an alert that does not exist is not
+-- visible.
 CREATE TABLE IF NOT EXISTS omicron.public.fm_problem_alert (
     -- The ID of the problem.
     problem_id UUID NOT NULL,
@@ -10284,10 +10360,10 @@ CREATE TABLE IF NOT EXISTS omicron.public.fm_problem_alert (
 -- the requested link record has been created by rendezvous*, these records need
 -- not be carried forward into the next sitrep.
 --
--- Rendezvous should not create externally-visible support bundle link records
--- until both the problem record *and* the support bundle record have already
--- been created. Otherwise, external API callers listing support bundles for a
--- problem may see support bundles that do not yet exist.
+-- Rendezvous may create the externally visible `problem_support_bundle` record
+-- before the support bundle record itself has been created, so listing a
+-- problem's support bundles must select from the `support_bundle` table, so
+-- that a link to a support bundle that does not exist is not visible.
 CREATE TABLE IF NOT EXISTS omicron.public.fm_problem_support_bundle (
     -- The ID of the problem.
     problem_id UUID NOT NULL,
@@ -10310,6 +10386,181 @@ CREATE TABLE IF NOT EXISTS omicron.public.fm_problem_support_bundle (
     PRIMARY KEY (sitrep_id, problem_id, support_bundle_id)
 );
 
+-- The state of a sled expunge request.
+--
+-- These values mirror `SledExpungeRequestStateKind` in nexus-types. See that
+-- type for information on what each variant means.
+--
+-- The finished states are `done`, `aborted`, and `invariant_violation`.
+CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_request_state AS ENUM (
+    'waiting_for_trust_quorum',
+    'powering_off',
+    'expunging',
+    'done',
+    'aborted',
+    'invariant_violation'
+);
+
+-- The power-off outcome of a sled expunge request.
+--
+-- These values mirror `SledExpungePowerOff` in nexus-types. See that type for
+-- information on what each variant means.
+CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_power_off_outcome AS ENUM (
+    'powered_off',
+    'already_off',
+    'not_found'
+);
+
+-- The source from which a sled expunge request's `sp_slot` (last known cubby)
+-- was obtained.
+--
+-- These values mirror `SledExpungeSpSlotSource` in nexus-types. See that type
+-- for information on what each variant means.
+CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_sp_slot_source AS ENUM (
+    'inventory',
+    'live_scan',
+    'found_after_absent',
+    'relocated'
+);
+
+-- Sled expunge requests
+--
+-- Each row is one operator request to power off and expunge a sled (RFD 747).
+CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
+    id UUID PRIMARY KEY,
+    time_created TIMESTAMPTZ NOT NULL,
+    time_modified TIMESTAMPTZ NOT NULL,
+    generation INT8 NOT NULL,
+
+    rack_id UUID NOT NULL,
+    sled_id UUID NOT NULL,
+
+    -- The baseboard's ID (a foreign key into the `hw_baseboard_id` table) is
+    -- captured at creation time and stored here.
+    --
+    -- See `SledExpungeRequest::hw_baseboard_id` in nexus-types for why a
+    -- request records the baseboard and not just the sled.
+    hw_baseboard_id UUID NOT NULL,
+
+    -- The sled's last known cubby, and information on how we learned it.
+    -- `sp_slot` and `sp_slot_source` are either both set or both NULL.
+    --
+    -- See `SledExpungeRecordedCubby` in nexus-types for when this is
+    -- recorded.
+    sp_slot INT4,
+    sp_slot_source omicron.public.sled_expunge_sp_slot_source,
+
+    -- The version of the rack membership change that removes the sled.
+    tq_epoch INT8 NOT NULL,
+
+    state omicron.public.sled_expunge_request_state NOT NULL,
+    -- The time `state` was last modified.
+    --
+    -- Unlike `time_modified`, this isn't changed on writes that don't change
+    -- the state, such as recording a cubby or error. Finished states are
+    -- final, so in those cases this is the time at which it was completed.
+    time_state_updated TIMESTAMPTZ NOT NULL,
+
+    -- `power_off_outcome` is set once the powering-off step settles.
+    power_off_outcome omicron.public.sled_expunge_power_off_outcome,
+
+    -- * `last_error` describes a problem that is being retried. This is only
+    --   set for unfinished requests.
+    -- * `stop_reason` contains freeform information about why the request
+    --   ended in an unsuccessful (aborted or invariant_violation) state.
+    --
+    -- See `SledExpungeRequestState` in nexus-types for what these may contain.
+    last_error TEXT,
+    stop_reason TEXT,
+
+    CONSTRAINT stop_reason_iff_aborted_or_invariant_violation CHECK (
+        (state IN ('aborted', 'invariant_violation'))
+        = (stop_reason IS NOT NULL)
+    ),
+
+    -- An `invariant_violation` request may or may not have an outcome, because
+    -- an invariant can be found to be broken before the power-off step
+    -- finishes, or afterwards while the request is expunging.
+    CONSTRAINT power_off_outcome_matches_state CHECK (
+        (state IN ('waiting_for_trust_quorum', 'powering_off', 'aborted')
+            AND power_off_outcome IS NULL)
+        OR
+        (state IN ('expunging', 'done') AND power_off_outcome IS NOT NULL)
+        OR
+        state = 'invariant_violation'
+    ),
+
+    -- See the note on `lookup_unfinished_sled_expunge_request_by_sled` below
+    -- for why we use the != syntax over NOT IN. Strictly speaking, != syntax is
+    -- not necessary for CHECK constraints, but we use it anyway for
+    -- consistency.
+    CONSTRAINT last_error_only_if_unfinished CHECK (
+        (state != 'done'
+            AND state != 'aborted'
+            AND state != 'invariant_violation')
+        OR
+        last_error IS NULL
+    ),
+
+    CONSTRAINT sp_slot_source_iff_sp_slot CHECK (
+        (sp_slot IS NULL) = (sp_slot_source IS NULL)
+    ),
+
+    -- Sled cubbies are numbered 0 to 31, inclusive. The background task
+    -- decides what to power off based on the recorded cubby, so here we reject
+    -- an invalid cubby value.
+    CONSTRAINT sp_slot_is_sled_cubby CHECK (
+        sp_slot BETWEEN 0 AND 31
+    ),
+
+    -- Trust quorum epochs start at 1.
+    CONSTRAINT tq_epoch_is_positive CHECK (tq_epoch > 0),
+
+    -- Every outcome except `not_found` is with reference to a particular cubby.
+    CONSTRAINT power_off_outcome_matches_sp_slot CHECK (
+        power_off_outcome IS NULL
+        OR
+        power_off_outcome = 'not_found'
+        OR
+        sp_slot IS NOT NULL
+    )
+);
+
+-- At most one request per sled, and at most one per baseboard, can be
+-- unfinished.
+--
+-- Notes:
+--
+-- 1. You might notice that we're filtering by _finished_ states rather than
+--    unfinished ones. This is because we expect the set of finished states
+--    to be static and the set of unfinished ones to potentially grow in
+--    the future (e.g., for power cycling rather than merely turning off).
+--    If we filtered by unfinished states, we'd have to drop and recreate
+--    the indexes as new ones were added. (Maybe we'll add another finished
+--    state in the future and this assumption will be completely wrong,
+--    though!)
+--
+-- 2. We use != syntax rather than NOT IN. This is required to make
+--    CockroachDB 22.1 avoid full table scans with bound parameters.
+--    See `DbSledExpungeRequestState::FINISHED`.
+CREATE UNIQUE INDEX IF NOT EXISTS lookup_unfinished_sled_expunge_request_by_sled
+    ON omicron.public.sled_expunge_request (sled_id)
+    WHERE state != 'done'
+        AND state != 'aborted'
+        AND state != 'invariant_violation';
+
+CREATE INDEX IF NOT EXISTS lookup_sled_expunge_request_by_sled
+    ON omicron.public.sled_expunge_request (sled_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS lookup_unfinished_sled_expunge_request_by_baseboard
+    ON omicron.public.sled_expunge_request (hw_baseboard_id)
+    WHERE state != 'done'
+        AND state != 'aborted'
+        AND state != 'invariant_violation';
+
+CREATE UNIQUE INDEX IF NOT EXISTS lookup_sled_expunge_request_by_creation
+    ON omicron.public.sled_expunge_request (time_created, id);
+
 -- Keep this at the end of file so that the database does not contain a version
 -- until it is fully populated.
 INSERT INTO omicron.public.db_metadata (
@@ -10319,7 +10570,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '326.0.0', NULL)
+    (TRUE, NOW(), NOW(), '328.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;

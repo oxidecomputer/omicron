@@ -6,6 +6,7 @@
 //! because they convert to/from `omicron-common` types (orphan rule).
 
 use crate::v2026_01_30_00_local;
+use nexus_types_versions::Unrepresentable;
 use omicron_common::api::external;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -61,7 +62,7 @@ impl From<Disk> for external::Disk {
 }
 
 impl TryFrom<external::Disk> for Disk {
-    type Error = dropshot::HttpError;
+    type Error = Unrepresentable;
 
     fn try_from(new: external::Disk) -> Result<Disk, Self::Error> {
         Ok(Disk {
@@ -76,15 +77,10 @@ impl TryFrom<external::Disk> for Disk {
             disk_type: match new.disk_type {
                 external::DiskType::Distributed => DiskType::Crucible,
 
-                _ => {
-                    // Cannot display any other variant for this old client.
-                    return Err(dropshot::HttpError::for_client_error(
-                        Some(String::from("Not Acceptable")),
-                        dropshot::ClientErrorStatusCode::NOT_ACCEPTABLE,
-                        String::from(
-                            "disk type variant not supported for client version",
-                        ),
-                    ));
+                external::DiskType::Local => {
+                    return Err(Unrepresentable {
+                        what: "a disk of type `local`",
+                    });
                 }
             },
         })
@@ -108,7 +104,7 @@ impl From<Disk> for v2026_01_30_00_local::Disk {
 }
 
 impl TryFrom<v2026_01_30_00_local::Disk> for Disk {
-    type Error = dropshot::HttpError;
+    type Error = Unrepresentable;
 
     fn try_from(new: v2026_01_30_00_local::Disk) -> Result<Disk, Self::Error> {
         Ok(Disk {
@@ -123,15 +119,10 @@ impl TryFrom<v2026_01_30_00_local::Disk> for Disk {
             disk_type: match new.disk_type {
                 external::DiskType::Distributed => DiskType::Crucible,
 
-                _ => {
-                    // Cannot display any other variant for this old client.
-                    return Err(dropshot::HttpError::for_client_error(
-                        Some(String::from("Not Acceptable")),
-                        dropshot::ClientErrorStatusCode::NOT_ACCEPTABLE,
-                        String::from(
-                            "disk type variant not supported for client version",
-                        ),
-                    ));
+                external::DiskType::Local => {
+                    return Err(Unrepresentable {
+                        what: "a disk of type `local`",
+                    });
                 }
             },
         })

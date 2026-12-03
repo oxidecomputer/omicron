@@ -98,6 +98,7 @@ members = [
     "nexus/background-task-interface",
     "nexus/switch-config",
     "nexus/switch-config/preparation",
+    "nexus/crucible-health",
     "nexus/db-errors",
     "nexus/db-fixed-data",
     "nexus/db-lookup",
@@ -307,6 +308,7 @@ default-members = [
     "nexus/background-task-interface",
     "nexus/switch-config",
     "nexus/switch-config/preparation",
+    "nexus/crucible-health",
     "nexus/db-errors",
     "nexus/db-fixed-data",
     "nexus/db-lookup",
@@ -672,6 +674,7 @@ nexus-switch-config = { path = "nexus/switch-config" }
 nexus-switch-config-preparation = { path = "nexus/switch-config/preparation" }
 nexus-client = { path = "clients/nexus-client" }
 nexus-config = { path = "nexus-config" }
+nexus-crucible-health = { path = "nexus/crucible-health" }
 nexus-db-errors = { path = "nexus/db-errors" }
 nexus-db-fixed-data = { path = "nexus/db-fixed-data" }
 nexus-db-lookup = { path = "nexus/db-lookup" }

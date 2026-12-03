@@ -166,3 +166,7 @@ impl TrustQuorumConfigDriver<'_> {
         assert_eq!(aborted.state, TrustQuorumConfigState::Aborted);
     }
 }
+
+pub fn make_authz_tq(rack_id: RackUuid) -> authz::TrustQuorumConfig {
+    authz::TrustQuorumConfig::for_rack_id(rack_id)
+}
