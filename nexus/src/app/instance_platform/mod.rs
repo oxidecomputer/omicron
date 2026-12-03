@@ -643,6 +643,12 @@ impl super::Nexus {
 // This is a free function (and not an `Into` impl on `VmmCpuPlatform`) to keep
 // all of the gnarly CPUID details out of the DB model crate, which defines that
 // type.
+//
+// While this function is `Result`y, it's generally a sign of a bug elsewhere in
+// Nexus if functions here return an error. One example is that until
+// https://github.com/oxidecomputer/omicron/issues/11933 is fixed and vCPU
+// counts are known to be nonzero, turin_v3 could be made to error with a
+// zero-CPU instance.
 fn cpuid_from_vmm_cpu_platform(
     platform: db::model::VmmCpuPlatform,
     ncpu: u16,
@@ -664,6 +670,12 @@ fn cpuid_from_vmm_cpu_platform(
         db::model::VmmCpuPlatform::AmdTurinV2 => Cpuid {
             entries: cpu_platform::dump_to_cpuid_entries(
                 cpu_platform::turin_v2(ncpu)?,
+            ),
+            vendor: CpuidVendor::Amd,
+        },
+        db::model::VmmCpuPlatform::AmdTurinV3 => Cpuid {
+            entries: cpu_platform::dump_to_cpuid_entries(
+                cpu_platform::turin_v3(ncpu)?,
             ),
             vendor: CpuidVendor::Amd,
         },
