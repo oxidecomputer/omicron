@@ -1306,6 +1306,7 @@ mod tests {
     use nexus_types::sled_expunge::SledExpungeRequestFinishedState;
     use nexus_types::sled_expunge::SledExpungeRequestState;
     use nexus_types::sled_expunge::SledExpungeSpSlotSource;
+    use nexus_types::trust_quorum::SledTqRemovalPreparing;
     use nexus_types::trust_quorum::TrustQuorumConfigState;
     use omicron_common::api::external::LookupType;
     use omicron_common::api::external::ResourceType;
@@ -3650,15 +3651,23 @@ mod tests {
         // effectively provides a clean slate -- there are no data dependencies
         // between the cases.
 
-        // Case: The removal is proposed but not yet committed.
+        // Case: The removal is proposed but not yet committed. No member has
+        // acknowledged it yet.
         let fixture = RackFixture::new(&db).await;
         fixture.propose_removal(&db).await;
+        let config = fixture.tq(&db).config(2).await;
         assert_tq_removal_status(
             &db,
             &fixture,
             2,
             SledTqRemovalStatusOutcome::Status(
-                SledTqRemovalStatus::RemovalPreparing,
+                SledTqRemovalStatus::RemovalPreparing(SledTqRemovalPreparing {
+                    coordinator: config.coordinator.clone(),
+                    min_acks: usize::from(config.threshold.0)
+                        + usize::from(config.commit_crash_tolerance),
+                    acknowledged: BTreeSet::new(),
+                    unacknowledged: fixture.members_without(&[&fixture.target]),
+                }),
             ),
         )
         .await;

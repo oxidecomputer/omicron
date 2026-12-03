@@ -90,6 +90,8 @@ use nexus_types::internal_api::background::SitrepGcStatus;
 use nexus_types::internal_api::background::SitrepLoadStatus;
 use nexus_types::internal_api::background::SledBlueprintAvailabilityRendezvousOutcome;
 use nexus_types::internal_api::background::SledBlueprintAvailabilityRendezvousStats;
+use nexus_types::internal_api::background::SledExpungeRequestOutcome;
+use nexus_types::internal_api::background::SledExpungeStatus;
 use nexus_types::internal_api::background::SledSubnetDetails;
 use nexus_types::internal_api::background::SupportBundleActivationReport;
 use nexus_types::internal_api::background::SupportBundleCleanupReport;
@@ -106,6 +108,7 @@ use nexus_types::internal_api::background::VmmMarkStopForUpdateDetails;
 use nexus_types::internal_api::background::VmmMarkStopForUpdateStatus;
 use nexus_types::internal_api::background::WebhookRxDeliveryStatus;
 use nexus_types::internal_api::background::fm_rendezvous;
+use nexus_types::sled_expunge::SledExpungeRequestStateKind;
 use omicron_uuid_kinds::BlueprintUuid;
 use omicron_uuid_kinds::CollectionUuid;
 use omicron_uuid_kinds::DemoSagaUuid;
@@ -1402,6 +1405,9 @@ fn print_task_details(bgtask: &BackgroundTask, details: &serde_json::Value) {
         }
         "session_cleanup" => {
             print_task_session_cleanup(details);
+        }
+        "sled_expunge" => {
+            print_task_sled_expunge(details);
         }
         "sp_ereport_ingester" => {
             print_task_sp_ereport_ingester(details);
@@ -3136,6 +3142,157 @@ fn print_task_session_cleanup(details: &serde_json::Value) {
             }
         }
     };
+}
+
+fn print_task_sled_expunge(details: &serde_json::Value) {
+    match serde_json::from_value::<SledExpungeStatus>(details.clone()) {
+        Err(error) => eprintln!(
+            "warning: failed to interpret task details: {:?}: {:?}",
+            error, details
+        ),
+        Ok(status) => {
+            print!("{}", SledExpungeStatusDisplay { status: &status });
+        }
+    }
+}
+
+struct SledExpungeStatusDisplay<'a> {
+    status: &'a SledExpungeStatus,
+}
+
+impl fmt::Display for SledExpungeStatusDisplay<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let requests = match self.status {
+            SledExpungeStatus::ListError { error } => {
+                writeln!(f, "    error listing unfinished requests:")?;
+                writeln!(f, "      {error}")?;
+                return Ok(());
+            }
+            SledExpungeStatus::Listed { requests } => requests,
+        };
+        writeln!(f, "    unfinished requests: {}", requests.len())?;
+
+        const SLED: &str = "sled:";
+        const STATE: &str = "state:";
+        const STATE_AFTER: &str = "state after:";
+        const OUTCOME: &str = "outcome:";
+        const LAST_ERROR: &str = "last_error:";
+        const REASON: &str = "reason:";
+        const CURRENT_STATE: &str = "current_state:";
+        const ERROR: &str = "error:";
+        const WIDTH: usize = const_max_len(&[
+            SLED,
+            STATE,
+            STATE_AFTER,
+            OUTCOME,
+            LAST_ERROR,
+            REASON,
+            CURRENT_STATE,
+            ERROR,
+        ]) + 1;
+
+        for request in requests {
+            writeln!(f, "    request {}", request.request_id)?;
+            writeln!(
+                f,
+                "        {SLED:<WIDTH$}{} ({})",
+                request.sled_id, request.baseboard_id,
+            )?;
+            writeln!(f, "        {STATE:<WIDTH$}{}", request.state)?;
+            match &request.outcome {
+                SledExpungeRequestOutcome::RemovalPreparing
+                | SledExpungeRequestOutcome::RemovalStuck { .. }
+                | SledExpungeRequestOutcome::Stale { .. }
+                | SledExpungeRequestOutcome::NotDrivenYet => {}
+                SledExpungeRequestOutcome::AdvancedToPoweringOff => {
+                    writeln!(
+                        f,
+                        "        {STATE_AFTER:<WIDTH$}{}",
+                        SledExpungeRequestStateKind::PoweringOff,
+                    )?;
+                }
+                SledExpungeRequestOutcome::Aborted { .. } => {
+                    writeln!(
+                        f,
+                        "        {STATE_AFTER:<WIDTH$}{}",
+                        SledExpungeRequestStateKind::Aborted,
+                    )?;
+                }
+                SledExpungeRequestOutcome::InvariantViolation { .. } => {
+                    writeln!(
+                        f,
+                        "        {STATE_AFTER:<WIDTH$}{}",
+                        SledExpungeRequestStateKind::InvariantViolation,
+                    )?;
+                }
+                SledExpungeRequestOutcome::StepFailed { .. } => {
+                    writeln!(f, "        {STATE_AFTER:<WIDTH$}unknown")?;
+                }
+            }
+            match &request.outcome {
+                SledExpungeRequestOutcome::RemovalPreparing => {
+                    writeln!(
+                        f,
+                        "        {OUTCOME:<WIDTH$}waiting for the removal to \
+                         finish preparing"
+                    )?;
+                }
+                SledExpungeRequestOutcome::RemovalStuck { last_error } => {
+                    writeln!(
+                        f,
+                        "        {OUTCOME:<WIDTH$}removal stuck preparing"
+                    )?;
+                    writeln!(f, "        {LAST_ERROR:<WIDTH$}{last_error}")?;
+                }
+                SledExpungeRequestOutcome::AdvancedToPoweringOff => {
+                    writeln!(
+                        f,
+                        "        {OUTCOME:<WIDTH$}advanced (the removal is past \
+                         preparing)"
+                    )?;
+                }
+                SledExpungeRequestOutcome::NotDrivenYet => {
+                    writeln!(
+                        f,
+                        "        {OUTCOME:<WIDTH$}left alone (no step drives \
+                         this state yet)"
+                    )?;
+                }
+                SledExpungeRequestOutcome::Aborted { reason } => {
+                    writeln!(
+                        f,
+                        "        {OUTCOME:<WIDTH$}aborted (the removal was \
+                         aborted)"
+                    )?;
+                    writeln!(f, "        {REASON:<WIDTH$}{reason}")?;
+                }
+                SledExpungeRequestOutcome::InvariantViolation { reason } => {
+                    writeln!(
+                        f,
+                        "        {OUTCOME:<WIDTH$}recorded an invariant \
+                         violation"
+                    )?;
+                    writeln!(f, "        {REASON:<WIDTH$}{reason}")?;
+                }
+                SledExpungeRequestOutcome::Stale { current_state } => {
+                    writeln!(
+                        f,
+                        "        {OUTCOME:<WIDTH$}changed concurrently, left \
+                         for the next activation"
+                    )?;
+                    writeln!(
+                        f,
+                        "        {CURRENT_STATE:<WIDTH$}{current_state}"
+                    )?;
+                }
+                SledExpungeRequestOutcome::StepFailed { error } => {
+                    writeln!(f, "        {OUTCOME:<WIDTH$}step failed")?;
+                    writeln!(f, "        {ERROR:<WIDTH$}{error}")?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn print_task_service_firewall_rule_propagation(details: &serde_json::Value) {
@@ -6254,10 +6411,13 @@ async fn cmd_nexus_support_bundles_inspect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iddqd::IdOrdMap;
     use nexus_types::external_api::alert::WebhookDeliveryAttemptResult;
+    use nexus_types::internal_api::background::SledExpungeRequestStatus;
     use nexus_types::internal_api::background::WebhookDeliveryFailure;
     use omicron_uuid_kinds::AlertUuid;
     use omicron_uuid_kinds::RackUuid;
+    use omicron_uuid_kinds::SledExpungeRequestUuid;
     use omicron_uuid_kinds::WebhookDeliveryUuid;
     use sled_agent_types::early_networking::SwitchSlot;
     use std::collections::BTreeMap;
@@ -6360,6 +6520,77 @@ mod tests {
                 failed: 3,
                 errors: 2,
             },
+        );
+    }
+
+    #[test]
+    fn test_sled_expunge_status_display() {
+        let sled = SledUuid::from_u128(0x1b2b4c4f_42a5_4e3c_8b28_a1c1f2f3a0b1);
+        let baseboard_id = BaseboardId {
+            part_number: "913-0000019".to_string(),
+            serial_number: "BRM42220001".to_string(),
+        };
+        let status = |state, outcome| SledExpungeRequestStatus {
+            request_id: SledExpungeRequestUuid::nil(),
+            sled_id: sled,
+            baseboard_id: baseboard_id.clone(),
+            state,
+            outcome,
+        };
+        let waiting = SledExpungeRequestStateKind::WaitingForTrustQuorum;
+        let entries = [
+            status(waiting, SledExpungeRequestOutcome::AdvancedToPoweringOff),
+            status(
+                SledExpungeRequestStateKind::PoweringOff,
+                SledExpungeRequestOutcome::NotDrivenYet,
+            ),
+            status(
+                waiting,
+                SledExpungeRequestOutcome::RemovalStuck {
+                    last_error: "the removal has stayed preparing".to_string(),
+                },
+            ),
+            status(
+                waiting,
+                SledExpungeRequestOutcome::Aborted {
+                    reason: "aborted by an operator".to_string(),
+                },
+            ),
+            status(
+                waiting,
+                SledExpungeRequestOutcome::Stale {
+                    current_state: SledExpungeRequestStateKind::PoweringOff,
+                },
+            ),
+            status(
+                waiting,
+                SledExpungeRequestOutcome::InvariantViolation {
+                    reason: "the removal configuration is missing".to_string(),
+                },
+            ),
+        ];
+        let requests =
+            IdOrdMap::from_iter_unique(entries.into_iter().enumerate().map(
+                |(n, entry)| SledExpungeRequestStatus {
+                    request_id: SledExpungeRequestUuid::from_u128(
+                        0x5ab0_0000 + n as u128,
+                    ),
+                    ..entry
+                },
+            ))
+            .expect("request ids are unique");
+        let status = SledExpungeStatus::Listed { requests };
+        // Do a roundtrip of the JSON to verify that it works.
+        let json =
+            serde_json::to_value(&status).expect("the status serializes");
+        assert_eq!(
+            serde_json::from_value::<SledExpungeStatus>(json)
+                .expect("the serialized status deserializes"),
+            status,
+        );
+        expectorate::assert_contents(
+            "tests/output/sled-expunge-status.txt",
+            &SledExpungeStatusDisplay { status: &status }.to_string(),
         );
     }
 

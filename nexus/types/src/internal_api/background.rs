@@ -4,6 +4,7 @@
 
 use crate::deployment::PlanningReport;
 use crate::external_api::alert;
+use crate::sled_expunge::SledExpungeRequestStateKind;
 use chrono::DateTime;
 use chrono::Utc;
 use gateway_types::component::SpType;
@@ -19,6 +20,7 @@ use omicron_uuid_kinds::CollectionUuid;
 use omicron_uuid_kinds::PropolisUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SitrepUuid;
+use omicron_uuid_kinds::SledExpungeRequestUuid;
 use omicron_uuid_kinds::SledUuid;
 use omicron_uuid_kinds::SupportBundleUuid;
 use omicron_uuid_kinds::TufRepoUuid;
@@ -27,6 +29,7 @@ use semver::Version;
 use serde::Deserialize;
 use serde::Serialize;
 use sled_agent_types::early_networking::SwitchSlot;
+use sled_hardware_types::BaseboardId;
 use slog::Key;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -1966,6 +1969,86 @@ pub struct PhysicalDiskAdoptionStatus {
 
     /// Errors encountered during this activation
     pub errors: Vec<String>,
+}
+
+/// Status of the sled expunge background task.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SledExpungeStatus {
+    /// There was an error listing unfinished expunge requests, so no actions
+    /// were performed.
+    ListError { error: String },
+    /// Expunge requests were successfully listed.
+    Listed {
+        /// Information about the requests.
+        requests: IdOrdMap<SledExpungeRequestStatus>,
+    },
+}
+
+/// Status of a single sled expunge request in the sled expunge background task.
+///
+/// Part of [`SledExpungeStatus::Listed`].
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SledExpungeRequestStatus {
+    pub request_id: SledExpungeRequestUuid,
+    pub sled_id: SledUuid,
+    pub baseboard_id: BaseboardId,
+    /// The initial state of the request.
+    pub state: SledExpungeRequestStateKind,
+    /// The outcome of the activation.
+    pub outcome: SledExpungeRequestOutcome,
+}
+
+impl IdOrdItem for SledExpungeRequestStatus {
+    type Key<'a> = SledExpungeRequestUuid;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.request_id
+    }
+
+    id_upcast!();
+}
+
+/// The outcome of a single sled expunge request from an activation of the sled
+/// expunge background task.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungeRequestOutcome {
+    /// The Trust Quorum removal is still in the Preparing state.
+    RemovalPreparing,
+    /// The Trust Quorum removal is stuck.
+    RemovalStuck { last_error: String },
+    /// The activation advanced the request to `powering_off`.
+    AdvancedToPoweringOff,
+    /// Trust Quorum removal was aborted, and as a result the expunge request
+    /// was aborted.
+    ///
+    /// `Aborted` is a terminal state.
+    Aborted { reason: String },
+    /// An invariant violation occurred, and as a result the expunge request
+    /// was unsuccessful.
+    ///
+    /// `InvariantViolation` is a terminal state.
+    ///
+    /// This can only happen due to either a programming error or a backdoor
+    /// database write.
+    InvariantViolation { reason: String },
+    /// The task lost a CAS race, as a result of which it stopped working on
+    /// the request.
+    Stale {
+        /// The state the request is in after the other writer won the CAS
+        /// race.
+        current_state: SledExpungeRequestStateKind,
+    },
+    /// An error (such as a database error) occurred.
+    ///
+    /// This is not a terminal state. The request will be retried on the next
+    /// activation.
+    StepFailed { error: String },
+    /// The request is in the `powering_off` or `expunging` states. This is a
+    /// temporary status that will go away once the other states are
+    /// implemented.
+    NotDrivenYet,
 }
 
 #[cfg(test)]
