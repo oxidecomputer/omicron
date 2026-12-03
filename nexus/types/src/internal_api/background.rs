@@ -979,12 +979,8 @@ pub enum BlueprintPlannerLatest {
 }
 
 /// Why a planner activation did not produce a usable plan
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    test,
-    derive(strum::EnumDiscriminants),
-    strum_discriminants(derive(strum::EnumIter))
-)]
+#[derive(Clone, Debug, PartialEq, Eq, strum::EnumDiscriminants)]
+#[strum_discriminants(derive(strum::EnumIter))]
 pub enum PlannerFailure {
     /// automatic blueprint planning is disabled
     Disabled,

@@ -5,7 +5,6 @@
 //! Checks whether various zones are safe to shut down for the purposes of
 //! planning steps that involve bouncing other components.
 
-use crate::blueprint_builder::BlueprintBuilder;
 use nexus_types::deployment::BlueprintZoneConfig;
 use nexus_types::deployment::CockroachdbUnsafeToShutdown;
 use nexus_types::deployment::PlanningInput;
@@ -48,25 +47,9 @@ impl ZoneSafetyChecks {
     /// total level of redundancy should be high enough to protect us against
     /// making a decision that it's okay to shut down one node while
     /// simulateously losing another one.)
-    pub fn new(
-        blueprint: &BlueprintBuilder<'_>,
-        inventory: &Collection,
-        input: &PlanningInput,
-    ) -> Self {
-        Self::from_zones(
-            blueprint.current_in_service_zones(),
-            inventory,
-            &ZoneSafetyTargets::from_planning_input(input),
-        )
-    }
-
-    /// Calculate the set of zones that are not currently safe to shut down,
-    /// given the in-service zones on commissioned sleds
     ///
-    /// This is the same as [`ZoneSafetyChecks::new()`] for callers outside the
-    /// planner, which have a blueprint rather than a `BlueprintBuilder` and
-    /// cannot assemble a `PlanningInput`.
-    pub fn from_zones<'a>(
+    /// `in_service_zones` should be the in-service zones on commissioned sleds.
+    pub fn new<'a>(
         in_service_zones: impl IntoIterator<
             Item = (SledUuid, &'a BlueprintZoneConfig),
         >,
@@ -164,9 +147,9 @@ pub struct ZoneSafetyTargets {
     pub internal_dns_version: Generation,
 }
 
-impl ZoneSafetyTargets {
+impl From<&PlanningInput> for ZoneSafetyTargets {
     /// Returns the targets used by the planner for this planning input
-    pub fn from_planning_input(input: &PlanningInput) -> Self {
+    fn from(input: &PlanningInput) -> Self {
         ZoneSafetyTargets {
             target_boundary_ntp_zone_count: input
                 .target_boundary_ntp_zone_count(),

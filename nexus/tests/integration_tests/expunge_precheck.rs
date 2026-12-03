@@ -48,15 +48,15 @@ async fn test_expunge_precheck_control_plane(
     .expect("planner should have reported being disabled within 60s");
 
     // With the planner disabled, there's no way to know whether the control
-    // plane has recovered, so the check does not pass.
+    // plane has pending repairs, so the check does not pass.
     let status = expunge_precheck_get(client).await;
     assert!(!status.ok, "{status:#?}");
     assert_eq!(
         status.control_plane.risks,
         [String::from(
-            "the most recent blueprint planning attempt failed (blueprint \
-             planning is disabled), so it is not known whether the control \
-             plane has recovered"
+            "failed to determine if control plane has pending repairs: the \
+             most recent planning attempt failed: blueprint planning is \
+             disabled"
         )],
     );
 
@@ -88,7 +88,7 @@ async fn test_expunge_precheck_control_plane(
             let status = expunge_precheck_get(client).await;
             if status.control_plane.risks.iter().any(|risk| {
                 risk.contains("planning attempt failed")
-                    || risk.contains("has not yet run")
+                    || risk.contains("planner has not run")
             }) {
                 Err(CondCheckError::<()>::NotYet {
                     status: Some(format!("expunge precheck: {status:?}")),

@@ -30,22 +30,12 @@ impl super::Nexus {
 
         let distributed_storage = crucible::check(opctx, datastore).await?;
 
-        // Clone these out of their watch channels so that we don't hold the
-        // channels' locks while querying the database.
         let planner_latest = self.update_status.latest_planner();
-        let target_blueprint = self
-            .update_status
-            .latest_blueprint()
-            .map(|loaded| loaded.blueprint);
+        // Clone the borrowed value to minimize lock hold time.
         let inventory = self.inventory_load_rx().borrow().clone();
-        let control_plane = control_plane::check(
-            opctx,
-            datastore,
-            planner_latest,
-            target_blueprint,
-            inventory,
-        )
-        .await?;
+        let control_plane =
+            control_plane::check(opctx, datastore, planner_latest, inventory)
+                .await;
 
         Ok(ExpungePrecheck::new(distributed_storage, control_plane))
     }

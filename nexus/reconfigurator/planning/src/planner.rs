@@ -218,9 +218,9 @@ impl<'a> Planner<'a> {
 
         // Compute set of sleds/zones that we shouldn't choose to shut down.
         let zone_safety_checks = ZoneSafetyChecks::new(
-            &self.blueprint,
+            self.blueprint.current_in_service_zones(),
             &self.inventory,
-            &self.input,
+            &ZoneSafetyTargets::from(self.input),
         );
 
         let mut noop_info =

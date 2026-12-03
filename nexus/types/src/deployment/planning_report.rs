@@ -2148,7 +2148,9 @@ impl ZoneUpdatesWaitingOn {
     Ord,
     Diffable,
     JsonSchema,
+    strum::EnumDiscriminants,
 )]
+#[strum_discriminants(derive(strum::EnumIter))]
 #[serde(rename_all = "snake_case", tag = "type")]
 #[cfg_attr(test, derive(test_strategy::Arbitrary))]
 pub enum ZoneUnsafeToShutdown {
@@ -2326,7 +2328,9 @@ impl NexusGenerationBumpWaitingOn {
     Ord,
     Diffable,
     JsonSchema,
+    strum::EnumDiscriminants,
 )]
+#[strum_discriminants(derive(strum::EnumIter))]
 #[serde(rename_all = "snake_case", tag = "type")]
 #[cfg_attr(test, derive(test_strategy::Arbitrary))]
 pub enum CockroachdbUnsafeToShutdown {

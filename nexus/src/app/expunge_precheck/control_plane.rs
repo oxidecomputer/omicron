@@ -15,34 +15,28 @@
 //!    blueprint produced by this Nexus's planner has no in-service zones on
 //!    expunged sleds and no in-service disks that are expunged.  If this is not
 //!    true, the other checks would be evaluating a stale plan, so we skip them.
-// <review covers="4 lines above">
-// XXX-dap TODO how do we know that we're not looking at a blueprint so old that it never knew about these disks/sleds?  Right now the blueprint will show them as expunged but eventually we want to prune expunged things.
-// </review>
 //! 2. The planner's report for that blueprint shows that it is not still
 //!    placing zones.  The planner ran its step for adding zones, placed none,
-//!    and found nothing missing.  Being in the middle of an upgrade or waiting
-//!    for MUPdate resolution does not by itself fail this check.
-//! 3. Every in-service zone in that blueprint appears in the latest inventory
+//!    and found nothing missing.  (It's possible for the planner to be doing
+//!    something else -- like doing MUPdate resolution or an upgrade -- and
+//!    still pass this check.)
+//! 3. Every in-service zone in the blueprint appears in the latest inventory
 //!    collection without a reconciliation error.
 //! 4. Using that same inventory collection, the planner's zone safety checks
 //!    pass.  These check that CockroachDB, boundary NTP, and internal DNS have
 //!    the redundancy that they need.
 //!
-//! The planner's report reflects what the planner saw when it last ran, and
-//! the latest inventory collection may predate an expungement.  These checks
-//! still do not report success too early.  (1) means that the planner ran after
-//! every expungement.  Any replacement zones that it deployed keep (2) or (3)
-//! failing until they appear in inventory.  So by the time those pass, the
-//! inventory collection used for (4) was collected after the replacements were
-//! deployed.  It's possible that services became unhealthy again after that
-//! (not due to an expungement), but we're just looking to verify that
-//! expungement repairs are complete, not that everything is healthy.
+//! These conditions ensure that we're looking at a report from a planner run
+//! that's accounted for the expungement, it's deployed any new zones it needs,
+//! and they're healthy.  It's possible that services became unhealthy again
+//! after that (not due to an expungement), but we're just looking to verify
+//! that expungement repairs are complete, not that everything is healthy.
 
+use dropshot::HttpError;
 use nexus_db_model::DnsGroup;
 use nexus_db_queries::authz;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
-use nexus_db_queries::db::model::PhysicalDiskPolicy;
 use nexus_reconfigurator_planning::planner::ZonePropagationStatus;
 use nexus_reconfigurator_planning::planner::ZoneSafetyChecks;
 use nexus_reconfigurator_planning::planner::ZoneSafetyTargets;
@@ -53,11 +47,8 @@ use nexus_types::deployment::PlanningAddStepReport;
 use nexus_types::deployment::PlanningReport;
 use nexus_types::deployment::SledFilter;
 use nexus_types::deployment::ZoneUnsafeToShutdown;
-use nexus_types::deployment::planning_report::AddUpdateBlockedReason;
-use nexus_types::deployment::planning_report::PlanningAddOutOfEligibleSleds;
 use nexus_types::deployment::planning_report::ZoneAddWaitingOn;
 use nexus_types::external_api::expunge_precheck::ControlPlanePrecheck;
-use nexus_types::external_api::sled::SledPolicy;
 use nexus_types::identity::Asset;
 use nexus_types::internal_api::background::BlueprintPlannerLatest;
 use nexus_types::internal_api::background::PlannerFailure;
@@ -67,9 +58,7 @@ use omicron_common::api::external::LookupType;
 use omicron_common::policy::BOUNDARY_NTP_REDUNDANCY;
 use omicron_common::policy::COCKROACHDB_REDUNDANCY;
 use omicron_common::policy::INTERNAL_DNS_REDUNDANCY;
-use omicron_uuid_kinds::BlueprintUuid;
 use omicron_uuid_kinds::GenericUuid;
-use omicron_uuid_kinds::OmicronZoneUuid;
 use omicron_uuid_kinds::PhysicalDiskUuid;
 use omicron_uuid_kinds::SledUuid;
 use sled_agent_types::inventory::ZoneKind;
@@ -82,101 +71,98 @@ use std::sync::Arc;
 /// expungements
 ///
 /// `planner_latest` is the outcome of this Nexus's most recent planner
-/// activation.  `target_blueprint` and `inventory` are the target blueprint and
-/// inventory collection that this Nexus has most recently loaded.
+/// activation.  `inventory` is the inventory collection that this Nexus has
+/// most recently loaded.
+///
+/// This does not fail.  If the check cannot determine whether the control plane
+/// has pending repairs, for any reason, it reports that as a risk.
 pub(super) async fn check(
     opctx: &OpContext,
     datastore: &DataStore,
     planner_latest: BlueprintPlannerLatest,
-    target_blueprint: Option<Arc<Blueprint>>,
     inventory: Option<Arc<Collection>>,
-) -> Result<ControlPlanePrecheck, Error> {
-    let input = ControlPlaneInput::load(
-        opctx,
-        datastore,
-        planner_latest,
-        target_blueprint,
-        inventory,
-    )
-    .await?;
-    Ok(ControlPlanePrecheck {
-        risks: input.risks().iter().map(|r| r.to_string()).collect(),
-    })
+) -> ControlPlanePrecheck {
+    let loaded =
+        ExpungePrecheckInput::load(opctx, datastore, planner_latest, inventory)
+            .await;
+    let risks = match loaded {
+        Ok(input) => input.to_risks(),
+        Err(error) => {
+            // The risk that we report includes only the external part of this
+            // error, so log the whole thing.
+            if let PrecheckError::Other(error) = &error {
+                warn!(
+                    opctx.log,
+                    "expunge precheck: failed to load control plane inputs";
+                    error,
+                );
+            }
+            vec![ControlPlaneRisk::PrecheckError(error)]
+        }
+    };
+    ControlPlanePrecheck {
+        risks: risks.iter().map(|r| r.to_string()).collect(),
+    }
 }
 
 /// Everything that the control plane check looks at
-///
-/// This is separate from [`check()`] so that the logic can be tested without a
-/// database.
-struct ControlPlaneInput {
-    /// what this Nexus's planner most recently produced
-    plan: LatestPlan,
-    /// sleds and disks that are expunged in the database
-    expunged: ExpungedHardware,
-    /// latest inventory collection, if any
-    inventory: Option<Arc<Collection>>,
+struct ExpungePrecheckInput {
+    /// blueprint that this Nexus's planner most recently planned from or
+    /// produced
+    blueprint: Arc<Blueprint>,
+    /// report from that planning run
+    report: Arc<PlanningReport>,
+    /// sleds and disks that are in service in the database
+    in_service: InServiceHardware,
+    /// latest inventory collection
+    inventory: Arc<Collection>,
     /// targets used for the zone safety checks
     targets: ZoneSafetyTargets,
 }
 
-/// What this Nexus's planner most recently produced
-enum LatestPlan {
-    /// the planner has not run since Nexus started
-    NotYetRun,
-    /// the planner's most recent activation failed
-    Failed(PlannerFailure),
-    /// the planner's most recent blueprint no longer exists
-    BlueprintMissing(BlueprintUuid),
-    /// the planner produced this blueprint and report
-    Planned { blueprint: Arc<Blueprint>, report: Arc<PlanningReport> },
-}
-
-impl ControlPlaneInput {
+impl ExpungePrecheckInput {
     /// Loads the inputs to the control plane check
     async fn load(
         opctx: &OpContext,
         datastore: &DataStore,
         planner_latest: BlueprintPlannerLatest,
-        target_blueprint: Option<Arc<Blueprint>>,
         inventory: Option<Arc<Collection>>,
-    ) -> Result<ControlPlaneInput, Error> {
-        let plan = match planner_latest {
+    ) -> Result<ExpungePrecheckInput, PrecheckError> {
+        let (blueprint_id, report) = match planner_latest {
             BlueprintPlannerLatest::NotYetRun { time_created: _ } => {
-                LatestPlan::NotYetRun
+                return Err(PrecheckError::PlannerNotYetRun);
             }
             BlueprintPlannerLatest::Failed { time_planned: _, reason } => {
-                LatestPlan::Failed(reason)
+                return Err(PrecheckError::PlannerFailed(reason));
             }
             BlueprintPlannerLatest::Succeeded {
                 time_planned: _,
                 blueprint_id,
                 report,
-            } => {
-                match planned_blueprint(
-                    opctx,
-                    datastore,
-                    blueprint_id,
-                    target_blueprint,
-                )
-                .await?
-                {
-                    Some(blueprint) => {
-                        LatestPlan::Planned { blueprint, report }
-                    }
-                    None => LatestPlan::BlueprintMissing(blueprint_id),
-                }
-            }
+            } => (blueprint_id, report),
         };
 
-        let expunged = ExpungedHardware::load(opctx, datastore).await?;
+        let Some(inventory) = inventory else {
+            return Err(PrecheckError::InventoryMissing);
+        };
 
-        // These targets must match the ones that the planner uses.  See
-        // `PlanningInputFromDb::assemble()`.
+        let authz_blueprint = authz::Blueprint::new(
+            authz::FLEET,
+            blueprint_id.into_untyped_uuid(),
+            LookupType::ById(blueprint_id.into_untyped_uuid()),
+        );
+        let blueprint =
+            Arc::new(datastore.blueprint_read(opctx, &authz_blueprint).await?);
+
+        let in_service = InServiceHardware::load(opctx, datastore).await?;
+
         let internal_dns_version = datastore
             .dns_group_latest_version(opctx, DnsGroup::Internal)
             .await?
             .version
             .into();
+        // These targets must match the ones that the planner uses.  See
+        // `PlanningInputFromDb::assemble()`.
         let targets = ZoneSafetyTargets {
             target_boundary_ntp_zone_count: BOUNDARY_NTP_REDUNDANCY,
             target_internal_dns_zone_count: INTERNAL_DNS_REDUNDANCY,
@@ -184,126 +170,245 @@ impl ControlPlaneInput {
             internal_dns_version,
         };
 
-        Ok(ControlPlaneInput { plan, expunged, inventory, targets })
+        Ok(ExpungePrecheckInput {
+            blueprint,
+            report,
+            in_service,
+            inventory,
+            targets,
+        })
     }
 
     /// Returns the risks found by the control plane check
     ///
     /// See the module-level documentation for details.
-    fn risks(&self) -> Vec<ControlPlaneRisk> {
-        let (blueprint, report) = match &self.plan {
-            LatestPlan::NotYetRun => {
-                return vec![ControlPlaneRisk::PlannerNotYetRun];
-            }
-            LatestPlan::Failed(reason) => {
-                return vec![ControlPlaneRisk::PlannerFailed(reason.clone())];
-            }
-            LatestPlan::BlueprintMissing(blueprint_id) => {
-                return vec![ControlPlaneRisk::PlannedBlueprintMissing {
-                    blueprint_id: *blueprint_id,
-                }];
-            }
-            LatestPlan::Planned { blueprint, report } => (blueprint, report),
-        };
+    fn to_risks(&self) -> Vec<ControlPlaneRisk> {
+        let ExpungePrecheckInput {
+            blueprint,
+            report,
+            in_service,
+            inventory,
+            targets,
+        } = self;
 
-        // (1) Check that the planner has accounted for every expungement.  If
-        // it hasn't, nothing else that it told us is relevant.
-        let unaccounted = unaccounted_expungements(blueprint, &self.expunged);
-        if !unaccounted.is_empty() {
-            return unaccounted;
+        // Check that the planner has accounted for every expungement by
+        // ensuring that there are no components running on hardware other than
+        // what's currently in-service.  If this isn't the case, we're looking
+        // at an old blueprint, and nothing else it says is relevant.
+        let unaccounted_expungements =
+            check_in_service_components(blueprint, in_service);
+        if !unaccounted_expungements.is_empty() {
+            return unaccounted_expungements;
         }
 
-        // (2) Check whether the planner is still placing zones.
-        let mut risks = zone_add_risks(&report.add);
+        // Check whether the planner is still placing zones.
+        let mut risks = check_zones_being_deployed(&report.add);
 
-        // (3) Check that the planned zones have been deployed.
-        let Some(inventory) = &self.inventory else {
-            risks.push(ControlPlaneRisk::InventoryMissing);
-            return risks;
-        };
-        risks.extend(zone_propagation_risks(blueprint, inventory));
+        // Check that the planned zones have been deployed.
+        risks.extend(check_zones_inventory(blueprint, inventory));
 
-        // (4) Check that services have the redundancy that they need.
-        risks.extend(zone_safety_risks(blueprint, inventory, &self.targets));
+        // Check that services have the redundancy that they need.
+        risks.extend(check_services(blueprint, inventory, targets));
 
         risks
     }
 }
 
-/// Returns the blueprint with the given id, or `None` if it no longer exists
-///
-/// This is normally the current target blueprint, which Nexus has already
-/// loaded.
-async fn planned_blueprint(
-    opctx: &OpContext,
-    datastore: &DataStore,
-    blueprint_id: BlueprintUuid,
-    target_blueprint: Option<Arc<Blueprint>>,
-) -> Result<Option<Arc<Blueprint>>, Error> {
-    if let Some(target) = target_blueprint {
-        if target.id == blueprint_id {
-            return Ok(Some(target));
-        }
-    }
+/// Why the control plane check could not determine whether the control plane
+/// has pending repairs
+#[derive(Debug, PartialEq)]
+#[cfg_attr(
+    test,
+    derive(strum::EnumDiscriminants),
+    strum_discriminants(derive(strum::EnumIter))
+)]
+enum PrecheckError {
+    /// this Nexus's planner has not run since Nexus started
+    PlannerNotYetRun,
+    /// this Nexus's most recent planner activation failed
+    PlannerFailed(PlannerFailure),
+    /// no inventory collection has been loaded
+    InventoryMissing,
+    /// the check failed to load the information that it needs
+    Other(Error),
+}
 
-    let authz_blueprint = authz::Blueprint::new(
-        authz::FLEET,
-        blueprint_id.into_untyped_uuid(),
-        LookupType::ById(blueprint_id.into_untyped_uuid()),
-    );
-    match datastore.blueprint_read(opctx, &authz_blueprint).await {
-        Ok(blueprint) => Ok(Some(Arc::new(blueprint))),
-        Err(Error::ObjectNotFound { .. }) => Ok(None),
-        Err(error) => Err(error),
+impl From<Error> for PrecheckError {
+    fn from(error: Error) -> Self {
+        PrecheckError::Other(error)
     }
 }
 
-/// Sleds and physical disks whose policy in the database is `expunged`
-struct ExpungedHardware {
+impl fmt::Display for PrecheckError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PrecheckError::PlannerNotYetRun => {
+                write!(f, "the blueprint planner has not run",)
+            }
+            PrecheckError::PlannerFailed(reason) => {
+                write!(f, "the most recent planning attempt failed: ")?;
+                match reason {
+                    PlannerFailure::Disabled => {
+                        write!(f, "blueprint planning is disabled")
+                    }
+                    PlannerFailure::ConfigNotYetLoaded => {
+                        write!(f, "reconfigurator config not yet loaded")
+                    }
+                    PlannerFailure::LimitReached { limit } => write!(
+                        f,
+                        "the system has reached its limit of {limit} \
+                         blueprints"
+                    ),
+                    PlannerFailure::Error(error) => write!(f, "{error}"),
+                }
+            }
+            PrecheckError::InventoryMissing => {
+                write!(f, "no inventory collection is available")
+            }
+            PrecheckError::Other(error) => {
+                // Report only the part of the error that's suitable for
+                // external clients.  `check()` logs the rest.
+                let error = HttpError::from(error.clone());
+                write!(
+                    f,
+                    "failed to load information for this check: {}",
+                    error.external_message
+                )
+            }
+        }
+    }
+}
+
+/// A risk identified by the control plane check
+///
+/// This describes a reason that it may not be safe to expunge anything, given
+/// what the check knows.  That includes the check being unable to determine
+/// whether the control plane has pending repairs (see [`PrecheckError`]).
+///
+/// The external API reports only the `Display` form of these.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(
+    test,
+    derive(strum::EnumDiscriminants),
+    strum_discriminants(derive(strum::EnumIter))
+)]
+enum ControlPlaneRisk {
+    /// the check could not determine whether the control plane has pending
+    /// repairs
+    PrecheckError(PrecheckError),
+    /// an expunged sled still contains active resources (in-service zones) in
+    /// the planned blueprint
+    ExpungedSledNotAccountedFor { sled_id: SledUuid },
+    /// an expunged disk is still active (in service) in the planned blueprint
+    ExpungedDiskNotAccountedFor { sled_id: SledUuid, disk_id: PhysicalDiskUuid },
+    /// repairs are in progress, but something is blocking the planner from
+    /// adding zones
+    ZoneAddsBlocked,
+    /// repairs are blocked because there are not enough eligible sleds for all
+    /// of the zones that the planner wanted to place
+    OutOfEligibleSleds,
+    /// repairs are in progress because some in-service zones have not yet been
+    /// deployed (they do not appear in inventory)
+    ZoneDeploymentsPending,
+    /// repairs failed because some in-service zones failed to start (the
+    /// system will retry)
+    ZoneDeploymentsFailed,
+    /// a service lacks the redundancy that it needs
+    ServiceLacksRedundancy(ZoneUnsafeToShutdown),
+}
+
+impl fmt::Display for ControlPlaneRisk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ControlPlaneRisk::PrecheckError(error) => write!(
+                f,
+                "failed to determine if control plane has pending repairs: \
+                 {error}"
+            ),
+            ControlPlaneRisk::ExpungedSledNotAccountedFor { sled_id } => {
+                write!(
+                    f,
+                    "sled {sled_id} is expunged but still contains active \
+                     resources"
+                )
+            }
+            ControlPlaneRisk::ExpungedDiskNotAccountedFor {
+                sled_id,
+                disk_id,
+            } => write!(
+                f,
+                "physical disk {disk_id} (on sled {sled_id}) is expunged but \
+                 still contains active resources",
+            ),
+            ControlPlaneRisk::ZoneAddsBlocked => write!(
+                f,
+                "control plane repairs in progress (adding zones is blocked)"
+            ),
+            ControlPlaneRisk::OutOfEligibleSleds => write!(
+                f,
+                "control plane repairs blocked on having enough eligible sleds",
+            ),
+            ControlPlaneRisk::ZoneDeploymentsPending => {
+                write!(
+                    f,
+                    "control plane repairs in progress \
+                     (waiting for zone deployments)",
+                )
+            }
+            ControlPlaneRisk::ZoneDeploymentsFailed => {
+                write!(f, "control plane repair failed (will retry)",)
+            }
+            ControlPlaneRisk::ServiceLacksRedundancy(reason) => {
+                write!(f, "{reason}")
+            }
+        }
+    }
+}
+
+/// Sleds and physical disks that are in service in the database
+struct InServiceHardware {
     sleds: BTreeSet<SledUuid>,
     disks: BTreeSet<PhysicalDiskUuid>,
 }
 
-impl ExpungedHardware {
+impl InServiceHardware {
     async fn load(
         opctx: &OpContext,
         datastore: &DataStore,
-    ) -> Result<ExpungedHardware, Error> {
+    ) -> Result<InServiceHardware, Error> {
+        // We could either assemble a list of the in-service hardware and make
+        // sure that the blueprint is only using this hardware or assemble a
+        // list of expunged hardware and make sure that the blueprint is not
+        // using this hardware.  Both are probably okay for the medium term
+        // (after all, a whole blueprint contains all of the sleds and disks,
+        // too).  Both scale badly (in different ways) over time, either as the
+        // size of a deployment grows or the set of expunged components grows
+        // (as hardware is phased out).
         let sleds = datastore
-            .sled_list_all_batched(opctx, SledFilter::All)
+            .sled_list_all_batched(opctx, SledFilter::InService)
             .await?
             .into_iter()
-            .filter(|sled| match sled.policy() {
-                SledPolicy::Expunged => true,
-                SledPolicy::InService { .. } => false,
-            })
             .map(|sled| sled.id())
             .collect();
         let disks = datastore
-            .physical_disk_list_all_batched(opctx, DiskFilter::All)
+            .physical_disk_list_all_batched(opctx, DiskFilter::InService)
             .await?
             .into_iter()
-            .filter(|disk| match disk.disk_policy {
-                PhysicalDiskPolicy::Expunged => true,
-                PhysicalDiskPolicy::InService => false,
-            })
             .map(|disk| disk.id())
             .collect();
-        Ok(ExpungedHardware { sleds, disks })
+        Ok(InServiceHardware { sleds, disks })
     }
 }
 
-/// Returns risks for expunged sleds and disks that the blueprint still treats
-/// as in service
-fn unaccounted_expungements(
+/// Checks whether the blueprint reflects resources deployed on sleds or
+/// physical disks not currently in service (i.e., expunged)
+fn check_in_service_components(
     blueprint: &Blueprint,
-    expunged: &ExpungedHardware,
+    in_service: &InServiceHardware,
 ) -> Vec<ControlPlaneRisk> {
     let mut risks = Vec::new();
     for (sled_id, sled_config) in &blueprint.sleds {
-        // When the planner sees an expunged sled, it expunges all of the
-        // sled's zones.
-        if expunged.sleds.contains(sled_id)
+        if !in_service.sleds.contains(sled_id)
             && sled_config.zones.iter().any(|z| z.disposition.is_in_service())
         {
             risks.push(ControlPlaneRisk::ExpungedSledNotAccountedFor {
@@ -311,11 +416,9 @@ fn unaccounted_expungements(
             });
         }
 
-        // Likewise, when it sees an expunged disk, it expunges the disk (and
-        // the zones that use it).
         for disk in &sled_config.disks {
             if disk.disposition.is_in_service()
-                && expunged.disks.contains(&disk.id)
+                && !in_service.disks.contains(&disk.id)
             {
                 risks.push(ControlPlaneRisk::ExpungedDiskNotAccountedFor {
                     sled_id: *sled_id,
@@ -327,129 +430,118 @@ fn unaccounted_expungements(
     risks
 }
 
-/// Returns risks indicating that the planner is still placing zones
-fn zone_add_risks(add: &PlanningAddStepReport) -> Vec<ControlPlaneRisk> {
+/// Checks whether the control plane is currently adding more of its own zones
+/// (which is a likely signal that repairs are ongoing)
+///
+/// There can be false positives here:
+///
+/// - We may be adding zones to a newly-added sled.  This doesn't reflect any
+///   kind of repair or risk.
+///
+/// - We may be adding a zone after having just expunged one as part of a
+///   software update.  This doesn't reflect repair from an expungement, though
+///   it may reflect a risk for another expungement.
+fn check_zones_being_deployed(
+    add: &PlanningAddStepReport,
+) -> Vec<ControlPlaneRisk> {
+    let mut risks = Vec::new();
+
     // Destructure the report so that adding a field causes a compile error
     // here.  Whoever adds it should decide whether it indicates that the
     // planner is still placing zones.
     let PlanningAddStepReport {
         waiting_on,
-        // This can be non-empty even when the planner added zones (in target
-        // release generation 1).  `waiting_on` reflects whether the planner
-        // actually skipped adding zones.
-        add_update_blocked_reasons,
+        // We don't report specific "add" blockers.  An operator who wants more
+        // detail can get it from the update status API.
+        add_update_blocked_reasons: _,
         target_release_generation_is_one: _,
-        sleds_without_ntp_zones_in_inventory,
-        sleds_without_zpools_for_ntp_zones,
-        sleds_waiting_for_ntp_zone,
-        sleds_getting_ntp_and_discretionary_zones,
-        sleds_missing_ntp_zone,
-        sleds_missing_crucible_zone,
+        // We don't need to consider sleds waiting for their own NTP zones.
+        // That's not part of control plane repair after sled expungement.
+        sleds_without_ntp_zones_in_inventory: _,
+        sleds_without_zpools_for_ntp_zones: _,
+        sleds_waiting_for_ntp_zone: _,
+        sleds_getting_ntp_and_discretionary_zones: _,
+        sleds_missing_ntp_zone: _,
+        // We don't need to consider sleds missing their Crucible zones.
+        // That's not part of control plane repair after sled expungement.
+        sleds_missing_crucible_zone: _,
         out_of_eligible_sleds,
         // This only describes zone kinds that already have enough zones.
         sufficient_zones_exist: _,
-        discretionary_zones_placed,
+        // Zones that the planner placed in this run are in service in the
+        // blueprint, so the inventory check reports them until they're running.
+        discretionary_zones_placed: _,
     } = add;
 
-    let mut risks = Vec::new();
+    // If zone adds are blocked, that means there are zones still to-be-added.
+    // These could be zones that need to be replaced after a previous disk or
+    // sled failure so we report this as a risk.
+    // <review>
+    // XXX-dap verify that this doesn't trigger if there's no need to add more
+    // zones
+    // </review>
     match waiting_on {
         None => (),
         Some(ZoneAddWaitingOn::Blockers) => {
-            risks.push(ControlPlaneRisk::ZoneAddsBlocked(
-                add_update_blocked_reasons.clone(),
-            ));
+            risks.push(ControlPlaneRisk::ZoneAddsBlocked);
         }
     }
 
-    for (kind, sleds) in [
-        (NtpWait::NotInInventory, sleds_without_ntp_zones_in_inventory.clone()),
-        (NtpWait::NoZpools, sleds_without_zpools_for_ntp_zones.clone()),
-        (
-            NtpWait::DiscretionaryZonesWaiting,
-            sleds_waiting_for_ntp_zone.clone(),
-        ),
-        (
-            NtpWait::GettingNtpAndDiscretionaryZones,
-            sleds_getting_ntp_and_discretionary_zones.clone(),
-        ),
-        (NtpWait::Missing, sleds_missing_ntp_zone.clone()),
-    ] {
-        if !sleds.is_empty() {
-            risks.push(ControlPlaneRisk::NtpZonesPending { kind, sleds });
-        }
-    }
-
-    if !sleds_missing_crucible_zone.is_empty() {
-        risks.push(ControlPlaneRisk::CrucibleZonesMissing {
-            sleds: sleds_missing_crucible_zone.keys().copied().collect(),
-        });
-    }
-
-    for (
-        zone_kind,
-        PlanningAddOutOfEligibleSleds { placed, wanted_to_place },
-    ) in out_of_eligible_sleds
-    {
-        risks.push(ControlPlaneRisk::OutOfEligibleSleds {
-            zone_kind: zone_kind.clone(),
-            placed: *placed,
-            wanted_to_place: *wanted_to_place,
-        });
-    }
-
-    let nplaced: usize =
-        discretionary_zones_placed.values().map(Vec::len).sum();
-    if nplaced > 0 {
-        risks.push(ControlPlaneRisk::DiscretionaryZonesPlaced {
-            count: nplaced,
-        });
+    // Being out of eligible sleds implies that the planner wanted to place more
+    // zones (for repairs), but couldn't.  (This isn't the same as the whole
+    // "add" step being blocked, which is what `waiting_on` covers.)
+    if !out_of_eligible_sleds.is_empty() {
+        risks.push(ControlPlaneRisk::OutOfEligibleSleds);
     }
 
     risks
 }
 
-/// Returns risks for in-service zones in the blueprint that have not been
-/// deployed successfully, according to inventory
-fn zone_propagation_risks(
+/// Checks for zones whose inventory doesn't reflect the blueprint, meaning that
+/// there are pending deployment changes
+///
+/// As above, this can produce false positives.  We err on the side of
+/// being conservative.
+fn check_zones_inventory(
     blueprint: &Blueprint,
     inventory: &Collection,
 ) -> Vec<ControlPlaneRisk> {
     let zones = blueprint.in_service_zones().map(|(_sled_id, zone)| zone);
-    zones_not_yet_propagated_to_inventory(zones, inventory)
-        .into_iter()
-        .filter_map(|zone| match zone.reason {
+    let mut any_pending = false;
+    let mut any_failed = false;
+    for zone in zones_not_yet_propagated_to_inventory(zones, inventory) {
+        match zone.reason {
             // The zone is still running its previous image.  This is expected
             // during an upgrade and does not reduce redundancy.
-            ZonePropagationStatus::ImageSourceMismatch { .. } => None,
+            ZonePropagationStatus::ImageSourceMismatch { .. } => (),
             ZonePropagationStatus::MissingInInventory { .. } => {
-                Some(ControlPlaneRisk::ZoneNotInInventory {
-                    zone_id: zone.zone_id,
-                    zone_kind: zone.zone_kind,
-                })
+                any_pending = true;
             }
-            ZonePropagationStatus::ReconciliationError { message, .. } => {
-                Some(ControlPlaneRisk::ZoneReconciliationFailed {
-                    zone_id: zone.zone_id,
-                    zone_kind: zone.zone_kind,
-                    message: message.to_owned(),
-                })
+            ZonePropagationStatus::ReconciliationError { .. } => {
+                any_failed = true;
             }
-        })
-        .collect()
+        }
+    }
+
+    let mut risks = Vec::new();
+    if any_pending {
+        risks.push(ControlPlaneRisk::ZoneDeploymentsPending);
+    }
+    if any_failed {
+        risks.push(ControlPlaneRisk::ZoneDeploymentsFailed);
+    }
+    risks
 }
 
-/// Returns risks for services that lack the redundancy that they need,
-/// according to the planner's zone safety checks
-fn zone_safety_risks(
+/// Checks app-level health for critical control plane services (CockroachDB,
+/// Boundary NTP, and Internal DNS)
+fn check_services(
     blueprint: &Blueprint,
     inventory: &Collection,
     targets: &ZoneSafetyTargets,
 ) -> Vec<ControlPlaneRisk> {
-    let checks = ZoneSafetyChecks::from_zones(
-        blueprint.in_service_zones(),
-        inventory,
-        targets,
-    );
+    let checks =
+        ZoneSafetyChecks::new(blueprint.in_service_zones(), inventory, targets);
 
     // The checks report the same reason for every zone of a given kind, so we
     // report each kind once.
@@ -463,220 +555,26 @@ fn zone_safety_risks(
         .collect()
 }
 
-/// A risk identified by the control plane check
-///
-/// The external API reports only the `Display` form of these.
-#[derive(Debug, PartialEq, Eq)]
-enum ControlPlaneRisk {
-    /// this Nexus's planner has not run since Nexus started
-    PlannerNotYetRun,
-    /// this Nexus's most recent planner activation failed
-    PlannerFailed(PlannerFailure),
-    /// the blueprint from this Nexus's most recent planner activation no
-    /// longer exists
-    PlannedBlueprintMissing { blueprint_id: BlueprintUuid },
-    /// an expunged sled still has in-service zones in the planned blueprint
-    ExpungedSledNotAccountedFor { sled_id: SledUuid },
-    /// an expunged disk is still in service in the planned blueprint
-    ExpungedDiskNotAccountedFor { sled_id: SledUuid, disk_id: PhysicalDiskUuid },
-    /// the planner did not add zones because of these blockers
-    ZoneAddsBlocked(Vec<AddUpdateBlockedReason>),
-    /// some sleds are still waiting for NTP zones
-    NtpZonesPending { kind: NtpWait, sleds: BTreeSet<SledUuid> },
-    /// some sleds are missing Crucible zones
-    CrucibleZonesMissing { sleds: BTreeSet<SledUuid> },
-    /// the planner could not place all of the zones of this kind that it wanted
-    OutOfEligibleSleds {
-        zone_kind: String,
-        placed: usize,
-        wanted_to_place: usize,
-    },
-    /// the planner placed new zones in its most recent blueprint
-    DiscretionaryZonesPlaced { count: usize },
-    /// no inventory collection has been loaded
-    InventoryMissing,
-    /// an in-service zone does not appear in inventory
-    ZoneNotInInventory { zone_id: OmicronZoneUuid, zone_kind: ZoneKind },
-    /// an in-service zone failed to start
-    ZoneReconciliationFailed {
-        zone_id: OmicronZoneUuid,
-        zone_kind: ZoneKind,
-        message: String,
-    },
-    /// a service lacks the redundancy that it needs
-    ServiceLacksRedundancy(ZoneUnsafeToShutdown),
-}
-
-/// Why a set of sleds is still waiting for NTP zones
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NtpWait {
-    /// the sleds' NTP zones have not yet appeared in inventory
-    NotInInventory,
-    /// the sleds have no in-service zpools for NTP zones
-    NoZpools,
-    /// discretionary zone placement on the sleds is waiting for NTP zones
-    DiscretionaryZonesWaiting,
-    /// the sleds are getting NTP zones and will then get discretionary zones
-    GettingNtpAndDiscretionaryZones,
-    /// the sleds are missing NTP zones
-    Missing,
-}
-
-impl fmt::Display for ControlPlaneRisk {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ControlPlaneRisk::PlannerNotYetRun => write!(
-                f,
-                "the blueprint planner has not yet run, so it is not known \
-                 whether the control plane has recovered"
-            ),
-            ControlPlaneRisk::PlannerFailed(reason) => {
-                write!(
-                    f,
-                    "the most recent blueprint planning attempt failed ("
-                )?;
-                match reason {
-                    PlannerFailure::Disabled => {
-                        write!(f, "blueprint planning is disabled")?
-                    }
-                    PlannerFailure::ConfigNotYetLoaded => {
-                        write!(f, "reconfigurator config not yet loaded")?
-                    }
-                    PlannerFailure::LimitReached { limit } => write!(
-                        f,
-                        "the system has reached its limit of {limit} \
-                         blueprints"
-                    )?,
-                    PlannerFailure::Error(error) => write!(f, "{error}")?,
-                }
-                write!(
-                    f,
-                    "), so it is not known whether the control plane has \
-                     recovered"
-                )
-            }
-            ControlPlaneRisk::PlannedBlueprintMissing { blueprint_id } => {
-                write!(
-                    f,
-                    "blueprint {blueprint_id} from the most recent planning \
-                     run no longer exists, so it is not known whether the \
-                     control plane has recovered"
-                )
-            }
-            ControlPlaneRisk::ExpungedSledNotAccountedFor { sled_id } => {
-                write!(
-                    f,
-                    "sled {sled_id} is expunged, but the blueprint planner has \
-                     not yet accounted for that"
-                )
-            }
-            ControlPlaneRisk::ExpungedDiskNotAccountedFor {
-                sled_id,
-                disk_id,
-            } => write!(
-                f,
-                "physical disk {disk_id} (on sled {sled_id}) is expunged, but \
-                 the blueprint planner has not yet accounted for that"
-            ),
-            ControlPlaneRisk::ZoneAddsBlocked(reasons) => {
-                write!(f, "control plane zones cannot be added (")?;
-                for (i, reason) in reasons.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, "; ")?;
-                    }
-                    write!(f, "{reason}")?;
-                }
-                write!(f, ")")
-            }
-            ControlPlaneRisk::NtpZonesPending { kind, sleds } => {
-                let description = match kind {
-                    NtpWait::NotInInventory => {
-                        "waiting for NTP zones to appear in inventory"
-                    }
-                    NtpWait::NoZpools => "no zpools in service for NTP zones",
-                    NtpWait::DiscretionaryZonesWaiting => {
-                        "control plane zone placement waiting for NTP zones"
-                    }
-                    NtpWait::GettingNtpAndDiscretionaryZones => {
-                        "adding NTP zones and then other control plane zones"
-                    }
-                    NtpWait::Missing => "missing NTP zones",
-                };
-                write!(f, "{description} on sleds: ")?;
-                write_sled_list(f, sleds)
-            }
-            ControlPlaneRisk::CrucibleZonesMissing { sleds } => {
-                write!(f, "missing Crucible zones on sleds: ")?;
-                write_sled_list(f, sleds)
-            }
-            ControlPlaneRisk::OutOfEligibleSleds {
-                zone_kind,
-                placed,
-                wanted_to_place,
-            } => write!(
-                f,
-                "only placed {placed}/{wanted_to_place} desired {zone_kind} \
-                 zones"
-            ),
-            ControlPlaneRisk::DiscretionaryZonesPlaced { count } => write!(
-                f,
-                "the blueprint planner is still placing control plane zones \
-                 ({count} placed in its most recent blueprint)"
-            ),
-            ControlPlaneRisk::InventoryMissing => write!(
-                f,
-                "no inventory collection is available, so it is not known \
-                 whether control plane zones are running"
-            ),
-            ControlPlaneRisk::ZoneNotInInventory { zone_id, zone_kind } => {
-                write!(
-                    f,
-                    "{} zone {zone_id} has not yet appeared in inventory",
-                    zone_kind.report_str(),
-                )
-            }
-            ControlPlaneRisk::ZoneReconciliationFailed {
-                zone_id,
-                zone_kind,
-                message,
-            } => write!(
-                f,
-                "{} zone {zone_id} failed to start: {message}",
-                zone_kind.report_str(),
-            ),
-            ControlPlaneRisk::ServiceLacksRedundancy(reason) => {
-                write!(f, "{reason}")
-            }
-        }
-    }
-}
-
-fn write_sled_list(
-    f: &mut fmt::Formatter<'_>,
-    sleds: &BTreeSet<SledUuid>,
-) -> fmt::Result {
-    for (i, sled_id) in sleds.iter().enumerate() {
-        if i > 0 {
-            write!(f, ", ")?;
-        }
-        write!(f, "{sled_id}")?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
+    use expectorate::assert_contents;
     use nexus_inventory::CollectionBuilder;
     use nexus_reconfigurator_planning::example::ExampleSystemBuilder;
     use nexus_reconfigurator_simulation::BlueprintId;
     use nexus_reconfigurator_simulation::CollectionId;
     use nexus_types::deployment::BlueprintSource;
     use nexus_types::deployment::BlueprintZoneImageSource;
+    use nexus_types::deployment::CockroachdbUnsafeToShutdown;
+    use nexus_types::deployment::planning_report::AddUpdateBlockedReason;
+    use nexus_types::deployment::planning_report::CockroachdbUnsafeToShutdownDiscriminants;
+    use nexus_types::deployment::planning_report::ZoneUnsafeToShutdownDiscriminants;
     use nexus_types::external_api::physical_disk::PhysicalDiskPolicy as ExternalPhysicalDiskPolicy;
+    use nexus_types::internal_api::background::PlannerFailureDiscriminants;
     use omicron_test_utils::dev;
-    use omicron_uuid_kinds::ZpoolUuid;
     use reconfigurator_cli::test_utils::ReconfiguratorCliTestState;
+    use std::fmt::Write;
+    use strum::IntoEnumIterator;
 
     // The planner has accounted for an expungement once the blueprint has no
     // in-service zones on the expunged sled and no in-service expunged disks.
@@ -689,21 +587,32 @@ mod test {
         )
         .build();
 
-        // Nothing expunged: nothing to account for.
-        let nothing =
-            ExpungedHardware { sleds: BTreeSet::new(), disks: BTreeSet::new() };
-        assert_eq!(unaccounted_expungements(&blueprint, &nothing), []);
+        // Everything in the blueprint is in service: nothing to account for.
+        let all_in_service = InServiceHardware {
+            sleds: blueprint.sleds.keys().copied().collect(),
+            disks: blueprint
+                .sleds
+                .values()
+                .flat_map(|sled_config| sled_config.disks.iter())
+                .map(|disk| disk.id)
+                .collect(),
+        };
+        assert_eq!(
+            check_in_service_components(&blueprint, &all_in_service),
+            []
+        );
 
         // An expunged sled whose zones are still in service has not been
         // accounted for.
         let (sled_id, sled_config) =
             blueprint.sleds.iter().next().expect("example has sleds");
-        let expunged_sled = ExpungedHardware {
-            sleds: BTreeSet::from([*sled_id]),
-            disks: BTreeSet::new(),
+        let mut expunged_sled = InServiceHardware {
+            sleds: all_in_service.sleds.clone(),
+            disks: all_in_service.disks.clone(),
         };
+        expunged_sled.sleds.remove(sled_id);
         assert_eq!(
-            unaccounted_expungements(&blueprint, &expunged_sled),
+            check_in_service_components(&blueprint, &expunged_sled),
             [ControlPlaneRisk::ExpungedSledNotAccountedFor {
                 sled_id: *sled_id
             }]
@@ -712,25 +621,28 @@ mod test {
         // Likewise an expunged disk that is still in service.
         let disk_id =
             sled_config.disks.iter().next().expect("example sled has disks").id;
-        let expunged_disk = ExpungedHardware {
-            sleds: BTreeSet::new(),
-            disks: BTreeSet::from([disk_id]),
+        let mut expunged_disk = InServiceHardware {
+            sleds: all_in_service.sleds.clone(),
+            disks: all_in_service.disks.clone(),
         };
+        expunged_disk.disks.remove(&disk_id);
         assert_eq!(
-            unaccounted_expungements(&blueprint, &expunged_disk),
+            check_in_service_components(&blueprint, &expunged_disk),
             [ControlPlaneRisk::ExpungedDiskNotAccountedFor {
                 sled_id: *sled_id,
                 disk_id,
             }]
         );
 
-        // Sleds and disks that the blueprint does not know about at all have
-        // been accounted for.
-        let unknown = ExpungedHardware {
-            sleds: BTreeSet::from([SledUuid::new_v4()]),
-            disks: BTreeSet::from([PhysicalDiskUuid::new_v4()]),
+        // In-service sleds and disks that the blueprint does not know about
+        // are not a problem for this check.
+        let mut extra = InServiceHardware {
+            sleds: all_in_service.sleds.clone(),
+            disks: all_in_service.disks.clone(),
         };
-        assert_eq!(unaccounted_expungements(&blueprint, &unknown), []);
+        extra.sleds.insert(SledUuid::new_v4());
+        extra.disks.insert(PhysicalDiskUuid::new_v4());
+        assert_eq!(check_in_service_components(&blueprint, &extra), []);
 
         logctx.cleanup_successful();
     }
@@ -739,7 +651,7 @@ mod test {
     fn test_zone_add_risks() {
         // An empty report: the planner added zones and had nothing to do.
         let report = PlanningAddStepReport::new();
-        assert_eq!(zone_add_risks(&report), []);
+        assert_eq!(check_zones_being_deployed(&report), []);
 
         // Blockers stop the planner from adding zones.  That counts as
         // recovery still being in progress.
@@ -751,8 +663,8 @@ mod test {
             PlanningAddStepReport::waiting_on(ZoneAddWaitingOn::Blockers);
         report.add_update_blocked_reasons = blocked_reasons.clone();
         assert_eq!(
-            zone_add_risks(&report),
-            [ControlPlaneRisk::ZoneAddsBlocked(blocked_reasons.clone())]
+            check_zones_being_deployed(&report),
+            [ControlPlaneRisk::ZoneAddsBlocked]
         );
 
         // In target release generation 1, the planner adds zones despite
@@ -760,9 +672,10 @@ mod test {
         let mut report = PlanningAddStepReport::new();
         report.add_update_blocked_reasons = blocked_reasons;
         report.target_release_generation_is_one = true;
-        assert_eq!(zone_add_risks(&report), []);
+        assert_eq!(check_zones_being_deployed(&report), []);
 
-        // The planner placed some zones.
+        // The planner placed some zones.  That's not a risk by itself.  The
+        // inventory check covers these zones.
         let sled_id = SledUuid::new_v4();
         let mut report = PlanningAddStepReport::new();
         report.discretionary_zone_placed(
@@ -775,38 +688,23 @@ mod test {
             "internal_dns",
             &BlueprintZoneImageSource::InstallDataset,
         );
-        assert_eq!(
-            zone_add_risks(&report),
-            [ControlPlaneRisk::DiscretionaryZonesPlaced { count: 2 }]
-        );
+        assert_eq!(check_zones_being_deployed(&report), []);
 
         // The planner wanted to place zones but could not.
         let mut report = PlanningAddStepReport::new();
         report.out_of_eligible_sleds("cockroach_db", 0, 1);
         assert_eq!(
-            zone_add_risks(&report),
-            [ControlPlaneRisk::OutOfEligibleSleds {
-                zone_kind: String::from("cockroach_db"),
-                placed: 0,
-                wanted_to_place: 1,
-            }]
+            check_zones_being_deployed(&report),
+            [ControlPlaneRisk::OutOfEligibleSleds]
         );
 
-        // Sleds are missing NTP or Crucible zones.
+        // Several kinds of zones that could not be placed are reported once.
         let mut report = PlanningAddStepReport::new();
-        report.sleds_missing_ntp_zone.insert(sled_id);
-        report.missing_crucible_zone(sled_id, ZpoolUuid::new_v4());
+        report.out_of_eligible_sleds("cockroach_db", 0, 1);
+        report.out_of_eligible_sleds("internal_dns", 1, 2);
         assert_eq!(
-            zone_add_risks(&report),
-            [
-                ControlPlaneRisk::NtpZonesPending {
-                    kind: NtpWait::Missing,
-                    sleds: BTreeSet::from([sled_id]),
-                },
-                ControlPlaneRisk::CrucibleZonesMissing {
-                    sleds: BTreeSet::from([sled_id]),
-                },
-            ]
+            check_zones_being_deployed(&report),
+            [ControlPlaneRisk::OutOfEligibleSleds]
         );
     }
 
@@ -821,20 +719,16 @@ mod test {
         .build();
 
         // The example system's inventory reflects its blueprint.
-        assert_eq!(zone_propagation_risks(&blueprint, &example.collection), []);
+        assert_eq!(check_zones_inventory(&blueprint, &example.collection), []);
 
-        // With an empty inventory, every in-service zone is missing.
+        // With an empty inventory, every in-service zone is missing.  That's
+        // reported once, not once per zone.
         let empty = CollectionBuilder::new("test").build();
-        let risks = zone_propagation_risks(&blueprint, &empty);
-        let expected: Vec<_> = blueprint
-            .in_service_zones()
-            .map(|(_sled_id, zone)| ControlPlaneRisk::ZoneNotInInventory {
-                zone_id: zone.id,
-                zone_kind: zone.kind(),
-            })
-            .collect();
-        assert!(!expected.is_empty());
-        assert_eq!(risks, expected);
+        assert!(blueprint.in_service_zones().count() > 1);
+        assert_eq!(
+            check_zones_inventory(&blueprint, &empty),
+            [ControlPlaneRisk::ZoneDeploymentsPending]
+        );
 
         logctx.cleanup_successful();
     }
@@ -846,13 +740,13 @@ mod test {
         let (example, blueprint) =
             ExampleSystemBuilder::new(&logctx.log, "test_zone_safety_risks")
                 .build();
-        let targets = ZoneSafetyTargets::from_planning_input(&example.input);
+        let targets = ZoneSafetyTargets::from(&example.input);
 
         // An empty inventory has no reports from CockroachDB, NTP, or DNS.  The
         // example system has several zones of each of these kinds, but each
         // kind should be reported only once.
         let empty = CollectionBuilder::new("test").build();
-        let risks = zone_safety_risks(&blueprint, &empty, &targets);
+        let risks = check_services(&blueprint, &empty, &targets);
         let kinds: Vec<_> = risks
             .iter()
             .map(|risk| match risk {
@@ -1075,21 +969,16 @@ mod test {
         };
         let input =
             sim.planning_input(BlueprintId::Latest).expect("planning input");
-        let expunged = ExpungedHardware {
+        // This mirrors the database queries in `InServiceHardware::load()`.
+        let in_service = InServiceHardware {
             sleds: input
-                .all_sleds(SledFilter::All)
-                .filter(|(_, details)| match details.policy {
-                    SledPolicy::Expunged => true,
-                    SledPolicy::InService { .. } => false,
-                })
+                .all_sleds(SledFilter::InService)
                 .map(|(sled_id, _)| sled_id)
                 .collect(),
             disks: input
                 .all_sled_resources(SledFilter::All)
-                .flat_map(|(_, resources)| resources.all_disks(DiskFilter::All))
-                .filter(|(_, disk)| match disk.policy {
-                    ExternalPhysicalDiskPolicy::Expunged => true,
-                    ExternalPhysicalDiskPolicy::InService => false,
+                .flat_map(|(_, resources)| {
+                    resources.all_disks(DiskFilter::InService)
                 })
                 .map(|(_, disk)| disk.disk_id)
                 .collect(),
@@ -1098,15 +987,169 @@ mod test {
             .inventory(CollectionId::Latest)
             .expect("latest inventory")
             .clone();
-        ControlPlaneInput {
-            plan: LatestPlan::Planned {
-                blueprint: Arc::clone(blueprint),
-                report,
-            },
-            expunged,
-            inventory: Some(Arc::new(inventory)),
-            targets: ZoneSafetyTargets::from_planning_input(&input),
+        ExpungePrecheckInput {
+            blueprint: Arc::clone(blueprint),
+            report,
+            in_service,
+            inventory: Arc::new(inventory),
+            targets: ZoneSafetyTargets::from(&input),
         }
-        .risks()
+        .to_risks()
+    }
+
+    // Prints an example of every kind of risk that the control plane check
+    // reports.  This is useful to have at a glance in the repo and also helps
+    // us notice when we're changing user-facing messages.
+    #[test]
+    fn control_plane_risk_messages() {
+        let mut output = String::new();
+        for risk in ControlPlaneRiskDiscriminants::iter()
+            .flat_map(control_plane_risk_examples)
+        {
+            writeln!(output, "{risk:?}").unwrap();
+            writeln!(output, "    {risk}").unwrap();
+            writeln!(output).unwrap();
+        }
+        assert_contents(
+            "tests/output/expunge_precheck_control_plane_risks.out",
+            &output,
+        );
+    }
+
+    fn control_plane_risk_examples(
+        kind: ControlPlaneRiskDiscriminants,
+    ) -> Vec<ControlPlaneRisk> {
+        let sled_id: SledUuid =
+            "4e8a87a0-3102-4014-99d3-e1bf486685bd".parse().unwrap();
+        match kind {
+            ControlPlaneRiskDiscriminants::PrecheckError => {
+                PrecheckErrorDiscriminants::iter()
+                    .flat_map(precheck_error_examples)
+                    .map(ControlPlaneRisk::PrecheckError)
+                    .collect()
+            }
+            ControlPlaneRiskDiscriminants::ExpungedSledNotAccountedFor => {
+                vec![ControlPlaneRisk::ExpungedSledNotAccountedFor { sled_id }]
+            }
+            ControlPlaneRiskDiscriminants::ExpungedDiskNotAccountedFor => {
+                vec![ControlPlaneRisk::ExpungedDiskNotAccountedFor {
+                    sled_id,
+                    disk_id: "2d0a6a0c-8a7d-4e0e-9d5e-6a0b8d1f3c21"
+                        .parse()
+                        .unwrap(),
+                }]
+            }
+            ControlPlaneRiskDiscriminants::ZoneAddsBlocked => {
+                vec![ControlPlaneRisk::ZoneAddsBlocked]
+            }
+            ControlPlaneRiskDiscriminants::OutOfEligibleSleds => {
+                vec![ControlPlaneRisk::OutOfEligibleSleds]
+            }
+            ControlPlaneRiskDiscriminants::ZoneDeploymentsPending => {
+                vec![ControlPlaneRisk::ZoneDeploymentsPending]
+            }
+            ControlPlaneRiskDiscriminants::ZoneDeploymentsFailed => {
+                vec![ControlPlaneRisk::ZoneDeploymentsFailed]
+            }
+            ControlPlaneRiskDiscriminants::ServiceLacksRedundancy => {
+                ZoneUnsafeToShutdownDiscriminants::iter()
+                    .flat_map(zone_unsafe_to_shutdown_examples)
+                    .map(ControlPlaneRisk::ServiceLacksRedundancy)
+                    .collect()
+            }
+        }
+    }
+
+    fn zone_unsafe_to_shutdown_examples(
+        kind: ZoneUnsafeToShutdownDiscriminants,
+    ) -> Vec<ZoneUnsafeToShutdown> {
+        match kind {
+            ZoneUnsafeToShutdownDiscriminants::Cockroachdb => {
+                CockroachdbUnsafeToShutdownDiscriminants::iter()
+                    .map(cockroachdb_unsafe_to_shutdown_example)
+                    .map(|reason| ZoneUnsafeToShutdown::Cockroachdb { reason })
+                    .collect()
+            }
+            ZoneUnsafeToShutdownDiscriminants::BoundaryNtp => {
+                vec![ZoneUnsafeToShutdown::BoundaryNtp {
+                    total_boundary_ntp_zones: 2,
+                    synchronized_count: 1,
+                }]
+            }
+            ZoneUnsafeToShutdownDiscriminants::InternalDns => {
+                vec![ZoneUnsafeToShutdown::InternalDns {
+                    total_internal_dns_zones: 3,
+                    synchronized_count: 2,
+                }]
+            }
+        }
+    }
+
+    fn cockroachdb_unsafe_to_shutdown_example(
+        kind: CockroachdbUnsafeToShutdownDiscriminants,
+    ) -> CockroachdbUnsafeToShutdown {
+        match kind {
+            CockroachdbUnsafeToShutdownDiscriminants::MissingLiveNodesStat => {
+                CockroachdbUnsafeToShutdown::MissingLiveNodesStat
+            }
+            CockroachdbUnsafeToShutdownDiscriminants::MissingUnderreplicatedStat => {
+                CockroachdbUnsafeToShutdown::MissingUnderreplicatedStat
+            }
+            CockroachdbUnsafeToShutdownDiscriminants::NotEnoughLiveNodes => {
+                CockroachdbUnsafeToShutdown::NotEnoughLiveNodes {
+                    live_nodes: 4,
+                }
+            }
+            CockroachdbUnsafeToShutdownDiscriminants::NotEnoughNodes => {
+                CockroachdbUnsafeToShutdown::NotEnoughNodes
+            }
+            CockroachdbUnsafeToShutdownDiscriminants::UnderreplicatedRanges => {
+                CockroachdbUnsafeToShutdown::UnderreplicatedRanges { n: 12 }
+            }
+        }
+    }
+
+    fn precheck_error_examples(
+        kind: PrecheckErrorDiscriminants,
+    ) -> Vec<PrecheckError> {
+        match kind {
+            PrecheckErrorDiscriminants::PlannerNotYetRun => {
+                vec![PrecheckError::PlannerNotYetRun]
+            }
+            PrecheckErrorDiscriminants::PlannerFailed => {
+                PlannerFailureDiscriminants::iter()
+                    .map(planner_failure_example)
+                    .map(PrecheckError::PlannerFailed)
+                    .collect()
+            }
+            PrecheckErrorDiscriminants::InventoryMissing => {
+                vec![PrecheckError::InventoryMissing]
+            }
+            // The message should include only the external part of these
+            // errors.
+            PrecheckErrorDiscriminants::Other => vec![
+                PrecheckError::Other(Error::internal_error(
+                    "internal details that should not be shown",
+                )),
+                PrecheckError::Other(Error::unavail("database is unavailable")),
+            ],
+        }
+    }
+
+    fn planner_failure_example(
+        kind: PlannerFailureDiscriminants,
+    ) -> PlannerFailure {
+        match kind {
+            PlannerFailureDiscriminants::Disabled => PlannerFailure::Disabled,
+            PlannerFailureDiscriminants::ConfigNotYetLoaded => {
+                PlannerFailure::ConfigNotYetLoaded
+            }
+            PlannerFailureDiscriminants::LimitReached => {
+                PlannerFailure::LimitReached { limit: 20000 }
+            }
+            PlannerFailureDiscriminants::Error => PlannerFailure::Error(
+                String::from("failed to assemble planning input"),
+            ),
+        }
     }
 }

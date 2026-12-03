@@ -1,0 +1,63 @@
+PrecheckError(PlannerNotYetRun)
+    failed to determine if control plane has pending repairs: the blueprint planner has not run
+
+PrecheckError(PlannerFailed(Disabled))
+    failed to determine if control plane has pending repairs: the most recent planning attempt failed: blueprint planning is disabled
+
+PrecheckError(PlannerFailed(ConfigNotYetLoaded))
+    failed to determine if control plane has pending repairs: the most recent planning attempt failed: reconfigurator config not yet loaded
+
+PrecheckError(PlannerFailed(LimitReached { limit: 20000 }))
+    failed to determine if control plane has pending repairs: the most recent planning attempt failed: the system has reached its limit of 20000 blueprints
+
+PrecheckError(PlannerFailed(Error("failed to assemble planning input")))
+    failed to determine if control plane has pending repairs: the most recent planning attempt failed: failed to assemble planning input
+
+PrecheckError(InventoryMissing)
+    failed to determine if control plane has pending repairs: no inventory collection is available
+
+PrecheckError(Other(InternalError { internal_message: "internal details that should not be shown" }))
+    failed to determine if control plane has pending repairs: failed to load information for this check: Internal Server Error
+
+PrecheckError(Other(ServiceUnavailable { internal_message: "database is unavailable" }))
+    failed to determine if control plane has pending repairs: failed to load information for this check: Service Unavailable
+
+ExpungedSledNotAccountedFor { sled_id: 4e8a87a0-3102-4014-99d3-e1bf486685bd (sled) }
+    sled 4e8a87a0-3102-4014-99d3-e1bf486685bd is expunged but still contains active resources
+
+ExpungedDiskNotAccountedFor { sled_id: 4e8a87a0-3102-4014-99d3-e1bf486685bd (sled), disk_id: 2d0a6a0c-8a7d-4e0e-9d5e-6a0b8d1f3c21 (physical_disk) }
+    physical disk 2d0a6a0c-8a7d-4e0e-9d5e-6a0b8d1f3c21 (on sled 4e8a87a0-3102-4014-99d3-e1bf486685bd) is expunged but still contains active resources
+
+ZoneAddsBlocked
+    control plane repairs in progress (adding zones is blocked)
+
+OutOfEligibleSleds
+    control plane repairs blocked on having enough eligible sleds
+
+ZoneDeploymentsPending
+    control plane repairs in progress (waiting for zone deployments)
+
+ZoneDeploymentsFailed
+    control plane repair failed (will retry)
+
+ServiceLacksRedundancy(Cockroachdb { reason: MissingLiveNodesStat })
+    cockroach unsafe to shut down: missing live_nodes stat
+
+ServiceLacksRedundancy(Cockroachdb { reason: MissingUnderreplicatedStat })
+    cockroach unsafe to shut down: missing ranges_underreplicated stat
+
+ServiceLacksRedundancy(Cockroachdb { reason: NotEnoughLiveNodes { live_nodes: 4 } })
+    cockroach unsafe to shut down: not enough live nodes: 4 < 5
+
+ServiceLacksRedundancy(Cockroachdb { reason: NotEnoughNodes })
+    cockroach unsafe to shut down: not enough nodes
+
+ServiceLacksRedundancy(Cockroachdb { reason: UnderreplicatedRanges { n: 12 } })
+    cockroach unsafe to shut down: 12 > 0 underreplicated ranges
+
+ServiceLacksRedundancy(BoundaryNtp { total_boundary_ntp_zones: 2, synchronized_count: 1 })
+    only 1/2 boundary NTP zones are synchronized; require at least 2
+
+ServiceLacksRedundancy(InternalDns { total_internal_dns_zones: 3, synchronized_count: 2 })
+    only 2/3 internal DNS zones are synchronized; require at least 3
+
