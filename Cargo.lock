@@ -17915,7 +17915,7 @@ dependencies = [
 [[package]]
 name = "tufaceous"
 version = "0.2.0"
-source = "git+https://github.com/oxidecomputer/tufaceous?rev=f3b8f10795aa4865cc63638c03d05a64bd7c105f#f3b8f10795aa4865cc63638c03d05a64bd7c105f"
+source = "git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56#b77fe3e0a23f4af617a23cd16a184abc9ab5ab56"
 dependencies = [
  "atomicwrites",
  "aws-lc-rs",
@@ -17967,7 +17967,7 @@ dependencies = [
 [[package]]
 name = "tufaceous-artifact"
 version = "0.2.0"
-source = "git+https://github.com/oxidecomputer/tufaceous?rev=f3b8f10795aa4865cc63638c03d05a64bd7c105f#f3b8f10795aa4865cc63638c03d05a64bd7c105f"
+source = "git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56#b77fe3e0a23f4af617a23cd16a184abc9ab5ab56"
 dependencies = [
  "byte-wrapper",
  "daft",
@@ -17995,7 +17995,7 @@ dependencies = [
 [[package]]
 name = "tufaceous-brand-metadata"
 version = "0.2.0"
-source = "git+https://github.com/oxidecomputer/tufaceous?rev=f3b8f10795aa4865cc63638c03d05a64bd7c105f#f3b8f10795aa4865cc63638c03d05a64bd7c105f"
+source = "git+https://github.com/oxidecomputer/tufaceous?rev=b77fe3e0a23f4af617a23cd16a184abc9ab5ab56#b77fe3e0a23f4af617a23cd16a184abc9ab5ab56"
 dependencies = [
  "serde",
  "serde_json",
