@@ -149,6 +149,8 @@ pub static HARDWARE_DISKS_UNADOPTED_URL: &'static str =
     "/v1/system/hardware/disks-unadopted";
 
 pub const HARDWARE_DISKS_URL: &'static str = "/v1/system/hardware/disks";
+pub const HARDWARE_EXPUNGE_PRECHECK_URL: &'static str =
+    "/v1/system/hardware/expunge-precheck";
 pub static HARDWARE_DISK_URL: LazyLock<String> = LazyLock::new(|| {
     format!("/v1/system/hardware/disks/{}", PHYSICAL_DISK_UUID)
 });
@@ -162,6 +164,8 @@ pub static SLED_INSTANCES_URL: LazyLock<String> = LazyLock::new(|| {
 
 pub const MULTIRACK_RACKS_UNADOPTED_URL: &'static str =
     "/v1/system/hardware/racks-unadopted";
+pub static DEMO_RACK_ADOPT_REQUEST: LazyLock<rack::RackToAdopt> =
+    LazyLock::new(|| rack::RackToAdopt { rack_id: RACK_UUID });
 
 pub const SUPPORT_BUNDLES_URL: &'static str = "/v1/system/support-bundles";
 pub static SUPPORT_BUNDLE_URL: LazyLock<String> =
@@ -825,7 +829,7 @@ pub static DEMO_INSTANCE_UPDATE: LazyLock<instance::InstanceUpdate> =
         memory: ByteCount::from_gibibytes_u32(16),
         multicast_groups: None,
         enable_jumbo_frames: false,
-        shutdown_policy: Nullable(None),
+        stop_timeout_seconds: instance::StopTimeoutSeconds::ZERO,
     });
 
 // The instance needs a network interface, too.
@@ -2999,7 +3003,13 @@ pub static VERIFY_ENDPOINTS: LazyLock<Vec<VerifyEndpoint>> = LazyLock::new(
                 url: "/v1/system/hardware/racks",
                 visibility: Visibility::Public,
                 unprivileged_access: UnprivilegedAccess::None,
-                allowed_methods: vec![AllowedMethod::Get],
+                allowed_methods: vec![
+                    AllowedMethod::Get,
+                    AllowedMethod::Post(
+                        serde_json::to_value(&*DEMO_RACK_ADOPT_REQUEST)
+                            .unwrap(),
+                    ),
+                ],
             },
             VerifyEndpoint {
                 url: &HARDWARE_RACK_URL,
@@ -3096,6 +3106,12 @@ pub static VERIFY_ENDPOINTS: LazyLock<Vec<VerifyEndpoint>> = LazyLock::new(
             VerifyEndpoint {
                 url: &HARDWARE_DISK_URL,
                 visibility: Visibility::Protected,
+                unprivileged_access: UnprivilegedAccess::None,
+                allowed_methods: vec![AllowedMethod::Get],
+            },
+            VerifyEndpoint {
+                url: &HARDWARE_EXPUNGE_PRECHECK_URL,
+                visibility: Visibility::Public,
                 unprivileged_access: UnprivilegedAccess::None,
                 allowed_methods: vec![AllowedMethod::Get],
             },

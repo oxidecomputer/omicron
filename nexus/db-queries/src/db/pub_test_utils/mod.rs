@@ -25,6 +25,7 @@ pub mod fm;
 pub mod helpers;
 pub mod multicast;
 pub mod simulated_sleds;
+pub mod sled_expunge_request;
 pub mod trust_quorum;
 
 /// A fixed Git version for datastores built by test utilities.
@@ -393,6 +394,7 @@ async fn datastore_test(
         .await
         .unwrap();
     datastore.load_builtin_rack_data(&opctx, rack_id).await.unwrap();
+    datastore.load_builtin_wicket_ssh_auth(&opctx).await.unwrap();
 
     // Create an OpContext with the credentials of "test-privileged" for general
     // testing.

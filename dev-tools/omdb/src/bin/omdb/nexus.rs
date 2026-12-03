@@ -758,7 +758,8 @@ impl NexusArgs {
         };
         eprintln!("note: using Nexus URL {}", nexus_url);
         let client =
-            nexus_lockstep_client::Client::new(&nexus_url, log.clone());
+            nexus_lockstep_client::Client::new(&nexus_url, log.clone())
+                .expect("Nexus lockstep client");
 
         match &self.command {
             NexusCommands::BackgroundTasks(BackgroundTasksArgs {
@@ -1624,16 +1625,15 @@ fn print_task_blueprint_planner(details: &serde_json::Value) {
             );
             println!("{report}");
         }
-        BlueprintPlannerStatus::Planned {
+        BlueprintPlannerStatus::LostRace {
             parent_blueprint_id,
-            error,
             report,
             blueprint_count,
             limit,
         } => {
             println!(
                 "    planned new blueprint from parent {parent_blueprint_id}, \
-                     but could not make it the target: {error}"
+                     but another Nexus changed the target first"
             );
             println!(
                 "    note: {}/{} blueprints in database",
@@ -2312,6 +2312,8 @@ fn print_task_capacity_metrics(details: &serde_json::Value) {
         Ok(status) => {
             println!("    silo samples: {}", status.silo_samples);
             println!("    project samples: {}", status.project_samples);
+            println!("    sled samples: {}", status.sled_samples);
+            println!("    zpool samples: {}", status.zpool_samples);
         }
     }
 }

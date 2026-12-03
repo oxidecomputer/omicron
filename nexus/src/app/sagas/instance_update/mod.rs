@@ -2024,8 +2024,7 @@ mod test {
                 anti_affinity_groups: Vec::new(),
                 multicast_groups: Vec::new(),
                 enable_jumbo_frames: false,
-                shutdown_policy:
-                    instance_types::InstanceShutdownPolicy::default(),
+                stop_timeout_seconds: Default::default(),
             },
         )
         .await
@@ -2223,7 +2222,7 @@ mod test {
             anti_affinity_groups: Vec::new(),
             multicast_groups: Vec::new(),
             enable_jumbo_frames: false,
-            shutdown_policy: instance_types::InstanceShutdownPolicy::default(),
+            stop_timeout_seconds: Default::default(),
         };
 
         // Check the instance state changes to `SledEvacuating` only if it's
@@ -3470,11 +3469,9 @@ mod test {
         cptestctx: &ControlPlaneTestContext,
         switch_slot: SwitchSlot,
     ) -> dpd_client::Client {
-        let dendrite_guard = cptestctx.dendrite.read().unwrap();
-        let port = dendrite_guard
-            .get(&switch_slot)
-            .expect("dendrite should be present for this switch slot")
-            .port();
+        let port = cptestctx
+            .dendrite_port(switch_slot)
+            .expect("dendrite should be present for this switch slot");
         let client_state = dpd_client::ClientState {
             tag: String::from("nexus"),
             log: cptestctx.logctx.log.new(o!(

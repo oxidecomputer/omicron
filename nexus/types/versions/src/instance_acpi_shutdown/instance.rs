@@ -11,6 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::Unrepresentable;
 use crate::v2025_11_20_00::instance::{
     InstanceAutoRestartPolicy, InstanceAutoRestartStatus, InstanceCpuCount,
     InstanceRuntimeState, UserData, bool_true,
@@ -88,9 +89,9 @@ impl From<v2026_06_08_00::instance::Instance> for Instance {
 }
 
 impl TryFrom<Instance> for v2026_06_08_00::instance::Instance {
-    type Error = dropshot::HttpError;
+    type Error = Unrepresentable;
 
-    fn try_from(value: Instance) -> Result<Self, dropshot::HttpError> {
+    fn try_from(value: Instance) -> Result<Self, Unrepresentable> {
         let Instance {
             identity,
             project_id,
@@ -105,13 +106,9 @@ impl TryFrom<Instance> for v2026_06_08_00::instance::Instance {
             shutdown_policy: InstanceShutdownPolicy::HardOff,
         } = value
         else {
-            return Err(dropshot::HttpError::for_client_error(
-                Some(String::from("Not Acceptable")),
-                dropshot::ClientErrorStatusCode::NOT_ACCEPTABLE,
-                String::from(
-                    "Instance shutdown policy not supported for client version",
-                ),
-            ));
+            return Err(Unrepresentable {
+                what: "an instance with a nonzero stop timeout",
+            });
         };
 
         Ok(v2026_06_08_00::instance::Instance {
@@ -360,7 +357,7 @@ impl From<v2026_06_08_00::instance::InstanceUpdate> for InstanceUpdate {
 pub struct InstanceStopOrRebootParams {
     /// Name or ID of the project
     pub project: Option<NameOrId>,
-    /// Whether to override the instance's configured Shutdown Policy, if any,
-    /// and hard-cut the power of the VM guest for this stop or reboot request.
+    /// Whether to override the instance's configured shutdown timeout, if any,
+    /// and instead hard-stop the instance as part of a stop or reboot request.
     pub force: Option<bool>,
 }

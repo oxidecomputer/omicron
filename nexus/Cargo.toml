@@ -11,7 +11,6 @@ workspace = true
 multicast = []
 
 [build-dependencies]
-omicron-pins.workspace = true
 omicron-rpaths.workspace = true
 
 [dependencies]
@@ -71,6 +70,7 @@ nexus-switch-config-preparation.workspace = true
 # Not under "dev-dependencies"; these also need to be implemented for
 # integration tests.
 nexus-config.workspace = true
+nexus-crucible-health.workspace = true
 nexus-external-api.workspace = true
 nexus-internal-api.workspace = true
 nexus-lockstep-api.workspace = true
@@ -143,6 +143,10 @@ nexus-defaults.workspace = true
 nexus-db-lookup.workspace = true
 nexus-db-model.workspace = true
 nexus-db-queries.workspace = true
+nexus-db-queries-preinstantiate-0.workspace = true
+nexus-db-queries-preinstantiate-1.workspace = true
+nexus-db-queries-preinstantiate-2.workspace = true
+nexus-db-queries-preinstantiate-3.workspace = true
 nexus-db-schema.workspace = true
 nexus-fm.workspace = true
 nexus-fm-preparation.workspace = true
