@@ -34,15 +34,13 @@ impl NeedsAttention {
                     acknowledged.len(),
                 );
                 if !unacknowledged.is_empty() {
-                    let members = unacknowledged
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    swrite!(
-                        text,
-                        " These members have not acknowledged it: {members}."
-                    );
+                    swrite!(text, " These members have not acknowledged it:");
+                    let mut sep = " ";
+                    for member in unacknowledged {
+                        swrite!(text, "{sep}{member}");
+                        sep = ", ";
+                    }
+                    swrite!(text, ".");
                 }
                 swrite!(
                     text,

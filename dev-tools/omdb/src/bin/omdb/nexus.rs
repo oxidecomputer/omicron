@@ -90,7 +90,8 @@ use nexus_types::internal_api::background::SitrepGcStatus;
 use nexus_types::internal_api::background::SitrepLoadStatus;
 use nexus_types::internal_api::background::SledBlueprintAvailabilityRendezvousOutcome;
 use nexus_types::internal_api::background::SledBlueprintAvailabilityRendezvousStats;
-use nexus_types::internal_api::background::SledExpungeRequestOutcome;
+use nexus_types::internal_api::background::SledExpungeRequestActivity;
+use nexus_types::internal_api::background::SledExpungeStateAfter;
 use nexus_types::internal_api::background::SledExpungeStatus;
 use nexus_types::internal_api::background::SledSubnetDetails;
 use nexus_types::internal_api::background::SupportBundleActivationReport;
@@ -108,7 +109,6 @@ use nexus_types::internal_api::background::VmmMarkStopForUpdateDetails;
 use nexus_types::internal_api::background::VmmMarkStopForUpdateStatus;
 use nexus_types::internal_api::background::WebhookRxDeliveryStatus;
 use nexus_types::internal_api::background::fm_rendezvous;
-use nexus_types::sled_expunge::SledExpungeRequestStateKind;
 use omicron_uuid_kinds::BlueprintUuid;
 use omicron_uuid_kinds::CollectionUuid;
 use omicron_uuid_kinds::DemoSagaUuid;
@@ -3173,21 +3173,21 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
         writeln!(f, "    unfinished requests: {}", requests.len())?;
 
         const SLED: &str = "sled:";
-        const STATE: &str = "state:";
+        const STATE_BEFORE: &str = "state before:";
         const STATE_AFTER: &str = "state after:";
-        const OUTCOME: &str = "outcome:";
+        const ACTIVITY: &str = "activity:";
         const LAST_ERROR: &str = "last_error:";
         const REASON: &str = "reason:";
-        const CURRENT_STATE: &str = "current_state:";
+        const MOVED_CONCURRENTLY: &str = "moved concurrently to:";
         const ERROR: &str = "error:";
         const WIDTH: usize = const_max_len(&[
             SLED,
-            STATE,
+            STATE_BEFORE,
             STATE_AFTER,
-            OUTCOME,
+            ACTIVITY,
             LAST_ERROR,
             REASON,
-            CURRENT_STATE,
+            MOVED_CONCURRENTLY,
             ERROR,
         ]) + 1;
 
@@ -3198,95 +3198,73 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                 "        {SLED:<WIDTH$}{} ({})",
                 request.sled_id, request.baseboard_id,
             )?;
-            writeln!(f, "        {STATE:<WIDTH$}{}", request.state)?;
-            match &request.outcome {
-                SledExpungeRequestOutcome::RemovalPreparing
-                | SledExpungeRequestOutcome::RemovalStuck { .. }
-                | SledExpungeRequestOutcome::Stale { .. }
-                | SledExpungeRequestOutcome::NotDrivenYet => {}
-                SledExpungeRequestOutcome::AdvancedToPoweringOff => {
-                    writeln!(
-                        f,
-                        "        {STATE_AFTER:<WIDTH$}{}",
-                        SledExpungeRequestStateKind::PoweringOff,
-                    )?;
+            writeln!(f, "        {STATE_BEFORE:<WIDTH$}{}", request.state)?;
+            match request.activity.state_after(request.state) {
+                SledExpungeStateAfter::Known(state) => {
+                    if state != request.state {
+                        writeln!(f, "        {STATE_AFTER:<WIDTH$}{state}")?;
+                    }
                 }
-                SledExpungeRequestOutcome::Aborted { .. } => {
-                    writeln!(
-                        f,
-                        "        {STATE_AFTER:<WIDTH$}{}",
-                        SledExpungeRequestStateKind::Aborted,
-                    )?;
+                SledExpungeStateAfter::MovedConcurrently(state) => {
+                    writeln!(f, "        {MOVED_CONCURRENTLY:<WIDTH$}{state}")?;
                 }
-                SledExpungeRequestOutcome::InvariantViolation { .. } => {
-                    writeln!(
-                        f,
-                        "        {STATE_AFTER:<WIDTH$}{}",
-                        SledExpungeRequestStateKind::InvariantViolation,
-                    )?;
-                }
-                SledExpungeRequestOutcome::StepFailed { .. } => {
+                SledExpungeStateAfter::Unknown => {
                     writeln!(f, "        {STATE_AFTER:<WIDTH$}unknown")?;
                 }
             }
-            match &request.outcome {
-                SledExpungeRequestOutcome::RemovalPreparing => {
+            match &request.activity {
+                SledExpungeRequestActivity::RemovalPreparing => {
                     writeln!(
                         f,
-                        "        {OUTCOME:<WIDTH$}waiting for the removal to \
+                        "        {ACTIVITY:<WIDTH$}waiting for the removal to \
                          finish preparing"
                     )?;
                 }
-                SledExpungeRequestOutcome::RemovalStuck { last_error } => {
+                SledExpungeRequestActivity::RemovalStuck { last_error } => {
                     writeln!(
                         f,
-                        "        {OUTCOME:<WIDTH$}removal stuck preparing"
+                        "        {ACTIVITY:<WIDTH$}removal stuck preparing"
                     )?;
                     writeln!(f, "        {LAST_ERROR:<WIDTH$}{last_error}")?;
                 }
-                SledExpungeRequestOutcome::AdvancedToPoweringOff => {
+                SledExpungeRequestActivity::AdvancedToPoweringOff => {
                     writeln!(
                         f,
-                        "        {OUTCOME:<WIDTH$}advanced (the removal is past \
+                        "        {ACTIVITY:<WIDTH$}advanced (the removal is past \
                          preparing)"
                     )?;
                 }
-                SledExpungeRequestOutcome::NotDrivenYet => {
+                SledExpungeRequestActivity::NotDrivenYet => {
                     writeln!(
                         f,
-                        "        {OUTCOME:<WIDTH$}left alone (no step drives \
-                         this state yet)"
+                        "        {ACTIVITY:<WIDTH$}left alone (unimplemented)"
                     )?;
                 }
-                SledExpungeRequestOutcome::Aborted { reason } => {
+                SledExpungeRequestActivity::Aborted { reason } => {
                     writeln!(
                         f,
-                        "        {OUTCOME:<WIDTH$}aborted (the removal was \
+                        "        {ACTIVITY:<WIDTH$}aborted (the removal was \
                          aborted)"
                     )?;
                     writeln!(f, "        {REASON:<WIDTH$}{reason}")?;
                 }
-                SledExpungeRequestOutcome::InvariantViolation { reason } => {
+                SledExpungeRequestActivity::InvariantViolation { reason } => {
                     writeln!(
                         f,
-                        "        {OUTCOME:<WIDTH$}recorded an invariant \
+                        "        {ACTIVITY:<WIDTH$}recorded an invariant \
                          violation"
                     )?;
                     writeln!(f, "        {REASON:<WIDTH$}{reason}")?;
                 }
-                SledExpungeRequestOutcome::Stale { current_state } => {
+                SledExpungeRequestActivity::Stale { current_state: _ } => {
                     writeln!(
                         f,
-                        "        {OUTCOME:<WIDTH$}changed concurrently, left \
+                        "        {ACTIVITY:<WIDTH$}changed concurrently, left \
                          for the next activation"
                     )?;
-                    writeln!(
-                        f,
-                        "        {CURRENT_STATE:<WIDTH$}{current_state}"
-                    )?;
                 }
-                SledExpungeRequestOutcome::StepFailed { error } => {
-                    writeln!(f, "        {OUTCOME:<WIDTH$}step failed")?;
+                SledExpungeRequestActivity::StepFailed { error } => {
+                    writeln!(f, "        {ACTIVITY:<WIDTH$}step failed")?;
                     writeln!(f, "        {ERROR:<WIDTH$}{error}")?;
                 }
             }
@@ -6415,6 +6393,7 @@ mod tests {
     use nexus_types::external_api::alert::WebhookDeliveryAttemptResult;
     use nexus_types::internal_api::background::SledExpungeRequestStatus;
     use nexus_types::internal_api::background::WebhookDeliveryFailure;
+    use nexus_types::sled_expunge::SledExpungeRequestStateKind;
     use omicron_uuid_kinds::AlertUuid;
     use omicron_uuid_kinds::RackUuid;
     use omicron_uuid_kinds::SledExpungeRequestUuid;
@@ -6530,41 +6509,41 @@ mod tests {
             part_number: "913-0000019".to_string(),
             serial_number: "BRM42220001".to_string(),
         };
-        let status = |state, outcome| SledExpungeRequestStatus {
+        let status = |state, activity| SledExpungeRequestStatus {
             request_id: SledExpungeRequestUuid::nil(),
             sled_id: sled,
             baseboard_id: baseboard_id.clone(),
             state,
-            outcome,
+            activity,
         };
         let waiting = SledExpungeRequestStateKind::WaitingForTrustQuorum;
         let entries = [
-            status(waiting, SledExpungeRequestOutcome::AdvancedToPoweringOff),
+            status(waiting, SledExpungeRequestActivity::AdvancedToPoweringOff),
             status(
                 SledExpungeRequestStateKind::PoweringOff,
-                SledExpungeRequestOutcome::NotDrivenYet,
+                SledExpungeRequestActivity::NotDrivenYet,
             ),
             status(
                 waiting,
-                SledExpungeRequestOutcome::RemovalStuck {
+                SledExpungeRequestActivity::RemovalStuck {
                     last_error: "the removal has stayed preparing".to_string(),
                 },
             ),
             status(
                 waiting,
-                SledExpungeRequestOutcome::Aborted {
+                SledExpungeRequestActivity::Aborted {
                     reason: "aborted by an operator".to_string(),
                 },
             ),
             status(
                 waiting,
-                SledExpungeRequestOutcome::Stale {
+                SledExpungeRequestActivity::Stale {
                     current_state: SledExpungeRequestStateKind::PoweringOff,
                 },
             ),
             status(
                 waiting,
-                SledExpungeRequestOutcome::InvariantViolation {
+                SledExpungeRequestActivity::InvariantViolation {
                     reason: "the removal configuration is missing".to_string(),
                 },
             ),

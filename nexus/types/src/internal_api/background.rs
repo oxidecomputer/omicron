@@ -1995,8 +1995,8 @@ pub struct SledExpungeRequestStatus {
     pub baseboard_id: BaseboardId,
     /// The initial state of the request.
     pub state: SledExpungeRequestStateKind,
-    /// The outcome of the activation.
-    pub outcome: SledExpungeRequestOutcome,
+    /// What the activation did with the request.
+    pub activity: SledExpungeRequestActivity,
 }
 
 impl IdOrdItem for SledExpungeRequestStatus {
@@ -2013,7 +2013,7 @@ impl IdOrdItem for SledExpungeRequestStatus {
 /// expunge background task.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum SledExpungeRequestOutcome {
+pub enum SledExpungeRequestActivity {
     /// The Trust Quorum removal is still in the Preparing state.
     RemovalPreparing,
     /// The Trust Quorum removal is stuck.
@@ -2049,6 +2049,46 @@ pub enum SledExpungeRequestOutcome {
     /// temporary status that will go away once the other states are
     /// implemented.
     NotDrivenYet,
+}
+
+impl SledExpungeRequestActivity {
+    /// Returns the state a request ended up in after an activation.
+    pub fn state_after(
+        &self,
+        listed: SledExpungeRequestStateKind,
+    ) -> SledExpungeStateAfter {
+        match self {
+            Self::RemovalPreparing
+            | Self::RemovalStuck { .. }
+            | Self::NotDrivenYet => SledExpungeStateAfter::Known(listed),
+            Self::AdvancedToPoweringOff => SledExpungeStateAfter::Known(
+                SledExpungeRequestStateKind::PoweringOff,
+            ),
+            Self::Aborted { .. } => SledExpungeStateAfter::Known(
+                SledExpungeRequestStateKind::Aborted,
+            ),
+            Self::InvariantViolation { .. } => SledExpungeStateAfter::Known(
+                SledExpungeRequestStateKind::InvariantViolation,
+            ),
+            Self::Stale { current_state } => {
+                SledExpungeStateAfter::MovedConcurrently(*current_state)
+            }
+            Self::StepFailed { .. } => SledExpungeStateAfter::Unknown,
+        }
+    }
+}
+
+/// The state a request ended up in after an activation.
+///
+/// Returned by [`SledExpungeRequestActivity::state_after`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SledExpungeStateAfter {
+    /// The request ended up in a known state.
+    Known(SledExpungeRequestStateKind),
+    /// Another Nexus instance updated the state concurrently.
+    MovedConcurrently(SledExpungeRequestStateKind),
+    /// The state is unknown because of a database error or similar.
+    Unknown,
 }
 
 #[cfg(test)]

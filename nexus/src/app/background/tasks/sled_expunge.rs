@@ -21,7 +21,7 @@ use nexus_sled_expunge::InvariantViolationReason;
 use nexus_sled_expunge::NeedsAttention;
 use nexus_sled_expunge::TqDecision;
 use nexus_sled_expunge::decide_tq;
-use nexus_types::internal_api::background::SledExpungeRequestOutcome;
+use nexus_types::internal_api::background::SledExpungeRequestActivity;
 use nexus_types::internal_api::background::SledExpungeRequestStatus;
 use nexus_types::internal_api::background::SledExpungeStatus;
 use nexus_types::sled_expunge::SledExpungeRequest;
@@ -109,7 +109,7 @@ impl SledExpunge {
                     statuses
                         .insert_unique(request_status(
                             &request,
-                            SledExpungeRequestOutcome::NotDrivenYet,
+                            SledExpungeRequestActivity::NotDrivenYet,
                         ))
                         .expect("requests have unique request IDs");
                 }
@@ -174,7 +174,7 @@ impl SledExpunge {
                 match powering_off.state.kind() {
                     SledExpungeRequestStateKind::PoweringOff => request_status(
                         &request,
-                        SledExpungeRequestOutcome::AdvancedToPoweringOff,
+                        SledExpungeRequestActivity::AdvancedToPoweringOff,
                     ),
                     // The advance's compare-and-swap can only return a
                     // `powering_off` row, so any other state means there is a
@@ -196,8 +196,8 @@ impl SledExpunge {
                     }
                 }
             }
-            WaitingRequestOutcome::Stopped(outcome) => {
-                request_status(&request, outcome)
+            WaitingRequestOutcome::Stopped(activity) => {
+                request_status(&request, activity)
             }
         }
     }
@@ -232,14 +232,14 @@ impl SledExpunge {
                 );
             }
             Err(error) => {
-                return WaitingRequestOutcome::Stopped(step_failed_outcome(
+                return WaitingRequestOutcome::Stopped(step_failed_activity(
                     log,
                     "checking the trust quorum removal status",
                     &error,
                 ));
             }
         };
-        let outcome = match decide_tq(status, now - request.time_created) {
+        let activity = match decide_tq(status, now - request.time_created) {
             TqDecision::AdvanceToPoweringOff => {
                 let result = self
                     .datastore
@@ -257,12 +257,12 @@ impl SledExpunge {
                             powering_off,
                         );
                     }
-                    Err(outcome) => outcome,
+                    Err(activity) => activity,
                 }
             }
             TqDecision::Wait => {
                 debug!(log, "waiting for the removal to finish preparing");
-                SledExpungeRequestOutcome::RemovalPreparing
+                SledExpungeRequestActivity::RemovalPreparing
             }
             TqDecision::Stuck(preparing) => {
                 self.set_last_error(
@@ -277,7 +277,7 @@ impl SledExpunge {
                 self.abort(opctx, log, request, reason).await
             }
         };
-        WaitingRequestOutcome::Stopped(outcome)
+        WaitingRequestOutcome::Stopped(activity)
     }
 
     async fn set_last_error(
@@ -286,7 +286,7 @@ impl SledExpunge {
         log: &Logger,
         request: &SledExpungeRequest,
         attention: NeedsAttention,
-    ) -> SledExpungeRequestOutcome {
+    ) -> SledExpungeRequestActivity {
         let last_error = attention.render(request.rack_id, request.tq_epoch);
         // Skip the write when the message hasn't changed, so that
         // `time_modified` indicates when the request last changed.
@@ -296,7 +296,7 @@ impl SledExpunge {
                 "sled expunge request still needs attention";
                 "last_error" => &last_error,
             );
-            return SledExpungeRequestOutcome::RemovalStuck { last_error };
+            return SledExpungeRequestActivity::RemovalStuck { last_error };
         }
         let result = self
             .datastore
@@ -313,9 +313,9 @@ impl SledExpunge {
                     "sled expunge request needs attention";
                     "last_error" => &last_error,
                 );
-                SledExpungeRequestOutcome::RemovalStuck { last_error }
+                SledExpungeRequestActivity::RemovalStuck { last_error }
             }
-            Err(outcome) => outcome,
+            Err(activity) => activity,
         }
     }
 
@@ -325,7 +325,7 @@ impl SledExpunge {
         log: &Logger,
         request: &SledExpungeRequest,
         reason: String,
-    ) -> SledExpungeRequestOutcome {
+    ) -> SledExpungeRequestActivity {
         let result = self
             .datastore
             .sled_expunge_request_abort(opctx, request, reason.clone())
@@ -338,9 +338,9 @@ impl SledExpunge {
                      aborted; aborted the sled expunge request";
                     "reason" => &reason,
                 );
-                SledExpungeRequestOutcome::Aborted { reason }
+                SledExpungeRequestActivity::Aborted { reason }
             }
-            Err(outcome) => outcome,
+            Err(activity) => activity,
         }
     }
 
@@ -350,7 +350,7 @@ impl SledExpunge {
         log: &Logger,
         request: &SledExpungeRequest,
         reason: InvariantViolationReason,
-    ) -> SledExpungeRequestOutcome {
+    ) -> SledExpungeRequestActivity {
         let reason = reason.render(request.tq_epoch);
         let result = self
             .datastore
@@ -368,9 +368,9 @@ impl SledExpunge {
                      request";
                     "reason" => &reason,
                 );
-                SledExpungeRequestOutcome::InvariantViolation { reason }
+                SledExpungeRequestActivity::InvariantViolation { reason }
             }
-            Err(outcome) => outcome,
+            Err(activity) => activity,
         }
     }
 }
@@ -395,7 +395,7 @@ impl BackgroundTask for SledExpunge {
 
 enum WaitingRequestOutcome {
     AdvancedToPoweringOff(SledExpungeRequest),
-    Stopped(SledExpungeRequestOutcome),
+    Stopped(SledExpungeRequestActivity),
 }
 
 fn request_log(log: &Logger, request: &SledExpungeRequest) -> Logger {
@@ -413,21 +413,21 @@ fn internal_error_status(
     step: &str,
     message: String,
 ) -> SledExpungeRequestStatus {
-    let outcome =
-        step_failed_outcome(log, step, &Error::internal_error(message));
-    request_status(request, outcome)
+    let activity =
+        step_failed_activity(log, step, &Error::internal_error(message));
+    request_status(request, activity)
 }
 
 fn request_status(
     request: &SledExpungeRequest,
-    outcome: SledExpungeRequestOutcome,
+    activity: SledExpungeRequestActivity,
 ) -> SledExpungeRequestStatus {
     SledExpungeRequestStatus {
         request_id: request.id,
         sled_id: request.sled_id,
         baseboard_id: request.baseboard_id.clone(),
         state: request.state.kind(),
-        outcome,
+        activity,
     }
 }
 
@@ -435,21 +435,21 @@ fn require_updated(
     log: &Logger,
     step: &str,
     result: Result<SledExpungeRequestUpdateOutcome, Error>,
-) -> Result<SledExpungeRequest, SledExpungeRequestOutcome> {
+) -> Result<SledExpungeRequest, SledExpungeRequestActivity> {
     match result {
         Ok(SledExpungeRequestUpdateOutcome::Updated { request }) => Ok(request),
         Ok(SledExpungeRequestUpdateOutcome::Stale { current }) => {
-            Err(stale_outcome(log, step, &current))
+            Err(stale_activity(log, step, &current))
         }
-        Err(error) => Err(step_failed_outcome(log, step, &error)),
+        Err(error) => Err(step_failed_activity(log, step, &error)),
     }
 }
 
-fn stale_outcome(
+fn stale_activity(
     log: &Logger,
     step: &str,
     current: &SledExpungeRequest,
-) -> SledExpungeRequestOutcome {
+) -> SledExpungeRequestActivity {
     info!(
         log,
         "sled expunge request changed concurrently; leaving it to the next \
@@ -457,24 +457,24 @@ fn stale_outcome(
         "step" => step,
         "current_state" => current.state.kind().to_string(),
     );
-    SledExpungeRequestOutcome::Stale { current_state: current.state.kind() }
+    SledExpungeRequestActivity::Stale { current_state: current.state.kind() }
 }
 
 /// Logs a step that failed due to a temporary error and reports it in the
 /// task's status.
 ///
 /// This is unrelated to the operator-facing `last_error`.
-fn step_failed_outcome(
+fn step_failed_activity(
     log: &Logger,
     step: &str,
     error: &Error,
-) -> SledExpungeRequestOutcome {
+) -> SledExpungeRequestActivity {
     if error.retryable() {
         warn!(log, "sled expunge request step failed"; "step" => step, error);
     } else {
         error!(log, "sled expunge request step failed"; "step" => step, error);
     }
-    SledExpungeRequestOutcome::StepFailed {
+    SledExpungeRequestActivity::StepFailed {
         error: format!("{step}: {}", InlineErrorChain::new(error)),
     }
 }
@@ -645,7 +645,7 @@ mod tests {
                 requests: id_ord_map! {
                     request_status(
                         &request,
-                        SledExpungeRequestOutcome::RemovalPreparing,
+                        SledExpungeRequestActivity::RemovalPreparing,
                     ),
                 },
             },
@@ -674,7 +674,7 @@ mod tests {
                 requests: id_ord_map! {
                     request_status(
                         &request,
-                        SledExpungeRequestOutcome::RemovalStuck {
+                        SledExpungeRequestActivity::RemovalStuck {
                             last_error: stuck_text.clone(),
                         },
                     ),
@@ -708,7 +708,7 @@ mod tests {
                 requests: id_ord_map! {
                     request_status(
                         &stuck,
-                        SledExpungeRequestOutcome::RemovalStuck {
+                        SledExpungeRequestActivity::RemovalStuck {
                             last_error: stuck_text,
                         },
                     ),
@@ -732,7 +732,7 @@ mod tests {
                 requests: id_ord_map! {
                     request_status(
                         &stuck,
-                        SledExpungeRequestOutcome::Aborted {
+                        SledExpungeRequestActivity::Aborted {
                             reason: TEST_TQ_ABORT_REASON.to_string(),
                         },
                     ),
@@ -784,7 +784,7 @@ mod tests {
             .expect("one listed request yields one status"),
             request_status(
                 &stale,
-                SledExpungeRequestOutcome::Stale {
+                SledExpungeRequestActivity::Stale {
                     current_state: SledExpungeRequestStateKind::PoweringOff,
                 },
             ),
@@ -825,7 +825,7 @@ mod tests {
         expected
             .insert_unique(request_status(
                 &removed_request,
-                SledExpungeRequestOutcome::AdvancedToPoweringOff,
+                SledExpungeRequestActivity::AdvancedToPoweringOff,
             ))
             .expect("request IDs are unique");
 
@@ -836,7 +836,7 @@ mod tests {
         expected
             .insert_unique(request_status(
                 &not_driven_request,
-                SledExpungeRequestOutcome::NotDrivenYet,
+                SledExpungeRequestActivity::NotDrivenYet,
             ))
             .expect("request IDs are unique");
 
@@ -853,7 +853,7 @@ mod tests {
         expected
             .insert_unique(request_status(
                 &aborted_request,
-                SledExpungeRequestOutcome::Aborted {
+                SledExpungeRequestActivity::Aborted {
                     reason: TEST_TQ_ABORT_REASON.to_string(),
                 },
             ))
@@ -870,7 +870,7 @@ mod tests {
         expected
             .insert_unique(request_status(
                 &missing_config_request,
-                SledExpungeRequestOutcome::InvariantViolation {
+                SledExpungeRequestActivity::InvariantViolation {
                     reason: InvariantViolationReason::RemovalConfigMissing
                         .render(Epoch(9)),
                 },
@@ -889,7 +889,7 @@ mod tests {
         expected
             .insert_unique(request_status(
                 &preparing_request,
-                SledExpungeRequestOutcome::RemovalPreparing,
+                SledExpungeRequestActivity::RemovalPreparing,
             ))
             .expect("request IDs are unique");
 

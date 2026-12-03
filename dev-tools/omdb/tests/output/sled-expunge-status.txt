@@ -1,32 +1,32 @@
     unfinished requests: 6
     request 00000000-0000-0000-0000-00005ab00000
-        sled:          1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
-        state:         waiting_for_trust_quorum
-        state after:   powering_off
-        outcome:       advanced (the removal is past preparing)
+        sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
+        state before:          waiting_for_trust_quorum
+        state after:           powering_off
+        activity:              advanced (the removal is past preparing)
     request 00000000-0000-0000-0000-00005ab00001
-        sled:          1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
-        state:         powering_off
-        outcome:       left alone (no step drives this state yet)
+        sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
+        state before:          powering_off
+        activity:              left alone (unimplemented)
     request 00000000-0000-0000-0000-00005ab00002
-        sled:          1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
-        state:         waiting_for_trust_quorum
-        outcome:       removal stuck preparing
-        last_error:    the removal has stayed preparing
+        sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
+        state before:          waiting_for_trust_quorum
+        activity:              removal stuck preparing
+        last_error:            the removal has stayed preparing
     request 00000000-0000-0000-0000-00005ab00003
-        sled:          1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
-        state:         waiting_for_trust_quorum
-        state after:   aborted
-        outcome:       aborted (the removal was aborted)
-        reason:        aborted by an operator
+        sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
+        state before:          waiting_for_trust_quorum
+        state after:           aborted
+        activity:              aborted (the removal was aborted)
+        reason:                aborted by an operator
     request 00000000-0000-0000-0000-00005ab00004
-        sled:          1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
-        state:         waiting_for_trust_quorum
-        outcome:       changed concurrently, left for the next activation
-        current_state: powering_off
+        sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
+        state before:          waiting_for_trust_quorum
+        moved concurrently to: powering_off
+        activity:              changed concurrently, left for the next activation
     request 00000000-0000-0000-0000-00005ab00005
-        sled:          1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
-        state:         waiting_for_trust_quorum
-        state after:   invariant_violation
-        outcome:       recorded an invariant violation
-        reason:        the removal configuration is missing
+        sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
+        state before:          waiting_for_trust_quorum
+        state after:           invariant_violation
+        activity:              recorded an invariant violation
+        reason:                the removal configuration is missing
