@@ -41,6 +41,8 @@ members = [
     "dev-tools/db-dev",
     "dev-tools/downloader",
     "dev-tools/dropshot-apis",
+    "dev-tools/fm-sim",
+    "dev-tools/fm-sim-lib",
     "dev-tools/ls-apis",
     "dev-tools/mgs-dev",
     "dev-tools/omdb",
@@ -96,6 +98,7 @@ members = [
     "nexus/background-task-interface",
     "nexus/switch-config",
     "nexus/switch-config/preparation",
+    "nexus/crucible-health",
     "nexus/db-errors",
     "nexus/db-fixed-data",
     "nexus/db-lookup",
@@ -111,6 +114,7 @@ members = [
     "nexus/external-api",
     "nexus/fm",
     "nexus/fm/preparation",
+    "nexus/fm/simulation",
     "nexus/fm/slippy",
     "nexus/internal-api",
     "nexus/inventory",
@@ -245,6 +249,8 @@ default-members = [
     "dev-tools/db-dev",
     "dev-tools/downloader",
     "dev-tools/dropshot-apis",
+    "dev-tools/fm-sim",
+    "dev-tools/fm-sim-lib",
     "dev-tools/ls-apis",
     "dev-tools/mgs-dev",
     "dev-tools/omdb",
@@ -302,6 +308,7 @@ default-members = [
     "nexus/background-task-interface",
     "nexus/switch-config",
     "nexus/switch-config/preparation",
+    "nexus/crucible-health",
     "nexus/db-errors",
     "nexus/db-fixed-data",
     "nexus/db-lookup",
@@ -317,6 +324,7 @@ default-members = [
     "nexus/external-api",
     "nexus/fm",
     "nexus/fm/preparation",
+    "nexus/fm/simulation",
     "nexus/fm/slippy",
     "nexus/internal-api",
     "nexus/inventory",
@@ -554,6 +562,7 @@ filetime = "0.2.26"
 flate2 = "1.1.2"
 float-ord = "0.3.2"
 flume = "0.11.1"
+fm-sim-lib = { path = "dev-tools/fm-sim-lib" }
 fmd-adm = { git = "https://github.com/oxidecomputer/fmd-adm", rev = "5b57d8dd36f96778d0c067ec9647ddde9b58ace7" }
 fmd-adm-sys = { git = "https://github.com/oxidecomputer/fmd-adm", rev = "5b57d8dd36f96778d0c067ec9647ddde9b58ace7" }
 foreign-types = "0.3.2"
@@ -665,6 +674,7 @@ nexus-switch-config = { path = "nexus/switch-config" }
 nexus-switch-config-preparation = { path = "nexus/switch-config/preparation" }
 nexus-client = { path = "clients/nexus-client" }
 nexus-config = { path = "nexus-config" }
+nexus-crucible-health = { path = "nexus/crucible-health" }
 nexus-db-errors = { path = "nexus/db-errors" }
 nexus-db-fixed-data = { path = "nexus/db-fixed-data" }
 nexus-db-lookup = { path = "nexus/db-lookup" }
@@ -678,6 +688,7 @@ nexus-db-schema = { path = "nexus/db-schema" }
 nexus-defaults = { path = "nexus/defaults" }
 nexus-external-api = { path = "nexus/external-api" }
 nexus-fm = { path = "nexus/fm" }
+nexus-fm-simulation = { path = "nexus/fm/simulation" }
 nexus-fm-slippy = { path = "nexus/fm/slippy" }
 nexus-fm-preparation = { path = "nexus/fm/preparation" }
 nexus-inventory = { path = "nexus/inventory" }

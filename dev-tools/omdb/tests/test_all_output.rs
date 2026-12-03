@@ -331,6 +331,7 @@ async fn test_omdb_success_cases() {
         &["db", "sleds", "-F", "discretionary"],
         &["db", "sitrep", "show", "current"],
         &["db", "sitrep", "show", "current", "--all-cases"],
+        &["db", "sled-expunge-requests", "list"],
         &["mgs", "inventory"],
         &["nexus", "background-tasks", "doc"],
         // Hide "currently executing" to avoid a test flake in case a task is
@@ -525,9 +526,10 @@ async fn test_omdb_success_cases() {
         .field("triggered by", r"[\w ]+")
         .section(&["task: \"tuf_artifact_replication\"", "request ringbuf:"]);
 
-    // The `capacity_metrics` task's sled sample count depends on how many
-    // sleds happened to register with Nexus before its first activation.
+    // The `capacity_metrics` task's sled and zpool sample counts depend on how
+    // many sleds happened to register with Nexus before its first activation.
     redactor.field("sled samples:", r"\d+");
+    redactor.field("zpool samples:", r"\d+");
 
     // The `fm_analysis` task's input report includes a line comparing the
     // current inventory collection against the parent sitrep's collection,

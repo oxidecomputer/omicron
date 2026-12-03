@@ -138,7 +138,7 @@ impl NexusExternalApi for NexusExternalApiImpl {
     ) -> Result<HttpResponseOk<system::SystemVersion>, HttpError> {
         Ok(HttpResponseOk(system::SystemVersion {
             api_version: latest_version(),
-            system_version: env!("SYSTEM_RELEASE_NUMBER").to_string(),
+            system_version: SYSTEM_RELEASE_NUMBER.to_string(),
         }))
     }
 
@@ -9280,7 +9280,11 @@ impl NexusExternalApi for NexusExternalApiImpl {
             let problem_lookup =
                 nexus.problem_lookup(&opctx, path_params.into_inner())?;
             let bundles = nexus
-                .problem_support_bundles_list(&problem_lookup, &pag_params)
+                .problem_support_bundles_list(
+                    &opctx,
+                    &problem_lookup,
+                    &pag_params,
+                )
                 .await?;
             Ok(HttpResponseOk(ScanByTimeAndId::results_page(
                 &query,
@@ -9314,6 +9318,7 @@ impl NexusExternalApi for NexusExternalApiImpl {
                 nexus.problem_lookup(&opctx, path_params.into_inner())?;
             let alerts = nexus
                 .problem_alert_list(
+                    &opctx,
                     &problem_lookup,
                     &scan_params.selector,
                     &pag_params,
