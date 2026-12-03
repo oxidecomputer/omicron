@@ -60,8 +60,8 @@ pub enum WicketSshAuthKind {
         #[schemars(length(max = 32))]
         authorized_keys: Vec<WicketSshKey>,
 
-        /// Whether to allow the built-in support keys shipped with the release
-        /// access to `wicket`
+        /// Whether to allow the built-in Oxide support keys shipped with the
+        /// release to access `wicket`
         ///
         /// This setting only controls the support keys' access to `wicket`;
         /// even if this is false, the support keys can still be used for
@@ -115,15 +115,18 @@ pub struct WicketSshAuthStatus {
     #[schemars(with = "u64")]
     pub target_generation: WicketSshAuthGeneration,
 
-    /// Generation of the setting that is in currently in effect
+    /// Generation of the setting that is currently in effect
     ///
     /// This should generally match `target_generation`, except when a new
     /// setting has recently been created and is still in the process of being
     /// applied.
     ///
-    /// Ignores any powered-off or unavailable sleds. If that matters (e.g.,
-    /// you're going to physically swap sleds), the `sleds` field contains the
-    /// full details for every sled.
+    /// Ignores any sleds that are powered-off otherwise unable to report their
+    /// status, so this may falsely report an effective generation based on only
+    /// the sleds that are currently available. In cases where a precise answer
+    /// is required, inspect the details of `sleds`, which includes the status
+    /// of each individual sled (including noting which sleds are currently
+    /// unknown).
     #[schemars(with = "u64")]
     pub effective_generation: WicketSshAuthGeneration,
 
@@ -146,9 +149,8 @@ pub struct WicketSshAuthStatusSled {
 
     /// The generation that the control plane has configured for this sled
     ///
-    /// This generation may be behind the overall system generation if the
-    /// control plane has not yet acted on a recently-created `wicket` SSH
-    /// setting.
+    /// This generation may be behind the target generation if the control plane
+    /// has not yet acted on a recently-created `wicket` SSH setting.
     #[schemars(with = "u64")]
     pub configured_generation: WicketSshAuthGeneration,
 

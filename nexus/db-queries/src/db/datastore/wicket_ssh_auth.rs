@@ -587,8 +587,8 @@ mod tests {
         logctx.cleanup_successful();
     }
 
-    // This is a silly amount of keys (and Nexus will presumably put a cap on it
-    // much lower than `SQL_BATCH_SIZE`). But it costs us very little to
+    // This is a silly amount of keys (and Nexus enforces a cap on the number of
+    // keys much lower than `SQL_BATCH_SIZE`). But it costs us very little to
     // paginate, so smoke test that we've done that correctly.
     #[tokio::test]
     async fn test_wicket_ssh_auth_read_paginates_keys() {

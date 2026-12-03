@@ -10520,6 +10520,11 @@ pub trait NexusExternalApi {
     >;
 
     /// View the details of a `wicket` SSH setting
+    ///
+    /// This endpoint returns the most-recently-created setting by default. It
+    /// can also return a setting specified by generation number; e.g., if the
+    /// `wicket` SSH auth status endpoint indicates an older generation is still
+    /// in effect.
     #[endpoint {
         method = GET,
         path = "/v1/system/wicket/ssh-auth",
@@ -10535,17 +10540,12 @@ pub trait NexusExternalApi {
 
     /// View the status of `wicket` SSH authentication across the system
     ///
-    /// The returned status includes four levels of generation number, each of
-    /// which uniquely identifies a setting:
-    ///
-    /// 1. The latest setting known to the control plane. This will always match
-    ///    the most recent setting sent to the `wicket` SSH auth create
-    ///    endpoint.
-    /// 2. Per-sled (all sleds): the generation the control plane is attempting
-    ///    to configure for that sled.
-    /// 3. Per-sled (all sleds): the generation the sled has locally persisted.
-    /// 4. Per-sled (only sleds connected to switches): the generation number in
-    ///    effect for new SSH connections to `wicket`.
+    /// When a new `wicket` SSH authentication setting is created, the Oxide
+    /// control plane asynchronously distributes that setting to all sleds. This
+    /// endpoint reports the progress of that distribution. When
+    /// `effective_generation` matches `target_generation`, then the latest
+    /// setting is in effect. The response also includes details about the
+    /// progress of distribution to each sled in the system.
     #[endpoint {
         method = GET,
         path = "/v1/system/wicket/ssh-auth/status",

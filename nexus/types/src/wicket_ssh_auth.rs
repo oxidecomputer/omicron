@@ -28,8 +28,9 @@ use std::collections::BTreeSet;
 // literal); a test confirms they match.
 const MAX_OPERATOR_KEYS: usize = 32;
 
-// A test ensures this list matches the doc comment on `WicketSshKey::key`. If
-// you're updating this list in a new API version, update both places.
+// A test ensures this list matches the doc comment on
+// `WicketSshKey::public_key`. If you're updating this list in a new API
+// version, update both places.
 //
 // This list matches the currently-supported algorithms listed by `sshd` at the
 // time of writing (R24).
