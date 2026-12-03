@@ -244,7 +244,7 @@ pub struct SledExpungeRequestChanges {
 }
 
 impl SledExpungeRequestChanges {
-    /// Creates a new instance from the provided transition.
+    /// Creates a new changeset from the provided transition.
     ///
     /// All transitions:
     ///
@@ -258,26 +258,19 @@ impl SledExpungeRequestChanges {
         transition: SledExpungeRequestTransition,
         now: DateTime<Utc>,
     ) -> Self {
-        let (state, power_off_outcome, stop_reason) = match transition {
-            SledExpungeRequestTransition::ToPoweringOff => {
-                (DbSledExpungeRequestState::PoweringOff, None, None)
+        let state = DbSledExpungeRequestState::from(transition.target_kind());
+        let (power_off_outcome, stop_reason) = match transition {
+            SledExpungeRequestTransition::ToPoweringOff => (None, None),
+            SledExpungeRequestTransition::ToExpunging { outcome } => {
+                (Some(DbSledExpungePowerOffOutcome::from(outcome)), None)
             }
-            SledExpungeRequestTransition::ToExpunging { outcome } => (
-                DbSledExpungeRequestState::Expunging,
-                Some(DbSledExpungePowerOffOutcome::from(outcome)),
-                None,
-            ),
-            SledExpungeRequestTransition::Done => {
-                (DbSledExpungeRequestState::Done, None, None)
-            }
+            SledExpungeRequestTransition::Done => (None, None),
             SledExpungeRequestTransition::Abort { reason } => {
-                (DbSledExpungeRequestState::Aborted, None, Some(reason))
+                (None, Some(reason))
             }
-            SledExpungeRequestTransition::InvariantViolation { reason } => (
-                DbSledExpungeRequestState::InvariantViolation,
-                None,
-                Some(reason),
-            ),
+            SledExpungeRequestTransition::InvariantViolation { reason } => {
+                (None, Some(reason))
+            }
         };
         Self {
             state: Some(state),
@@ -290,13 +283,13 @@ impl SledExpungeRequestChanges {
         }
     }
 
-    /// Creates a new instance that only sets `last_error` and otherwise leaves
+    /// Creates a new changeset that only sets `last_error` and otherwise leaves
     /// the state alone.
     pub fn for_last_error(last_error: String) -> Self {
         Self { last_error: Some(Some(last_error)), ..Self::default() }
     }
 
-    /// Creates a new instance that only sets the recorded cubby and otherwise
+    /// Creates a new changeset that only sets the recorded cubby and otherwise
     /// leaves the state alone.
     pub fn for_recorded_cubby(cubby: SledExpungeRecordedCubby) -> Self {
         Self {
@@ -308,11 +301,12 @@ impl SledExpungeRequestChanges {
         }
     }
 
-    /// Creates a new instance that only sets `time_state_updated` and otherwise
-    /// leaves the state alone.
+    /// Creates a new changeset that only sets `time_state_updated` and
+    /// otherwise leaves the state alone.
     ///
     /// This is only used by tests for backdating timestamps. Production code
     /// should not use it.
+    #[cfg(feature = "testing")]
     pub fn for_time_state_updated(time_state_updated: DateTime<Utc>) -> Self {
         Self { time_state_updated: Some(time_state_updated), ..Self::default() }
     }
