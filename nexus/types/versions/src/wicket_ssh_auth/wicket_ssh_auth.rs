@@ -200,15 +200,9 @@ pub struct WicketSshKeyCreate {
 /// SSH key eligible to access `wicket`
 ///
 /// This is a single line of an OpenSSH `authorized_keys` file. Options are not
-/// allowed. Supported key algorithms are:
-///
-/// * `ecdsa-sha2-nistp256`
-/// * `ecdsa-sha2-nistp384`
-/// * `ecdsa-sha2-nistp521`
-/// * `sk-ssh-ed25519@openssh.com`
-/// * `sk-ecdsa-sha2-nistp256@openssh.com`
-/// * `ssh-ed25519`
-/// * `ssh-rsa`
+/// allowed. Supported key algorithms are: `ecdsa-sha2-nistp256`,
+/// `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `sk-ssh-ed25519@openssh.com`,
+/// `sk-ecdsa-sha2-nistp256@openssh.com`, `ssh-ed25519`, `ssh-rsa`.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(into = "String", try_from = "String")]
 pub struct WicketSshAuthorizedKey(String);
@@ -390,56 +384,6 @@ mod tests {
     use std::io;
     use std::io::BufRead;
 
-    // Very goofy test that reads the current file source, scans it in a
-    // cheap-but-fragile way to find the doc comment on `WicketSshKey`, and
-    // confirms that comment's list of supported algorithms matches the
-    // `WicketSshKey::ALLOWED_KEY_ALGS` constant.
-    #[test]
-    fn test_key_algorithm_docs_match_constant() {
-        // `file!()` gives us the full file path within omicron; strip off to
-        // just this crate.
-        let this_file_path = file!()
-            .strip_prefix("nexus/types/versions/")
-            .expect("file lives within expected directory");
-        let this_file =
-            fs::read_to_string(this_file_path).expect("read this source file");
-
-        // Find the bulleted list of key algorithms in the doc comment on
-        // `WicketSshKey`: look for the struct definition, then scan backwards
-        // for lines starting with `/// * ` until we hit a `}` or blank line
-        // (the preceding type / whitespace).
-        let doc_algorithms = {
-            let lines = this_file.lines().collect::<Vec<_>>();
-            let mut i = lines
-                .iter()
-                .position(|line| {
-                    line.starts_with("pub struct WicketSshAuthorizedKey(")
-                })
-                .expect("found WicketSshAuthorizedKey struct");
-            let mut algorithms = BTreeSet::new();
-            while i > 0 {
-                let line = lines[i];
-                if let Some(key) = line.strip_prefix("/// * `") {
-                    algorithms.insert(
-                        key.split_once('`')
-                            .expect("doc comment key ends with `")
-                            .0,
-                    );
-                } else if line == "}" || line.is_empty() {
-                    break;
-                }
-                i -= 1;
-            }
-            algorithms
-        };
-
-        let expected_algorithms = WicketSshAuthorizedKey::ALLOWED_KEY_ALGS
-            .iter()
-            .map(|k| k.as_str())
-            .collect::<BTreeSet<_>>();
-        assert_eq!(doc_algorithms, expected_algorithms);
-    }
-
     fn read_test_authorized_key_file(
         path: &str,
     ) -> anyhow::Result<Vec<String>> {
@@ -611,5 +555,61 @@ mod tests {
             .max_items
             .expect("schema has maxItems");
         assert_eq!(usize::try_from(max_items).unwrap(), MAX_OPERATOR_KEYS);
+    }
+
+    // Confirm the list of supported algorithms in the doc comment on
+    // `WicketSshAuthorizedKey` (which turns into the description in the OpenAPI
+    // schema) matches the `ALLOWED_KEY_ALGS` constant.
+    //
+    // This test is inherently fragile in that it does a very simple parse of
+    // the doc comment; if we reword/reformat that, we'll probably have to
+    // update this test. That seems okay.
+    #[test]
+    fn test_key_algorithm_docs_match_constant() {
+        let mut schema = schemars::schema_for!(WicketSshAuthorizedKey);
+        let description = schema
+            .schema
+            .metadata()
+            .description
+            .as_ref()
+            .expect("schema has description");
+        println!("description = {description:?}");
+        let needle = description
+            .match_indices("Supported key algorithms are: ")
+            .next()
+            .expect("found needle in description");
+        let mut remainder = &description[needle.0 + needle.1.len()..];
+
+        let mut doc_algorithms = BTreeSet::new();
+        while remainder.starts_with('`') {
+            println!("parsing algorithm starting at {remainder:?}");
+
+            // strip leading `
+            remainder = &remainder[1..];
+
+            // algorithm is content up to the next `
+            let end = remainder
+                .find('`')
+                .expect("found closing delimiter for algorithm");
+            doc_algorithms.insert(&remainder[..end]);
+
+            remainder = &remainder[end+1..];
+
+            // we should either see a ", " to the next algorith, or a "." if
+            // this is the end.
+            if remainder.starts_with(", ") {
+                remainder = &remainder[2..];
+            } else if remainder.starts_with('.') {
+                break;
+            } else {
+                panic!("unexpected trailing content: {remainder:?}");
+            }
+        }
+
+        let expected_algorithms = WicketSshAuthorizedKey::ALLOWED_KEY_ALGS
+            .iter()
+            .map(|k| k.as_str())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(doc_algorithms, expected_algorithms);
     }
 }
