@@ -15422,7 +15422,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "assert_matches",
+ "atomicwrites",
  "bootstrap-agent-lockstep-types",
+ "camino",
+ "camino-tempfile",
  "chrono",
  "daft",
  "ddm-admin-client",
@@ -15443,6 +15446,7 @@ dependencies = [
  "mg-admin-client",
  "mg-api-types",
  "omicron-common",
+ "omicron-generation-kinds",
  "omicron-test-utils",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
@@ -15451,12 +15455,15 @@ dependencies = [
  "reqwest",
  "scuffle",
  "serde_json",
+ "sled-agent-config-reconciler",
  "sled-agent-types",
  "slog",
  "slog-error-chain 0.1.0 (git+https://github.com/oxidecomputer/slog-error-chain?branch=main)",
+ "swrite",
  "test-strategy",
  "thiserror 2.0.18",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -17908,7 +17915,7 @@ dependencies = [
 [[package]]
 name = "tufaceous"
 version = "0.2.0"
-source = "git+https://github.com/oxidecomputer/tufaceous?branch=main#f3b8f10795aa4865cc63638c03d05a64bd7c105f"
+source = "git+https://github.com/oxidecomputer/tufaceous?rev=f3b8f10795aa4865cc63638c03d05a64bd7c105f#f3b8f10795aa4865cc63638c03d05a64bd7c105f"
 dependencies = [
  "atomicwrites",
  "aws-lc-rs",
@@ -17960,7 +17967,7 @@ dependencies = [
 [[package]]
 name = "tufaceous-artifact"
 version = "0.2.0"
-source = "git+https://github.com/oxidecomputer/tufaceous?branch=main#f3b8f10795aa4865cc63638c03d05a64bd7c105f"
+source = "git+https://github.com/oxidecomputer/tufaceous?rev=f3b8f10795aa4865cc63638c03d05a64bd7c105f#f3b8f10795aa4865cc63638c03d05a64bd7c105f"
 dependencies = [
  "byte-wrapper",
  "daft",
@@ -17988,7 +17995,7 @@ dependencies = [
 [[package]]
 name = "tufaceous-brand-metadata"
 version = "0.2.0"
-source = "git+https://github.com/oxidecomputer/tufaceous?branch=main#f3b8f10795aa4865cc63638c03d05a64bd7c105f"
+source = "git+https://github.com/oxidecomputer/tufaceous?rev=f3b8f10795aa4865cc63638c03d05a64bd7c105f#f3b8f10795aa4865cc63638c03d05a64bd7c105f"
 dependencies = [
  "serde",
  "serde_json",
