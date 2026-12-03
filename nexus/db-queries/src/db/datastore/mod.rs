@@ -159,6 +159,7 @@ mod volume;
 mod volume_repair;
 mod vpc;
 pub mod webhook_delivery;
+mod wicket_ssh_auth;
 mod zpool;
 
 pub use address_lot::AddressLotCreateResult;
@@ -235,6 +236,7 @@ pub use vmm::VmmStateUpdateResult;
 pub use vmm::VmmStoppableForUpdate;
 pub use volume::*;
 pub use webhook_delivery::WebhookDeliveryFilters;
+pub use wicket_ssh_auth::WicketSshAuthGenerationDescription;
 
 // Number of unique datasets required to back a region.
 // TODO: This should likely turn into a configuration option.

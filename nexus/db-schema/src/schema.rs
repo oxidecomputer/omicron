@@ -1987,6 +1987,9 @@ table! {
         instance_manager_num_registered_vmms -> Int8,
 
         rack_id -> Uuid,
+
+        wicket_ssh_auth_effective_gen -> Nullable<Int8>,
+        wicket_ssh_auth_last_error -> Nullable<Text>,
     }
 }
 
@@ -2215,6 +2218,7 @@ table! {
         host_phase_2_desired_slot_b -> Nullable<Text>,
         measurements -> Nullable<Array<Text>>,
         update_disposition -> crate::enums::InvSledUpdateDispositionEnum,
+        wicket_ssh_auth_generation -> Int8,
     }
 }
 
@@ -2418,6 +2422,7 @@ table! {
         update_disposition_generation -> Int8,
         update_availability -> crate::enums::SledUpdateAvailabilityEnum,
         update_disruption_policy -> Nullable<crate::enums::ReconfiguratorDisruptionPolicyEnum>,
+        wicket_ssh_auth_generation -> Int8,
     }
 }
 
@@ -3795,6 +3800,23 @@ table! {
 
 allow_tables_to_appear_in_same_query!(trust_quorum_member, hw_baseboard_id);
 joinable!(trust_quorum_member -> hw_baseboard_id(hw_baseboard_id));
+
+table! {
+    wicket_ssh_auth (generation) {
+        generation -> Int8,
+        time_created -> Timestamptz,
+        description -> Text,
+        allow_support_keys -> Nullable<Bool>,
+    }
+}
+
+table! {
+    wicket_ssh_auth_key (generation, authorized_key) {
+        generation -> Int8,
+        authorized_key -> Text,
+        description -> Text,
+    }
+}
 
 // Declared as separate pairs rather than one three-table invocation, which
 // would re-emit the `trust_quorum_member`/`hw_baseboard_id` impls above.
