@@ -3660,7 +3660,6 @@ mod tests {
         PhysicalDiskPolicy, PhysicalDiskState,
     };
     use nexus_types::external_api::sled::{SledPolicy, SledState};
-    use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthKeysCreate;
     use nexus_types::inventory::Collection;
     use nexus_types::tuf_repo::TufRepoDescription;
     use omicron_common::address::IpRange;
@@ -4019,7 +4018,7 @@ mod tests {
     #[tokio::test]
     async fn test_blueprint_wicket_ssh_auth_round_trip() {
         use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthCreate;
-        use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthKindCreate;
+        use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthKind;
 
         const TEST_NAME: &str = "test_blueprint_wicket_ssh_auth_round_trip";
         let logctx = dev::test_setup_log(TEST_NAME);
@@ -4032,11 +4031,13 @@ mod tests {
                 opctx,
                 WicketSshAuthCreate {
                     description: "test gen 2".into(),
-                    kind: WicketSshAuthKindCreate::PublicKeys {
-                        authorized_keys: WicketSshAuthKeysCreate::empty(),
+                    kind: WicketSshAuthKind::PublicKeys {
+                        authorized_keys: Vec::new(),
                         allow_support_keys: true,
                     },
-                },
+                }
+                .try_into()
+                .unwrap(),
             )
             .await
             .unwrap()

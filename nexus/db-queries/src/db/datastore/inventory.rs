@@ -6149,7 +6149,6 @@ mod test {
     use nexus_inventory::examples::representative;
     use nexus_inventory::now_db_precision;
     use nexus_test_utils::db::ALLOW_FULL_TABLE_SCAN_SQL;
-    use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthKeysCreate;
     use nexus_types::inventory::CabooseWhich;
     use nexus_types::inventory::RotPageWhich;
     use nexus_types::inventory::SpType;
@@ -7489,7 +7488,7 @@ mod test {
     #[tokio::test]
     async fn test_inventory_wicket_ssh_auth_round_trip() {
         use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthCreate;
-        use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthKindCreate;
+        use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthKind;
 
         let logctx =
             dev::test_setup_log("test_inventory_wicket_ssh_auth_round_trip");
@@ -7502,11 +7501,13 @@ mod test {
                 opctx,
                 WicketSshAuthCreate {
                     description: "test gen 2".into(),
-                    kind: WicketSshAuthKindCreate::PublicKeys {
-                        authorized_keys: WicketSshAuthKeysCreate::empty(),
+                    kind: WicketSshAuthKind::PublicKeys {
+                        authorized_keys: Vec::new(),
                         allow_support_keys: true,
                     },
-                },
+                }
+                .try_into()
+                .unwrap(),
             )
             .await
             .unwrap()
@@ -7516,11 +7517,13 @@ mod test {
                 opctx,
                 WicketSshAuthCreate {
                     description: "test gen 3".into(),
-                    kind: WicketSshAuthKindCreate::PublicKeys {
-                        authorized_keys: WicketSshAuthKeysCreate::empty(),
+                    kind: WicketSshAuthKind::PublicKeys {
+                        authorized_keys: Vec::new(),
                         allow_support_keys: false,
                     },
-                },
+                }
+                .try_into()
+                .unwrap(),
             )
             .await
             .unwrap()

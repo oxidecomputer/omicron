@@ -22,7 +22,6 @@ use nexus_types::deployment::ReconfiguratorConfigParam;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuth;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthCreate;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthKind;
-use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthKindCreate;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthStatus;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthStatusSledLatest;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshKey;
@@ -31,7 +30,6 @@ use omicron_test_utils::dev::poll::CondCheckError;
 use omicron_test_utils::dev::poll::wait_for_condition;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::SledUuid;
-use serde_json::json;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -52,25 +50,21 @@ fn generation_url(generation: &str) -> String {
     format!("{URL}/generation/{generation}")
 }
 
-// Build the JSON body for a `public_keys` create request from
-// `(key, description)` pairs. We build these by hand (instead of via
-// `WicketSshAuthCreate`) so we can also construct requests the Rust types
-// refuse to represent.
-fn public_keys_body(keys: &[(&str, &str)]) -> serde_json::Value {
-    json!({
-        "description": "test setting",
-        "kind": {
-            "type": "public_keys",
-            "allow_support_keys": false,
-            "authorized_keys": keys
+// Build a `public_keys` create request from `(key, description)` pairs.
+fn public_keys(keys: &[(&str, &str)]) -> WicketSshAuthCreate {
+    WicketSshAuthCreate {
+        description: "test setting".to_string(),
+        kind: WicketSshAuthKind::PublicKeys {
+            authorized_keys: keys
                 .iter()
-                .map(|(key, description)| json!({
-                    "key": key,
-                    "description": description,
-                }))
-                .collect::<Vec<_>>(),
+                .map(|(key, description)| WicketSshKey {
+                    key: key.to_string(),
+                    description: description.to_string(),
+                })
+                .collect(),
+            allow_support_keys: false,
         },
-    })
+    }
 }
 
 #[nexus_test]
@@ -92,10 +86,7 @@ async fn test_wicket_ssh_auth_create_and_view(
     let created: WicketSshAuth = object_create(
         client,
         URL,
-        &public_keys_body(&[
-            (&messy_key_2, "second key"),
-            (KEY_1, "first key"),
-        ]),
+        &public_keys(&[(&messy_key_2, "second key"), (KEY_1, "first key")]),
     )
     .await;
     assert_eq!(created.generation, gen2);
@@ -157,38 +148,39 @@ async fn test_wicket_ssh_auth_create_and_view(
         .iter()
         .map(|(key, description)| (key.as_str(), *description))
         .collect::<Vec<_>>();
-    let bad_requests: &[(&str, serde_json::Value, &str)] = &[
+    let bad_requests: &[(&str, WicketSshAuthCreate, &str)] = &[
         (
             "key with options",
-            public_keys_body(&[(&with_options, "bad")]),
+            public_keys(&[(&with_options, "bad")]),
             "contains options",
         ),
         (
             "unparseable key",
-            public_keys_body(&[("not a key", "bad")]),
+            public_keys(&[("not a key", "bad")]),
             "failed to parse key",
         ),
-        (
-            "empty key",
-            public_keys_body(&[("", "bad")]),
-            "SSH key cannot be empty",
-        ),
+        ("empty key", public_keys(&[("", "bad")]), "SSH key cannot be empty"),
         (
             "duplicate keys",
-            public_keys_body(&[(KEY_1, "one"), (KEY_2, "two"), (KEY_1, "one")]),
+            public_keys(&[(KEY_1, "one"), (KEY_2, "two"), (KEY_1, "one")]),
             "duplicate key",
         ),
-        ("too many keys", public_keys_body(&too_many_keys), "limit is 32"),
+        ("too many keys", public_keys(&too_many_keys), "limit is 32"),
     ];
     for (label, body, expected_err) in bad_requests {
-        let message =
+        let error =
             object_create_error(client, URL, body, StatusCode::BAD_REQUEST)
-                .await
-                .message;
+                .await;
+        assert_eq!(
+            error.error_code.as_deref(),
+            Some("InvalidValue"),
+            "{label}: unexpected error: {error:?}"
+        );
         assert!(
-            message.contains(expected_err),
+            error.message.contains(expected_err),
             "{label}: expected error containing {expected_err:?}, \
-             got {message:?}"
+             got {:?}",
+            error.message
         );
     }
 
@@ -277,10 +269,8 @@ async fn test_wicket_ssh_auth_status_propagation(
         URL,
         &WicketSshAuthCreate {
             description: "test setting".to_string(),
-            kind: WicketSshAuthKindCreate::PublicKeys {
-                authorized_keys: vec![]
-                    .try_into()
-                    .expect("empty key set is valid"),
+            kind: WicketSshAuthKind::PublicKeys {
+                authorized_keys: vec![],
                 allow_support_keys: true,
             },
         },

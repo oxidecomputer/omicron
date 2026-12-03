@@ -26,8 +26,8 @@ use nexus_db_model::WicketSshAuth as DbWicketSshAuth;
 use nexus_db_model::WicketSshAuthKey as DbWicketSshAuthKey;
 use nexus_db_model::to_db_typed_generation;
 use nexus_types::deployment::Blueprint;
+use nexus_types::external_api::wicket_ssh_auth::ValidatedWicketSshAuth;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuth;
-use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthCreate;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthKind;
 use nexus_types::inventory::Collection;
 use omicron_common::api::external::Error;
@@ -244,7 +244,7 @@ impl DataStore {
     pub async fn wicket_ssh_auth_insert(
         &self,
         opctx: &OpContext,
-        params: WicketSshAuthCreate,
+        params: ValidatedWicketSshAuth,
     ) -> Result<WicketSshAuth, Error> {
         use nexus_db_schema::schema::wicket_ssh_auth::dsl as auth_dsl;
         use nexus_db_schema::schema::wicket_ssh_auth_key::dsl as key_dsl;
@@ -487,57 +487,35 @@ mod tests {
     use crate::db::pub_test_utils::TestDatabase;
     use assert_matches::assert_matches;
     use nexus_auth::authn;
-    use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthKindCreate;
-    use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthorizedKey;
+    use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthCreate;
     use nexus_types::external_api::wicket_ssh_auth::WicketSshKey;
-    use nexus_types::external_api::wicket_ssh_auth::WicketSshKeyCreate;
     use omicron_test_utils::dev;
     use std::sync::Arc;
-    use std::sync::LazyLock;
 
-    // The Nexus API type `WicketSshAuthorizedKey` used for inserting wicket SSH
-    // auth settings requires keys to be parseable and valid algorithms. These
-    // public keys were generated via `ssh-keygen -t ed25519 -N '' -C ''` and
-    // the private keys were discarded.
-    static TEST_KEY_1: LazyLock<WicketSshAuthorizedKey> = LazyLock::new(|| {
-        "ssh-ed25519 \
-         AAAAC3NzaC1lZDI1NTE5AAAAICwsTCxE5MlxdZcgkvr5J18hQ7ZYIp8UXyozCdsmT9aV"
-            .to_string()
-            .try_into()
-            .expect("public key is valid")
-    });
-    static TEST_KEY_2: LazyLock<WicketSshAuthorizedKey> = LazyLock::new(|| {
-        "ssh-ed25519 \
-         AAAAC3NzaC1lZDI1NTE5AAAAIDGiUgLjX0nF+WGTZ/gR7yvKe2k6TMYLhOoIISEPBRtm"
-            .to_string()
-            .try_into()
-            .expect("public key is valid")
-    });
-    static TEST_KEY_3: LazyLock<WicketSshAuthorizedKey> = LazyLock::new(|| {
-        "ssh-ed25519 \
-         AAAAC3NzaC1lZDI1NTE5AAAAINRjOlJBw//Dck47U6EBzmX6rmayvZFuxVeT/Xh7k3zx"
-            .to_string()
-            .try_into()
-            .expect("public key is valid")
-    });
+    // Public keys generated via `ssh-keygen -t ed25519 -N '' -C ''`; the
+    // private keys were discarded.
+    const TEST_KEY_1: &str = "ssh-ed25519 \
+        AAAAC3NzaC1lZDI1NTE5AAAAICwsTCxE5MlxdZcgkvr5J18hQ7ZYIp8UXyozCdsmT9aV";
+    const TEST_KEY_2: &str = "ssh-ed25519 \
+        AAAAC3NzaC1lZDI1NTE5AAAAIDGiUgLjX0nF+WGTZ/gR7yvKe2k6TMYLhOoIISEPBRtm";
+    const TEST_KEY_3: &str = "ssh-ed25519 \
+        AAAAC3NzaC1lZDI1NTE5AAAAINRjOlJBw//Dck47U6EBzmX6rmayvZFuxVeT/Xh7k3zx";
 
     fn public_keys(
-        keys: &[&WicketSshAuthorizedKey],
+        keys: &[&str],
         allow_support_keys: bool,
     ) -> WicketSshAuthCreate {
         WicketSshAuthCreate {
             description: "test keys".into(),
-            kind: WicketSshAuthKindCreate::PublicKeys {
+            kind: WicketSshAuthKind::PublicKeys {
                 authorized_keys: keys
                     .iter()
                     .enumerate()
-                    .map(|(i, &k)| WicketSshKeyCreate {
-                        key: k.clone(),
+                    .map(|(i, &k)| WicketSshKey {
+                        key: k.to_string(),
                         description: format!("test key {i}"),
                     })
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .expect("test key set is valid"),
+                    .collect(),
                 allow_support_keys,
             },
         }
@@ -552,7 +530,8 @@ mod tests {
         let read = |generation| async move {
             datastore.wicket_ssh_auth_read(opctx, generation).await
         };
-        let write = |params| async move {
+        let write = |params: WicketSshAuthCreate| async move {
+            let params = params.try_into().unwrap();
             datastore.wicket_ssh_auth_insert(opctx, params).await.unwrap()
         };
 
@@ -577,9 +556,9 @@ mod tests {
 
         // Insert three more settings; they'll be assigned subsequent
         // generations.
-        let gen2 = write(public_keys(&[&TEST_KEY_1, &TEST_KEY_2], false)).await;
+        let gen2 = write(public_keys(&[TEST_KEY_1, TEST_KEY_2], false)).await;
         let gen3 = write(public_keys(&[], true)).await;
-        let gen4 = write(public_keys(&[&TEST_KEY_3], true)).await;
+        let gen4 = write(public_keys(&[TEST_KEY_3], true)).await;
 
         assert_eq!(gen2.generation, WicketSshAuthGeneration::new().next());
         assert_eq!(gen3.generation, gen2.generation.next());
@@ -619,28 +598,21 @@ mod tests {
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
         let key_with_comment =
-            |i: usize| format!("{} testkey-{i:05}", TEST_KEY_1.as_str());
+            |i: usize| format!("{TEST_KEY_1} testkey-{i:05}");
 
         let nkeys = usize::try_from(SQL_BATCH_SIZE.get()).unwrap() + 1;
 
-        // Start with a small set of keys (which is allowed by the Nexus API
-        // type)...
-        let authorized_keys: Vec<WicketSshAuthorizedKey> = (0..5)
-            .map(|i| {
-                key_with_comment(i)
-                    .try_into()
-                    .expect("public key is still valid after appending comment")
-            })
-            .collect();
-        let authorized_keys: Vec<&WicketSshAuthorizedKey> =
-            authorized_keys.iter().collect();
-        let mut auth = datastore
-            .wicket_ssh_auth_insert(opctx, public_keys(&authorized_keys, false))
-            .await
-            .unwrap();
+        // Start with a small set of keys...
+        let authorized_keys: Vec<String> =
+            (0..5).map(key_with_comment).collect();
+        let authorized_keys: Vec<&str> =
+            authorized_keys.iter().map(String::as_str).collect();
+        let params = public_keys(&authorized_keys, false).try_into().unwrap();
+        let mut auth =
+            datastore.wicket_ssh_auth_insert(opctx, params).await.unwrap();
 
         // ... then append a bunch more keys directly to the db, bypassing the
-        // Nexus type's limit enforcement.
+        // limit enforced by Nexus.
         let mut more_db_keys: Vec<DbWicketSshAuthKey> = Vec::new();
         for i in 5..nkeys {
             let key = key_with_comment(i);
@@ -694,8 +666,9 @@ mod tests {
         let (opctx, datastore) = (db.opctx(), db.datastore());
         let conn = datastore.pool_connection_for_tests().await.unwrap();
 
+        let params = public_keys(&[TEST_KEY_1], false).try_into().unwrap();
         let stored = datastore
-            .wicket_ssh_auth_insert(opctx, public_keys(&[&TEST_KEY_1], false))
+            .wicket_ssh_auth_insert(opctx, params)
             .await
             .expect("inserted test setting");
 
@@ -728,14 +701,14 @@ mod tests {
         // entirely, or the same variant but different `keys` or
         // `allow_support_keys`) should fail validation.
         for bad_kind in [
-            public_keys(&[&TEST_KEY_1, &TEST_KEY_2], false).kind,
-            public_keys(&[&TEST_KEY_2], false).kind,
+            public_keys(&[TEST_KEY_1, TEST_KEY_2], false).kind,
+            public_keys(&[TEST_KEY_2], false).kind,
             public_keys(&[], false).kind,
-            public_keys(&[&TEST_KEY_1], true).kind,
-            WicketSshAuthKindCreate::Unauthenticated,
+            public_keys(&[TEST_KEY_1], true).kind,
+            WicketSshAuthKind::Unauthenticated,
         ] {
             let mut bad = stored.clone();
-            bad.kind = bad_kind.into();
+            bad.kind = bad_kind;
             let err =
                 validate(vec![SaWicketSshAuth::initial(), bad.clone().into()])
                     .await

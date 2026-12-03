@@ -6,6 +6,7 @@
 
 use nexus_auth::context::OpContext;
 use nexus_db_queries::db::datastore::WicketSshAuthGenerationDescription;
+use nexus_types::external_api::wicket_ssh_auth::ValidatedWicketSshAuth;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuth;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthCreate;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthStatus;
@@ -23,6 +24,7 @@ impl super::Nexus {
         opctx: &OpContext,
         params: WicketSshAuthCreate,
     ) -> CreateResult<WicketSshAuth> {
+        let params = ValidatedWicketSshAuth::try_from(params)?;
         let created =
             self.datastore().wicket_ssh_auth_insert(opctx, params).await?;
 

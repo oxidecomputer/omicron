@@ -34055,7 +34055,7 @@
             "description": "The kind of authentication to be applied",
             "allOf": [
               {
-                "$ref": "#/components/schemas/WicketSshAuthKindCreate"
+                "$ref": "#/components/schemas/WicketSshAuthKind"
               }
             ]
           }
@@ -34064,14 +34064,6 @@
           "description",
           "kind"
         ]
-      },
-      "WicketSshAuthKeysCreate": {
-        "description": "Set of operator-specified keys allowed to access `wicket`",
-        "type": "array",
-        "items": {
-          "$ref": "#/components/schemas/WicketSshKeyCreate"
-        },
-        "maxItems": 32
       },
       "WicketSshAuthKind": {
         "description": "All supported kinds of `wicket` SSH authentication",
@@ -34104,56 +34096,8 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/WicketSshKey"
-                }
-              },
-              "type": {
-                "type": "string",
-                "enum": [
-                  "public_keys"
-                ]
-              }
-            },
-            "required": [
-              "allow_support_keys",
-              "authorized_keys",
-              "type"
-            ]
-          }
-        ]
-      },
-      "WicketSshAuthKindCreate": {
-        "description": "All supported kinds of `wicket` SSH authentication",
-        "oneOf": [
-          {
-            "description": "`wicket` is accessible without any particular key",
-            "type": "object",
-            "properties": {
-              "type": {
-                "type": "string",
-                "enum": [
-                  "unauthenticated"
-                ]
-              }
-            },
-            "required": [
-              "type"
-            ]
-          },
-          {
-            "description": "`wicket` is only accessible to clients supplying one of the specified SSH keys",
-            "type": "object",
-            "properties": {
-              "allow_support_keys": {
-                "description": "Whether to allow the built-in support keys shipped with the release access to `wicket`\n\nThis setting only controls the support keys' access to `wicket`; even if this is false, the support keys can still be used for general support operations (support access is strictly more powerful than access to `wicket`; we recommend leaving this set to `true`).",
-                "type": "boolean"
-              },
-              "authorized_keys": {
-                "description": "Set of operator-specified keys allowed to access `wicket`\n\nThis set may be empty. If it is empty and `allow_support_keys` is `false`, no SSH connections to `wicket` will succeed.",
-                "allOf": [
-                  {
-                    "$ref": "#/components/schemas/WicketSshAuthKeysCreate"
-                  }
-                ]
+                },
+                "maxItems": 32
               },
               "type": {
                 "type": "string",
@@ -34327,10 +34271,6 @@
           }
         ]
       },
-      "WicketSshAuthorizedKey": {
-        "description": "SSH key eligible to access `wicket`\n\nThis is a single line of an OpenSSH `authorized_keys` file. Options are not allowed. Supported key algorithms are: `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`, `ssh-ed25519`, `ssh-rsa`.",
-        "type": "string"
-      },
       "WicketSshKey": {
         "description": "A single SSH key that allows access to `wicket`",
         "type": "object",
@@ -34340,30 +34280,8 @@
             "type": "string"
           },
           "key": {
-            "description": "The public key\n\nThis is a single line of an SSH `authorized_keys` file.",
+            "description": "The public key\n\nThis is a single line of an OpenSSH `authorized_keys` file. Options are not allowed. Supported key algorithms are: `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`, `ssh-ed25519`, `ssh-rsa`.",
             "type": "string"
-          }
-        },
-        "required": [
-          "description",
-          "key"
-        ]
-      },
-      "WicketSshKeyCreate": {
-        "description": "A single SSH key that allows access to `wicket`",
-        "type": "object",
-        "properties": {
-          "description": {
-            "description": "Human-readable free-form text for this key",
-            "type": "string"
-          },
-          "key": {
-            "description": "The public key",
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/WicketSshAuthorizedKey"
-              }
-            ]
           }
         },
         "required": [
