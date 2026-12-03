@@ -665,7 +665,7 @@ impl DataStore {
     /// Returns the unfinished sled expunge requests for the provided baseboard
     /// IDs.
     ///
-    /// The result is ordered by request ID.`
+    /// The result is ordered by request ID.
     pub(super) async fn sled_expunge_request_unfinished_for_baseboards_conn(
         conn: &async_bb8_diesel::Connection<DbConnection>,
         hw_baseboard_ids: Vec<DbBaseboardUuid>,
@@ -3485,7 +3485,6 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let datastore = db.datastore();
         let conn = datastore.pool_connection_for_tests().await.unwrap();
-        let rack_id = RackUuid::new_v4();
 
         let [queried, not_queried, queried_finished] =
             create_hw_baseboard_ids(&db, 3)
@@ -3496,39 +3495,31 @@ mod tests {
                 .try_into()
                 .expect("three baseboards");
 
-        let queried_unfinished = insert_sled_expunge_request(
-            datastore,
-            rack_id,
-            queried.clone(),
+        let queried_unfinished = TestSledExpungeRequest::new(
             Epoch(1),
             SledExpungeRequestStateKind::PoweringOff,
         )
+        .insert(datastore, &queried)
         .await;
-        insert_sled_expunge_request(
-            datastore,
-            rack_id,
-            not_queried,
+        TestSledExpungeRequest::new(
             Epoch(2),
             SledExpungeRequestStateKind::WaitingForTrustQuorum,
         )
+        .insert(datastore, &not_queried)
         .await;
         // These two requests are finished -- the query for unfinished
         // baseboards must not return them.
-        insert_sled_expunge_request(
-            datastore,
-            rack_id,
-            queried,
+        TestSledExpungeRequest::new(
             Epoch(3),
             SledExpungeRequestStateKind::Aborted,
         )
+        .insert(datastore, &queried)
         .await;
-        let finished = insert_sled_expunge_request(
-            datastore,
-            rack_id,
-            queried_finished,
+        let finished = TestSledExpungeRequest::new(
             Epoch(4),
             SledExpungeRequestStateKind::InvariantViolation,
         )
+        .insert(datastore, &queried_finished)
         .await;
 
         let found =

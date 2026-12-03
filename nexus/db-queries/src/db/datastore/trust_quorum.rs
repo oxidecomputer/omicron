@@ -288,13 +288,16 @@ enum LatestConfig {
     },
 }
 
-/// Builds the 409 error returned when a proposal would add sleds that
-/// have unfinished expunge requests. The message lists each blocking request, so
-/// that the operator knows which requests to wait for.
+/// Builds the 409 error returned when a proposal would add sleds that have
+/// unfinished expunge requests. The message includes information about each
+/// blocking request.
 ///
-/// `requests` must not be empty.
-fn re_add_while_expunging_conflict(requests: &[SledExpungeRequest]) -> Error {
+/// Returns `None` if there are no unfinished expunge requests.
+fn re_add_while_expunging_conflict(
+    requests: &[SledExpungeRequest],
+) -> Option<Error> {
     let summary = match requests.len() {
+        0 => return None,
         1 => "1 sled has an unfinished expunge request".to_string(),
         count => format!("{count} sleds have unfinished expunge requests"),
     };
@@ -310,13 +313,13 @@ fn re_add_while_expunging_conflict(requests: &[SledExpungeRequest]) -> Error {
             )
         })
         .join("; ");
-    Error::conflict(format!(
+    Some(Error::conflict(format!(
         "Cannot add sleds to the trust quorum: {summary}: {listed}. Wait for \
          each expunge request to finish, then retry. Use \
          sled_expunge_request_view to follow each request's progress. If a \
          request is not making progress, contact Oxide support with the request \
          IDs above."
-    ))
+    )))
 }
 
 impl DataStore {
@@ -1910,6 +1913,18 @@ impl DataStore {
     /// Trying to re-add a particular baseboard while also removing it is a
     /// confusing situation, so we prevent a re-add and remove happening on the
     /// same baseboard at the same time.
+    ///
+    /// # Notes
+    ///
+    /// Why only check for new members (i.e., members in `proposed` that aren't
+    /// in `base_config`) having unfinished requests?
+    ///
+    /// * If a sled's TQ removal has gone through, it is not an existing member,
+    ///   so there's nothing to find there.
+    /// * If the removal was aborted, the sled is still a member, yet has an
+    ///   unfinished request until the sled expunge bg task marks the request
+    ///   aborted. Refusing a proposal in the interim would block other
+    ///   TQ changes for no reason.
     async fn check_no_new_member_being_expunged_conn(
         conn: &async_bb8_diesel::Connection<DbConnection>,
         proposed: &ProposedTrustQuorumConfig,
@@ -1939,12 +1954,10 @@ impl DataStore {
             )
             .await?;
 
-        if requests.is_empty() {
-            return Ok(());
+        match re_add_while_expunging_conflict(&requests) {
+            None => Ok(()),
+            Some(error) => Err(TransactionError::CustomError(error)),
         }
-        Err(TransactionError::CustomError(re_add_while_expunging_conflict(
-            &requests,
-        )))
     }
 
     async fn tq_get_latest_config_conn(
@@ -2073,7 +2086,7 @@ mod tests {
     use crate::db::pub_test_utils::helpers::create_hw_baseboard_ids;
     use crate::db::pub_test_utils::helpers::insert_sled_for_baseboard;
     use crate::db::pub_test_utils::helpers::sled_upsert_for_baseboard;
-    use crate::db::pub_test_utils::sled_expunge_request::insert_sled_expunge_request;
+    use crate::db::pub_test_utils::sled_expunge_request::TestSledExpungeRequest;
     use crate::db::pub_test_utils::trust_quorum::make_authz_tq;
     use async_bb8_diesel::AsyncSimpleConnection;
     use diesel::result::Error as DieselError;
@@ -4166,13 +4179,11 @@ mod tests {
                         ReAddRequestRack::OtherRack => RackUuid::new_v4(),
                     };
                     Some(
-                        insert_sled_expunge_request(
-                            datastore,
-                            request_rack_id,
-                            baseboard_id.clone(),
-                            Epoch(1),
-                            state,
-                        )
+                        TestSledExpungeRequest {
+                            rack_id: request_rack_id,
+                            ..TestSledExpungeRequest::new(Epoch(1), state)
+                        }
+                        .insert(datastore, baseboard_id)
                         .await,
                     )
                 }
@@ -4201,7 +4212,8 @@ mod tests {
                         opctx,
                         &latest_before,
                         result,
-                        super::re_add_while_expunging_conflict(&[request]),
+                        super::re_add_while_expunging_conflict(&[request])
+                            .expect("one request is a conflict"),
                     )
                     .await;
                 }
