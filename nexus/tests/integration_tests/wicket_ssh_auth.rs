@@ -211,17 +211,16 @@ impl WicketStatusGenerations {
 }
 
 // Fetch the status and extract each sled's configured and persisted
-// generations, asserting that the overall current generation matches
-// `expected_current`.
+// generations, asserting that the target generation matches `expected_target`.
 //
 // We discard the switch zone status; the simulated sled-agents never report
 // anything other than `NoSwitchZone`.
 async fn fetch_persisted_generations(
     client: &ClientTestContext,
-    expected_current: WicketSshAuthGeneration,
+    expected_target: WicketSshAuthGeneration,
 ) -> BTreeMap<SledUuid, WicketStatusGenerations> {
     let status: WicketSshAuthStatus = object_get(client, STATUS_URL).await;
-    assert_eq!(status.current_generation, expected_current);
+    assert_eq!(status.target_generation, expected_target);
     assert!(!status.sleds.is_empty(), "status should report on some sleds");
     status
         .sleds

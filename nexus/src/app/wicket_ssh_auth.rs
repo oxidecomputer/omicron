@@ -114,7 +114,7 @@ impl super::Nexus {
             .collect();
 
         Ok(WicketSshAuthStatus {
-            current_generation: current_wicket_ssh_auth.generation,
+            target_generation: current_wicket_ssh_auth.generation,
             time_collection_started: inventory.time_started,
             time_collection_done: inventory.time_done,
             sleds,

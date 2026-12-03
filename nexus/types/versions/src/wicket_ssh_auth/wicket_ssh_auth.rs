@@ -298,7 +298,7 @@ pub struct WicketSshAuthStatus {
     /// confirm the in-effect setting, inspect the remaining fields of this
     /// status.
     #[schemars(with = "u64")]
-    pub current_generation: WicketSshAuthGeneration,
+    pub target_generation: WicketSshAuthGeneration,
 
     /// Time at which the status began being collected from each sled
     pub time_collection_started: DateTime<Utc>,
