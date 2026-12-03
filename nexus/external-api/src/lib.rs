@@ -66,7 +66,8 @@ mod v2026_03_24_00_local;
 mod v2026_05_20_00_local;
 mod version_error;
 
-use version_error::{to_older, version_error};
+pub use version_error::ExternalVersionPolicy;
+use version_error::{VersionProblem, to_older, version_error};
 
 /// The system version this build of Nexus is part of, e.g., `24` for release
 /// 24: the major version of `system_version` in `tools/pins.toml`. This is the
@@ -8558,9 +8559,11 @@ pub trait NexusExternalApi {
             .map(|item| {
                 TimeseriesSchema::try_from(item).map_err(
                     |UnitsConversionJoulesError| {
-                        version_error(Unrepresentable {
-                            what: "a timeseries schema with `joules` units",
-                        })
+                        version_error(VersionProblem::Unrepresentable(
+                            Unrepresentable {
+                                what: "a timeseries schema with `joules` units",
+                            },
+                        ))
                     },
                 )
             })
