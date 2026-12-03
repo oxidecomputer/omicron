@@ -38,8 +38,8 @@ impl From<WicketSshAuthKind> for sled_agent_types::WicketSshAuthKind {
                 authorized_keys: authorized_keys
                     .into_iter()
                     .map(|ak| {
-                        let WicketSshKey { key, description: _ } = ak;
-                        key
+                        let WicketSshKey { public_key, description: _ } = ak;
+                        public_key
                     })
                     .collect(),
                 allow_support_keys,

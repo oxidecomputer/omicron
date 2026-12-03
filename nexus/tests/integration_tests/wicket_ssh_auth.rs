@@ -57,7 +57,7 @@ fn public_keys(keys: &[(&str, &str)]) -> WicketSshAuthCreate {
             authorized_keys: keys
                 .iter()
                 .map(|(key, description)| WicketSshKey {
-                    key: key.to_string(),
+                    public_key: key.to_string(),
                     description: description.to_string(),
                 })
                 .collect(),
@@ -103,11 +103,11 @@ async fn test_wicket_ssh_auth_create_and_view(
         authorized_keys,
         vec![
             WicketSshKey {
-                key: KEY_1.to_string(),
+                public_key: KEY_1.to_string(),
                 description: "first key".to_string(),
             },
             WicketSshKey {
-                key: KEY_2.to_string(),
+                public_key: KEY_2.to_string(),
                 description: "second key".to_string(),
             },
         ],

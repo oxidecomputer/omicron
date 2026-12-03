@@ -512,7 +512,7 @@ mod tests {
                     .iter()
                     .enumerate()
                     .map(|(i, &k)| WicketSshKey {
-                        key: k.to_string(),
+                        public_key: k.to_string(),
                         description: format!("test key {i}"),
                     })
                     .collect(),
@@ -621,7 +621,7 @@ mod tests {
                 WicketSshAuthKind::Unauthenticated => unreachable!(),
                 WicketSshAuthKind::PublicKeys { authorized_keys, .. } => {
                     authorized_keys.push(WicketSshKey {
-                        key: key.clone(),
+                        public_key: key.clone(),
                         description: description.clone(),
                     });
                 }

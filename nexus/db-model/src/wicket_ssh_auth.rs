@@ -80,7 +80,7 @@ impl WicketSshAuth {
                     .into_iter()
                     .map(|operator_key| WicketSshAuthKey {
                         generation: generation.into(),
-                        authorized_key: operator_key.key,
+                        authorized_key: operator_key.public_key,
                         description: operator_key.description,
                     })
                     .collect();
@@ -138,6 +138,9 @@ pub struct WicketSshAuthKey {
 
 impl From<WicketSshAuthKey> for nexus_external::WicketSshKey {
     fn from(value: WicketSshAuthKey) -> Self {
-        Self { key: value.authorized_key, description: value.description }
+        Self {
+            public_key: value.authorized_key,
+            description: value.description,
+        }
     }
 }

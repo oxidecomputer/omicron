@@ -104,17 +104,17 @@ impl TryFrom<WicketSshAuthCreate> for ValidatedWicketSshAuth {
         let mut seen = BTreeSet::new();
         let authorized_keys = authorized_keys
             .into_iter()
-            .map(|WicketSshKey { key, description }| {
-                let key = normalize_key(&key).map_err(|e| {
+            .map(|WicketSshKey { public_key, description }| {
+                let public_key = normalize_key(&public_key).map_err(|e| {
                     Error::invalid_value(LABEL, format!("{e:#}"))
                 })?;
-                if !seen.insert(key.clone()) {
+                if !seen.insert(public_key.clone()) {
                     return Err(Error::invalid_value(
                         LABEL,
-                        format!("duplicate key: {key:?}"),
+                        format!("duplicate key: {public_key:?}"),
                     ));
                 }
-                Ok(WicketSshKey { key, description })
+                Ok(WicketSshKey { public_key, description })
             })
             .collect::<Result<_, _>>()?;
 
@@ -169,8 +169,8 @@ mod tests {
     use std::io;
     use std::io::BufRead;
 
-    // The algorithm list in the doc comment on `WicketSshKey::key` ends up in
-    // the schema's description for that field; confirm it matches
+    // The algorithm list in the doc comment on `WicketSshKey::public_key` ends
+    // up in the schema's description for that field; confirm it matches
     // `ALLOWED_KEY_ALGS`.
     #[test]
     fn test_key_algorithm_docs_match_constant() {
@@ -179,12 +179,12 @@ mod tests {
             .schema
             .object()
             .properties
-            .remove("key")
-            .expect("schema has a `key` property")
+            .remove("public_key")
+            .expect("schema has a `public_key` property")
             .into_object()
             .metadata
             .and_then(|m| m.description)
-            .expect("`key` has a description");
+            .expect("`public_key` has a description");
 
         // The list is a comma-separated run of backticked names ending the
         // description, so the names are the odd-numbered pieces between
@@ -282,7 +282,7 @@ mod tests {
                 authorized_keys: keys
                     .into_iter()
                     .map(|key| WicketSshKey {
-                        key: key.into(),
+                        public_key: key.into(),
                         description: "test key".into(),
                     })
                     .collect(),
@@ -296,7 +296,7 @@ mod tests {
             ValidatedWicketSshAuth::try_from(params).expect("valid request");
         match validated.into_inner().kind {
             WicketSshAuthKind::PublicKeys { authorized_keys, .. } => {
-                authorized_keys.into_iter().map(|k| k.key).collect()
+                authorized_keys.into_iter().map(|k| k.public_key).collect()
             }
             WicketSshAuthKind::Unauthenticated => {
                 panic!("unexpected kind")

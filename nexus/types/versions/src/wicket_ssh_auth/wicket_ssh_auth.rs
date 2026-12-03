@@ -84,7 +84,7 @@ pub struct WicketSshKey {
     //
     // A test in `nexus-types`'s `wicket_ssh_auth` module confirms this list
     // matches `ALLOWED_KEY_ALGS`, which validation there enforces.
-    pub key: String,
+    pub public_key: String,
 
     /// Human-readable free-form text for this key
     ///
