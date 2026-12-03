@@ -144,7 +144,7 @@ const STALE_GENERATION_SENTINEL: &str = "stale generation";
 
 /// Sentinel string emitted by the `prior_marker_guard` CTE when a creation
 /// marker already exists for this resource id. Decoded back to
-/// [`SitrepGuardedInsertOutcome::AlreadyExists`].
+/// [`SitrepGuardedInsertOutcome::AlreadyCreated`].
 const ALREADY_EXISTS_SENTINEL: &str = "marker already exists";
 
 impl<R, ISR> QueryFragment<Pg> for SitrepGuardedInsert<R, ISR>
@@ -173,7 +173,7 @@ where
     ///    [`SitrepGuardedInsertError::StaleSitrep`].
     /// 3. `prior_marker_guard`: checks whether a creation marker already exists
     ///    for this resource id. If it does, aborts with a non-retryable DB
-    ///    error that maps to [`SitrepGuardedInsertOutcome::AlreadyExists`].
+    ///    error that maps to [`SitrepGuardedInsertOutcome::AlreadyCreated`].
     /// 4. `new_resource`: the caller's resource INSERT.
     /// 5. `new_marker`: the marker INSERT, emitted inline by the
     ///    combinator using R's schema types. This only runs when
