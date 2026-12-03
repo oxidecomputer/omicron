@@ -51,10 +51,6 @@ pub struct SimStateNode {
     pub state: SimState,
     /// What produced this state.
     pub origin: SimStateOrigin,
-    /// The query commands run while this state was current, in order. These are
-    /// stored as strings rather than as parsed command objects, to be able to
-    /// replay them verbatim.
-    pub queries: Vec<String>,
 }
 
 /// Where a state came from.
@@ -94,7 +90,6 @@ impl Simulator {
         let root = SimStateNode {
             state: SimState::new(),
             origin: SimStateOrigin::Root,
-            queries: Vec::new(),
         };
         Self { states: NonEmpty::new(root), current: SimStateId(0) }
     }
@@ -138,7 +133,7 @@ impl Simulator {
 
     /// Runs one verb command against the current state.
     ///
-    /// A query is recorded on the current state and changes nothing else. A
+    /// A query runs against the current state and changes nothing else. A
     /// mutation adds the state it produced as a child of the current state,
     /// recording `line` as that state's origin, and makes it current. A
     /// failed verb is recorded nowhere and changes nothing.
@@ -152,13 +147,7 @@ impl Simulator {
         M: Subcommand + Mutate,
     {
         match verb {
-            Verb::Query(query) => {
-                let output = query.run(self.current())?;
-                // Record the query command on the current state.
-                let current = self.current_id();
-                self.states[current.0].queries.push(line.to_owned());
-                Ok(output)
-            }
+            Verb::Query(query) => Ok(query.run(self.current())?),
             Verb::Mutate(mutate) => {
                 let mut builder = SimStateBuilder::from_state(self.current());
                 let output = mutate.apply(&mut builder)?;
@@ -167,11 +156,8 @@ impl Simulator {
                     parent: self.current_id(),
                     line: line.to_owned(),
                 };
-                self.states.push(SimStateNode {
-                    state: builder.build(),
-                    origin,
-                    queries: Vec::new(),
-                });
+                self.states
+                    .push(SimStateNode { state: builder.build(), origin });
                 self.current = SimStateId(self.states.len() - 1);
                 Ok(output)
             }
@@ -299,25 +285,6 @@ mod tests {
     }
 
     #[test]
-    fn query_records_line_on_current_state() {
-        let mut sim = Simulator::new();
-        run_ok(&mut sim, "time show");
-        run_ok(&mut sim, "time advance 1m");
-        run_ok(&mut sim, "time  show");
-        run_ok(&mut sim, "time show");
-
-        // Session commands are not queries.
-        run_ok(&mut sim, "state log");
-
-        // The line is recorded as typed, on the state it ran against. That
-        // is the only trace: no state is added, and the current one stays.
-        assert_eq!(sim.states[0].queries, ["time show"]);
-        assert_eq!(sim.states[1].queries, ["time  show", "time show"]);
-        assert_eq!(sim.nodes().len(), 2);
-        assert_eq!(sim.current_id(), SimStateId(1));
-    }
-
-    #[test]
     fn errors_leave_no_trace() {
         let mut sim = Simulator::new();
         run_ok(&mut sim, "time advance 1m");
@@ -331,7 +298,6 @@ mod tests {
         );
 
         assert_eq!(sim.nodes().len(), 2);
-        assert!(sim.nodes().all(|(_, node)| node.queries.is_empty()));
         assert_eq!(sim.current_id(), SimStateId(1));
     }
 
