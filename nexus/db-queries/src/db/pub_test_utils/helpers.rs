@@ -14,6 +14,7 @@ use nexus_db_lookup::LookupPath;
 use anyhow::Result;
 use async_bb8_diesel::AsyncRunQueryDsl;
 use chrono::Utc;
+use diesel::prelude::*;
 use diesel::result::DatabaseErrorKind;
 use nexus_db_model::AffinityGroup;
 use nexus_db_model::AntiAffinityGroup;
@@ -40,6 +41,7 @@ use nexus_db_model::Snapshot;
 use nexus_db_model::SnapshotIdentity;
 use nexus_db_model::SnapshotState;
 use nexus_db_model::Vmm;
+use nexus_db_schema::schema::hw_baseboard_id;
 use nexus_types::external_api::affinity;
 use nexus_types::external_api::instance as instance_types;
 use nexus_types::external_api::project;
@@ -309,6 +311,31 @@ pub async fn create_hw_baseboard_ids(
         .unwrap();
 
     hw_baseboard_ids
+}
+
+/// Insert the `hw_baseboard_id` row for `baseboard_id` if it is missing, and
+/// returns the row.
+pub async fn ensure_hw_baseboard_id(
+    datastore: &DataStore,
+    baseboard_id: BaseboardId,
+) -> HwBaseboardId {
+    let conn = datastore
+        .pool_connection_for_tests()
+        .await
+        .expect("got a database connection");
+    DataStore::hw_baseboard_ids_insert_conn(
+        &conn,
+        vec![HwBaseboardId::from(baseboard_id.clone())],
+    )
+    .await
+    .expect("inserted the hw_baseboard_id row if it was missing");
+    hw_baseboard_id::table
+        .filter(hw_baseboard_id::part_number.eq(baseboard_id.part_number))
+        .filter(hw_baseboard_id::serial_number.eq(baseboard_id.serial_number))
+        .select(HwBaseboardId::as_select())
+        .get_result_async(&*conn)
+        .await
+        .expect("read back the hw_baseboard_id row")
 }
 
 /// Insert a sled whose baseboard matches `hw`.
