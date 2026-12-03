@@ -2260,7 +2260,7 @@ dependencies = [
 [[package]]
 name = "crucible-common"
 version = "0.0.1"
-source = "git+https://github.com/oxidecomputer/crucible?rev=ab60c84355b9f2a8f83f3938d9395e636421a1f9#ab60c84355b9f2a8f83f3938d9395e636421a1f9"
+source = "git+https://github.com/oxidecomputer/crucible?rev=8f4f7c526b0ebfff97b3527720bc9b7f85a3fca0#8f4f7c526b0ebfff97b3527720bc9b7f85a3fca0"
 dependencies = [
  "anyhow",
  "crucible-workspace-hack",
