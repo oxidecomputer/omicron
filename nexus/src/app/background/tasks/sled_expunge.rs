@@ -177,7 +177,7 @@ impl SledExpunge {
                     statuses
                         .insert_unique(SledExpungeRequestStatus::new(
                             &request,
-                            SledExpungeRequestActivity::NotDrivenYet,
+                            SledExpungeRequestActivity::Unimplemented,
                         ))
                         .expect("requests have unique request IDs");
                 }
@@ -375,8 +375,8 @@ impl SledExpunge {
                     WriteOutcome::Updated(_) => {
                         info!(
                             log,
-                            "the rack membership change that removes the sled \
-                             was aborted; aborted the sled expunge request";
+                            "the rack membership change to remove this sled \
+                             was aborted, aborting the sled expunge request";
                             "reason" => &reason,
                         );
                         SledExpungeRequestActivity::Aborted { reason }
@@ -565,7 +565,7 @@ impl SledExpunge {
         attention: NeedsAttention,
         progress: &mut RequestProgress,
     ) -> SledExpungeRequestActivity {
-        let last_error = attention.render();
+        let last_error = attention.to_string();
         let activity = match attention {
             NeedsAttention::TqRemovalStuckPreparing(_) => {
                 SledExpungeRequestActivity::RemovalStuck {
@@ -583,6 +583,7 @@ impl SledExpunge {
                 log,
                 "sled expunge request still needs attention";
                 "last_error" => &last_error,
+                "time_modified" => %request.time_modified,
             );
             return activity;
         }
@@ -618,7 +619,7 @@ impl SledExpunge {
     ) -> SledExpungeRequestActivity {
         progress.operation =
             SledExpungeTaskOperation::RecordingInvariantViolation;
-        let reason = reason.render();
+        let reason = reason.to_string();
         let result = self
             .datastore
             .sled_expunge_request_record_invariant_violation(
@@ -631,8 +632,8 @@ impl SledExpunge {
             WriteOutcome::Updated(_) => {
                 error!(
                     log,
-                    "recorded an invariant violation for the sled expunge \
-                     request";
+                    "sled expunge request cannot complete due to an invariant \
+                     violation";
                     "reason" => &reason,
                 );
                 SledExpungeRequestActivity::InvariantViolation { reason }
@@ -1005,7 +1006,7 @@ fn stale_activity(
         "sled expunge request changed concurrently; leaving it to the next \
          activation";
         "operation" => operation.description(),
-        "current_state" => current.state.kind().to_string(),
+        "current_state" => %current.state.kind(),
     );
     SledExpungeRequestActivity::Stale { current_state: current.state.kind() }
 }
@@ -1325,7 +1326,7 @@ mod tests {
             panic!("the version 2 removal is preparing");
         };
         let stuck_text =
-            NeedsAttention::TqRemovalStuckPreparing(preparing).render();
+            NeedsAttention::TqRemovalStuckPreparing(preparing).to_string();
         assert_eq!(
             task.actually_activate(db.opctx(), threshold_at).await,
             SledExpungeStatus::Listed {
@@ -1643,7 +1644,7 @@ mod tests {
         let request = rack.insert_powering_off(&db).await;
         let last_error =
             NeedsAttention::PowerOff(SledExpungePowerOffWait::AbsentAtCreation)
-                .render();
+                .to_string();
 
         let mgs = rack.mgs_discovery(vec![down]);
         assert_eq!(
@@ -2007,7 +2008,8 @@ mod tests {
             )
             .await;
         let no_mgs_text =
-            NeedsAttention::PowerOff(SledExpungePowerOffWait::NoMgs).render();
+            NeedsAttention::PowerOff(SledExpungePowerOffWait::NoMgs)
+                .to_string();
         expected
             .insert_unique(SledExpungeRequestStatus {
                 power_check: Some(SledExpungePowerCheck::Waiting {
@@ -2053,7 +2055,7 @@ mod tests {
                     reason: InvariantViolationReason::TqRemovalConfigMissing {
                         tq_epoch: Epoch(9),
                     }
-                    .render(),
+                    .to_string(),
                 },
             ))
             .expect("request IDs are unique");
@@ -2067,7 +2069,7 @@ mod tests {
         expected
             .insert_unique(SledExpungeRequestStatus::new(
                 &expunging_request,
-                SledExpungeRequestActivity::NotDrivenYet,
+                SledExpungeRequestActivity::Unimplemented,
             ))
             .expect("request IDs are unique");
 

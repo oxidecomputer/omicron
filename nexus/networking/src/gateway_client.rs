@@ -56,7 +56,8 @@ impl GatewayClient {
 
         anyhow::ensure!(!addrs.is_empty(), "no MGS addresses resolved");
 
-        // XXX eliza is going to dedup addresses in a better way
+        // XXX eliza is going to dedup addresses in a better way in
+        // https://github.com/oxidecomputer/omicron/pull/12026
         let mut seen = BTreeSet::new();
         Ok(addrs
             .into_iter()

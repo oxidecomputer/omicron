@@ -2227,7 +2227,7 @@ pub enum SledExpungeRequestActivity {
     /// The request was listed in the `expunging` state, which the task
     /// doesn't drive yet. This is a temporary status that will go away once
     /// the expunge step is implemented.
-    NotDrivenYet,
+    Unimplemented,
 }
 
 impl SledExpungeRequestActivity {
@@ -2239,7 +2239,7 @@ impl SledExpungeRequestActivity {
         match self {
             Self::RemovalPreparing
             | Self::RemovalStuck { .. }
-            | Self::NotDrivenYet => SledExpungeStateAfter::Known(listed),
+            | Self::Unimplemented => SledExpungeStateAfter::Known(listed),
             Self::PowerOffWaiting => SledExpungeStateAfter::Known(
                 SledExpungeRequestStateKind::PoweringOff,
             ),

@@ -3332,7 +3332,7 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                          down)"
                     )?;
                 }
-                SledExpungeRequestActivity::NotDrivenYet => {
+                SledExpungeRequestActivity::Unimplemented => {
                     writeln!(
                         f,
                         "        {ACTIVITY:<WIDTH$}left alone (unimplemented)"
@@ -6729,7 +6729,7 @@ mod tests {
                 }),
                 ..status(waiting, SledExpungeRequestActivity::PowerOffWaiting)
             },
-            status(expunging, SledExpungeRequestActivity::NotDrivenYet),
+            status(expunging, SledExpungeRequestActivity::Unimplemented),
             SledExpungeRequestStatus {
                 power_check: Some(powered_off_in_cubby_3),
                 ..status(

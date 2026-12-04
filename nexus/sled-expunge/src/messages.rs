@@ -8,8 +8,7 @@ use nexus_types::sled_expunge::CubbyUnidentified;
 use nexus_types::sled_expunge::MgsPowerOffFailure;
 use nexus_types::trust_quorum::SledTqRemovalPreparing;
 use std::collections::BTreeSet;
-use swrite::SWrite;
-use swrite::swrite;
+use std::fmt;
 use trust_quorum_types::types::Epoch;
 
 #[derive(Clone, Debug)]
@@ -18,9 +17,9 @@ pub enum NeedsAttention {
     PowerOff(SledExpungePowerOffWait),
 }
 
-impl NeedsAttention {
-    /// Renders the operator-facing `last_error` text for this reason.
-    pub fn render(&self) -> String {
+/// Displays the operator-facing `last_error` text for this reason.
+impl fmt::Display for NeedsAttention {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             NeedsAttention::TqRemovalStuckPreparing(preparing) => {
                 let SledTqRemovalPreparing {
@@ -31,33 +30,33 @@ impl NeedsAttention {
                     acknowledged,
                     unacknowledged,
                 } = preparing;
-                let mut text = format!(
+                write!(
+                    f,
                     "The rack membership change that removes this sled \
                      (version {tq_epoch}) has stayed preparing for more than \
                      {} minutes. It needs {min_acks} acknowledgements to \
                      commit, and has {} so far.",
                     REMOVAL_PREPARING_ATTENTION_THRESHOLD.num_minutes(),
                     acknowledged.len(),
-                );
+                )?;
                 if !unacknowledged.is_empty() {
-                    swrite!(text, " These members have not acknowledged it:");
+                    write!(f, " These members have not acknowledged it:")?;
                     let mut sep = " ";
                     for member in unacknowledged {
-                        swrite!(text, "{sep}{member}");
+                        write!(f, "{sep}{member}")?;
                         sep = ", ";
                     }
-                    swrite!(text, ".");
+                    write!(f, ".")?;
                 }
-                swrite!(
-                    text,
+                write!(
+                    f,
                     " The change's coordinator is {coordinator}. To give up \
                      on this change, abort version {tq_epoch} for rack \
                      {rack_id} with rack_membership_abort, and then submit a \
                      new expunge request for this sled."
-                );
-                text
+                )
             }
-            NeedsAttention::PowerOff(wait) => power_off_wait_text(wait),
+            NeedsAttention::PowerOff(wait) => write_power_off_wait(f, wait),
         }
     }
 }
@@ -68,15 +67,16 @@ pub enum InvariantViolationReason {
     TqRemovalConfigMissing { tq_epoch: Epoch },
 }
 
-impl InvariantViolationReason {
-    /// Renders the operator-facing `stop_reason` text for this reason.
-    pub fn render(self) -> String {
+/// Displays the operator-facing `stop_reason` text for this reason.
+impl fmt::Display for InvariantViolationReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             InvariantViolationReason::TqRemovalConfigMissing { tq_epoch } => {
-                format!(
+                write!(
+                    f,
                     "This request's rack membership change (version {tq_epoch}) \
-                 could not be found, so the sled was not expunged. \
-                 Contact Oxide support."
+                     could not be found, so the sled was not expunged. \
+                     Contact Oxide support."
                 )
             }
         }
@@ -85,9 +85,13 @@ impl InvariantViolationReason {
 
 const KEEPS_RETRYING: &str = "Nexus will keep retrying.";
 
-fn power_off_wait_text(wait: &SledExpungePowerOffWait) -> String {
+fn write_power_off_wait(
+    f: &mut fmt::Formatter<'_>,
+    wait: &SledExpungePowerOffWait,
+) -> fmt::Result {
     match wait {
-        SledExpungePowerOffWait::NoMgs => format!(
+        SledExpungePowerOffWait::NoMgs => write!(
+            f,
             "Nexus could not reach any management gateway for this sled's \
              rack, so it cannot power the sled off. {KEEPS_RETRYING}"
         ),
@@ -100,22 +104,18 @@ fn power_off_wait_text(wait: &SledExpungePowerOffWait) -> String {
                 .iter()
                 .map(|attempt| power_off_failure_text(&attempt.failure))
                 .collect();
-            let mut text = format!(
-                "Nexus could not power off this sled in cubby {slot} ("
-            );
+            write!(f, "Nexus could not power off this sled in cubby {slot} (")?;
             let mut sep = "";
             for failure in failures {
-                swrite!(text, "{sep}{failure}");
+                write!(f, "{sep}{failure}")?;
                 sep = "; ";
             }
-            swrite!(text, "). {KEEPS_RETRYING}");
-            text
+            write!(f, "). {KEEPS_RETRYING}")
         }
-        SledExpungePowerOffWait::AbsentAtCreation => {
+        SledExpungePowerOffWait::AbsentAtCreation => f.write_str(
             "This sled was not found when the request was created, so Nexus \
-             does not know which cubby to power off."
-                .to_string()
-        }
+             does not know which cubby to power off.",
+        ),
     }
 }
 
@@ -150,6 +150,7 @@ mod tests {
     use sled_hardware_types::BaseboardId;
     use std::net::Ipv6Addr;
     use std::net::SocketAddrV6;
+    use swrite::SWrite;
     use swrite::swriteln;
 
     #[test]
@@ -284,15 +285,14 @@ mod tests {
         let mut out = String::new();
         for (description, attention) in attention {
             swriteln!(out, "{description}:");
-            swriteln!(out, "  {}", attention.render());
+            swriteln!(out, "  {attention}");
             swriteln!(out);
         }
         swriteln!(out, "a missing removal configuration:");
         swriteln!(
             out,
             "  {}",
-            InvariantViolationReason::TqRemovalConfigMissing { tq_epoch }
-                .render(),
+            InvariantViolationReason::TqRemovalConfigMissing { tq_epoch },
         );
 
         expectorate::assert_contents("tests/output/messages.txt", &out);
