@@ -6143,6 +6143,7 @@ dependencies = [
 name = "installinator-client"
 version = "0.1.0"
 dependencies = [
+ "git-stub-vcs",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
  "oxide-update-engine-types",
@@ -13696,6 +13697,7 @@ dependencies = [
 name = "repo-depot-client"
 version = "0.1.0"
 dependencies = [
+ "git-stub-vcs",
  "omicron-workspace-hack",
  "progenitor 0.16.1",
  "progenitor-extras 0.4.0",
