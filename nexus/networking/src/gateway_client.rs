@@ -2,13 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use gateway_types::component::PowerState;
 use gateway_types::component::SpIdentifier;
 use gateway_types::component::SpType;
+use nexus_types::inventory::CubbyUnidentified;
 use omicron_common::backoff::{self, BackoffError};
 use omicron_common::http_client::internal_http_client;
 use omicron_uuid_kinds::RackUuid;
 use parallel_task_set::ParallelTaskSet;
 use sled_agent_types::early_networking::SwitchSlot;
+use sled_hardware_types::BaseboardId;
+use slog::info;
+use slog::warn;
 use slog::{Logger, o};
 use slog_error_chain::InlineErrorChain;
 use std::net::SocketAddrV6;
@@ -25,10 +30,11 @@ pub enum RackIdError {
     #[error("this MGS' rack ID has not been set")]
     RackIdNotSet,
     #[error(transparent)]
-    Other(#[from] ClientError),
+    Other(#[from] GatewayClientError),
 }
 
-type ClientError = gateway_client::Error<gateway_client::types::Error>;
+pub type GatewayClientError =
+    gateway_client::Error<gateway_client::types::Error>;
 
 impl GatewayClient {
     pub fn from_addr(log: &Logger, addr: SocketAddrV6) -> Self {
@@ -79,7 +85,7 @@ impl GatewayClient {
                         // If this gateway has indicated affirmatively that it
                         // does not have a rack ID, don't bother retrying any
                         // longer.
-                        ClientError::ErrorResponse(ref rsp)
+                        GatewayClientError::ErrorResponse(rsp)
                             if rsp.error_code.as_deref()
                                 == Some("RackIdNotSet") =>
                         {
@@ -126,6 +132,28 @@ impl GatewayClient {
             },
         )
         .await
+    }
+
+    /// Read the baseboard and power state of the sled in sled cubby `slot`
+    /// through this MGS.
+    pub async fn read_sled_cubby(
+        &self,
+        log: &Logger,
+        slot: u16,
+    ) -> Result<SledCubbyReading, CubbyUnidentified> {
+        let state = match self.client.sp_get(&SpType::Sled, slot).await {
+            Ok(response) => response.into_inner(),
+            Err(error) => {
+                return Err(classify_sp_get_error(
+                    log, self.addr, slot, &error,
+                ));
+            }
+        };
+        let baseboard_id = BaseboardId {
+            part_number: state.model,
+            serial_number: state.serial_number,
+        };
+        Ok(SledCubbyReading { baseboard_id, power_state: state.power_state })
     }
 }
 
@@ -292,4 +320,106 @@ impl iddqd::IdHashItem for RackGateways {
     }
 
     iddqd::id_upcast! {}
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SledCubbyReading {
+    pub baseboard_id: BaseboardId,
+    pub power_state: PowerState,
+}
+
+fn classify_sp_get_error(
+    log: &Logger,
+    mgs_addr: SocketAddrV6,
+    slot: u16,
+    error: &GatewayClientError,
+) -> CubbyUnidentified {
+    let message = InlineErrorChain::new(error).to_string();
+    match error {
+        GatewayClientError::ErrorResponse(response)
+            if response.error_code.as_deref()
+                == Some("SpCommunicationFailed") =>
+        {
+            // This is the only error we classify as `SpUnreachable`.
+            info!(
+                log,
+                "MGS could not reach the sled's SP";
+                "mgs_addr" => %mgs_addr,
+                "slot" => slot,
+                "error" => &message,
+            );
+            CubbyUnidentified::SpUnreachable { error: message }
+        }
+        // All other errors are classified as `MgsRequestFailed`.
+        GatewayClientError::ErrorResponse(_)
+        | GatewayClientError::InvalidRequest(_)
+        | GatewayClientError::CommunicationError(_)
+        | GatewayClientError::InvalidUpgrade(_)
+        | GatewayClientError::ResponseBodyError(_)
+        | GatewayClientError::InvalidResponsePayload(_, _)
+        | GatewayClientError::UnexpectedResponse(_)
+        | GatewayClientError::Custom(_) => {
+            warn!(
+                log,
+                "reading the sled's SP state through MGS failed";
+                "mgs_addr" => %mgs_addr,
+                "slot" => slot,
+                "error" => &message,
+            );
+            CubbyUnidentified::MgsRequestFailed { error: message }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gateway_client::ResponseValue;
+    use omicron_test_utils::dev::test_setup_log;
+    use reqwest::StatusCode;
+    use reqwest::header::HeaderMap;
+    use std::net::Ipv6Addr;
+
+    // --- MGS errors ---
+
+    #[test]
+    fn test_classify_sp_get_error() {
+        let logctx = test_setup_log("test_classify_sp_get_error");
+        let log = &logctx.log;
+        let mgs_addr = SocketAddrV6::new(Ipv6Addr::LOCALHOST, 12225, 0, 0);
+        let response = |error_code: Option<&str>| {
+            GatewayClientError::ErrorResponse(ResponseValue::new(
+                gateway_client::types::Error {
+                    error_code: error_code.map(str::to_string),
+                    message: String::new(),
+                    request_id: String::new(),
+                },
+                StatusCode::SERVICE_UNAVAILABLE,
+                HeaderMap::new(),
+            ))
+        };
+        let sp_unreachable = response(Some("SpCommunicationFailed"));
+        assert_eq!(
+            classify_sp_get_error(log, mgs_addr, 0, &sp_unreachable),
+            CubbyUnidentified::SpUnreachable {
+                error: InlineErrorChain::new(&sp_unreachable).to_string(),
+            },
+        );
+        let mgs_request_failed = [
+            response(Some("DiscoveryNotYetComplete")),
+            response(Some("Timeout")),
+            response(None),
+            GatewayClientError::InvalidRequest(String::new()),
+        ];
+        for error in mgs_request_failed {
+            assert_eq!(
+                classify_sp_get_error(log, mgs_addr, 0, &error),
+                CubbyUnidentified::MgsRequestFailed {
+                    error: InlineErrorChain::new(&error).to_string(),
+                },
+                "{error}",
+            );
+        }
+        logctx.cleanup_successful();
+    }
 }

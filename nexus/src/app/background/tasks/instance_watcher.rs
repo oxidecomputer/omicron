@@ -10,6 +10,7 @@ use crate::app::instance::SledAgentInstanceError;
 use crate::app::saga::StartSaga;
 use futures::{FutureExt, future::BoxFuture};
 use gateway_types::component::PowerState;
+use gateway_types::component::SpType;
 use nexus_db_model::Instance;
 use nexus_db_model::InstanceStateComputer;
 use nexus_db_model::Project;
@@ -18,7 +19,6 @@ use nexus_db_model::Vmm;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
 use nexus_db_queries::db::pagination::Paginator;
-use nexus_networking::GatewayClient;
 use nexus_networking::GatewaysByRack;
 use nexus_types::external_api::instance::InstanceState;
 use nexus_types::external_api::sled::SledPolicy;
@@ -431,36 +431,33 @@ async fn is_computer_on(
     // Ask MGS whether the computer is on. If trying to talk to one of the
     // gateways fails for whatever reason, ask any others we were able to
     // resolve as well.
-    for GatewayClient { client, addr } in gateways {
-        let state = match client.sp_get(&sp.sp_type, sp.sp_slot).await {
-            Ok(response) => response.into_inner(),
-            Err(error) => {
-                let error = InlineErrorChain::new(&error);
-                slog::warn!(
-                    &opctx.log,
-                    "requesting sled SP status from MGS failed";
-                    "gateway_addr" => %addr,
-                    "error" => &error,
-                );
-                continue;
-            }
+    anyhow::ensure!(
+        sp.sp_type == SpType::Sled,
+        "expected the SP for sled {part_number}:{rev}:{serial_number} to be a \
+         sled SP, but inventory reports it as {:?}",
+        sp.sp_type,
+    );
+    for gateway in gateways {
+        let Ok(reading) = gateway.read_sled_cubby(&opctx.log, sp.sp_slot).await
+        else {
+            // `read_sled_cubby` logs a failed read, so we don't have to log
+            // here again.
+            continue;
         };
 
-        if state.serial_number != sled.serial_number() {
+        if reading.baseboard_id.serial_number != sled.serial_number() {
             // Well, this is surprising; is our inventory stale? In any case, if
             // we can't find the actual location of the sled, we can't determine
             // whether or not it's turned on...
             anyhow::bail!(
                 "expected sled {part_number}:{rev}:{serial_number} to be in \
-                 slot {}, but found sled {}:{}:{} instead",
+                 slot {}, but found sled {} instead",
                 sp.sp_slot,
-                state.model,
-                state.revision,
-                state.serial_number,
+                reading.baseboard_id,
             );
         }
 
-        return Ok(state.power_state);
+        return Ok(reading.power_state);
     }
 
     Err(anyhow::anyhow!(
