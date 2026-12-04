@@ -1,0 +1,66 @@
+PrecheckError(PlannerNotYetRun)
+    failed to determine if control plane has pending repairs: the blueprint planner has not run
+
+PrecheckError(PlannerFailed(Disabled))
+    failed to determine if control plane has pending repairs: the most recent planning attempt failed: blueprint planning is disabled
+
+PrecheckError(PlannerFailed(ConfigNotYetLoaded))
+    failed to determine if control plane has pending repairs: the most recent planning attempt failed: reconfigurator config not yet loaded
+
+PrecheckError(PlannerFailed(LimitReached { limit: 20000 }))
+    failed to determine if control plane has pending repairs: the most recent planning attempt failed: the system has reached its limit of 20000 blueprints
+
+PrecheckError(PlannerFailed(Error("failed to assemble planning input")))
+    failed to determine if control plane has pending repairs: the most recent planning attempt failed: the planner encountered an error (see the operator notes in the update status API for details)
+
+PrecheckError(InventoryMissing)
+    failed to determine if control plane has pending repairs: no inventory collection is available
+
+PrecheckError(Other(InternalError { internal_message: "internal details that should not be shown" }))
+    failed to determine if control plane has pending repairs: failed to load information for this check: Internal Server Error
+
+PrecheckError(Other(InsufficientCapacity { message: MessagePair { external_message: "external message that should be shown", internal_context: "internal message that should not be shown" } }))
+    failed to determine if control plane has pending repairs: failed to load information for this check: Insufficient capacity: external message that should be shown
+
+ExpungedSledInUse { sled_id: 4e8a87a0-3102-4014-99d3-e1bf486685bd (sled) }
+    control plane has pending repairs (internal details: sled 4e8a87a0-3102-4014-99d3-e1bf486685bd is expunged but still contains active resources)
+
+ExpungedDiskInUse { sled_id: 4e8a87a0-3102-4014-99d3-e1bf486685bd (sled), disk_id: 2d0a6a0c-8a7d-4e0e-9d5e-6a0b8d1f3c21 (physical_disk) }
+    control plane has pending repairs (internal details: physical disk 2d0a6a0c-8a7d-4e0e-9d5e-6a0b8d1f3c21 (on sled 4e8a87a0-3102-4014-99d3-e1bf486685bd) is expunged but still contains active resources)
+
+MupdateResolutionPending
+    failed to determine if control plane has pending repairs: MUPdate resolution is pending
+
+ZoneAddsBlocked
+    failed to determine if control plane has pending repairs: adding control plane zones is blocked on non-MUPdate reasons
+
+OutOfEligibleSleds
+    control plane has pending repairs that are currently stuck (internal details: there are not enough eligible sleds for the zones that the planner wants to add)
+
+ZoneDeploymentsPending
+    control plane has pending repairs (internal details: waiting for zone deployments)
+
+ZoneDeploymentsFailed
+    control plane has pending repairs that are currently stuck (internal details: some zone deployments failed (the system will retry))
+
+ServiceLacksRedundancy(Cockroachdb { reason: MissingLiveNodesStat })
+    control plane has pending repairs (internal details: cockroach unsafe to shut down: missing live_nodes stat)
+
+ServiceLacksRedundancy(Cockroachdb { reason: MissingUnderreplicatedStat })
+    control plane has pending repairs (internal details: cockroach unsafe to shut down: missing ranges_underreplicated stat)
+
+ServiceLacksRedundancy(Cockroachdb { reason: NotEnoughLiveNodes { live_nodes: 4 } })
+    control plane has pending repairs (internal details: cockroach unsafe to shut down: not enough live nodes: 4 < 5)
+
+ServiceLacksRedundancy(Cockroachdb { reason: NotEnoughNodes })
+    control plane has pending repairs (internal details: cockroach unsafe to shut down: not enough nodes)
+
+ServiceLacksRedundancy(Cockroachdb { reason: UnderreplicatedRanges { n: 12 } })
+    control plane has pending repairs (internal details: cockroach unsafe to shut down: 12 > 0 underreplicated ranges)
+
+ServiceLacksRedundancy(BoundaryNtp { total_boundary_ntp_zones: 2, synchronized_count: 1 })
+    control plane has pending repairs (internal details: only 1/2 boundary NTP zones are synchronized; require at least 2)
+
+ServiceLacksRedundancy(InternalDns { total_internal_dns_zones: 3, synchronized_count: 2 })
+    control plane has pending repairs (internal details: only 2/3 internal DNS zones are synchronized; require at least 3)
+

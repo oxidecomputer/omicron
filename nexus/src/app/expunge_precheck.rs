@@ -13,6 +13,7 @@ use nexus_db_queries::context::OpContext;
 use nexus_types::external_api::expunge_precheck::ExpungePrecheck;
 use omicron_common::api::external::Error;
 
+mod control_plane;
 mod crucible;
 
 impl super::Nexus {
@@ -29,6 +30,13 @@ impl super::Nexus {
 
         let distributed_storage = crucible::check(opctx, datastore).await?;
 
-        Ok(ExpungePrecheck::new(distributed_storage))
+        let planner_latest = self.update_status.latest_planner();
+        // Clone the borrowed value to minimize lock hold time.
+        let inventory = self.inventory_load_rx().borrow().clone();
+        let control_plane =
+            control_plane::check(opctx, datastore, planner_latest, inventory)
+                .await;
+
+        Ok(ExpungePrecheck::new(distributed_storage, control_plane))
     }
 }

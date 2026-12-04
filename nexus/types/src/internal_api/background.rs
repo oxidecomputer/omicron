@@ -967,18 +967,40 @@ pub enum BlueprintPlannerLatest {
     /// the planner has not run since this Nexus started
     NotYetRun { time_created: DateTime<Utc> },
     /// the most recent planner activation succeeded
-    Succeeded { time_planned: DateTime<Utc>, report: Arc<PlanningReport> },
+    Succeeded {
+        time_planned: DateTime<Utc>,
+
+        /// id of the target blueprint after this planning run
+        ///
+        /// If the planner made a new blueprint the target, this is that
+        /// blueprint.  If the planner produced a blueprint that was equivalent
+        /// to the current target blueprint, then this is the current target
+        /// blueprint id.  In both cases, this represents the latest target
+        /// blueprint as of this planning run.
+        blueprint_id: BlueprintUuid,
+
+        /// planning report from the last planner run
+        ///
+        /// Intuitively, this goes with blueprint `blueprint_id`, but that's not
+        /// strictly true.  This is always the report from the blueprint that
+        /// the planner generated.  If that blueprint differed from its parent
+        /// (the target blueprint when the planner started), then `blueprint_id`
+        /// is the id of the new blueprint and this report is indeed the report
+        /// from generating that blueprint.  However, if the planner generated a
+        /// blueprint that was equivalent to the target blueprint, then
+        /// `blueprint_id` refers to that target blueprint but this planning
+        /// report refers to the second, equivalent blueprint.  The assumption
+        /// is that it's equivalent for most purposes because the blueprints
+        /// themselves are equivalent.
+        report: Arc<PlanningReport>,
+    },
     /// the most recent planner activation did not produce a usable plan
     Failed { time_planned: DateTime<Utc>, reason: PlannerFailure },
 }
 
 /// Why a planner activation did not produce a usable plan
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    test,
-    derive(strum::EnumDiscriminants),
-    strum_discriminants(derive(strum::EnumIter))
-)]
+#[derive(Clone, Debug, PartialEq, Eq, strum::EnumDiscriminants)]
+#[strum_discriminants(derive(strum::EnumIter))]
 pub enum PlannerFailure {
     /// automatic blueprint planning is disabled
     Disabled,
@@ -1055,13 +1077,18 @@ impl BlueprintPlannerLatest {
             // target (which should happen within seconds, since a new target
             // activates the planner).
             BlueprintPlannerStatus::LostRace { .. } => return,
-            BlueprintPlannerStatus::Unchanged { report, .. }
-            | BlueprintPlannerStatus::Targeted { report, .. } => {
-                BlueprintPlannerLatest::Succeeded {
-                    time_planned,
-                    report: Arc::clone(report),
-                }
+            BlueprintPlannerStatus::Unchanged {
+                parent_blueprint_id: blueprint_id,
+                report,
+                ..
             }
+            | BlueprintPlannerStatus::Targeted {
+                blueprint_id, report, ..
+            } => BlueprintPlannerLatest::Succeeded {
+                time_planned,
+                blueprint_id: *blueprint_id,
+                report: Arc::clone(report),
+            },
         };
     }
 }
@@ -2052,32 +2079,47 @@ mod test {
     #[test]
     fn test_planner_latest_succeeded() {
         let report = Arc::new(PlanningReport::new());
+        // For `Targeted`, the planned blueprint is the new target.  For
+        // `Unchanged`, it's the parent.
+        let targeted_id = BlueprintUuid::new_v4();
+        let unchanged_id = BlueprintUuid::new_v4();
         let cases = [
-            BlueprintPlannerStatus::Targeted {
-                parent_blueprint_id: BlueprintUuid::new_v4(),
-                blueprint_id: BlueprintUuid::new_v4(),
-                report: Arc::clone(&report),
-                blueprint_count: 1,
-                limit: 10,
-            },
-            BlueprintPlannerStatus::Unchanged {
-                parent_blueprint_id: BlueprintUuid::new_v4(),
-                report: Arc::clone(&report),
-                blueprint_count: 1,
-                limit: 10,
-            },
+            (
+                BlueprintPlannerStatus::Targeted {
+                    parent_blueprint_id: BlueprintUuid::new_v4(),
+                    blueprint_id: targeted_id,
+                    report: Arc::clone(&report),
+                    blueprint_count: 1,
+                    limit: 10,
+                },
+                targeted_id,
+            ),
+            (
+                BlueprintPlannerStatus::Unchanged {
+                    parent_blueprint_id: unchanged_id,
+                    report: Arc::clone(&report),
+                    blueprint_count: 1,
+                    limit: 10,
+                },
+                unchanged_id,
+            ),
         ];
-        for status in cases {
+        for (status, expected_blueprint_id) in cases {
             let time = Utc::now();
             let latest = recorded(time, &status);
             let BlueprintPlannerLatest::Succeeded {
                 time_planned,
+                blueprint_id,
                 report: latest_report,
             } = &latest
             else {
                 panic!("unexpected state after {status:?}: {latest:?}");
             };
             assert_eq!(*time_planned, time, "after {status:?}");
+            assert_eq!(
+                *blueprint_id, expected_blueprint_id,
+                "after {status:?}"
+            );
             assert!(Arc::ptr_eq(latest_report, &report), "after {status:?}");
             assert_eq!(latest.time_updated(), time);
             assert_eq!(
@@ -2144,8 +2186,11 @@ mod test {
         assert!(
             matches!(
                 &latest,
-                BlueprintPlannerLatest::Succeeded { time_planned, report }
-                    if *time_planned == time1 && Arc::ptr_eq(report, &report1)
+                BlueprintPlannerLatest::Succeeded {
+                    time_planned,
+                    report,
+                    ..
+                } if *time_planned == time1 && Arc::ptr_eq(report, &report1)
             ),
             "{latest:?}"
         );

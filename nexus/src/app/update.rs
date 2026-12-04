@@ -100,6 +100,14 @@ impl UpdateStatusHandle {
     ) -> Self {
         Self { latest_blueprint, latest_planner }
     }
+
+    /// Returns the outcome of this Nexus's most recent planner activation
+    pub(crate) fn latest_planner(&self) -> BlueprintPlannerLatest {
+        // Return a clone so that callers don't have to deal with the watch
+        // channel's borrowed item's lifetime, nor the fact that the lock is
+        // held while the value remains borrowed.
+        self.latest_planner.borrow().clone()
+    }
 }
 
 /// Inputs used to decide, based on health checks of a subset of system
