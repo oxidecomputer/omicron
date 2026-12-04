@@ -77,6 +77,7 @@ use omicron_uuid_kinds::SiloUserUuid;
 use omicron_uuid_kinds::SledUuid;
 use omicron_uuid_kinds::ZpoolUuid;
 use sled_agent_types::inventory::NetworkInterface;
+use sled_agent_types::rack_init::rack_init_bootstore_generation;
 use slog_error_chain::InlineErrorChain;
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
@@ -1173,6 +1174,25 @@ impl DataStore {
                         })?;
                     }
 
+                    // Store the last bootstore generation written by RSS.
+                    Self::bootstore_keys_insert_conn(
+                        &conn,
+                        rack_id,
+                        NETWORK_KEY.into(),
+                        rack_init_bootstore_generation::RSS_FINAL as i64,
+                    )
+                    .await
+                    .map_err(|e| {
+                        error!(
+                            log,
+                            "Initializing Rack: Failed to set the initial \
+                             bootstore generation";
+                            InlineErrorChain::new(&e),
+                        );
+                        err.set(RackInitError::Database(e)).unwrap();
+                        DieselError::RollbackTransaction
+                    })?;
+
                     let rack = diesel::update(rack_dsl::rack)
                         .filter(rack_dsl::id.eq(to_db_typed_uuid(rack_id)))
                         .set((
@@ -1271,6 +1291,7 @@ mod test {
     use omicron_uuid_kinds::BlueprintUuid;
     use omicron_uuid_kinds::GenericUuid;
     use omicron_uuid_kinds::SledUuid;
+    use rack_init_bootstore_generation::RSS_FINAL;
     use sled_agent_types::inventory::WicketSshAuth;
     use slog::Logger;
     use std::collections::{BTreeMap, HashMap};
@@ -1428,7 +1449,7 @@ mod test {
                 &opctx,
                 rack.id(),
                 NETWORK_KEY.into(),
-                Some(expected),
+                expected,
             )
         };
 
@@ -1554,12 +1575,34 @@ mod test {
             .expect("Found no password hash");
         assert_eq!(hash.hash.0, rack_init.recovery_user_password_hash);
 
+        // The rack's last bootstore generation is `RSS_FINAL`.
+        let rack_id = rack_init.rack_id;
+        let rss_final = RSS_FINAL as i64;
+        let bump = |expected| {
+            datastore.try_bump_bootstore_generation(
+                &opctx,
+                rack_id,
+                NETWORK_KEY.into(),
+                expected,
+            )
+        };
+        assert_eq!(
+            bump(rss_final).await.unwrap(),
+            BootstoreGenerationBump::Bumped(rss_final + 1)
+        );
+
         // It should also be idempotent.
         let rack2 = datastore
             .rack_set_initialized(&opctx, rack_init)
             .await
             .expect("Failed to initialize rack");
         assert_eq!(rack.time_modified(), rack2.time_modified());
+
+        // Initializing again doesn't regress it.
+        assert_eq!(
+            bump(rss_final + 1).await.unwrap(),
+            BootstoreGenerationBump::Bumped(rss_final + 2)
+        );
 
         let dns_internal2 = datastore
             .dns_config_read(&opctx, DnsGroup::Internal)
