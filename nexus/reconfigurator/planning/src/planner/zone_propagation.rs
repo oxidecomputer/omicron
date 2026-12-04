@@ -17,7 +17,6 @@ use std::collections::BTreeMap;
 /// Describes how a zone's status differs between the blueprint and the sled
 /// inventory
 #[derive(Debug)]
-#[expect(dead_code)]
 pub struct ZonePropagationIncomplete<'a> {
     pub zone_id: OmicronZoneUuid,
     pub zone_kind: ZoneKind,
@@ -26,7 +25,6 @@ pub struct ZonePropagationIncomplete<'a> {
 
 /// Why a blueprint zone is not yet reflected in inventory
 #[derive(Debug)]
-#[expect(dead_code)]
 pub enum ZonePropagationStatus<'a> {
     /// The current blueprint and the sled inventory disagree about the image
     /// source for a zone.
