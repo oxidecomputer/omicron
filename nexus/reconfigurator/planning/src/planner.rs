@@ -91,9 +91,11 @@ use self::omicron_zone_placement::OmicronZonePlacement;
 use self::omicron_zone_placement::OmicronZonePlacementSledState;
 pub use self::rng::PlannerRng;
 pub use self::rng::SledPlannerRng;
-use self::zone_propagation::ZonePropagationIncomplete;
-use self::zone_propagation::zones_not_yet_propagated_to_inventory;
-pub(crate) use self::zone_safety::ZoneSafetyChecks;
+pub use self::zone_propagation::ZonePropagationIncomplete;
+pub use self::zone_propagation::ZonePropagationStatus;
+pub use self::zone_propagation::zones_not_yet_propagated_to_inventory;
+pub use self::zone_safety::ZoneSafetyChecks;
+pub use self::zone_safety::ZoneSafetyTargets;
 
 mod image_source;
 mod omicron_zone_placement;
@@ -234,9 +236,9 @@ impl<'a> Planner<'a> {
 
         // Compute set of sleds/zones that we shouldn't choose to shut down.
         let zone_safety_checks = ZoneSafetyChecks::new(
-            &self.blueprint,
+            self.blueprint.current_in_service_zones(),
             &self.inventory,
-            &self.input,
+            &ZoneSafetyTargets::from(self.input),
         );
 
         let mut noop_info =
