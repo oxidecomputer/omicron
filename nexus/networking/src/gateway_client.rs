@@ -314,14 +314,47 @@ impl GatewaysByRack {
         self.by_rack.into_iter()
     }
 
-    /// Returns the rack ID that the gateway with the provided `addr` is in, or
-
     /// Borrows the set of resolved clients for which the rack ID is unknown,
     /// along with the last error encountered while trying to discover the rack
     /// ID.
     pub fn unknown(&self) -> &IdOrdMap<UnknownGateway> {
         &self.unknown
     }
+
+    /// Looks up the rack ID for the gateway with the provided `addr`. The
+    /// returned `GatewayDiscoveryResult` indicates whether the address
+    /// corresponds to a discovered gateway, and, if so, the rack ID of that
+    /// gateway.
+    pub fn rack_for_addr(
+        &self,
+        addr: SocketAddrV6,
+    ) -> GatewayDiscoveryResult<'_> {
+        // Do we have a discovered gateway with this address? If so, return its
+        // rack ID.
+        if let Some(rack_id) = self.rack_by_addr.get(&addr).copied() {
+            return GatewayDiscoveryResult::RackId(rack_id);
+        }
+
+        // Okay, we don't know its rack ID. But, is this a gateway we weren't
+        // able to learn the rack ID for?
+        if let Some(UnknownGateway { error, .. }) = self.unknown.get(&addr) {
+            return GatewayDiscoveryResult::RackIdUnknown(error);
+        }
+
+        // Guess not!
+        GatewayDiscoveryResult::NoSuchGateway
+    }
+}
+
+/// Return value of
+pub enum GatewayDiscoveryResult<'err> {
+    /// The DNS resolution did not return the provided address.
+    NoSuchGateway,
+    /// The address corresponds to a real gateway, but that gateway's rack ID
+    /// could not be determined.
+    RackIdUnknown(&'err RackIdError),
+    /// The address corresponds to a gateway for `rack_id`.
+    RackId(RackUuid),
 }
 
 #[derive(Debug)]
