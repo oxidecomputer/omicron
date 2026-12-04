@@ -12,8 +12,11 @@ use serde::{Deserialize, Serialize};
 ///
 /// If `ok` is `true`, no check found any risks. Otherwise, each check lists the
 /// risks that it found.
-// The fields are not `pub` so that code outside this crate can't construct a
-// value whose `ok` disagrees with the checks' risks.
+// We include an explicit `ok` field here so that clients have an easy way to
+// identify if all the prechecks passed.  But having a separate field for this
+// makes it possible to express an invalid object where `ok` doesn't match the
+// rest of the object.  We avoid this by keeping the fields non-`pub` and having
+// callers use `ExpungePrecheck::new()`, which computes it correctly.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ExpungePrecheck {
     /// Whether all checks passed
