@@ -214,15 +214,18 @@ pub mod inventory {
 
     pub use crate::v62::inventory::SledRegistrationInfo;
 
-    pub use crate::v65::inventory::InventoryDisk;
-
     pub use crate::v67::inventory::ConfigReconcilerInventory;
     pub use crate::v67::inventory::ConfigReconcilerInventoryStatus;
-    pub use crate::v67::inventory::Inventory;
     pub use crate::v67::inventory::OmicronSledConfig;
     pub use crate::v67::inventory::WicketSshAuth;
     pub use crate::v67::inventory::WicketSshAuthKind;
     pub use crate::v67::inventory::WicketSshAuthStatus;
+
+    pub use crate::v68::inventory::Inventory;
+    pub use crate::v68::inventory::InventoryDisk;
+    pub use crate::v68::inventory::NvmeHealth;
+    pub use crate::v68::inventory::NvmeHealthError;
+    pub use crate::v68::inventory::NvmeHealthErrorKind;
 
     pub use crate::impls::inventory::FmdHostCaseDisplay;
     pub use crate::impls::inventory::FmdInventoryDisplay;
