@@ -2,11 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use gateway_client::types::IgnitionCommand;
 use gateway_types::component::PowerState;
 use gateway_types::component::SpIdentifier;
 use gateway_types::component::SpType;
 use iddqd::IdHashMap;
 use iddqd::IdOrdMap;
+use nexus_types::sled_expunge::CubbyUnidentified;
+use nexus_types::sled_expunge::IgnitionCommandFailure;
 use omicron_common::backoff::{self, BackoffError};
 use omicron_common::http_client::internal_http_client;
 use omicron_uuid_kinds::RackUuid;
@@ -146,6 +149,19 @@ impl GatewayClient {
             serial_number: state.serial_number,
         };
         Ok(SpReading { baseboard_id, power_state: state.power_state })
+    }
+
+    /// Sends an Ignition power-off to the SP of type `sp_type` in slot `slot`
+    /// through this MGS.
+    pub async fn ignition_power_off(
+        &self,
+        sp_type: SpType,
+        slot: u16,
+    ) -> Result<(), GatewayIgnitionError> {
+        self.client
+            .ignition_command(&sp_type, slot, IgnitionCommand::PowerOff)
+            .await?;
+        Ok(())
     }
 }
 
@@ -404,6 +420,78 @@ impl From<GatewayClientError> for GatewaySpError {
             | GatewayClientError::UnexpectedResponse(_)
             | GatewayClientError::Custom(_) => {
                 GatewaySpError::MgsRequestFailed(error)
+            }
+        }
+    }
+}
+
+impl From<&GatewaySpError> for CubbyUnidentified {
+    fn from(error: &GatewaySpError) -> Self {
+        match error {
+            GatewaySpError::SpUnreachable(source) => {
+                CubbyUnidentified::SpUnreachable {
+                    error: InlineErrorChain::new(source).to_string(),
+                }
+            }
+            GatewaySpError::MgsRequestFailed(source) => {
+                CubbyUnidentified::MgsRequestFailed {
+                    error: InlineErrorChain::new(source).to_string(),
+                }
+            }
+        }
+    }
+}
+
+/// Why an Ignition request through MGS failed.
+///
+/// This has slightly different semantics from [`GatewaySpError`], because MGS
+/// sends Ignition requests to the SP on its own switch (which runs the Ignition
+/// controller), not to the target's SP.
+#[derive(Debug, thiserror::Error)]
+pub enum GatewayIgnitionError {
+    /// We reached MGS, but its request to its switch's SP failed.
+    #[error("request to the switch's SP failed")]
+    SwitchSpRequestFailed(#[source] GatewayClientError),
+    /// We were unable to reach MGS successfully.
+    #[error("MGS request failed")]
+    MgsRequestFailed(#[source] GatewayClientError),
+}
+
+impl From<GatewayClientError> for GatewayIgnitionError {
+    fn from(error: GatewayClientError) -> Self {
+        match &error {
+            GatewayClientError::ErrorResponse(response)
+                if response.error_code.as_deref()
+                    == Some("SpCommunicationFailed") =>
+            {
+                GatewayIgnitionError::SwitchSpRequestFailed(error)
+            }
+            GatewayClientError::ErrorResponse(_)
+            | GatewayClientError::InvalidRequest(_)
+            | GatewayClientError::CommunicationError(_)
+            | GatewayClientError::InvalidUpgrade(_)
+            | GatewayClientError::ResponseBodyError(_)
+            | GatewayClientError::InvalidResponsePayload(_, _)
+            | GatewayClientError::UnexpectedResponse(_)
+            | GatewayClientError::Custom(_) => {
+                GatewayIgnitionError::MgsRequestFailed(error)
+            }
+        }
+    }
+}
+
+impl From<&GatewayIgnitionError> for IgnitionCommandFailure {
+    fn from(error: &GatewayIgnitionError) -> Self {
+        match error {
+            GatewayIgnitionError::SwitchSpRequestFailed(source) => {
+                IgnitionCommandFailure::SwitchSpRequestFailed {
+                    error: InlineErrorChain::new(source).to_string(),
+                }
+            }
+            GatewayIgnitionError::MgsRequestFailed(source) => {
+                IgnitionCommandFailure::MgsRequestFailed {
+                    error: InlineErrorChain::new(source).to_string(),
+                }
             }
         }
     }
