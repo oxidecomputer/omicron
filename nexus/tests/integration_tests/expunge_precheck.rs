@@ -5,10 +5,7 @@
 //! Tests for the expunge precheck's control plane check
 //!
 //! Tests for the distributed storage check are with the Crucible replacement
-//! tests.  Tests for recovery from sled and disk expungement are unit tests in
-//! `nexus/src/app/expunge_precheck/control_plane.rs`.  Those use a simulated
-//! system because the test environment here does not have enough zones to
-//! satisfy the control plane check.
+//! tests.
 
 use crate::integration_tests::crucible_replacements::expunge_precheck_get;
 use nexus_test_utils::background::run_blueprint_planner;
@@ -23,6 +20,13 @@ use std::time::Duration;
 type ControlPlaneTestContext =
     nexus_test_utils::ControlPlaneTestContext<omicron_nexus::Server>;
 
+/// Integration smoke test for the control plane expunge precheck
+///
+/// The mechanics are tested more exhaustively by unit tests.  And we're limited
+/// in how much we can test because the stock test environment doesn't have
+/// enough zones to be considered healthy so this check always reports problems.
+/// Still, this checks that the check is wired up and works at least at the
+/// coarsest level.
 #[nexus_test]
 async fn test_expunge_precheck_control_plane(
     cptestctx: &ControlPlaneTestContext,

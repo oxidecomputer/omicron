@@ -778,12 +778,11 @@ impl DataStore {
     /// This should generally not be used in API handlers or other
     /// latency-sensitive contexts, but it can make sense in saga actions or
     /// background tasks.
-    // TODO-correctness We currently _do_ use this method in an API handler
+    // TODO-correctness We currently _do_ use this method in API handlers
     // (specifically, the "expunge precheck" endpoint). This is okay in a
-    // single-rack world because a rack has at most a few hundred physical
-    // disks, so one page is usually enough to fetch them all, but we should fix
-    // this before we add support for multirack (at which point this should
-    // have an `opctx.check_complex_operations_allowed()?` guard).
+    // single-rack world, since a rack can have at most 320 disks.  One page
+    // should be enough to fetch them all.  Even with 10 racks, this is only
+    // 3200 disks.  But this will be a scaling issue in much larger deployments.
     pub async fn physical_disk_list_all_batched(
         &self,
         opctx: &OpContext,

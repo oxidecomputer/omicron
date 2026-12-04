@@ -967,13 +967,29 @@ pub enum BlueprintPlannerLatest {
     /// the most recent planner activation succeeded
     Succeeded {
         time_planned: DateTime<Utc>,
-        /// id of the blueprint that the planner produced
+
+        /// id of the target blueprint after this planning run
         ///
         /// If the planner made a new blueprint the target, this is that
-        /// blueprint.  If the planner found nothing to change, this is the
-        /// parent blueprint, which is identical to the one the planner
-        /// produced.
+        /// blueprint.  If the planner produced a blueprint that was equivalent
+        /// to the current target blueprint, then this is the current target
+        /// blueprint id.  In both cases, this represents the latest target
+        /// blueprint as of this planning run.
         blueprint_id: BlueprintUuid,
+
+        /// planning report from the last planner run
+        ///
+        /// Intuitively, this goes with blueprint `blueprint_id`, but that's not
+        /// strictly true.  This is always the report from the blueprint that
+        /// the planner generated.  If that blueprint differed from its parent
+        /// (the target blueprint when the planner started), then `blueprint_id`
+        /// is the id of the new blueprint and this report is indeed the report
+        /// from generating that blueprint.  However, if the planner generated a
+        /// blueprint that was equivalent to the target blueprint, then
+        /// `blueprint_id` refers to that target blueprint but this planning
+        /// report refers to the second, equivalent blueprint.  The assumption
+        /// is that it's equivalent for most purposes because the blueprints
+        /// themselves are equivalent.
         report: Arc<PlanningReport>,
     },
     /// the most recent planner activation did not produce a usable plan

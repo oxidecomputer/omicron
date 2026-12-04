@@ -14,6 +14,38 @@ use sled_agent_types::inventory::OmicronZoneImageSource;
 use sled_agent_types::inventory::ZoneKind;
 use std::collections::BTreeMap;
 
+/// Describes how a zone's status differs between the blueprint and the sled
+/// inventory
+#[derive(Debug)]
+pub struct ZonePropagationIncomplete<'a> {
+    pub zone_id: OmicronZoneUuid,
+    pub zone_kind: ZoneKind,
+    pub reason: ZonePropagationStatus<'a>,
+}
+
+/// Why a blueprint zone is not yet reflected in inventory
+#[derive(Debug)]
+pub enum ZonePropagationStatus<'a> {
+    /// The current blueprint and the sled inventory disagree about the image
+    /// source for a zone.
+    ///
+    /// This can mean that the sled inventory is out-of-date, or that a
+    /// different blueprint has been applied.
+    ImageSourceMismatch {
+        bp_image_source: &'a BlueprintZoneImageSource,
+        inv_image_source: &'a OmicronZoneImageSource,
+    },
+    /// Although this zone appears in the blueprint, it does not exist on the
+    /// sled's inventory.
+    MissingInInventory { bp_image_source: &'a BlueprintZoneImageSource },
+    /// The last reconciliation attempt for this zone failed.
+    ReconciliationError {
+        bp_image_source: &'a BlueprintZoneImageSource,
+        inv_image_source: &'a OmicronZoneImageSource,
+        message: &'a str,
+    },
+}
+
 /// Returns the given blueprint zones that are not yet reflected in the latest
 /// reconciliation result in inventory
 ///
@@ -78,36 +110,4 @@ pub fn zones_not_yet_propagated_to_inventory<'a>(
             })
         })
         .collect()
-}
-
-/// Describes how a zone's status differs between the blueprint and the sled
-/// inventory
-#[derive(Debug)]
-pub struct ZonePropagationIncomplete<'a> {
-    pub zone_id: OmicronZoneUuid,
-    pub zone_kind: ZoneKind,
-    pub reason: ZonePropagationStatus<'a>,
-}
-
-/// Why a blueprint zone is not yet reflected in inventory
-#[derive(Debug)]
-pub enum ZonePropagationStatus<'a> {
-    /// The current blueprint and the sled inventory disagree about the image
-    /// source for a zone.
-    ///
-    /// This can mean that the sled inventory is out-of-date, or that a
-    /// different blueprint has been applied.
-    ImageSourceMismatch {
-        bp_image_source: &'a BlueprintZoneImageSource,
-        inv_image_source: &'a OmicronZoneImageSource,
-    },
-    /// Although this zone appears in the blueprint, it does not exist on the
-    /// sled's inventory.
-    MissingInInventory { bp_image_source: &'a BlueprintZoneImageSource },
-    /// The last reconciliation attempt for this zone failed.
-    ReconciliationError {
-        bp_image_source: &'a BlueprintZoneImageSource,
-        inv_image_source: &'a OmicronZoneImageSource,
-        message: &'a str,
-    },
 }
