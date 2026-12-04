@@ -41,8 +41,10 @@ pub fn decide_tq(status: SledTqRemovalStatus, age: TimeDelta) -> TqDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use omicron_uuid_kinds::RackUuid;
     use sled_hardware_types::BaseboardId;
     use std::collections::BTreeSet;
+    use trust_quorum_types::types::Epoch;
 
     struct TqCase {
         description: &'static str,
@@ -54,6 +56,10 @@ mod tests {
     #[test]
     fn test_sled_expunge_decide_tq() {
         let preparing = SledTqRemovalPreparing {
+            rack_id: RackUuid::from_u128(
+                0x1b2b4c4f_42a5_4e3c_8b28_a1c1f2f3a0b1,
+            ),
+            epoch: Epoch(2),
             coordinator: BaseboardId {
                 part_number: "913-0000019".to_string(),
                 serial_number: "BRM42220001".to_string(),

@@ -3662,6 +3662,8 @@ mod tests {
             2,
             SledTqRemovalStatusOutcome::Status(
                 SledTqRemovalStatus::RemovalPreparing(SledTqRemovalPreparing {
+                    rack_id: config.rack_id,
+                    epoch: config.epoch,
                     coordinator: config.coordinator.clone(),
                     min_acks: usize::from(config.threshold.0)
                         + usize::from(config.commit_crash_tolerance),

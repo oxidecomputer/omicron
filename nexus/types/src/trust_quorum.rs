@@ -462,6 +462,8 @@ pub enum SledTqRemovalStatus {
 /// Information about a TQ removal in the `Preparing` state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SledTqRemovalPreparing {
+    pub rack_id: RackUuid,
+    pub epoch: Epoch,
     pub coordinator: BaseboardId,
     /// How many members must acknowledge the new configuration before TQ can
     /// move past Preparing (K + Z, i.e., threshold plus commit crash
@@ -493,6 +495,8 @@ impl SledTqRemovalStatus {
                     }
                 }
                 Self::RemovalPreparing(SledTqRemovalPreparing {
+                    rack_id: removal_config.rack_id,
+                    epoch: removal_config.epoch,
                     coordinator: removal_config.coordinator.clone(),
                     min_acks: usize::from(removal_config.threshold.0)
                         + usize::from(removal_config.commit_crash_tolerance),

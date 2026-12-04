@@ -226,7 +226,9 @@ impl SledExpunge {
                         opctx,
                         log,
                         request,
-                        InvariantViolationReason::RemovalConfigMissing,
+                        InvariantViolationReason::TqRemovalConfigMissing {
+                            tq_epoch: request.tq_epoch,
+                        },
                     )
                     .await,
                 );
@@ -287,7 +289,7 @@ impl SledExpunge {
         request: &SledExpungeRequest,
         attention: NeedsAttention,
     ) -> SledExpungeRequestActivity {
-        let last_error = attention.render(request.rack_id, request.tq_epoch);
+        let last_error = attention.render();
         // Skip the write when the message hasn't changed, so that
         // `time_modified` indicates when the request last changed.
         if request.state.last_error() == Some(last_error.as_str()) {
@@ -351,7 +353,7 @@ impl SledExpunge {
         request: &SledExpungeRequest,
         reason: InvariantViolationReason,
     ) -> SledExpungeRequestActivity {
-        let reason = reason.render(request.tq_epoch);
+        let reason = reason.render();
         let result = self
             .datastore
             .sled_expunge_request_record_invariant_violation(
@@ -666,8 +668,8 @@ mod tests {
         else {
             panic!("the version 2 removal is preparing");
         };
-        let stuck_text = NeedsAttention::RemovalStuckPreparing(preparing)
-            .render(rack.rack_id, Epoch(2));
+        let stuck_text =
+            NeedsAttention::RemovalStuckPreparing(preparing).render();
         assert_eq!(
             task.actually_activate(db.opctx(), threshold_at).await,
             SledExpungeStatus::Listed {
@@ -871,8 +873,10 @@ mod tests {
             .insert_unique(request_status(
                 &missing_config_request,
                 SledExpungeRequestActivity::InvariantViolation {
-                    reason: InvariantViolationReason::RemovalConfigMissing
-                        .render(Epoch(9)),
+                    reason: InvariantViolationReason::TqRemovalConfigMissing {
+                        tq_epoch: Epoch(9),
+                    }
+                    .render(),
                 },
             ))
             .expect("request IDs are unique");

@@ -4,7 +4,6 @@
 
 use crate::trust_quorum::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
 use nexus_types::trust_quorum::SledTqRemovalPreparing;
-use omicron_uuid_kinds::RackUuid;
 use swrite::SWrite;
 use swrite::swrite;
 use trust_quorum_types::types::Epoch;
@@ -16,10 +15,12 @@ pub enum NeedsAttention {
 
 impl NeedsAttention {
     /// Renders the operator-facing `last_error` text for this reason.
-    pub fn render(&self, rack_id: RackUuid, tq_epoch: Epoch) -> String {
+    pub fn render(&self) -> String {
         match self {
             NeedsAttention::RemovalStuckPreparing(preparing) => {
                 let SledTqRemovalPreparing {
+                    rack_id,
+                    epoch: tq_epoch,
                     coordinator,
                     min_acks,
                     acknowledged,
@@ -58,18 +59,20 @@ impl NeedsAttention {
 /// Why a request was moved to the `invariant_violation` state.
 #[derive(Clone, Copy, Debug)]
 pub enum InvariantViolationReason {
-    RemovalConfigMissing,
+    TqRemovalConfigMissing { tq_epoch: Epoch },
 }
 
 impl InvariantViolationReason {
     /// Renders the operator-facing `stop_reason` text for this reason.
-    pub fn render(self, tq_epoch: Epoch) -> String {
+    pub fn render(self) -> String {
         match self {
-            InvariantViolationReason::RemovalConfigMissing => format!(
-                "This request's rack membership change (version {tq_epoch}) \
+            InvariantViolationReason::TqRemovalConfigMissing { tq_epoch } => {
+                format!(
+                    "This request's rack membership change (version {tq_epoch}) \
                  could not be found, so the sled was not expunged. \
                  Contact Oxide support."
-            ),
+                )
+            }
         }
     }
 }
@@ -77,6 +80,7 @@ impl InvariantViolationReason {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use omicron_uuid_kinds::RackUuid;
     use sled_hardware_types::BaseboardId;
     use std::collections::BTreeSet;
     use swrite::swriteln;
@@ -90,6 +94,8 @@ mod tests {
             (
                 "a removal that some members have not acknowledged",
                 NeedsAttention::RemovalStuckPreparing(SledTqRemovalPreparing {
+                    rack_id,
+                    epoch: tq_epoch,
                     coordinator: BaseboardId {
                         part_number: "913-0000019".to_string(),
                         serial_number: "BRM42220001".to_string(),
@@ -114,6 +120,8 @@ mod tests {
             (
                 "a removal that every member has acknowledged",
                 NeedsAttention::RemovalStuckPreparing(SledTqRemovalPreparing {
+                    rack_id,
+                    epoch: tq_epoch,
                     coordinator: BaseboardId {
                         part_number: "913-0000019".to_string(),
                         serial_number: "BRM42220001".to_string(),
@@ -141,14 +149,15 @@ mod tests {
         let mut out = String::new();
         for (description, attention) in attention {
             swriteln!(out, "{description}:");
-            swriteln!(out, "  {}", attention.render(rack_id, tq_epoch));
+            swriteln!(out, "  {}", attention.render());
             swriteln!(out);
         }
         swriteln!(out, "a missing removal configuration:");
         swriteln!(
             out,
             "  {}",
-            InvariantViolationReason::RemovalConfigMissing.render(tq_epoch),
+            InvariantViolationReason::TqRemovalConfigMissing { tq_epoch }
+                .render(),
         );
 
         expectorate::assert_contents("tests/output/messages.txt", &out);
