@@ -73,6 +73,7 @@ pub struct Cs1184SubCommand {
 
 #[derive(Clone, Debug, Subcommand)]
 pub enum Cs1184Args {
+    /// Detect instances of this specific type of corruption
     Detect,
 
     /// Automatically garbage collect all orphaned allocations that can easily
@@ -94,8 +95,11 @@ pub struct Cs1321SubCommand {
 
 #[derive(Clone, Debug, Subcommand)]
 pub enum Cs1321Args {
+    /// Detect instances of this specific type of corruption
     Detect,
 
+    /// Automatically garbage collect all "zombie" allocations (where a disk was
+    /// deleted but the associated local storage allocation still exists)
     GarbageCollectAuto,
 }
 
