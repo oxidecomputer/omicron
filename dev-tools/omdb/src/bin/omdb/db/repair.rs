@@ -75,10 +75,6 @@ pub struct Cs1184SubCommand {
 pub enum Cs1184Args {
     Detect,
 
-    /// Automatically garbage collect all orphaned allocations that were
-    /// definitely never used with instances
-    GarbageCollectNeverUsed,
-
     /// Automatically garbage collect all orphaned allocations that can easily
     /// be dealt with.
     GarbageCollectAuto,
@@ -119,16 +115,6 @@ impl RepairDbArgs {
             RepairDbCommands::Cs1184(Cs1184SubCommand {
                 command: Cs1184Args::Detect,
             }) => cmd_repair_db_cs1184_detect(datastore, log).await,
-
-            RepairDbCommands::Cs1184(Cs1184SubCommand {
-                command: Cs1184Args::GarbageCollectNeverUsed,
-            }) => {
-                let token = omdb.check_allow_destructive()?;
-                cmd_repair_db_cs1184_gc_never_used_allocations(
-                    datastore, log, token,
-                )
-                .await
-            }
 
             RepairDbCommands::Cs1184(Cs1184SubCommand {
                 command: Cs1184Args::GarbageCollectAuto,
@@ -257,18 +243,6 @@ async fn cmd_repair_db_cs1184_detect(
     }
 
     bail!("orphaned local storage allocations found")
-}
-
-async fn cmd_repair_db_cs1184_gc_never_used_allocations(
-    datastore: &Arc<DataStore>,
-    log: &Logger,
-    token: DestructiveOperationToken,
-) -> Result<()> {
-    let issue =
-        cs1184::OrphanedLocalStorageAllocations::new(datastore.clone(), log)
-            .await;
-
-    issue.garbage_collect_never_used_allocations(token).await
 }
 
 async fn cmd_repair_db_cs1184_gc_auto(
