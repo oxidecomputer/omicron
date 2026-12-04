@@ -13,7 +13,6 @@ use parallel_task_set::ParallelTaskSet;
 use sled_agent_types::early_networking::SwitchSlot;
 use slog::{Logger, o};
 use slog_error_chain::InlineErrorChain;
-use std::collections::HashMap;
 use std::net::SocketAddrV6;
 use std::time::Duration;
 
@@ -141,6 +140,15 @@ impl iddqd::IdOrdItem for GatewayClient {
     iddqd::id_upcast!();
 }
 
+impl iddqd::IdHashItem for GatewayClient {
+    type Key<'k> = &'k SocketAddrV6;
+    fn key(&self) -> Self::Key<'_> {
+        &self.addr
+    }
+
+    iddqd::id_upcast!();
+}
+
 pub fn local_switch_slot(
     id: &SpIdentifier,
 ) -> Result<SwitchSlot, LocalSwitchSlotError> {
@@ -175,15 +183,6 @@ pub enum LocalSwitchSlotError {
 pub struct GatewaysByRack {
     by_rack: IdHashMap<RackGateways>,
     unknown: IdOrdMap<UnknownGateway>,
-    /// A map of gateway addresses to rack IDs. This is *mostly* used for
-    /// de-duplication in the case that DNS gives us the same address more than
-    /// once, but it also allows us to, given an IP address, determine what rack
-    /// that address would let us talk to. Which is maybe something someone
-    /// might have a use for, at some point?
-    ///
-    /// N.B. that this is only ever used for looking stuff up, and never
-    /// iterated over, so it need not be a BTreeMap.
-    rack_by_addr: HashMap<SocketAddrV6, RackUuid>,
 }
 
 impl GatewaysByRack {
@@ -191,8 +190,11 @@ impl GatewaysByRack {
         log: &Logger,
         resolver: &internal_dns_resolver::Resolver,
     ) -> Result<Self, anyhow::Error> {
-        let gateways =
-            GatewayClient::resolve_all_gateways(log, resolver).await?;
+        let gateways = GatewayClient::resolve_all_gateways(log, resolver)
+            .await?
+            // The DNS resolution may have returned the same gateway address
+            // multiple times, so de-duplicate them now.
+            .collect::<IdHashMap<_>>();
 
         // Now that we've resolved all the gateways, ask them what racks they
         // are part of. We'll do this in parallel, with a concurrency limit. The
@@ -201,7 +203,6 @@ impl GatewaysByRack {
         let mut this = Self {
             by_rack: IdHashMap::default(),
             unknown: IdOrdMap::default(),
-            rack_by_addr: HashMap::default(),
         };
         for gateway in gateways {
             let log = log.clone();
@@ -238,6 +239,10 @@ impl GatewaysByRack {
         Ok(this)
     }
 
+    /// Inserts the result of the attempt to discover the rack ID of a given
+    /// gateway client. Note that this function expects that multiple discovery
+    /// results are not inserted for the same gateway address, which is upheld
+    /// by `GatewaysByRack::resolve_all_gateways`.
     fn insert_discovery_result(
         &mut self,
         rack_id: Result<RackUuid, RackIdError>,
@@ -245,18 +250,6 @@ impl GatewaysByRack {
     ) {
         match rack_id {
             Ok(rack_id) => {
-                if self.rack_by_addr.insert(gateway.addr, rack_id).is_some() {
-                    // Oh, we already discovered the rack ID for this gateway
-                    // address. This could happen if the DNS lookup may have
-                    // returned this MGS address multiple times. Nothing else to
-                    // do here, in that case!
-                    return;
-                }
-                // Again, because we may have already resolved this address, we
-                // may have previously recorded that we *couldn't* discover the
-                // rack ID for this address. If we did so, un-record the error.
-                let _ = self.unknown.remove(&gateway.addr);
-
                 self.by_rack
                     .entry(&rack_id)
                     .or_insert_with(|| RackGateways {
@@ -267,15 +260,10 @@ impl GatewaysByRack {
                     .push(gateway);
             }
             Err(error) => {
-                // The DNS lookup may have returned this MGS address multiple
-                // times. If we have successfully determined the rack ID for
-                // this address, the error can be disregarded.
-                if !self.rack_by_addr.contains_key(&gateway.addr) {
-                    self.unknown.insert_overwrite(UnknownGateway {
-                        client: gateway,
-                        error,
-                    });
-                }
+                self.unknown.insert_overwrite(UnknownGateway {
+                    client: gateway,
+                    error,
+                });
             }
         }
     }
@@ -320,41 +308,6 @@ impl GatewaysByRack {
     pub fn unknown(&self) -> &IdOrdMap<UnknownGateway> {
         &self.unknown
     }
-
-    /// Looks up the rack ID for the gateway with the provided `addr`. The
-    /// returned `GatewayDiscoveryResult` indicates whether the address
-    /// corresponds to a discovered gateway, and, if so, the rack ID of that
-    /// gateway.
-    pub fn rack_for_addr(
-        &self,
-        addr: SocketAddrV6,
-    ) -> GatewayDiscoveryResult<'_> {
-        // Do we have a discovered gateway with this address? If so, return its
-        // rack ID.
-        if let Some(rack_id) = self.rack_by_addr.get(&addr).copied() {
-            return GatewayDiscoveryResult::RackId(rack_id);
-        }
-
-        // Okay, we don't know its rack ID. But, is this a gateway we weren't
-        // able to learn the rack ID for?
-        if let Some(UnknownGateway { error, .. }) = self.unknown.get(&addr) {
-            return GatewayDiscoveryResult::RackIdUnknown(error);
-        }
-
-        // Guess not!
-        GatewayDiscoveryResult::NoSuchGateway
-    }
-}
-
-/// Return value of
-pub enum GatewayDiscoveryResult<'err> {
-    /// The DNS resolution did not return the provided address.
-    NoSuchGateway,
-    /// The address corresponds to a real gateway, but that gateway's rack ID
-    /// could not be determined.
-    RackIdUnknown(&'err RackIdError),
-    /// The address corresponds to a gateway for `rack_id`.
-    RackId(RackUuid),
 }
 
 #[derive(Debug)]
