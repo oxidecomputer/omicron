@@ -113,8 +113,11 @@ impl super::Nexus {
         // hasn't rebooted, so if this call succeeds but we fail to get a
         // response back and the Nexus request is retried, we can still get a
         // success response back here and continue on:
-        match join_service_client.multirack_join_complete().await {
-            Ok(_) => (),
+        let bootstore_generation = match join_service_client
+            .multirack_join_complete()
+            .await
+        {
+            Ok(response) => response.into_inner().bootstore_generation,
             // The join service returns 409 Conflict if it has accepted a new
             // networking configuration but hasn't finished writing it to the
             // bootstore yet. This should resolve on its own, so tell the
@@ -127,10 +130,18 @@ impl super::Nexus {
                 ));
             }
             Err(err) => return Err(err.into()),
-        }
+        };
+        let bootstore_generation = i64::try_from(bootstore_generation)
+            .map_err(|_| {
+                Error::internal_error(&format!(
+                    "bootstore generation {bootstore_generation} from the \
+                     join service is too large"
+                ))
+            })?;
 
         // If we didn't error out on the call to the join service, we can now go
-        // ahead and write a new row to the rack table!
+        // ahead and write a new row to the rack table, along with the
+        // final bootstore generation written by the join service!
         let rack_subnet = Some(IpNetwork::from(Ipv6Network::from(
             discovered_rack.rack_subnet,
         )));
@@ -139,7 +150,9 @@ impl super::Nexus {
             initialized: true,
             rack_subnet,
         };
-        self.db_datastore.rack_insert(&opctx, &adopted_rack).await
+        self.db_datastore
+            .rack_insert_adopted(&opctx, &adopted_rack, bootstore_generation)
+            .await
     }
 
     pub(crate) async fn rack_lookup(
