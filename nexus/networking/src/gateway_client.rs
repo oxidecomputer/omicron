@@ -13,6 +13,7 @@ use parallel_task_set::ParallelTaskSet;
 use sled_agent_types::early_networking::SwitchSlot;
 use slog::{Logger, o};
 use slog_error_chain::InlineErrorChain;
+use std::collections::HashMap;
 use std::net::SocketAddrV6;
 use std::time::Duration;
 
@@ -174,6 +175,15 @@ pub enum LocalSwitchSlotError {
 pub struct GatewaysByRack {
     by_rack: IdHashMap<RackGateways>,
     unknown: IdOrdMap<UnknownGateway>,
+    /// A map of gateway addresses to rack IDs. This is *mostly* used for
+    /// de-duplication in the case that DNS gives us the same address more than
+    /// once, but it also allows us to, given an IP address, determine what rack
+    /// that address would let us talk to. Which is maybe something someone
+    /// might have a use for, at some point?
+    ///
+    /// N.B. that this is only ever used for looking stuff up, and never
+    /// iterated over, so it need not be a BTreeMap.
+    rack_by_addr: HashMap<SocketAddrV6, RackUuid>,
 }
 
 impl GatewaysByRack {
@@ -191,6 +201,7 @@ impl GatewaysByRack {
         let mut this = Self {
             by_rack: IdHashMap::default(),
             unknown: IdOrdMap::default(),
+            rack_by_addr: HashMap::default(),
         };
         for gateway in gateways {
             let log = log.clone();
@@ -234,38 +245,37 @@ impl GatewaysByRack {
     ) {
         match rack_id {
             Ok(rack_id) => {
-                let addr = gateway.addr;
-                let mut rack =
-                    self.by_rack.entry(&rack_id).or_insert_with(|| {
-                        RackGateways { rack_id, gateways: Vec::new() }
-                    });
-                let rack_gateways = &mut rack.gateways;
-                // The DNS lookup may have returned this MGS address multiple
-                // times, so only insert it if we don't already have a client
-                // for this address.
-                //
-                // If you're wondering why this is a `Vec` rather than a map,
-                // given that we look up things by address...well, recall that
-                // we expect there to only ever be a maximum of two unique
-                // gateway addresses per rack. The Vec is less indirection than
-                // a map, and a linear scan over a two-element array is probably
-                // faster, too!
-                if !rack_gateways.iter().any(|g| g.addr == addr) {
-                    rack_gateways.push(gateway);
+                if self.rack_by_addr.insert(gateway.addr, rack_id).is_some() {
+                    // Oh, we already discovered the rack ID for this gateway
+                    // address. This could happen if the DNS lookup may have
+                    // returned this MGS address multiple times. Nothing else to
+                    // do here, in that case!
+                    return;
                 }
-
                 // Again, because we may have already resolved this address, we
                 // may have previously recorded that we *couldn't* discover the
                 // rack ID for this address. If we did so, un-record the error.
-                let _ = self.unknown.remove(&addr);
+                let _ = self.unknown.remove(&gateway.addr);
+
+                self.by_rack
+                    .entry(&rack_id)
+                    .or_insert_with(|| RackGateways {
+                        rack_id,
+                        gateways: Vec::new(),
+                    })
+                    .gateways
+                    .push(gateway);
             }
             Err(error) => {
                 // The DNS lookup may have returned this MGS address multiple
-                // times, so we use `insert_overwrite` to de-duplicate errors.
-                self.unknown.insert_overwrite(UnknownGateway {
-                    client: gateway,
-                    error,
-                });
+                // times. If we have successfully determined the rack ID for
+                // this address, the error can be disregarded.
+                if !self.rack_by_addr.contains_key(&gateway.addr) {
+                    self.unknown.insert_overwrite(UnknownGateway {
+                        client: gateway,
+                        error,
+                    });
+                }
             }
         }
     }
@@ -303,6 +313,8 @@ impl GatewaysByRack {
     pub fn into_discovered(self) -> impl Iterator<Item = RackGateways> {
         self.by_rack.into_iter()
     }
+
+    /// Returns the rack ID that the gateway with the provided `addr` is in, or
 
     /// Borrows the set of resolved clients for which the rack ID is unknown,
     /// along with the last error encountered while trying to discover the rack
