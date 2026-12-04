@@ -4,7 +4,7 @@
 
 use crate::trust_quorum::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
 use nexus_types::internal_api::background::SledExpungePowerOffWait;
-use nexus_types::sled_expunge::CubbyUnidentified;
+use nexus_types::inventory::CubbyUnidentified;
 use nexus_types::sled_expunge::MgsPowerOffFailure;
 use nexus_types::trust_quorum::SledTqRemovalPreparing;
 use std::collections::BTreeSet;
@@ -92,11 +92,12 @@ fn write_power_off_wait(
     match wait {
         SledExpungePowerOffWait::NoMgs => write!(
             f,
-            "Nexus could not reach any management gateway for this sled's \
-             rack, so it cannot power the sled off. {KEEPS_RETRYING}"
+            "Nexus could not reach any management gateway for the rack \
+             this sled is in, so it cannot power the sled off. \
+             {KEEPS_RETRYING}"
         ),
         SledExpungePowerOffWait::NotPoweredOff {
-            slot,
+            slot: _,
             located: _,
             failed_attempts,
         } => {
@@ -104,7 +105,7 @@ fn write_power_off_wait(
                 .iter()
                 .map(|attempt| power_off_failure_text(&attempt.failure))
                 .collect();
-            write!(f, "Nexus could not power off this sled in cubby {slot} (")?;
+            write!(f, "Nexus could not power off this sled (")?;
             let mut sep = "";
             for failure in failures {
                 write!(f, "{sep}{failure}")?;
@@ -123,7 +124,7 @@ fn power_off_failure_text(failure: &MgsPowerOffFailure) -> &'static str {
     match failure {
         MgsPowerOffFailure::Unidentified {
             reason: CubbyUnidentified::MgsRequestFailed { error: _ },
-        } => "a management gateway's request for the sled's state failed",
+        } => "a request to a management gateway for the sled's state failed",
         MgsPowerOffFailure::Unidentified {
             reason: CubbyUnidentified::SpUnreachable { error: _ },
         } => {

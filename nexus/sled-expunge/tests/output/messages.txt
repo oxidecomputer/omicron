@@ -5,10 +5,10 @@ a removal that every member has acknowledged:
   The rack membership change that removes this sled (version 2) has stayed preparing for more than 10 minutes. It needs 3 acknowledgements to commit, and has 3 so far. The change's coordinator is 913-0000019:BRM42220001. To give up on this change, abort version 2 for rack 1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 with rack_membership_abort, and then submit a new expunge request for this sled.
 
 a power-off with no MGS for the rack:
-  Nexus could not reach any management gateway for this sled's rack, so it cannot power the sled off. Nexus will keep retrying.
+  Nexus could not reach any management gateway for the rack this sled is in, so it cannot power the sled off. Nexus will keep retrying.
 
 a power-off that failed in every way, with repeats:
-  Nexus could not power off this sled in cubby 3 (a management gateway could not reach the sled's service processor; a management gateway did not confirm the power-off; a management gateway found another baseboard in the cubby; a management gateway's request for the sled's state failed). Nexus will keep retrying.
+  Nexus could not power off this sled (a management gateway could not reach the sled's service processor; a management gateway did not confirm the power-off; a management gateway found another baseboard in the cubby; a request to a management gateway for the sled's state failed). Nexus will keep retrying.
 
 a power-off with no recorded cubby:
   This sled was not found when the request was created, so Nexus does not know which cubby to power off.

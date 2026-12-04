@@ -71,7 +71,7 @@ mod tests {
     use super::*;
     use iddqd::id_ord_map;
     use nexus_types::internal_api::background::SledExpungeMgsPowerOffFailure;
-    use nexus_types::sled_expunge::CubbyUnidentified;
+    use nexus_types::inventory::CubbyUnidentified;
     use nexus_types::sled_expunge::MgsPowerOffFailure;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
     use std::net::Ipv6Addr;

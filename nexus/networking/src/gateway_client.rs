@@ -2,10 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use gateway_client::types::IgnitionCommand;
 use gateway_types::component::PowerState;
 use gateway_types::component::SpIdentifier;
 use gateway_types::component::SpType;
 use nexus_types::inventory::CubbyUnidentified;
+use nexus_types::sled_expunge::MgsPowerOffFailure;
 use omicron_common::backoff::{self, BackoffError};
 use omicron_common::http_client::internal_http_client;
 use omicron_uuid_kinds::RackUuid;
@@ -161,6 +163,43 @@ impl GatewayClient {
             serial_number: state.serial_number,
         };
         Ok(SledCubbyReading { baseboard_id, power_state: state.power_state })
+    }
+
+    /// Sends an ignition power-off to the sled in sled cubby `slot` through
+    /// this MGS.
+    ///
+    /// On success, the cubby's power is already cut.
+    pub async fn ignition_power_off_sled(
+        &self,
+        log: &Logger,
+        slot: u16,
+    ) -> Result<(), MgsPowerOffFailure> {
+        match self
+            .client
+            .ignition_command(&SpType::Sled, slot, IgnitionCommand::PowerOff)
+            .await
+        {
+            Ok(_) => {
+                info!(
+                    log,
+                    "powered off sled through ignition";
+                    "mgs_addr" => %self.addr,
+                    "slot" => slot,
+                );
+                Ok(())
+            }
+            Err(error) => {
+                let error = InlineErrorChain::new(&error).to_string();
+                warn!(
+                    log,
+                    "failed to power off sled through ignition";
+                    "mgs_addr" => %self.addr,
+                    "slot" => slot,
+                    "error" => &error,
+                );
+                Err(MgsPowerOffFailure::IgnitionPowerOffFailed { error })
+            }
+        }
     }
 }
 

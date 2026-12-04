@@ -22,8 +22,6 @@ use nexus_db_queries::db::datastore::SledExpungeRequestUpdateOutcome;
 use nexus_db_queries::db::datastore::SledTqRemovalStatusOutcome;
 use nexus_networking::GatewaysByRack;
 use nexus_networking::RackGateways;
-use nexus_networking::SledCubbyReading;
-use nexus_networking::ignition_power_off_sled_cubby;
 use nexus_sled_expunge::AtRecordedCubby;
 use nexus_sled_expunge::InvariantViolationReason;
 use nexus_sled_expunge::MgsPowerOffAction;
@@ -911,16 +909,14 @@ impl RackMgs {
             // because moving a sled inherently involves cutting its power
             // anyway, and at this point the trust quorum reconfiguration that
             // removes the sled is past `Preparing`.
-            let failure = match SledCubbyReading::read(log, mgs, slot).await {
+            let failure = match mgs.read_sled_cubby(log, slot).await {
                 Ok(baseboard) => match MgsPowerOffAction::for_baseboard(
                     target,
                     baseboard.baseboard_id,
                     baseboard.power_state,
                 ) {
                     MgsPowerOffAction::SendPowerOff => {
-                        match ignition_power_off_sled_cubby(log, mgs, slot)
-                            .await
-                        {
+                        match mgs.ignition_power_off_sled(log, slot).await {
                             Ok(()) => {
                                 return PowerOffAtSlotOutcome::PoweredDown(
                                     SledPoweredDown::PoweredOff {
@@ -1059,7 +1055,7 @@ mod tests {
     use nexus_db_queries::db::pub_test_utils::trust_quorum::TrustQuorumConfigDriver;
     use nexus_networking::GatewayClient;
     use nexus_sled_expunge::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
-    use nexus_types::sled_expunge::CubbyUnidentified;
+    use nexus_types::inventory::CubbyUnidentified;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
     use nexus_types::sled_expunge::SledExpungePowerOff;
     use nexus_types::sled_expunge::SledExpungeRecordedCubby;
