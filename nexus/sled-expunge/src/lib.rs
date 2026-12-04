@@ -12,4 +12,3 @@ pub use messages::InvariantViolationReason;
 pub use messages::NeedsAttention;
 pub use trust_quorum::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
 pub use trust_quorum::TqDecision;
-pub use trust_quorum::decide_tq;

@@ -20,7 +20,6 @@ use nexus_db_queries::db::datastore::SledTqRemovalStatusOutcome;
 use nexus_sled_expunge::InvariantViolationReason;
 use nexus_sled_expunge::NeedsAttention;
 use nexus_sled_expunge::TqDecision;
-use nexus_sled_expunge::decide_tq;
 use nexus_types::internal_api::background::SledExpungeRequestActivity;
 use nexus_types::internal_api::background::SledExpungeRequestStatus;
 use nexus_types::internal_api::background::SledExpungeStatus;
@@ -39,8 +38,6 @@ use slog_error_chain::InlineErrorChain;
 use std::sync::Arc;
 
 /// Maximum concurrency for requests driven at once.
-///
-/// Requests are driven concurrently up to this limit.
 const MAX_CONCURRENT_REQUESTS: usize = 16;
 
 pub struct SledExpunge {
@@ -86,7 +83,20 @@ impl SledExpunge {
         SledExpungeStatus::Listed { requests }
     }
 
-    /// Runs one activation's trust quorum pass.
+    /// Runs one activation's passes over the listed requests.
+    ///
+    /// Why is this structured as a set of passes as opposed to a single actor
+    /// per request? For a couple of different reasons:
+    ///
+    /// 1. We have to gather data (e.g., MGS state) between passes. This data
+    ///    is shared by all sleds being expunged in a single rack, and this way
+    ///    we can limit MGS reads to one per activation.
+    ///
+    /// 2. We make it so that an MGS read to double-check the baseboard in a
+    ///    particular cubby always comes after we're past TQ removal for that
+    ///    sled. Doing all TQ removals in one pass, then all MGS reads after
+    ///    that, ensures that we never work on data read before we've
+    ///    finished TQ removal for that sled.
     async fn run_passes(
         &self,
         opctx: &OpContext,
@@ -107,7 +117,7 @@ impl SledExpunge {
                 SledExpungeRequestStateKind::PoweringOff
                 | SledExpungeRequestStateKind::Expunging => {
                     statuses
-                        .insert_unique(request_status(
+                        .insert_unique(SledExpungeRequestStatus::new(
                             &request,
                             SledExpungeRequestActivity::NotDrivenYet,
                         ))
@@ -148,58 +158,18 @@ impl SledExpunge {
         opctx: &OpContext,
         waiting: Vec<SledExpungeRequest>,
         now: DateTime<Utc>,
-    ) -> IdOrdMap<SledExpungeRequestStatus> {
-        let statuses = stream::iter(waiting)
-            .map(|request| self.check_tq_removal_status(opctx, request, now))
+    ) -> Vec<SledExpungeRequestStatus> {
+        stream::iter(waiting)
+            .map(|request| async move {
+                let log = request_log(&opctx.log, &request);
+                let activity = self
+                    .drive_waiting_for_trust_quorum(opctx, &log, &request, now)
+                    .await;
+                SledExpungeRequestStatus::new(&request, activity)
+            })
             .buffer_unordered(MAX_CONCURRENT_REQUESTS)
-            .collect::<Vec<_>>()
-            .await;
-        IdOrdMap::from_iter_unique(statuses)
-            .expect("requests have unique request IDs")
-    }
-
-    /// Checks a single expunge request's TQ removal status.
-    async fn check_tq_removal_status(
-        &self,
-        opctx: &OpContext,
-        request: SledExpungeRequest,
-        now: DateTime<Utc>,
-    ) -> SledExpungeRequestStatus {
-        let log = &request_log(&opctx.log, &request);
-        match self
-            .drive_waiting_for_trust_quorum(opctx, log, &request, now)
+            .collect()
             .await
-        {
-            WaitingRequestOutcome::AdvancedToPoweringOff(powering_off) => {
-                match powering_off.state.kind() {
-                    SledExpungeRequestStateKind::PoweringOff => request_status(
-                        &request,
-                        SledExpungeRequestActivity::AdvancedToPoweringOff,
-                    ),
-                    // The advance's compare-and-swap can only return a
-                    // `powering_off` row, so any other state means there is a
-                    // bug in it.
-                    state @ (SledExpungeRequestStateKind::WaitingForTrustQuorum
-                    | SledExpungeRequestStateKind::Expunging
-                    | SledExpungeRequestStateKind::Done
-                    | SledExpungeRequestStateKind::Aborted
-                    | SledExpungeRequestStateKind::InvariantViolation) => {
-                        internal_error_status(
-                            log,
-                            &request,
-                            "advancing to powering_off",
-                            format!(
-                                "the advance to powering_off returned the \
-                                 request in state {state}",
-                            ),
-                        )
-                    }
-                }
-            }
-            WaitingRequestOutcome::Stopped(activity) => {
-                request_status(&request, activity)
-            }
-        }
     }
 
     async fn drive_waiting_for_trust_quorum(
@@ -208,7 +178,7 @@ impl SledExpunge {
         log: &Logger,
         request: &SledExpungeRequest,
         now: DateTime<Utc>,
-    ) -> WaitingRequestOutcome {
+    ) -> SledExpungeRequestActivity {
         let status = match self
             .datastore
             .sled_expunge_request_tq_removal_status(opctx, request)
@@ -221,8 +191,8 @@ impl SledExpunge {
                     "no trust quorum configuration exists at the request's \
                      removal epoch"
                 );
-                return WaitingRequestOutcome::Stopped(
-                    self.record_invariant_violation(
+                return self
+                    .record_invariant_violation(
                         opctx,
                         log,
                         request,
@@ -230,36 +200,36 @@ impl SledExpunge {
                             tq_epoch: request.tq_epoch,
                         },
                     )
-                    .await,
-                );
+                    .await;
             }
             Err(error) => {
-                return WaitingRequestOutcome::Stopped(step_failed_activity(
+                return step_failed_activity(
                     log,
                     "checking the trust quorum removal status",
                     &error,
-                ));
+                );
             }
         };
-        let activity = match decide_tq(status, now - request.time_created) {
+        match TqDecision::for_status(status, now - request.time_created) {
             TqDecision::AdvanceToPoweringOff => {
                 let result = self
                     .datastore
                     .sled_expunge_request_to_powering_off(opctx, request)
                     .await;
-                match require_updated(log, "advancing to powering_off", result)
-                {
-                    Ok(powering_off) => {
+                match WriteOutcome::new(
+                    log,
+                    "advancing to powering_off",
+                    result,
+                ) {
+                    WriteOutcome::Updated(_) => {
                         info!(
                             log,
                             "trust quorum removed the sled; advanced the \
                              request to powering_off"
                         );
-                        return WaitingRequestOutcome::AdvancedToPoweringOff(
-                            powering_off,
-                        );
+                        SledExpungeRequestActivity::AdvancedToPoweringOff
                     }
-                    Err(activity) => activity,
+                    WriteOutcome::Stopped(activity) => activity,
                 }
             }
             TqDecision::Wait => {
@@ -276,10 +246,24 @@ impl SledExpunge {
                 .await
             }
             TqDecision::Abort { reason } => {
-                self.abort(opctx, log, request, reason).await
+                let result = self
+                    .datastore
+                    .sled_expunge_request_abort(opctx, request, reason.clone())
+                    .await;
+                match WriteOutcome::new(log, "aborting the request", result) {
+                    WriteOutcome::Updated(_) => {
+                        info!(
+                            log,
+                            "the rack membership change that removes the sled \
+                             was aborted; aborted the sled expunge request";
+                            "reason" => &reason,
+                        );
+                        SledExpungeRequestActivity::Aborted { reason }
+                    }
+                    WriteOutcome::Stopped(activity) => activity,
+                }
             }
-        };
-        WaitingRequestOutcome::Stopped(activity)
+        }
     }
 
     async fn set_last_error(
@@ -308,8 +292,8 @@ impl SledExpunge {
                 last_error.clone(),
             )
             .await;
-        match require_updated(log, "setting last_error", result) {
-            Ok(_) => {
+        match WriteOutcome::new(log, "setting last_error", result) {
+            WriteOutcome::Updated(_) => {
                 warn!(
                     log,
                     "sled expunge request needs attention";
@@ -317,32 +301,7 @@ impl SledExpunge {
                 );
                 SledExpungeRequestActivity::RemovalStuck { last_error }
             }
-            Err(activity) => activity,
-        }
-    }
-
-    async fn abort(
-        &self,
-        opctx: &OpContext,
-        log: &Logger,
-        request: &SledExpungeRequest,
-        reason: String,
-    ) -> SledExpungeRequestActivity {
-        let result = self
-            .datastore
-            .sled_expunge_request_abort(opctx, request, reason.clone())
-            .await;
-        match require_updated(log, "aborting the request", result) {
-            Ok(_) => {
-                info!(
-                    log,
-                    "the rack membership change that removes the sled was \
-                     aborted; aborted the sled expunge request";
-                    "reason" => &reason,
-                );
-                SledExpungeRequestActivity::Aborted { reason }
-            }
-            Err(activity) => activity,
+            WriteOutcome::Stopped(activity) => activity,
         }
     }
 
@@ -362,8 +321,9 @@ impl SledExpunge {
                 reason.clone(),
             )
             .await;
-        match require_updated(log, "recording an invariant violation", result) {
-            Ok(_) => {
+        match WriteOutcome::new(log, "recording an invariant violation", result)
+        {
+            WriteOutcome::Updated(_) => {
                 error!(
                     log,
                     "recorded an invariant violation for the sled expunge \
@@ -372,7 +332,7 @@ impl SledExpunge {
                 );
                 SledExpungeRequestActivity::InvariantViolation { reason }
             }
-            Err(activity) => activity,
+            WriteOutcome::Stopped(activity) => activity,
         }
     }
 }
@@ -395,11 +355,6 @@ impl BackgroundTask for SledExpunge {
     }
 }
 
-enum WaitingRequestOutcome {
-    AdvancedToPoweringOff(SledExpungeRequest),
-    Stopped(SledExpungeRequestActivity),
-}
-
 fn request_log(log: &Logger, request: &SledExpungeRequest) -> Logger {
     log.new(o!(
         "sled_expunge_request_id" => request.id.to_string(),
@@ -417,33 +372,35 @@ fn internal_error_status(
 ) -> SledExpungeRequestStatus {
     let activity =
         step_failed_activity(log, step, &Error::internal_error(message));
-    request_status(request, activity)
+    SledExpungeRequestStatus::new(request, activity)
 }
 
-fn request_status(
-    request: &SledExpungeRequest,
-    activity: SledExpungeRequestActivity,
-) -> SledExpungeRequestStatus {
-    SledExpungeRequestStatus {
-        request_id: request.id,
-        sled_id: request.sled_id,
-        baseboard_id: request.baseboard_id.clone(),
-        state: request.state.kind(),
-        activity,
-    }
+/// The result of a compare-and-swap write to the database.
+enum WriteOutcome {
+    /// The row was updated successfully.
+    Updated(SledExpungeRequest),
+    /// The row was not updated, either because it was stale or due to a
+    /// miscellaneous error like a database error.
+    Stopped(SledExpungeRequestActivity),
 }
 
-fn require_updated(
-    log: &Logger,
-    step: &str,
-    result: Result<SledExpungeRequestUpdateOutcome, Error>,
-) -> Result<SledExpungeRequest, SledExpungeRequestActivity> {
-    match result {
-        Ok(SledExpungeRequestUpdateOutcome::Updated { request }) => Ok(request),
-        Ok(SledExpungeRequestUpdateOutcome::Stale { current }) => {
-            Err(stale_activity(log, step, &current))
+impl WriteOutcome {
+    fn new(
+        log: &Logger,
+        step: &str,
+        result: Result<SledExpungeRequestUpdateOutcome, Error>,
+    ) -> Self {
+        match result {
+            Ok(SledExpungeRequestUpdateOutcome::Updated { request }) => {
+                Self::Updated(request)
+            }
+            Ok(SledExpungeRequestUpdateOutcome::Stale { current }) => {
+                Self::Stopped(stale_activity(log, step, &current))
+            }
+            Err(error) => {
+                Self::Stopped(step_failed_activity(log, step, &error))
+            }
         }
-        Err(error) => Err(step_failed_activity(log, step, &error)),
     }
 }
 
@@ -645,7 +602,7 @@ mod tests {
             .await,
             SledExpungeStatus::Listed {
                 requests: id_ord_map! {
-                    request_status(
+                    SledExpungeRequestStatus::new(
                         &request,
                         SledExpungeRequestActivity::RemovalPreparing,
                     ),
@@ -674,7 +631,7 @@ mod tests {
             task.actually_activate(db.opctx(), threshold_at).await,
             SledExpungeStatus::Listed {
                 requests: id_ord_map! {
-                    request_status(
+                    SledExpungeRequestStatus::new(
                         &request,
                         SledExpungeRequestActivity::RemovalStuck {
                             last_error: stuck_text.clone(),
@@ -708,7 +665,7 @@ mod tests {
             task.actually_activate(db.opctx(), threshold_at).await,
             SledExpungeStatus::Listed {
                 requests: id_ord_map! {
-                    request_status(
+                    SledExpungeRequestStatus::new(
                         &stuck,
                         SledExpungeRequestActivity::RemovalStuck {
                             last_error: stuck_text,
@@ -732,7 +689,7 @@ mod tests {
             task.actually_activate(db.opctx(), threshold_at).await,
             SledExpungeStatus::Listed {
                 requests: id_ord_map! {
-                    request_status(
+                    SledExpungeRequestStatus::new(
                         &stuck,
                         SledExpungeRequestActivity::Aborted {
                             reason: TEST_TQ_ABORT_REASON.to_string(),
@@ -784,7 +741,7 @@ mod tests {
             .into_iter()
             .exactly_one()
             .expect("one listed request yields one status"),
-            request_status(
+            SledExpungeRequestStatus::new(
                 &stale,
                 SledExpungeRequestActivity::Stale {
                     current_state: SledExpungeRequestStateKind::PoweringOff,
@@ -825,7 +782,7 @@ mod tests {
             )
             .await;
         expected
-            .insert_unique(request_status(
+            .insert_unique(SledExpungeRequestStatus::new(
                 &removed_request,
                 SledExpungeRequestActivity::AdvancedToPoweringOff,
             ))
@@ -836,7 +793,7 @@ mod tests {
             .insert_request(&db, 2, SledExpungeRequestStateKind::PoweringOff)
             .await;
         expected
-            .insert_unique(request_status(
+            .insert_unique(SledExpungeRequestStatus::new(
                 &not_driven_request,
                 SledExpungeRequestActivity::NotDrivenYet,
             ))
@@ -853,7 +810,7 @@ mod tests {
             )
             .await;
         expected
-            .insert_unique(request_status(
+            .insert_unique(SledExpungeRequestStatus::new(
                 &aborted_request,
                 SledExpungeRequestActivity::Aborted {
                     reason: TEST_TQ_ABORT_REASON.to_string(),
@@ -870,7 +827,7 @@ mod tests {
             )
             .await;
         expected
-            .insert_unique(request_status(
+            .insert_unique(SledExpungeRequestStatus::new(
                 &missing_config_request,
                 SledExpungeRequestActivity::InvariantViolation {
                     reason: InvariantViolationReason::TqRemovalConfigMissing {
@@ -891,7 +848,7 @@ mod tests {
             )
             .await;
         expected
-            .insert_unique(request_status(
+            .insert_unique(SledExpungeRequestStatus::new(
                 &preparing_request,
                 SledExpungeRequestActivity::RemovalPreparing,
             ))

@@ -4,6 +4,7 @@
 
 use crate::deployment::PlanningReport;
 use crate::external_api::alert;
+use crate::sled_expunge::SledExpungeRequest;
 use crate::sled_expunge::SledExpungeRequestStateKind;
 use chrono::DateTime;
 use chrono::Utc;
@@ -1997,6 +1998,23 @@ pub struct SledExpungeRequestStatus {
     pub state: SledExpungeRequestStateKind,
     /// What the activation did with the request.
     pub activity: SledExpungeRequestActivity,
+}
+
+impl SledExpungeRequestStatus {
+    /// Builds a [`SledExpungeRequestStatus`] from the given request and
+    /// activity.
+    pub fn new(
+        request: &SledExpungeRequest,
+        activity: SledExpungeRequestActivity,
+    ) -> Self {
+        Self {
+            request_id: request.id,
+            sled_id: request.sled_id,
+            baseboard_id: request.baseboard_id.clone(),
+            state: request.state.kind(),
+            activity,
+        }
+    }
 }
 
 impl IdOrdItem for SledExpungeRequestStatus {

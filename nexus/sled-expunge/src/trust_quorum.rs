@@ -21,19 +21,23 @@ pub enum TqDecision {
     Abort { reason: String },
 }
 
-/// Decides what to do with a request that is waiting for Trust Quorum.
-pub fn decide_tq(status: SledTqRemovalStatus, age: TimeDelta) -> TqDecision {
-    match status {
-        SledTqRemovalStatus::SledRemoved => TqDecision::AdvanceToPoweringOff,
-        SledTqRemovalStatus::RemovalPreparing(preparing) => {
-            if age < REMOVAL_PREPARING_ATTENTION_THRESHOLD {
-                TqDecision::Wait
-            } else {
-                TqDecision::Stuck(preparing)
+impl TqDecision {
+    /// Decides what to do with a request that is waiting for Trust Quorum.
+    pub fn for_status(status: SledTqRemovalStatus, age: TimeDelta) -> Self {
+        match status {
+            SledTqRemovalStatus::SledRemoved => {
+                TqDecision::AdvanceToPoweringOff
             }
-        }
-        SledTqRemovalStatus::RemovalAborted { reason } => {
-            TqDecision::Abort { reason }
+            SledTqRemovalStatus::RemovalPreparing(preparing) => {
+                if age < REMOVAL_PREPARING_ATTENTION_THRESHOLD {
+                    TqDecision::Wait
+                } else {
+                    TqDecision::Stuck(preparing)
+                }
+            }
+            SledTqRemovalStatus::RemovalAborted { reason } => {
+                TqDecision::Abort { reason }
+            }
         }
     }
 }
@@ -54,7 +58,7 @@ mod tests {
     }
 
     #[test]
-    fn test_sled_expunge_decide_tq() {
+    fn test_tq_decision_for_status() {
         let preparing = SledTqRemovalPreparing {
             rack_id: RackUuid::from_u128(
                 0x1b2b4c4f_42a5_4e3c_8b28_a1c1f2f3a0b1,
@@ -143,7 +147,11 @@ mod tests {
         ];
 
         for TqCase { description, status, age, expected } in cases {
-            assert_eq!(decide_tq(status, age), expected, "{description}");
+            assert_eq!(
+                TqDecision::for_status(status, age),
+                expected,
+                "{description}"
+            );
         }
     }
 }
