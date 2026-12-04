@@ -1995,8 +1995,11 @@ pub struct SledExpungeRequestStatus {
     pub sled_id: SledUuid,
     pub baseboard_id: BaseboardId,
     /// The initial state of the request.
-    pub state: SledExpungeRequestStateKind,
+    pub state_before: SledExpungeRequestStateKind,
     /// What the activation did with the request.
+    ///
+    /// To obtain the state after the activity, use
+    /// [`SledExpungeRequestActivity::state_after`].
     pub activity: SledExpungeRequestActivity,
 }
 
@@ -2011,7 +2014,7 @@ impl SledExpungeRequestStatus {
             request_id: request.id,
             sled_id: request.sled_id,
             baseboard_id: request.baseboard_id.clone(),
-            state: request.state.kind(),
+            state_before: request.state.kind(),
             activity,
         }
     }

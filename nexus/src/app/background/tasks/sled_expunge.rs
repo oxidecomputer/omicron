@@ -151,8 +151,6 @@ impl SledExpunge {
     }
 
     /// Runs the trust quorum pass.
-    ///
-    /// Returns the statuses of each request.
     async fn trust_quorum_pass(
         &self,
         opctx: &OpContext,

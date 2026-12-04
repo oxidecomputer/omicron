@@ -3198,10 +3198,14 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                 "        {SLED:<WIDTH$}{} ({})",
                 request.sled_id, request.baseboard_id,
             )?;
-            writeln!(f, "        {STATE_BEFORE:<WIDTH$}{}", request.state)?;
-            match request.activity.state_after(request.state) {
+            writeln!(
+                f,
+                "        {STATE_BEFORE:<WIDTH$}{}",
+                request.state_before
+            )?;
+            match request.activity.state_after(request.state_before) {
                 SledExpungeStateAfter::Known(state) => {
-                    if state != request.state {
+                    if state != request.state_before {
                         writeln!(f, "        {STATE_AFTER:<WIDTH$}{state}")?;
                     }
                 }
@@ -6509,11 +6513,11 @@ mod tests {
             part_number: "913-0000019".to_string(),
             serial_number: "BRM42220001".to_string(),
         };
-        let status = |state, activity| SledExpungeRequestStatus {
+        let status = |state_before, activity| SledExpungeRequestStatus {
             request_id: SledExpungeRequestUuid::nil(),
             sled_id: sled,
             baseboard_id: baseboard_id.clone(),
-            state,
+            state_before,
             activity,
         };
         let waiting = SledExpungeRequestStateKind::WaitingForTrustQuorum;
