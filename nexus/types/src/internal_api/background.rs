@@ -2039,6 +2039,9 @@ pub struct SledExpungeRequestStatus {
     pub activity: SledExpungeRequestActivity,
     /// What the power-off step decided and did in this activation, if it
     /// ran.
+    // TODO-RAINCLAUDE: If the power-off step powers the sled down, the request
+    // moves on to the expunge step in the same activation, so `activity` says
+    // what the expunge step did.
     pub power_check: Option<SledExpungePowerCheck>,
 }
 
@@ -2150,6 +2153,7 @@ pub enum SledExpungeTaskOperation {
     SendingPowerOff,
     AdvancingToPoweringOff,
     AdvancingToExpunging,
+    Completing,
     SettingLastError,
     Aborting,
     RecordingInvariantViolation,
@@ -2171,6 +2175,7 @@ impl SledExpungeTaskOperation {
             Self::SendingPowerOff => "sending the power-off",
             Self::AdvancingToPoweringOff => "advancing to powering_off",
             Self::AdvancingToExpunging => "advancing to expunging",
+            Self::Completing => "completing the request",
             Self::SettingLastError => "setting last_error",
             Self::Aborting => "aborting the request",
             Self::RecordingInvariantViolation => {
@@ -2189,7 +2194,9 @@ pub enum SledExpungeRequestActivity {
     /// The Trust Quorum removal is still in the Preparing state.
     RemovalPreparing,
     /// The Trust Quorum removal is stuck.
-    RemovalStuck { last_error: String },
+    RemovalStuck {
+        last_error: String,
+    },
     /// The request is in `powering_off`, and the sled could not be powered off
     /// during this activation.
     PowerOffWaiting,
@@ -2198,21 +2205,26 @@ pub enum SledExpungeRequestActivity {
         /// The operation the task was in when it timed out.
         operation: SledExpungeTaskOperation,
     },
-    /// The activation advanced the request to `expunging`.
-    AdvancedToExpunging,
+    // TODO-RAINCLAUDE: The activation expunged the sled and moved the request
+    // to `done`, which is a terminal state.
+    Completed,
     /// Trust Quorum removal was aborted, and as a result the expunge request
     /// was aborted.
     ///
     /// `Aborted` is a terminal state.
-    Aborted { reason: String },
+    Aborted {
+        reason: String,
+    },
     /// An invariant violation occurred, and as a result the expunge request
     /// was unsuccessful.
     ///
     /// `InvariantViolation` is a terminal state.
     ///
-    /// This can only happen due to either a programming error or a backdoor
-    /// database write.
-    InvariantViolation { reason: String },
+    /// This can only happen due to a programming error, a backdoor database
+    /// write, or the sled being expunged outside the request.
+    InvariantViolation {
+        reason: String,
+    },
     /// The task lost a CAS race, as a result of which it stopped working on
     /// the request.
     Stale {
@@ -2224,11 +2236,9 @@ pub enum SledExpungeRequestActivity {
     ///
     /// This is not a terminal state. The request will be retried on the next
     /// activation.
-    OperationFailed { error: String },
-    /// The request was listed in the `expunging` state, which the task
-    /// doesn't drive yet. This is a temporary status that will go away once
-    /// the expunge step is implemented.
-    Unimplemented,
+    OperationFailed {
+        error: String,
+    },
 }
 
 impl SledExpungeRequestActivity {
@@ -2238,15 +2248,15 @@ impl SledExpungeRequestActivity {
         listed: SledExpungeRequestStateKind,
     ) -> SledExpungeStateAfter {
         match self {
-            Self::RemovalPreparing
-            | Self::RemovalStuck { .. }
-            | Self::Unimplemented => SledExpungeStateAfter::Known(listed),
+            Self::RemovalPreparing | Self::RemovalStuck { .. } => {
+                SledExpungeStateAfter::Known(listed)
+            }
             Self::PowerOffWaiting => SledExpungeStateAfter::Known(
                 SledExpungeRequestStateKind::PoweringOff,
             ),
-            Self::AdvancedToExpunging => SledExpungeStateAfter::Known(
-                SledExpungeRequestStateKind::Expunging,
-            ),
+            Self::Completed => {
+                SledExpungeStateAfter::Known(SledExpungeRequestStateKind::Done)
+            }
             Self::Aborted { .. } => SledExpungeStateAfter::Known(
                 SledExpungeRequestStateKind::Aborted,
             ),
