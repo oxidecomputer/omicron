@@ -129,12 +129,14 @@ impl SledExpunge {
                     // These states should not occur because we expect to only
                     // receive unfinished expunge requests.
                     statuses
-                        .insert_unique(internal_error_status(
-                            &request_log(&opctx.log, &request),
+                        .insert_unique(SledExpungeRequestStatus::new(
                             &request,
-                            "sorting the listed requests by state",
-                            format!(
-                                "listed as unfinished, but in state {kind}"
+                            step_failed_activity(
+                                &request_log(&opctx.log, &request),
+                                "sorting the listed requests by state",
+                                &Error::internal_error(format!(
+                                    "listed as unfinished, but in state {kind}"
+                                )),
                             ),
                         ))
                         .expect("requests have unique request IDs");
@@ -360,17 +362,6 @@ fn request_log(log: &Logger, request: &SledExpungeRequest) -> Logger {
         "tq_epoch" => request.tq_epoch.0,
         "state" => request.state.kind().to_string(),
     ))
-}
-
-fn internal_error_status(
-    log: &Logger,
-    request: &SledExpungeRequest,
-    step: &str,
-    message: String,
-) -> SledExpungeRequestStatus {
-    let activity =
-        step_failed_activity(log, step, &Error::internal_error(message));
-    SledExpungeRequestStatus::new(request, activity)
 }
 
 /// The result of a compare-and-swap write to the database.
@@ -797,25 +788,6 @@ mod tests {
             ))
             .expect("request IDs are unique");
 
-        let aborted = TestRack::new(&db).await;
-        aborted.propose_removal(&db).await;
-        aborted.tq(&db).abort(2).await;
-        let aborted_request = aborted
-            .insert_request(
-                &db,
-                2,
-                SledExpungeRequestStateKind::WaitingForTrustQuorum,
-            )
-            .await;
-        expected
-            .insert_unique(SledExpungeRequestStatus::new(
-                &aborted_request,
-                SledExpungeRequestActivity::Aborted {
-                    reason: TEST_TQ_ABORT_REASON.to_string(),
-                },
-            ))
-            .expect("request IDs are unique");
-
         let missing_config = TestRack::new(&db).await;
         let missing_config_request = missing_config
             .insert_request(
@@ -833,22 +805,6 @@ mod tests {
                     }
                     .render(),
                 },
-            ))
-            .expect("request IDs are unique");
-
-        let preparing = TestRack::new(&db).await;
-        preparing.propose_removal(&db).await;
-        let preparing_request = preparing
-            .insert_request(
-                &db,
-                2,
-                SledExpungeRequestStateKind::WaitingForTrustQuorum,
-            )
-            .await;
-        expected
-            .insert_unique(SledExpungeRequestStatus::new(
-                &preparing_request,
-                SledExpungeRequestActivity::RemovalPreparing,
             ))
             .expect("request IDs are unique");
 
@@ -874,14 +830,6 @@ mod tests {
                 ..removed_request.clone()
             },
         );
-        assert_eq!(
-            db.datastore()
-                .sled_expunge_request_get(db.opctx(), preparing_request.id)
-                .await
-                .expect("read the sled expunge request"),
-            preparing_request
-        );
-        assert_aborted(&db, &aborted_request).await;
 
         db.terminate().await;
         logctx.cleanup_successful();

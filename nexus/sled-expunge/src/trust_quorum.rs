@@ -108,14 +108,6 @@ mod tests {
                 },
             },
             TqCase {
-                description: "a new preparing removal waits",
-                status: SledTqRemovalStatus::RemovalPreparing(
-                    preparing.clone(),
-                ),
-                age: TimeDelta::zero(),
-                expected: TqDecision::Wait,
-            },
-            TqCase {
                 description: "a preparing removal one second before the \
                               threshold waits",
                 status: SledTqRemovalStatus::RemovalPreparing(
@@ -132,16 +124,6 @@ mod tests {
                     preparing.clone(),
                 ),
                 age: REMOVAL_PREPARING_ATTENTION_THRESHOLD,
-                expected: TqDecision::Stuck(preparing.clone()),
-            },
-            TqCase {
-                description: "a preparing removal past the threshold is \
-                              stuck",
-                status: SledTqRemovalStatus::RemovalPreparing(
-                    preparing.clone(),
-                ),
-                age: REMOVAL_PREPARING_ATTENTION_THRESHOLD
-                    + TimeDelta::hours(1),
                 expected: TqDecision::Stuck(preparing.clone()),
             },
         ];

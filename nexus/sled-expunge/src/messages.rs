@@ -90,6 +90,18 @@ mod tests {
         let rack_id =
             RackUuid::from_u128(0x1b2b4c4f_42a5_4e3c_8b28_a1c1f2f3a0b1);
         let tq_epoch = Epoch(2);
+        let baseboard1 = BaseboardId {
+            part_number: "913-0000019".to_string(),
+            serial_number: "BRM42220001".to_string(),
+        };
+        let baseboard2 = BaseboardId {
+            part_number: "913-0000019".to_string(),
+            serial_number: "BRM42220002".to_string(),
+        };
+        let baseboard3 = BaseboardId {
+            part_number: "913-0000019".to_string(),
+            serial_number: "BRM42220003".to_string(),
+        };
         let attention = [
             (
                 "a removal that some members have not acknowledged",
@@ -97,24 +109,12 @@ mod tests {
                     SledTqRemovalPreparing {
                         rack_id,
                         epoch: tq_epoch,
-                        coordinator: BaseboardId {
-                            part_number: "913-0000019".to_string(),
-                            serial_number: "BRM42220001".to_string(),
-                        },
+                        coordinator: baseboard1.clone(),
                         min_acks: 3,
-                        acknowledged: BTreeSet::from([BaseboardId {
-                            part_number: "913-0000019".to_string(),
-                            serial_number: "BRM42220001".to_string(),
-                        }]),
+                        acknowledged: BTreeSet::from([baseboard1.clone()]),
                         unacknowledged: BTreeSet::from([
-                            BaseboardId {
-                                part_number: "913-0000019".to_string(),
-                                serial_number: "BRM42220002".to_string(),
-                            },
-                            BaseboardId {
-                                part_number: "913-0000019".to_string(),
-                                serial_number: "BRM42220003".to_string(),
-                            },
+                            baseboard2.clone(),
+                            baseboard3.clone(),
                         ]),
                     },
                 ),
@@ -125,24 +125,10 @@ mod tests {
                     SledTqRemovalPreparing {
                         rack_id,
                         epoch: tq_epoch,
-                        coordinator: BaseboardId {
-                            part_number: "913-0000019".to_string(),
-                            serial_number: "BRM42220001".to_string(),
-                        },
+                        coordinator: baseboard1.clone(),
                         min_acks: 3,
                         acknowledged: BTreeSet::from([
-                            BaseboardId {
-                                part_number: "913-0000019".to_string(),
-                                serial_number: "BRM42220001".to_string(),
-                            },
-                            BaseboardId {
-                                part_number: "913-0000019".to_string(),
-                                serial_number: "BRM42220002".to_string(),
-                            },
-                            BaseboardId {
-                                part_number: "913-0000019".to_string(),
-                                serial_number: "BRM42220003".to_string(),
-                            },
+                            baseboard1, baseboard2, baseboard3,
                         ]),
                         unacknowledged: BTreeSet::new(),
                     },
