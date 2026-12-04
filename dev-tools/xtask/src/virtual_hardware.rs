@@ -117,7 +117,7 @@ const ZPOOL: &'static str = "/usr/sbin/zpool";
 const ZONEADM: &'static str = "/usr/sbin/zoneadm";
 
 const SIDECAR_LITE_COMMIT: &'static str =
-    "4d57f3a1fac7e5ed2a63ab5bc54b9b18b7b2cf73";
+    "07e60adad32717ba2c3ab86c013e56205e605135";
 const SOFTNPU_COMMIT: &'static str = "0daca7f422b6e10b130ce86edbe56244e9c92a2d";
 const PXA_MAC_DEFAULT: &'static str = "a8:e1:de:01:70:1d";
 
