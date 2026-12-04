@@ -16,8 +16,6 @@ use iddqd::IdOrdItem;
 use iddqd::IdOrdMap;
 use iddqd::id_upcast;
 use internal_dns_resolver::Resolver;
-use itertools::Either;
-use itertools::Itertools;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
 use nexus_db_queries::db::datastore::SledExpungeRequestUpdateOutcome;
@@ -207,9 +205,9 @@ impl SledExpunge {
             }
         }
 
-        let (tq_statuses, advanced) =
+        let (stopped, advanced) =
             self.trust_quorum_pass(opctx, waiting, now).await;
-        for status in tq_statuses {
+        for status in stopped {
             statuses
                 .insert_unique(status)
                 .expect("requests have unique request IDs");
@@ -241,13 +239,13 @@ impl SledExpunge {
         waiting: Vec<SledExpungeRequest>,
         now: DateTime<Utc>,
     ) -> (Vec<SledExpungeRequestStatus>, Vec<PowerOffPassRequest>) {
-        stream::iter(waiting)
+        let driven = stream::iter(waiting)
             .map(|request| async move {
                 let log = request_log(&opctx.log, &request);
                 let mut progress = RequestProgress::new(
                     SledExpungeTaskOperation::CheckingTrustQuorum,
                 );
-                match self
+                let outcome = self
                     .drive_waiting_for_trust_quorum(
                         opctx,
                         &log,
@@ -255,27 +253,34 @@ impl SledExpunge {
                         now,
                         &mut progress,
                     )
-                    .await
-                {
-                    WaitingForTrustQuorumOutcome::Stopped(activity) => {
-                        Either::Left(SledExpungeRequestStatus::new(
-                            &request, activity,
-                        ))
-                    }
-                    WaitingForTrustQuorumOutcome::AdvancedToPoweringOff(
-                        powering_off,
-                    ) => Either::Right(PowerOffPassRequest {
-                        listed: request,
-                        current: powering_off,
-                        progress,
-                    }),
-                }
+                    .await;
+                (request, progress, outcome)
             })
             .buffer_unordered(MAX_CONCURRENT_REQUESTS)
             .collect::<Vec<_>>()
-            .await
-            .into_iter()
-            .partition_map(|driven| driven)
+            .await;
+
+        let mut stopped = Vec::new();
+        let mut advanced = Vec::new();
+        for (request, progress, outcome) in driven {
+            match outcome {
+                WaitingForTrustQuorumOutcome::Stopped(activity) => {
+                    stopped.push(SledExpungeRequestStatus::new(
+                        &request, activity,
+                    ));
+                }
+                WaitingForTrustQuorumOutcome::AdvancedToPoweringOff(
+                    powering_off,
+                ) => {
+                    advanced.push(PowerOffPassRequest {
+                        listed: request,
+                        current: powering_off,
+                        progress,
+                    });
+                }
+            }
+        }
+        (stopped, advanced)
     }
 
     async fn drive_waiting_for_trust_quorum(
@@ -483,8 +488,8 @@ impl SledExpunge {
                         // `last_error` write wins the compare-and-swap, or this
                         // Nexus crashes first), every later activation finds
                         // the sled's SP unreachable, so the request gets stuck
-                        // here. In upcoming work we'll do a rack-wide check to settle such a reThe rack-wide check in a later
-                        // commit settles such a request.
+                        // here. In upcoming work we'll do a rack-wide check to
+                        // settle such a request.
                         self.record_power_off_wait(
                             opctx, log, &current, wait, progress,
                         )
