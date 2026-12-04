@@ -406,10 +406,13 @@ fn merge_zip_entries<W: Write + std::io::Seek>(
 /// Opens the zip at `path`, returning it along with its length in bytes.
 fn open_zip(
     path: &Utf8Path,
-) -> Result<(::zip::ZipArchive<std::fs::File>, u64)> {
+) -> Result<(::zip::ZipArchive<BufReader<std::fs::File>>, u64)> {
     let file = std::fs::File::open(path).context("failed to open zip")?;
     let len = file.metadata().context("failed to read zip metadata")?.len();
-    let archive = ::zip::ZipArchive::new(file).context("failed to read zip")?;
+    let cap = len.min(COPY_BUF_BYTES as u64).max(1) as usize;
+    let reader = BufReader::with_capacity(cap, file);
+    let archive =
+        ::zip::ZipArchive::new(reader).context("failed to read zip")?;
     Ok((archive, len))
 }
 
