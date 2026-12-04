@@ -4,6 +4,7 @@
 
 //! `wicket` SSH authentication control
 
+use nexus_auth::authz;
 use nexus_auth::context::OpContext;
 use nexus_db_queries::db::datastore::WicketSshAuthGenerationDescription;
 use nexus_types::external_api::wicket_ssh_auth::WicketSshAuth;
@@ -23,7 +24,13 @@ impl super::Nexus {
         opctx: &OpContext,
         params: WicketSshAuthCreate,
     ) -> CreateResult<WicketSshAuth> {
+        // Perform this auth check up front, _before_ validating `params`, so we
+        // don't emit error messages from param validation if the entire request
+        // is unauthorized.
+        opctx.authorize(authz::Action::Modify, &authz::WICKET_SSH_AUTH).await?;
+
         let params = ValidatedWicketSshAuth::try_from(params)?;
+
         let created =
             self.datastore().wicket_ssh_auth_insert(opctx, params).await?;
 
