@@ -364,8 +364,9 @@ pfexec curl -sSfL -o /usr/oxide/oxide \
 	http://catacomb.eng.oxide.computer:12346/oxide-v2025112000
 pfexec chmod +x /usr/oxide/oxide
 
-curl -sSfL -o debian-11-genericcloud-amd64.raw \
-	http://catacomb.eng.oxide.computer:12346/debian-11-genericcloud-amd64.raw
+curl -sSfL \
+	http://catacomb.eng.oxide.computer:12346/debian-11-genericcloud-amd64.raw.zst |
+	zstd -q -d -o debian-11-genericcloud-amd64.raw
 
 #
 # The lab-netdev target is a ramdisk system that is always cleared
