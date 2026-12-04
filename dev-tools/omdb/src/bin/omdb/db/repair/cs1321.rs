@@ -121,20 +121,42 @@ impl ZombieLocalStorageAllocations {
             .await?;
 
         for disk_id in disk_with_zombie_allocations {
-            let allocation =
-                self.get_allocation_for_deleted_disk(&conn, disk_id).await?;
+            let allocation = match self
+                .get_allocation_for_deleted_disk(&conn, disk_id)
+                .await
+            {
+                Ok(allocation) => allocation,
+                Err(e) => {
+                    eprintln!(
+                        "could not get allocation for disk {disk_id}: {e}"
+                    );
+                    continue;
+                }
+            };
 
-            eprintln!(
-                "disk {disk_id} has a zombie allocation {}",
-                allocation.id(),
-            );
-
-            common::remove_local_storage_allocation(
+            match common::remove_local_storage_allocation(
                 &self.log,
                 &conn,
                 &allocation,
             )
-            .await?;
+            .await
+            {
+                Ok(()) => {
+                    eprintln!(
+                        "disk {disk_id} has a zombie allocation {}, and it \
+                        was successfully deleted",
+                        allocation.id(),
+                    );
+                }
+
+                Err(e) => {
+                    eprintln!(
+                        "disk {disk_id} has a zombie allocation {}, and it \
+                        could not be deleted: {e}",
+                        allocation.id(),
+                    );
+                }
+            }
         }
 
         Ok(())
