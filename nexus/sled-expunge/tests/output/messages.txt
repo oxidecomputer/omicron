@@ -15,3 +15,13 @@ a power-off with no recorded cubby:
 
 a missing removal configuration:
   This request's rack membership change (version 2) could not be found, so the sled was not expunged. Contact Oxide support.
+
+a sled expunged elsewhere after Nexus powered it off:
+  The sled was expunged outside this request while the request was in progress (rack membership version 2), so this request did not expunge it. Nexus had powered the sled off. Contact Oxide support.
+
+a sled expunged elsewhere after Nexus found it already off:
+  The sled was expunged outside this request while the request was in progress (rack membership version 2), so this request did not expunge it. Nexus had found the sled already powered off. Contact Oxide support.
+
+a sled expunged elsewhere after Nexus did not find it in any powered cubby across the rack:
+  The sled was expunged outside this request while the request was in progress (rack membership version 2), so this request did not expunge it. Nexus had not found the sled in any powered sled cubby of the rack (it may be in an unpowered one). Contact Oxide support.
+

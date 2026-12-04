@@ -6,6 +6,7 @@
 //!
 //! For more information, see RFD 747.
 
+use crate::app::background::Activator;
 use crate::app::background::BackgroundTask;
 use chrono::DateTime;
 use chrono::Utc;
@@ -19,6 +20,7 @@ use iddqd::id_upcast;
 use internal_dns_resolver::Resolver;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
+use nexus_db_queries::db::datastore::SledExpungeRequestCompleteOutcome;
 use nexus_db_queries::db::datastore::SledExpungeRequestUpdateOutcome;
 use nexus_db_queries::db::datastore::SledTqRemovalStatusOutcome;
 use nexus_networking::GatewaySpError;
@@ -44,8 +46,10 @@ use nexus_types::internal_api::background::SledPoweredDown;
 use nexus_types::sled_expunge::CubbyUnidentified;
 use nexus_types::sled_expunge::MgsPowerOffFailure;
 use nexus_types::sled_expunge::PowerOffAtSlotOutcome;
+use nexus_types::sled_expunge::SledExpungePowerOff;
 use nexus_types::sled_expunge::SledExpungePowerOffOutcome;
 use nexus_types::sled_expunge::SledExpungeRequest;
+use nexus_types::sled_expunge::SledExpungeRequestState;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
 use omicron_common::api::external::Error;
 use omicron_common::now_db_precision;
@@ -78,11 +82,16 @@ const POWER_OFF_PER_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 pub struct SledExpunge {
     datastore: Arc<DataStore>,
     resolver: Resolver,
+    activators: SledExpungeActivators,
 }
 
 impl SledExpunge {
-    pub fn new(datastore: Arc<DataStore>, resolver: Resolver) -> Self {
-        Self { datastore, resolver }
+    pub fn new(
+        datastore: Arc<DataStore>,
+        resolver: Resolver,
+        activators: SledExpungeActivators,
+    ) -> Self {
+        Self { datastore, resolver, activators }
     }
 
     /// Runs one activation.
@@ -159,13 +168,19 @@ impl SledExpunge {
         let mut statuses = IdOrdMap::new();
         let mut waiting = Vec::new();
         let mut to_power_off = Vec::new();
+        let mut to_expunge = Vec::new();
         for request in requests {
-            let kind = request.state.kind();
-            match kind {
-                SledExpungeRequestStateKind::WaitingForTrustQuorum => {
+            match request.state {
+                SledExpungeRequestState::WaitingForTrustQuorum {
+                    cubby: _,
+                    last_error: _,
+                } => {
                     waiting.push(request);
                 }
-                SledExpungeRequestStateKind::PoweringOff => {
+                SledExpungeRequestState::PoweringOff {
+                    cubby: _,
+                    last_error: _,
+                } => {
                     to_power_off.push(PowerOffPassRequest {
                         current: request.clone(),
                         listed: request,
@@ -174,18 +189,25 @@ impl SledExpunge {
                         ),
                     });
                 }
-                // TODO: Drive the state machine through the other states.
-                SledExpungeRequestStateKind::Expunging => {
-                    statuses
-                        .insert_unique(SledExpungeRequestStatus::new(
-                            &request,
-                            SledExpungeRequestActivity::Unimplemented,
-                        ))
-                        .expect("requests have unique request IDs");
+                SledExpungeRequestState::Expunging {
+                    power_off,
+                    last_error: _,
+                } => {
+                    to_expunge.push(ExpungePassRequest {
+                        current: request.clone(),
+                        listed: request,
+                        power_off,
+                        progress: RequestProgress::new(
+                            SledExpungeTaskOperation::Completing,
+                        ),
+                    });
                 }
-                SledExpungeRequestStateKind::Done
-                | SledExpungeRequestStateKind::Aborted
-                | SledExpungeRequestStateKind::InvariantViolation => {
+                SledExpungeRequestState::Done { power_off: _ }
+                | SledExpungeRequestState::Aborted { cubby: _, reason: _ }
+                | SledExpungeRequestState::InvariantViolation {
+                    power_off: _,
+                    reason: _,
+                } => {
                     // These states should not occur because we expect to only
                     // receive unfinished expunge requests.
                     let progress = RequestProgress::new(
@@ -198,7 +220,8 @@ impl SledExpunge {
                                 &request_log(&opctx.log, &request),
                                 &progress,
                                 &Error::internal_error(format!(
-                                    "listed as unfinished, but in state {kind}"
+                                    "listed as unfinished, but in state {}",
+                                    request.state.kind(),
                                 )),
                             ),
                         ))
@@ -221,16 +244,22 @@ impl SledExpunge {
         } else {
             let mgs = discover_mgs(&self.resolver).await;
             let driver = ActivationDriver { task: self, opctx, mgs: &mgs };
-            for status in
-                drive_requests_with_timeout(&opctx.log, to_power_off, &driver)
-                    .await
-            {
+            let (stopped, advanced) =
+                power_off_pass(&opctx.log, to_power_off, &driver).await;
+            for status in stopped {
                 statuses
                     .insert_unique(status)
                     .expect("requests have unique request IDs");
             }
+            to_expunge.extend(advanced);
             mgs.status()
         };
+
+        for status in self.expunge_pass(opctx, to_expunge).await {
+            statuses
+                .insert_unique(status)
+                .expect("requests have unique request IDs");
+        }
         SledExpungeStatus::Listed { requests: statuses, mgs_discovery }
     }
 
@@ -397,7 +426,7 @@ impl SledExpunge {
         mgs: &MgsDiscovery,
         request: &SledExpungeRequest,
         progress: &mut RequestProgress,
-    ) -> SledExpungeRequestActivity {
+    ) -> PoweringOffOutcome {
         progress.operation = SledExpungeTaskOperation::FindingMgs;
         let rack_id = request.rack_id;
         let Some(rack_mgs) = mgs.gateways_for(rack_id) else {
@@ -431,7 +460,7 @@ impl SledExpunge {
         request: &SledExpungeRequest,
         rack_mgs: &RackMgs,
         progress: &mut RequestProgress,
-    ) -> SledExpungeRequestActivity {
+    ) -> PoweringOffOutcome {
         // Re-read the request before a power-off because another Nexus may
         // already have done this in the interim. (There's still a race here,
         // but the goal is to make it as narrow as possible.)
@@ -443,7 +472,9 @@ impl SledExpunge {
         {
             Ok(current) => current,
             Err(error) => {
-                return operation_failed_activity(log, progress, &error);
+                return PoweringOffOutcome::Stopped(operation_failed_activity(
+                    log, progress, &error,
+                ));
             }
         };
         match current.state.kind() {
@@ -453,7 +484,11 @@ impl SledExpunge {
             | SledExpungeRequestStateKind::Done
             | SledExpungeRequestStateKind::Aborted
             | SledExpungeRequestStateKind::InvariantViolation => {
-                return stale_activity(log, progress.operation, &current);
+                return PoweringOffOutcome::Stopped(stale_activity(
+                    log,
+                    progress.operation,
+                    &current,
+                ));
             }
         }
         let target = &current.baseboard_id;
@@ -475,12 +510,12 @@ impl SledExpunge {
                                 },
                                 powered_down,
                             });
+                        let power_off = SledExpungePowerOff::for_powered_down(
+                            powered_down,
+                            cubby,
+                        );
                         self.advance_to_expunging(
-                            opctx,
-                            log,
-                            &current,
-                            SledExpungePowerOffOutcome::from(powered_down),
-                            progress,
+                            opctx, log, &current, power_off, progress,
                         )
                         .await
                     }
@@ -519,17 +554,19 @@ impl SledExpunge {
         request: &SledExpungeRequest,
         wait: SledExpungePowerOffWait,
         progress: &mut RequestProgress,
-    ) -> SledExpungeRequestActivity {
+    ) -> PoweringOffOutcome {
         progress.power_check =
             Some(SledExpungePowerCheck::Waiting { wait: wait.clone() });
-        self.set_last_error(
-            opctx,
-            log,
-            request,
-            NeedsAttention::PowerOff(wait),
-            progress,
+        PoweringOffOutcome::Stopped(
+            self.set_last_error(
+                opctx,
+                log,
+                request,
+                NeedsAttention::PowerOff(wait),
+                progress,
+            )
+            .await,
         )
-        .await
     }
 
     async fn advance_to_expunging(
@@ -537,25 +574,126 @@ impl SledExpunge {
         opctx: &OpContext,
         log: &Logger,
         request: &SledExpungeRequest,
-        outcome: SledExpungePowerOffOutcome,
+        power_off: SledExpungePowerOff,
         progress: &mut RequestProgress,
-    ) -> SledExpungeRequestActivity {
+    ) -> PoweringOffOutcome {
         progress.operation = SledExpungeTaskOperation::AdvancingToExpunging;
         let result = self
             .datastore
-            .sled_expunge_request_to_expunging(opctx, request, outcome)
+            .sled_expunge_request_to_expunging(
+                opctx,
+                request,
+                SledExpungePowerOffOutcome::from(power_off),
+            )
             .await;
-        match WriteOutcome::new(log, progress, result) {
-            WriteOutcome::Updated(_) => {
-                info!(
-                    log,
-                    "the sled is powered down in its recorded cubby; advanced \
-                     the request to expunging";
-                    "power_off_outcome" => outcome.label(),
-                );
-                SledExpungeRequestActivity::AdvancedToExpunging
+        let expunging = match WriteOutcome::new(log, progress, result) {
+            WriteOutcome::Updated(expunging) => expunging,
+            WriteOutcome::Stopped(activity) => {
+                return PoweringOffOutcome::Stopped(activity);
             }
-            WriteOutcome::Stopped(activity) => activity,
+        };
+        info!(
+            log,
+            "the sled is powered down in its recorded cubby; expunging it in \
+             this activation's expunge pass";
+            "power_off_outcome" => power_off.label(),
+        );
+        PoweringOffOutcome::AdvancedToExpunging { expunging, power_off }
+    }
+
+    // TODO-RAINCLAUDE: Runs the expunge pass. Unlike the power-off pass, it
+    // drives requests without a per-request timeout, because like the trust
+    // quorum pass it only writes to the database.
+    async fn expunge_pass(
+        &self,
+        opctx: &OpContext,
+        requests: Vec<ExpungePassRequest>,
+    ) -> Vec<SledExpungeRequestStatus> {
+        stream::iter(requests)
+            .map(|request| async move {
+                let ExpungePassRequest {
+                    listed,
+                    current,
+                    power_off,
+                    mut progress,
+                } = request;
+                let log = request_log(&opctx.log, &current);
+                let activity = self
+                    .drive_expunging(
+                        opctx,
+                        &log,
+                        &current,
+                        power_off,
+                        &mut progress,
+                    )
+                    .await;
+                SledExpungeRequestStatus {
+                    power_check: progress.power_check,
+                    ..SledExpungeRequestStatus::new(&listed, activity)
+                }
+            })
+            .buffer_unordered(MAX_CONCURRENT_REQUESTS)
+            .collect()
+            .await
+    }
+
+    // TODO-RAINCLAUDE: Runs RFD 747's `expunging` step. It doesn't resolve the
+    // sled's identity again, because v1 never powers a sled back on, and a
+    // request only reaches `expunging` once its sled was powered down.
+    async fn drive_expunging(
+        &self,
+        opctx: &OpContext,
+        log: &Logger,
+        request: &SledExpungeRequest,
+        power_off: SledExpungePowerOff,
+        progress: &mut RequestProgress,
+    ) -> SledExpungeRequestActivity {
+        progress.operation = SledExpungeTaskOperation::Completing;
+        match self.datastore.sled_expunge_request_complete(opctx, request).await
+        {
+            Ok(SledExpungeRequestCompleteOutcome::Completed) => {
+                info!(log, "expunged the sled; sled expunge request is done");
+                // TODO-RAINCLAUDE: We activate the same two tasks that the
+                // lockstep API's sled expunge activates (see
+                // `Nexus::sled_expunge`). `instance_watcher` marks the VMMs on
+                // the expunged sled as failed sooner, and the planner acts on
+                // the expungement sooner.
+                self.activators.activate();
+                SledExpungeRequestActivity::Completed
+            }
+            Ok(SledExpungeRequestCompleteOutcome::Stale { current }) => {
+                stale_activity(log, progress.operation, &current)
+            }
+            // TODO-RAINCLAUDE: The completion transaction rolled back without
+            // writing anything, so `request` is still the latest row we've
+            // seen. `record_invariant_violation` is a compare-and-swap, so if
+            // another Nexus changed the request in the meantime, we report
+            // `Stale` instead.
+            Ok(SledExpungeRequestCompleteOutcome::SledAlreadyExpunged) => {
+                error!(
+                    log,
+                    "the sled was expunged outside this request after the \
+                     request was created; recording an invariant violation"
+                );
+                self.record_invariant_violation(
+                    opctx,
+                    log,
+                    request,
+                    InvariantViolationReason::SledAlreadyExpunged {
+                        tq_epoch: request.tq_epoch,
+                        power_off,
+                    },
+                    progress,
+                )
+                .await
+            }
+            // TODO-RAINCLAUDE: The expunge may have committed before the error
+            // reached us (for example, on a database timeout), so we activate
+            // the tasks anyway.
+            Err(error) => {
+                self.activators.activate();
+                operation_failed_activity(log, progress, &error)
+            }
         }
     }
 
@@ -671,6 +809,50 @@ enum WaitingForTrustQuorumOutcome {
     AdvancedToPoweringOff(SledExpungeRequest),
 }
 
+// TODO-RAINCLAUDE: The result of driving one request through the power-off
+// step. `Stopped` means we're done with the request for this activation.
+// `AdvancedToExpunging` carries the request on to the expunge pass, with the
+// row returned by the advance to `expunging` and the power-off result.
+#[derive(Debug, PartialEq)]
+enum PoweringOffOutcome {
+    Stopped(SledExpungeRequestActivity),
+    AdvancedToExpunging {
+        expunging: SledExpungeRequest,
+        power_off: SledExpungePowerOff,
+    },
+}
+
+// TODO-RAINCLAUDE: The background tasks that act on a sled once it is
+// expunged. The task activates them whenever an expunge may have committed.
+pub struct SledExpungeActivators {
+    pub instance_watcher: Activator,
+    pub blueprint_planner: Activator,
+}
+
+impl SledExpungeActivators {
+    fn activate(&self) {
+        self.instance_watcher.activate();
+        self.blueprint_planner.activate();
+    }
+
+    #[cfg(test)]
+    fn wired_up() -> Self {
+        let activators = Self {
+            instance_watcher: Activator::new(),
+            blueprint_planner: Activator::new(),
+        };
+        activators
+            .instance_watcher
+            .mark_wired_up()
+            .expect("a new activator is wired up once");
+        activators
+            .blueprint_planner
+            .mark_wired_up()
+            .expect("a new activator is wired up once");
+        activators
+    }
+}
+
 /// Progress tracking for requests.
 struct RequestProgress {
     operation: SledExpungeTaskOperation,
@@ -689,29 +871,16 @@ struct PowerOffPassRequest {
     progress: RequestProgress,
 }
 
-impl PowerOffPassRequest {
-    async fn drive_with_timeout<D: PowerOffDriver>(
-        self,
-        log: &Logger,
-        driver: &D,
-    ) -> SledExpungeRequestStatus {
-        let Self { listed, current, mut progress } = self;
-        let activity = match tokio::time::timeout(
-            POWER_OFF_PER_REQUEST_TIMEOUT,
-            driver.drive(&current, &mut progress),
-        )
-        .await
-        {
-            Ok(activity) => activity,
-            Err(_) => {
-                timed_out_activity(&request_log(log, &current), &progress)
-            }
-        };
-        SledExpungeRequestStatus {
-            power_check: progress.power_check,
-            ..SledExpungeRequestStatus::new(&listed, activity)
-        }
-    }
+// TODO-RAINCLAUDE: A request for the expunge pass to drive. `current` is
+// either the row as listed or, for a request the power-off pass advanced, the
+// row returned by that advance. We keep `listed` because the status reports
+// the state the request was listed in, and `progress` because it holds the
+// power-off pass's power check.
+struct ExpungePassRequest {
+    listed: SledExpungeRequest,
+    current: SledExpungeRequest,
+    power_off: SledExpungePowerOff,
+    progress: RequestProgress,
 }
 
 /// Drives one request through the power-off pass.
@@ -725,7 +894,7 @@ trait PowerOffDriver {
         &self,
         request: &SledExpungeRequest,
         progress: &mut RequestProgress,
-    ) -> SledExpungeRequestActivity;
+    ) -> PoweringOffOutcome;
 }
 
 struct ActivationDriver<'x> {
@@ -739,7 +908,7 @@ impl PowerOffDriver for ActivationDriver<'_> {
         &self,
         request: &SledExpungeRequest,
         progress: &mut RequestProgress,
-    ) -> SledExpungeRequestActivity {
+    ) -> PoweringOffOutcome {
         let log = &request_log(&self.opctx.log, request);
         self.task
             .drive_powering_off(self.opctx, log, self.mgs, request, progress)
@@ -756,16 +925,60 @@ fn request_log(log: &Logger, request: &SledExpungeRequest) -> Logger {
     ))
 }
 
-async fn drive_requests_with_timeout<D: PowerOffDriver>(
+// TODO-RAINCLAUDE: Runs the power-off pass, driving each request under
+// `POWER_OFF_PER_REQUEST_TIMEOUT`. It returns the statuses of the requests that
+// stopped, and the requests it advanced to `expunging`, which the expunge pass
+// carries on with.
+async fn power_off_pass<D: PowerOffDriver>(
     log: &Logger,
     requests: Vec<PowerOffPassRequest>,
     driver: &D,
-) -> Vec<SledExpungeRequestStatus> {
-    stream::iter(requests)
-        .map(|request| request.drive_with_timeout(log, driver))
+) -> (Vec<SledExpungeRequestStatus>, Vec<ExpungePassRequest>) {
+    let driven = stream::iter(requests)
+        .map(|request| async move {
+            let PowerOffPassRequest { listed, current, mut progress } = request;
+            let outcome = match tokio::time::timeout(
+                POWER_OFF_PER_REQUEST_TIMEOUT,
+                driver.drive(&current, &mut progress),
+            )
+            .await
+            {
+                Ok(outcome) => outcome,
+                Err(_) => PoweringOffOutcome::Stopped(timed_out_activity(
+                    &request_log(log, &current),
+                    &progress,
+                )),
+            };
+            (listed, progress, outcome)
+        })
         .buffer_unordered(MAX_CONCURRENT_REQUESTS)
-        .collect()
-        .await
+        .collect::<Vec<_>>()
+        .await;
+
+    let mut stopped = Vec::new();
+    let mut advanced = Vec::new();
+    for (listed, progress, outcome) in driven {
+        match outcome {
+            PoweringOffOutcome::Stopped(activity) => {
+                stopped.push(SledExpungeRequestStatus {
+                    power_check: progress.power_check,
+                    ..SledExpungeRequestStatus::new(&listed, activity)
+                });
+            }
+            PoweringOffOutcome::AdvancedToExpunging {
+                expunging,
+                power_off,
+            } => {
+                advanced.push(ExpungePassRequest {
+                    listed,
+                    current: expunging,
+                    power_off,
+                    progress,
+                });
+            }
+        }
+    }
+    (stopped, advanced)
 }
 
 fn timed_out_activity(
@@ -1065,7 +1278,9 @@ fn operation_failed_activity(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_bb8_diesel::AsyncRunQueryDsl;
     use chrono::TimeDelta;
+    use diesel::prelude::*;
     use gateway_client::types::PowerState;
     use gateway_test_utils::setup::TwoSwitchSimRack;
     use gateway_test_utils::setup::sim_gimlet_baseboard_id;
@@ -1073,7 +1288,9 @@ mod tests {
     use gateway_types::ignition::SpIgnition;
     use iddqd::id_ord_map;
     use nexus_auth::authz;
+    use nexus_db_lookup::LookupPath;
     use nexus_db_model::HwBaseboardId;
+    use nexus_db_model::SledState;
     use nexus_db_queries::db::pub_test_utils::TestDatabase;
     use nexus_db_queries::db::pub_test_utils::helpers::create_hw_baseboard_ids;
     use nexus_db_queries::db::pub_test_utils::helpers::ensure_hw_baseboard_id;
@@ -1082,19 +1299,22 @@ mod tests {
     use nexus_db_queries::db::pub_test_utils::sled_expunge_request::backdate_sled_expunge_request;
     use nexus_db_queries::db::pub_test_utils::trust_quorum::TEST_TQ_ABORT_REASON;
     use nexus_db_queries::db::pub_test_utils::trust_quorum::TrustQuorumConfigDriver;
+    use nexus_db_schema::schema::sled::dsl as sled_dsl;
     use nexus_networking::GatewayClient;
     use nexus_sled_expunge::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
+    use nexus_types::external_api::sled::SledPolicy;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
-    use nexus_types::sled_expunge::SledExpungePowerOff;
+    use nexus_types::sled_expunge::SledExpungePowerOffProgress;
     use nexus_types::sled_expunge::SledExpungeRecordedCubby;
-    use nexus_types::sled_expunge::SledExpungeRequestState;
     use nexus_types::sled_expunge::SledExpungeSpSlotSource;
     use nexus_types::trust_quorum::SledTqRemovalStatus;
+    use omicron_common::api::external::LookupType;
     use omicron_generation_kinds::SledExpungeRequestGeneration;
     use omicron_test_utils::dev;
     use omicron_test_utils::dev::tcp_proxy::ProxyTarget;
     use omicron_test_utils::dev::tcp_proxy::RetargetableTcpProxy;
     use omicron_uuid_kinds::DbBaseboardUuid;
+    use omicron_uuid_kinds::GenericUuid;
     use omicron_uuid_kinds::SledExpungeRequestUuid;
     use omicron_uuid_kinds::SledUuid;
     use slog::Discard;
@@ -1270,7 +1490,13 @@ mod tests {
     fn sled_expunge_task_without_mgs(db: &TestDatabase) -> SledExpunge {
         let resolver = Resolver::new_from_addrs(db.opctx().log.clone(), &[])
             .expect("created a DNS resolver with no servers");
-        SledExpunge::new(db.datastore().clone(), resolver)
+        // TODO-RAINCLAUDE: `Activator::assert_activated` needs wired-up
+        // activators, and tests call it through `task.activators`.
+        SledExpunge::new(
+            db.datastore().clone(),
+            resolver,
+            SledExpungeActivators::wired_up(),
+        )
     }
 
     async fn assert_aborted(db: &TestDatabase, last_read: &SledExpungeRequest) {
@@ -1550,7 +1776,7 @@ mod tests {
                         }),
                         ..SledExpungeRequestStatus::new(
                             &already_off_request,
-                            SledExpungeRequestActivity::AdvancedToExpunging,
+                            SledExpungeRequestActivity::Completed,
                         )
                     },
                 },
@@ -1565,7 +1791,7 @@ mod tests {
                 .await
                 .expect("read the sled expunge request")
                 .state,
-            SledExpungeRequestState::Expunging {
+            SledExpungeRequestState::Done {
                 power_off: SledExpungePowerOff::AlreadyOff {
                     cubby: SledExpungeRecordedCubby {
                         slot: 0,
@@ -1574,7 +1800,6 @@ mod tests {
                         ),
                     },
                 },
-                last_error: None,
             },
         );
 
@@ -1605,7 +1830,7 @@ mod tests {
                         }),
                         ..SledExpungeRequestStatus::new(
                             &powered_off_request,
-                            SledExpungeRequestActivity::AdvancedToExpunging,
+                            SledExpungeRequestActivity::Completed,
                         )
                     },
                 },
@@ -1620,7 +1845,7 @@ mod tests {
                 .await
                 .expect("read the sled expunge request")
                 .state,
-            SledExpungeRequestState::Expunging {
+            SledExpungeRequestState::Done {
                 power_off: SledExpungePowerOff::PoweredOff {
                     cubby: SledExpungeRecordedCubby {
                         slot: 1,
@@ -1629,7 +1854,6 @@ mod tests {
                         ),
                     },
                 },
-                last_error: None,
             },
         );
 
@@ -1771,9 +1995,9 @@ mod tests {
                 &mut progress,
             )
             .await,
-            SledExpungeRequestActivity::Stale {
+            PoweringOffOutcome::Stopped(SledExpungeRequestActivity::Stale {
                 current_state: SledExpungeRequestStateKind::InvariantViolation,
-            },
+            }),
         );
         assert_eq!(progress.power_check, None);
         assert_eq!(
@@ -2010,6 +2234,110 @@ mod tests {
         logctx.cleanup_successful();
     }
 
+    // --- Expunging step ---
+
+    // TODO-RAINCLAUDE: This shows what happens when the expunge fails right
+    // after the request advances to `expunging`. The activity reports the
+    // error, `last_error` isn't written, and `instance_watcher` and
+    // `blueprint_planner` are still activated.
+    #[tokio::test]
+    async fn test_sled_expunge_error_after_advance() {
+        let logctx =
+            dev::test_setup_log("test_sled_expunge_error_after_advance");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let task = sled_expunge_task_without_mgs(&db);
+        let log = &db.opctx().log;
+        let rack =
+            TestRack { target_cubby: Some(3), ..TestRack::new(&db).await };
+        let listed = rack.insert_powering_off(&db).await;
+        // TODO-RAINCLAUDE: Set the sled row's state directly, bypassing the
+        // transition checks, so that the expunge in `drive_expunging` fails.
+        let conn = db
+            .datastore()
+            .pool_connection_for_tests()
+            .await
+            .expect("got a database connection");
+        diesel::update(sled_dsl::sled)
+            .filter(sled_dsl::id.eq(rack.sled_id.into_untyped_uuid()))
+            .set(sled_dsl::sled_state.eq(SledState::Decommissioned))
+            .execute_async(&*conn)
+            .await
+            .expect("set the sled's state");
+        let power_off = SledExpungePowerOff::PoweredOff {
+            cubby: listed
+                .state
+                .recorded_cubby()
+                .expect("the powering_off request has a recorded cubby"),
+        };
+
+        let mut progress =
+            RequestProgress::new(SledExpungeTaskOperation::SendingPowerOff);
+        let outcome = task
+            .advance_to_expunging(
+                db.opctx(),
+                log,
+                &listed,
+                power_off,
+                &mut progress,
+            )
+            .await;
+        let expunging = db
+            .datastore()
+            .sled_expunge_request_get(db.opctx(), listed.id)
+            .await
+            .expect("read the sled expunge request");
+        assert_eq!(
+            outcome,
+            PoweringOffOutcome::AdvancedToExpunging {
+                expunging: expunging.clone(),
+                power_off,
+            },
+        );
+
+        let activity = task
+            .drive_expunging(
+                db.opctx(),
+                log,
+                &expunging,
+                power_off,
+                &mut progress,
+            )
+            .await;
+        let complete_error = db
+            .datastore()
+            .sled_expunge_request_complete(db.opctx(), &expunging)
+            .await
+            .expect_err("a decommissioned sled refuses the expunge");
+        assert_eq!(
+            activity,
+            SledExpungeRequestActivity::OperationFailed {
+                error: format!(
+                    "{}: {}",
+                    SledExpungeTaskOperation::Completing.description(),
+                    InlineErrorChain::new(&complete_error),
+                ),
+            },
+        );
+        assert_eq!(
+            db.datastore()
+                .sled_expunge_request_get(db.opctx(), listed.id)
+                .await
+                .expect("read the sled expunge request"),
+            expunging,
+        );
+        task.activators.instance_watcher.assert_activated(
+            "a failed expunge may have committed, so it activates \
+             instance_watcher",
+        );
+        task.activators.blueprint_planner.assert_activated(
+            "a failed expunge may have committed, so it activates \
+             blueprint_planner",
+        );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
     // --- Whole activations ---
 
     #[tokio::test]
@@ -2084,6 +2412,42 @@ mod tests {
             ))
             .expect("request IDs are unique");
 
+        let expunged_out_of_band = TestRack::new(&db).await;
+        expunged_out_of_band.propose_removal(&db).await;
+        expunged_out_of_band.tq(&db).commit(2).await;
+        let expunged_out_of_band_request = expunged_out_of_band
+            .insert_request(&db, 2, SledExpungeRequestStateKind::Expunging)
+            .await;
+        db.datastore()
+            .sled_set_policy_to_expunged(
+                db.opctx(),
+                &authz::Sled::new(
+                    authz::FLEET,
+                    expunged_out_of_band.sled_id,
+                    LookupType::by_id(expunged_out_of_band.sled_id),
+                ),
+            )
+            .await
+            .expect("expunged the sled");
+        let out_of_band_power_off = expunged_out_of_band_request
+            .state
+            .settled_power_off()
+            .expect("an expunging request has a power-off");
+        let already_expunged_text =
+            InvariantViolationReason::SledAlreadyExpunged {
+                tq_epoch: expunged_out_of_band_request.tq_epoch,
+                power_off: out_of_band_power_off,
+            }
+            .to_string();
+        expected
+            .insert_unique(SledExpungeRequestStatus::new(
+                &expunged_out_of_band_request,
+                SledExpungeRequestActivity::InvariantViolation {
+                    reason: already_expunged_text.clone(),
+                },
+            ))
+            .expect("request IDs are unique");
+
         let expunging = TestRack::new(&db).await;
         expunging.propose_removal(&db).await;
         expunging.tq(&db).commit(2).await;
@@ -2093,9 +2457,15 @@ mod tests {
         expected
             .insert_unique(SledExpungeRequestStatus::new(
                 &expunging_request,
-                SledExpungeRequestActivity::Unimplemented,
+                SledExpungeRequestActivity::Completed,
             ))
             .expect("request IDs are unique");
+
+        let (_, sled_before) = LookupPath::new(db.opctx(), db.datastore())
+            .sled_id(expunging.sled_id)
+            .fetch()
+            .await
+            .expect("fetched the sled before the activation");
 
         match task.actually_activate(db.opctx(), now_db_precision()).await {
             SledExpungeStatus::Listed {
@@ -2112,6 +2482,12 @@ mod tests {
                 ..
             }) => panic!("MGS discovery failed: {other:?}"),
         }
+        task.activators.instance_watcher.assert_activated(
+            "completing the expunging request activates instance_watcher",
+        );
+        task.activators.blueprint_planner.assert_activated(
+            "completing the expunging request activates blueprint_planner",
+        );
         let advanced = db
             .datastore()
             .sled_expunge_request_get(db.opctx(), removed_request.id)
@@ -2147,13 +2523,60 @@ mod tests {
                 ..powering_off_request.clone()
             },
         );
+        let violated = db
+            .datastore()
+            .sled_expunge_request_get(
+                db.opctx(),
+                expunged_out_of_band_request.id,
+            )
+            .await
+            .expect("read the sled expunge request");
         assert_eq!(
-            db.datastore()
-                .sled_expunge_request_get(db.opctx(), expunging_request.id)
-                .await
-                .expect("read the sled expunge request"),
-            expunging_request
+            violated,
+            SledExpungeRequest {
+                state: SledExpungeRequestState::InvariantViolation {
+                    power_off: SledExpungePowerOffProgress::Settled(
+                        out_of_band_power_off,
+                    ),
+                    reason: already_expunged_text,
+                },
+                time_modified: violated.time_modified,
+                time_state_updated: violated.time_modified,
+                generation: expunged_out_of_band_request.generation.next(),
+                ..expunged_out_of_band_request.clone()
+            },
         );
+        let done = db
+            .datastore()
+            .sled_expunge_request_get(db.opctx(), expunging_request.id)
+            .await
+            .expect("read the sled expunge request");
+        assert_eq!(
+            done,
+            SledExpungeRequest {
+                state: SledExpungeRequestState::Done {
+                    power_off: expunging_request
+                        .state
+                        .settled_power_off()
+                        .expect("an expunging request has a power-off"),
+                },
+                time_modified: done.time_modified,
+                time_state_updated: done.time_modified,
+                generation: expunging_request.generation.next(),
+                ..expunging_request.clone()
+            },
+        );
+        let (_, sled_after) = LookupPath::new(db.opctx(), db.datastore())
+            .sled_id(expunging.sled_id)
+            .fetch()
+            .await
+            .expect("fetched the expunged sled");
+        // TODO-RAINCLAUDE: This checks the policy and state rather than the
+        // whole sled row, because `Sled`'s `policy` and `state` fields are
+        // private to nexus-db-model, so the test can't build the expected row
+        // from `sled_before` with struct update syntax.
+        assert_eq!(sled_after.policy(), SledPolicy::Expunged);
+        assert_eq!(sled_after.state(), sled_before.state());
 
         db.terminate().await;
         logctx.cleanup_successful();
@@ -2171,6 +2594,18 @@ mod tests {
             },
             powered_down: SledPoweredDown::PoweredOff {
                 mgs: SocketAddrV6::new(Ipv6Addr::LOCALHOST, 12225, 0, 0),
+            },
+        };
+
+    // TODO-RAINCLAUDE: The power-off result for the requests that the
+    // timeout test's driver advances to `expunging`.
+    const SETTLED_POWER_OFF: SledExpungePowerOff =
+        SledExpungePowerOff::PoweredOff {
+            cubby: SledExpungeRecordedCubby {
+                slot: 3,
+                source: SledExpungeSpSlotSource::AtCreation(
+                    SledExpungeCreationSpSlotSource::Inventory,
+                ),
             },
         };
 
@@ -2204,7 +2639,7 @@ mod tests {
             &self,
             request: &SledExpungeRequest,
             progress: &mut RequestProgress,
-        ) -> SledExpungeRequestActivity {
+        ) -> PoweringOffOutcome {
             if request.id == self.stalled {
                 progress.operation = self.stall_operation;
                 progress.power_check = Some(STALLED_POWER_CHECK);
@@ -2214,7 +2649,16 @@ mod tests {
                 .lock()
                 .expect("the finished list is not poisoned")
                 .push((request.id, Instant::now()));
-            SledExpungeRequestActivity::AdvancedToExpunging
+            PoweringOffOutcome::AdvancedToExpunging {
+                expunging: SledExpungeRequest {
+                    state: SledExpungeRequestState::Expunging {
+                        power_off: SETTLED_POWER_OFF,
+                        last_error: None,
+                    },
+                    ..request.clone()
+                },
+                power_off: SETTLED_POWER_OFF,
+            }
         }
     }
 
@@ -2260,7 +2704,7 @@ mod tests {
         // The healthy request finishes at `started`. Then Tokio advances the
         // clock to `started + POWER_OFF_PER_REQUEST_TIMEOUT`, and the stalled
         // request times out.
-        let statuses = drive_requests_with_timeout(
+        let (stopped, advanced) = power_off_pass(
             &log,
             vec![
                 PowerOffPassRequest {
@@ -2291,24 +2735,30 @@ mod tests {
         assert_eq!(Instant::now() - started, POWER_OFF_PER_REQUEST_TIMEOUT);
 
         assert_eq!(
-            IdOrdMap::from_iter_unique(statuses)
-                .expect("requests have unique request IDs"),
-            id_ord_map! {
-                SledExpungeRequestStatus {
-                    power_check: Some(STALLED_POWER_CHECK),
-                    ..SledExpungeRequestStatus::new(
-                        &stalled,
-                        SledExpungeRequestActivity::PowerOffTimedOut {
-                            operation:
-                                SledExpungeTaskOperation::AdvancingToExpunging,
-                        },
-                    )
+            stopped,
+            vec![SledExpungeRequestStatus {
+                power_check: Some(STALLED_POWER_CHECK),
+                ..SledExpungeRequestStatus::new(
+                    &stalled,
+                    SledExpungeRequestActivity::PowerOffTimedOut {
+                        operation:
+                            SledExpungeTaskOperation::AdvancingToExpunging,
+                    },
+                )
+            }],
+        );
+        assert_eq!(
+            advanced
+                .into_iter()
+                .map(|request| request.current)
+                .collect::<Vec<_>>(),
+            vec![SledExpungeRequest {
+                state: SledExpungeRequestState::Expunging {
+                    power_off: SETTLED_POWER_OFF,
+                    last_error: None,
                 },
-                SledExpungeRequestStatus::new(
-                    &healthy,
-                    SledExpungeRequestActivity::AdvancedToExpunging,
-                ),
-            },
+                ..healthy.clone()
+            }],
         );
     }
 }

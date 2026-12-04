@@ -3325,17 +3325,10 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                         "        {ACTIVITY:<WIDTH$}waiting to power off the sled"
                     )?;
                 }
-                SledExpungeRequestActivity::AdvancedToExpunging => {
+                SledExpungeRequestActivity::Completed => {
                     writeln!(
                         f,
-                        "        {ACTIVITY:<WIDTH$}advanced (the sled is powered \
-                         down)"
-                    )?;
-                }
-                SledExpungeRequestActivity::Unimplemented => {
-                    writeln!(
-                        f,
-                        "        {ACTIVITY:<WIDTH$}left alone (unimplemented)"
+                        "        {ACTIVITY:<WIDTH$}expunged the sled; done"
                     )?;
                 }
                 SledExpungeRequestActivity::Aborted { reason } => {
@@ -6671,10 +6664,7 @@ mod tests {
             ),
             SledExpungeRequestStatus {
                 power_check: Some(powered_off_in_cubby_3.clone()),
-                ..status(
-                    powering_off,
-                    SledExpungeRequestActivity::AdvancedToExpunging,
-                )
+                ..status(powering_off, SledExpungeRequestActivity::Completed)
             },
             SledExpungeRequestStatus {
                 power_check: Some(SledExpungePowerCheck::Waiting {
@@ -6729,7 +6719,17 @@ mod tests {
                 }),
                 ..status(waiting, SledExpungeRequestActivity::PowerOffWaiting)
             },
-            status(expunging, SledExpungeRequestActivity::Unimplemented),
+            status(
+                expunging,
+                SledExpungeRequestActivity::OperationFailed {
+                    error: "completing the request: Internal Error: sled id \
+                            1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 has current \
+                            policy \"in service\" and state \
+                            \"decommissioned\" and the transition to policy \
+                            \"expunged\" is not permitted"
+                        .to_string(),
+                },
+            ),
             SledExpungeRequestStatus {
                 power_check: Some(powered_off_in_cubby_3),
                 ..status(
