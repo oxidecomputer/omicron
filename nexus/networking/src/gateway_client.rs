@@ -11,6 +11,7 @@ use parallel_task_set::ParallelTaskSet;
 use sled_agent_types::early_networking::SwitchSlot;
 use slog::{Logger, o};
 use slog_error_chain::InlineErrorChain;
+use std::collections::BTreeSet;
 use std::net::SocketAddrV6;
 use std::time::Duration;
 
@@ -55,7 +56,12 @@ impl GatewayClient {
 
         anyhow::ensure!(!addrs.is_empty(), "no MGS addresses resolved");
 
-        Ok(addrs.into_iter().map(move |addr| Self::from_addr(log, addr)))
+        // XXX eliza is going to dedup addresses in a better way
+        let mut seen = BTreeSet::new();
+        Ok(addrs
+            .into_iter()
+            .filter(move |addr| seen.insert(*addr))
+            .map(move |addr| Self::from_addr(log, addr)))
     }
 
     /// Attempt to determine this gateway's rack ID. This method returns an
@@ -127,16 +133,6 @@ impl GatewayClient {
         )
         .await
     }
-}
-
-impl iddqd::IdOrdItem for GatewayClient {
-    type Key<'a> = SocketAddrV6;
-
-    fn key(&self) -> Self::Key<'_> {
-        self.addr
-    }
-
-    iddqd::id_upcast!();
 }
 
 pub fn local_switch_slot(

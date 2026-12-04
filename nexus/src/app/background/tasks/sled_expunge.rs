@@ -20,8 +20,8 @@ use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
 use nexus_db_queries::db::datastore::SledExpungeRequestUpdateOutcome;
 use nexus_db_queries::db::datastore::SledTqRemovalStatusOutcome;
-use nexus_networking::GatewayClient;
 use nexus_networking::GatewaysByRack;
+use nexus_networking::RackGateways;
 use nexus_networking::SledCubbyReading;
 use nexus_networking::ignition_power_off_sled_cubby;
 use nexus_sled_expunge::AtRecordedCubby;
@@ -772,8 +772,8 @@ fn timed_out_activity(
     let operation = progress.operation;
     error!(
         log,
-        "driving sled expunge request timed out; the next activation \
-         retries it";
+        "driving sled expunge request timed out (it will be retried \
+         on the next activation)";
         "timeout" => ?POWER_OFF_PER_REQUEST_TIMEOUT,
         "operation" => operation.description(),
     );
@@ -821,42 +821,31 @@ impl MgsDiscovery {
     async fn discover(log: &Logger, resolver: &Resolver) -> Self {
         match GatewaysByRack::resolve_all_gateways(log, resolver).await {
             Ok(gateways) => {
+                let mut rack_id_unknown = IdOrdMap::new();
                 for (gateway, error) in gateways.unknown() {
-                    warn!(
-                        log,
-                        "could not discover an MGS's rack; requests do not power \
-                         off through it";
-                        "mgs_addr" => %gateway.addr,
-                        InlineErrorChain::new(error),
-                    );
+                    rack_id_unknown
+                        .insert_unique(SledExpungeMgsFailure {
+                            mgs: gateway.addr,
+                            error: InlineErrorChain::new(error).to_string(),
+                        })
+                        .expect(
+                            "resolve_all_gateways returns each MGS address once",
+                        );
                 }
-                let rack_id_unknown = gateways
-                    .unknown()
-                    .iter()
-                    .map(|(gateway, error)| SledExpungeMgsFailure {
-                        mgs: gateway.addr,
-                        error: InlineErrorChain::new(error).to_string(),
-                    })
-                    .collect();
-                let racks = gateways
-                    .into_discovered()
-                    .map(|rack| {
-                        let mut gateways = IdOrdMap::new();
-                        for gateway in rack.gateways {
-                            // DNS could return duplicates.
-                            gateways.insert_overwrite(gateway);
-                        }
-                        RackMgs { rack_id: rack.rack_id, gateways }
-                    })
-                    .collect();
+                let mut racks = IdOrdMap::new();
+                for rack in gateways.into_discovered() {
+                    racks
+                        .insert_unique(RackMgs { rack })
+                        .expect("GatewaysByRack holds each rack once");
+                }
                 MgsDiscovery::Discovered { racks, rack_id_unknown }
             }
             Err(error) => {
                 let error = format!("{error:#}");
                 error!(
                     log,
-                    "failed to discover any MGS; requests see no MGS for their \
-                     rack";
+                    "cannot power off any expunged sleds, because MGS clients \
+                     could not be discovered";
                     "error" => &error,
                 );
                 MgsDiscovery::Failed(error)
@@ -890,9 +879,7 @@ impl MgsDiscovery {
 
 #[derive(Debug)]
 struct RackMgs {
-    rack_id: RackUuid,
-    // MGS clients are ordered by address for a deterministic order.
-    gateways: IdOrdMap<GatewayClient>,
+    rack: RackGateways,
 }
 
 impl RackMgs {
@@ -912,7 +899,7 @@ impl RackMgs {
         slot: u16,
     ) -> PowerOffAtSlotOutcome {
         let mut failed_attempts = IdOrdMap::new();
-        for mgs in &self.gateways {
+        for mgs in &self.rack.gateways {
             // We read the cubby's full `BaseboardId` again right before the
             // power-off, because the sled may have been moved or replaced since
             // its cubby was recorded or found.
@@ -977,8 +964,8 @@ impl RackMgs {
                                     },
                             })
                             .expect(
-                                "each MGS address appears once in the rack's \
-                                 gateways",
+                                "resolve_all_gateways returns each MGS address \
+                                 once",
                             );
                         return PowerOffAtSlotOutcome::NotPoweredOff {
                             failed_attempts,
@@ -992,7 +979,7 @@ impl RackMgs {
                     mgs: mgs.addr,
                     failure,
                 })
-                .expect("each MGS address appears once in the rack's gateways");
+                .expect("resolve_all_gateways returns each MGS address once");
         }
         PowerOffAtSlotOutcome::NotPoweredOff { failed_attempts }
     }
@@ -1002,7 +989,7 @@ impl IdOrdItem for RackMgs {
     type Key<'a> = RackUuid;
 
     fn key(&self) -> Self::Key<'_> {
-        self.rack_id
+        self.rack.rack_id
     }
 
     id_upcast!();
@@ -1069,6 +1056,7 @@ mod tests {
     use nexus_db_queries::db::pub_test_utils::sled_expunge_request::backdate_sled_expunge_request;
     use nexus_db_queries::db::pub_test_utils::trust_quorum::TEST_TQ_ABORT_REASON;
     use nexus_db_queries::db::pub_test_utils::trust_quorum::TrustQuorumConfigDriver;
+    use nexus_networking::GatewayClient;
     use nexus_sled_expunge::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
     use nexus_types::sled_expunge::CubbyUnidentified;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
@@ -1235,10 +1223,15 @@ mod tests {
         }
 
         /// Returns MGS discovery that found `mgs` for this rack.
-        fn mgs_discovery(&self, mgs: IdOrdMap<GatewayClient>) -> MgsDiscovery {
+        fn mgs_discovery(&self, mgs: Vec<GatewayClient>) -> MgsDiscovery {
             MgsDiscovery::Discovered {
                 racks: id_ord_map! {
-                    RackMgs { rack_id: self.rack_id, gateways: mgs },
+                    RackMgs {
+                        rack: RackGateways {
+                            rack_id: self.rack_id,
+                            gateways: mgs,
+                        },
+                    },
                 },
                 rack_id_unknown: IdOrdMap::new(),
             }
@@ -1489,20 +1482,16 @@ mod tests {
             2,
         )
         .await;
-        let both = id_ord_map! {
+        let both = vec![
             GatewayClient::from_addr(log, sim.mgs0.address()),
             GatewayClient::from_addr(log, sim.mgs1.address()),
-        };
+        ];
 
         // For setting state it doesn't matter which MGS we reach the SP via,
         // since there's a unified sp-sim view across both MGSes. But for the
-        // assertions in the test it does, since the sled expunge task always
-        // prefers the MGS with the lexicographically first address.
-        let first = both
-            .iter()
-            .next()
-            .expect("the simulated rack has two MGSes")
-            .clone();
+        // assertions in the test it does, since the sled expunge task tries
+        // the MGSes in the order they're listed.
+        let first = both[0].clone();
         first
             .client
             .sp_power_state_set(&SpType::Sled, 0, PowerState::A2)
@@ -1656,7 +1645,7 @@ mod tests {
             NeedsAttention::PowerOff(SledExpungePowerOffWait::AbsentAtCreation)
                 .render();
 
-        let mgs = rack.mgs_discovery(id_ord_map! { down });
+        let mgs = rack.mgs_discovery(vec![down]);
         assert_eq!(
             task.run_passes(
                 db.opctx(),
@@ -1749,8 +1738,10 @@ mod tests {
                 log,
                 &powering_off,
                 &RackMgs {
-                    rack_id: rack.rack_id,
-                    gateways: id_ord_map! { unreachable },
+                    rack: RackGateways {
+                        rack_id: rack.rack_id,
+                        gateways: vec![unreachable],
+                    },
                 },
                 &mut progress,
             )
@@ -1851,16 +1842,17 @@ mod tests {
 
         // Another baseboard was found in the cubby.
         let both = RackMgs {
-            rack_id,
-            gateways: id_ord_map! { up0.clone(), up1.clone() },
+            rack: RackGateways {
+                rack_id,
+                gateways: vec![up0.clone(), up1.clone()],
+            },
         };
-        let first = if up0.addr < up1.addr { &up0 } else { &up1 };
         assert_eq!(
             both.power_off_sled_at_slot(log, &sled1, 0).await,
             PowerOffAtSlotOutcome::NotPoweredOff {
                 failed_attempts: id_ord_map! {
                     SledExpungeMgsPowerOffFailure {
-                        mgs: first.addr,
+                        mgs: up0.addr,
                         failure: MgsPowerOffFailure::OtherBaseboardPresent {
                             found: sled0.clone(),
                         },
@@ -1871,8 +1863,9 @@ mod tests {
         assert!(ignition_power(&up0, 0).await, "cubby 0 stays powered");
 
         // A sled is already in A2.
-        let only_up0 =
-            RackMgs { rack_id, gateways: id_ord_map! { up0.clone() } };
+        let only_up0 = RackMgs {
+            rack: RackGateways { rack_id, gateways: vec![up0.clone()] },
+        };
         up0.client
             .sp_power_state_set(&SpType::Sled, 0, PowerState::A2)
             .await
@@ -1890,8 +1883,10 @@ mod tests {
             .set_responsiveness(Responsiveness::Unresponsive)
             .await;
         let all = RackMgs {
-            rack_id,
-            gateways: id_ord_map! { up0.clone(), up1.clone(), down.clone() },
+            rack: RackGateways {
+                rack_id,
+                gateways: vec![up0.clone(), up1.clone(), down.clone()],
+            },
         };
         let mut outcome = all.power_off_sled_at_slot(log, &sled1, 1).await;
         normalize_errors(&mut outcome);
@@ -1932,34 +1927,30 @@ mod tests {
 
         // Failing over to a second MGS.
         //
-        // `power_off_sled_at_slot` tries MGSes in address order, so the proxy
-        // with the lower address is told to refuse connections, and the other
-        // one forwards to switch 0's MGS. This way, the first MGS always fails
-        // and the second one powers the sled off.
-        let proxy_a = RetargetableTcpProxy::bind(ProxyTarget::Refuse, log)
+        // `power_off_sled_at_slot` tries MGSes in the order they're listed, so
+        // the first proxy refuses connections and the second one forwards to
+        // switch 0's MGS. This way, the first MGS always fails and the second
+        // one powers the sled off.
+        let down_proxy = RetargetableTcpProxy::bind(ProxyTarget::Refuse, log)
             .await
             .expect("bound a TCP proxy");
-        let proxy_b = RetargetableTcpProxy::bind(ProxyTarget::Refuse, log)
-            .await
-            .expect("bound a TCP proxy");
-        let (down_proxy, up_proxy) =
-            if proxy_a.local_addr() < proxy_b.local_addr() {
-                (&proxy_a, &proxy_b)
-            } else {
-                (&proxy_b, &proxy_a)
-            };
-        up_proxy
-            .set_target(ProxyTarget::Forward(sim.mgs0.address().into()))
-            .await;
-        let down_first = RackMgs {
-            rack_id,
-            gateways: id_ord_map! {
-                GatewayClient::from_addr(log, up_proxy.local_addr()),
-                GatewayClient::from_addr(log, down_proxy.local_addr()),
+        let up_proxy = RetargetableTcpProxy::bind(
+            ProxyTarget::Forward(sim.mgs0.address().into()),
+            log,
+        )
+        .await
+        .expect("bound a TCP proxy");
+        let failover = RackMgs {
+            rack: RackGateways {
+                rack_id,
+                gateways: vec![
+                    GatewayClient::from_addr(log, down_proxy.local_addr()),
+                    GatewayClient::from_addr(log, up_proxy.local_addr()),
+                ],
             },
         };
         assert_eq!(
-            down_first.power_off_sled_at_slot(log, &sled1, 1).await,
+            failover.power_off_sled_at_slot(log, &sled1, 1).await,
             PowerOffAtSlotOutcome::PoweredDown(SledPoweredDown::PoweredOff {
                 mgs: up_proxy.local_addr(),
             }),
@@ -1988,8 +1979,8 @@ mod tests {
             },
         );
         refusing.shutdown().await;
-        proxy_a.shutdown().await;
-        proxy_b.shutdown().await;
+        down_proxy.shutdown().await;
+        up_proxy.shutdown().await;
         sim.teardown().await.expect("simulated rack was torn down cleanly");
         logctx.cleanup_successful();
     }

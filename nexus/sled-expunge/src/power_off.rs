@@ -159,8 +159,8 @@ mod tests {
                 ),
             },
             RecordedCubbyCase {
-                description: "another baseboard in the cubby waits, with the \
-                              other baseboard in the attempts",
+                description: "another baseboard in the recorded cubby means \
+                              that the request stays in the power-off state",
                 outcome: PowerOffAtSlotOutcome::NotPoweredOff {
                     failed_attempts: unreachable_and_other_baseboard.clone(),
                 },
