@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Instance types for Sled Agent API versions 43.
+//! Instance types for Sled Agent API versions 44.
 
 use std::net::SocketAddr;
 
