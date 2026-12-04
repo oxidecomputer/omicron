@@ -263,6 +263,7 @@ impl DataStore {
         opctx.check_complex_operations_allowed()?;
         let conn = self.pool_connection_authorized(opctx).await?;
         let mut requests = Vec::new();
+        let mut seen = BTreeSet::new();
         let mut paginator =
             Paginator::new(batch_size, dropshot::PaginationOrder::Ascending);
         while let Some(p) = paginator.next() {
@@ -283,7 +284,15 @@ impl DataStore {
                     public_error_from_diesel(error, ErrorHandler::Server)
                 })?;
             for row in batch {
-                requests.push(row.into_sled_expunge_request(&baseboards)?);
+                let request = row.into_sled_expunge_request(&baseboards)?;
+                if !seen.insert(request.id) {
+                    return Err(Error::internal_error(format!(
+                        "listing unfinished sled expunge requests returned \
+                         request {} more than once (UNIQUE constraint violated?!)",
+                        request.id,
+                    )));
+                }
+                requests.push(request);
             }
         }
         // We've paginated by sled ID but returning requests in order of
