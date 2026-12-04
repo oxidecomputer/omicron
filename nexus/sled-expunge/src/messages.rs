@@ -10,14 +10,14 @@ use trust_quorum_types::types::Epoch;
 
 #[derive(Clone, Debug)]
 pub enum NeedsAttention {
-    RemovalStuckPreparing(SledTqRemovalPreparing),
+    TqRemovalStuckPreparing(SledTqRemovalPreparing),
 }
 
 impl NeedsAttention {
     /// Renders the operator-facing `last_error` text for this reason.
     pub fn render(&self) -> String {
         match self {
-            NeedsAttention::RemovalStuckPreparing(preparing) => {
+            NeedsAttention::TqRemovalStuckPreparing(preparing) => {
                 let SledTqRemovalPreparing {
                     rack_id,
                     epoch: tq_epoch,
@@ -93,56 +93,60 @@ mod tests {
         let attention = [
             (
                 "a removal that some members have not acknowledged",
-                NeedsAttention::RemovalStuckPreparing(SledTqRemovalPreparing {
-                    rack_id,
-                    epoch: tq_epoch,
-                    coordinator: BaseboardId {
-                        part_number: "913-0000019".to_string(),
-                        serial_number: "BRM42220001".to_string(),
-                    },
-                    min_acks: 3,
-                    acknowledged: BTreeSet::from([BaseboardId {
-                        part_number: "913-0000019".to_string(),
-                        serial_number: "BRM42220001".to_string(),
-                    }]),
-                    unacknowledged: BTreeSet::from([
-                        BaseboardId {
-                            part_number: "913-0000019".to_string(),
-                            serial_number: "BRM42220002".to_string(),
-                        },
-                        BaseboardId {
-                            part_number: "913-0000019".to_string(),
-                            serial_number: "BRM42220003".to_string(),
-                        },
-                    ]),
-                }),
-            ),
-            (
-                "a removal that every member has acknowledged",
-                NeedsAttention::RemovalStuckPreparing(SledTqRemovalPreparing {
-                    rack_id,
-                    epoch: tq_epoch,
-                    coordinator: BaseboardId {
-                        part_number: "913-0000019".to_string(),
-                        serial_number: "BRM42220001".to_string(),
-                    },
-                    min_acks: 3,
-                    acknowledged: BTreeSet::from([
-                        BaseboardId {
+                NeedsAttention::TqRemovalStuckPreparing(
+                    SledTqRemovalPreparing {
+                        rack_id,
+                        epoch: tq_epoch,
+                        coordinator: BaseboardId {
                             part_number: "913-0000019".to_string(),
                             serial_number: "BRM42220001".to_string(),
                         },
-                        BaseboardId {
+                        min_acks: 3,
+                        acknowledged: BTreeSet::from([BaseboardId {
                             part_number: "913-0000019".to_string(),
-                            serial_number: "BRM42220002".to_string(),
-                        },
-                        BaseboardId {
+                            serial_number: "BRM42220001".to_string(),
+                        }]),
+                        unacknowledged: BTreeSet::from([
+                            BaseboardId {
+                                part_number: "913-0000019".to_string(),
+                                serial_number: "BRM42220002".to_string(),
+                            },
+                            BaseboardId {
+                                part_number: "913-0000019".to_string(),
+                                serial_number: "BRM42220003".to_string(),
+                            },
+                        ]),
+                    },
+                ),
+            ),
+            (
+                "a removal that every member has acknowledged",
+                NeedsAttention::TqRemovalStuckPreparing(
+                    SledTqRemovalPreparing {
+                        rack_id,
+                        epoch: tq_epoch,
+                        coordinator: BaseboardId {
                             part_number: "913-0000019".to_string(),
-                            serial_number: "BRM42220003".to_string(),
+                            serial_number: "BRM42220001".to_string(),
                         },
-                    ]),
-                    unacknowledged: BTreeSet::new(),
-                }),
+                        min_acks: 3,
+                        acknowledged: BTreeSet::from([
+                            BaseboardId {
+                                part_number: "913-0000019".to_string(),
+                                serial_number: "BRM42220001".to_string(),
+                            },
+                            BaseboardId {
+                                part_number: "913-0000019".to_string(),
+                                serial_number: "BRM42220002".to_string(),
+                            },
+                            BaseboardId {
+                                part_number: "913-0000019".to_string(),
+                                serial_number: "BRM42220003".to_string(),
+                            },
+                        ]),
+                        unacknowledged: BTreeSet::new(),
+                    },
+                ),
             ),
         ];
 

@@ -271,7 +271,7 @@ impl SledExpunge {
                     opctx,
                     log,
                     request,
-                    NeedsAttention::RemovalStuckPreparing(preparing),
+                    NeedsAttention::TqRemovalStuckPreparing(preparing),
                 )
                 .await
             }
@@ -669,7 +669,7 @@ mod tests {
             panic!("the version 2 removal is preparing");
         };
         let stuck_text =
-            NeedsAttention::RemovalStuckPreparing(preparing).render();
+            NeedsAttention::TqRemovalStuckPreparing(preparing).render();
         assert_eq!(
             task.actually_activate(db.opctx(), threshold_at).await,
             SledExpungeStatus::Listed {
