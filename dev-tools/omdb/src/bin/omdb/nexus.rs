@@ -4809,6 +4809,7 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
 
     let FmRendezvousStatus {
         sitrep_id,
+        problems,
         alerts,
         support_bundles,
         ereport_marking: marking,
@@ -4833,6 +4834,103 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
         ),
     }
     print_op(
+        "ensuring requested problems",
+        &problems,
+        |fm_rendezvous::ProblemRendezvousStatus {
+             total_problems_requested,
+             current_sitrep_problems_requested,
+             problems,
+         },
+         errors| {
+            use fm_rendezvous::ProblemRecord;
+            let count = |f: &dyn Fn(&fm_rendezvous::ProblemStatus) -> bool| {
+                problems.iter().filter(|problem| f(problem)).count()
+            };
+            let sum = |f: &dyn Fn(&fm_rendezvous::ProblemStatus) -> usize| {
+                problems.iter().map(f).sum::<usize>()
+            };
+            let problems_created =
+                count(&|p| p.record == Some(ProblemRecord::Created));
+            let problems_already_created =
+                count(&|p| p.record == Some(ProblemRecord::AlreadyExisted));
+            let problems_deleted =
+                count(&|p| p.record == Some(ProblemRecord::Deleted));
+            let problems_published = count(&|p| p.published);
+            let revisions_made_current = count(&|p| p.revision_made_current);
+            let revisions_created = sum(&|p| p.revisions_created);
+            let alert_links_created = sum(&|p| p.alert_links_created);
+            let support_bundle_links_created =
+                sum(&|p| p.support_bundle_links_created);
+            const REQUESTED: &str = "problems requested:";
+            const REQUESTED_THIS_SITREP: &str = "  requested in this sitrep:";
+            const CREATED: &str = "  created in this activation:";
+            const ALREADY_CREATED: &str = "  already created:";
+            const DELETED: &str = "  deleted:";
+            const PUBLISHED: &str = "  published:";
+            const REVISIONS: &str = "revisions created:";
+            const MADE_CURRENT: &str = "revisions made current:";
+            const ALERT_LINKS: &str = "alert links created:";
+            const BUNDLE_LINKS: &str = "support bundle links created:";
+            const ERRORS: &str = "errors:";
+            const WIDTH: usize = const_max_len(&[
+                REQUESTED,
+                REQUESTED_THIS_SITREP,
+                CREATED,
+                ALREADY_EXISTED,
+                DELETED,
+                PUBLISHED,
+                REVISIONS,
+                MADE_CURRENT,
+                ALERT_LINKS,
+                BUNDLE_LINKS,
+                ERRORS,
+            ]) + 1;
+            pub const NUM_WIDTH: usize = 4;
+            println!(
+                "      {REQUESTED:<WIDTH$}{total_problems_requested:>NUM_WIDTH$}"
+            );
+            println!(
+                "      {REQUESTED_THIS_SITREP:<WIDTH$}{:>NUM_WIDTH$}",
+                current_sitrep_problems_requested
+            );
+            println!("      {CREATED:<WIDTH$}{problems_created:>NUM_WIDTH$}");
+            println!(
+                "      {ALREADY_CREATED:<WIDTH$}{problems_already_created:>NUM_WIDTH$}"
+            );
+            println!("      {DELETED:<WIDTH$}{problems_deleted:>NUM_WIDTH$}");
+            println!(
+                "      {PUBLISHED:<WIDTH$}{problems_published:>NUM_WIDTH$}"
+            );
+            println!(
+                "      {REVISIONS:<WIDTH$}{revisions_created:>NUM_WIDTH$}"
+            );
+            println!(
+                "      {MADE_CURRENT:<WIDTH$}{revisions_made_current:>NUM_WIDTH$}"
+            );
+            println!(
+                "      {ALERT_LINKS:<WIDTH$}{alert_links_created:>NUM_WIDTH$}"
+            );
+            println!(
+                "      {BUNDLE_LINKS:<WIDTH$}{:>NUM_WIDTH$}",
+                support_bundle_links_created
+            );
+            println!(
+                "{}   {ERRORS:<WIDTH$}{:>NUM_WIDTH$}",
+                warn_if_nonzero(errors.len()),
+                errors.len()
+            );
+            for error in errors {
+                println!("        > {error}");
+            }
+            if !problems.is_empty() {
+                println!("      by problem:");
+            }
+            for problem in problems {
+                print_problem_rendezvous_status(problem);
+            }
+        },
+    );
+    print_op(
         "creating requested alerts",
         &alerts,
         |fm_rendezvous::AlertCreationStatus {
@@ -4840,18 +4938,21 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
              current_sitrep_alerts_requested,
              alerts_created,
              alerts_already_existed,
+             waiting_for_missing_problems,
          },
          errors| {
             const REQUESTED: &str = "alerts requested:";
             const REQUESTED_THIS_SITREP: &str = "  requested in this sitrep:";
             const CREATED: &str = "  created in this activation:";
             const ALREADY_EXISTED: &str = "  already created:";
+            const WAITING: &str = "  waiting for missing problems:";
             const ERRORS: &str = "  errors:";
             const WIDTH: usize = const_max_len(&[
                 REQUESTED,
                 REQUESTED_THIS_SITREP,
                 CREATED,
                 ALREADY_EXISTED,
+                WAITING,
                 ERRORS,
             ]) + 1;
             pub const NUM_WIDTH: usize = 4;
@@ -4865,6 +4966,11 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
             println!("      {CREATED:<WIDTH$}{alerts_created:>NUM_WIDTH$}");
             println!(
                 "      {ALREADY_EXISTED:<WIDTH$}{alerts_already_existed:>NUM_WIDTH$}"
+            );
+            println!(
+                "{}   {WAITING:<WIDTH$}{:>NUM_WIDTH$}",
+                warn_if_nonzero(*waiting_for_missing_problems),
+                waiting_for_missing_problems
             );
             println!(
                 "{}   {ERRORS:<WIDTH$}{:>NUM_WIDTH$}",
@@ -4998,6 +5104,35 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
         "garbage collecting active problem creation markers",
         &problem_marker_gc,
         print_marker_gc_details,
+    );
+}
+
+fn print_problem_rendezvous_status(status: &fm_rendezvous::ProblemStatus) {
+    let fm_rendezvous::ProblemStatus {
+        problem_id,
+        record,
+        revisions_created,
+        alert_links_created,
+        support_bundle_links_created,
+        revision_made_current,
+        published,
+    } = status;
+    let record = match record {
+        Some(fm_rendezvous::ProblemRecord::Created) => "created",
+        Some(fm_rendezvous::ProblemRecord::AlreadyExisted) => "already existed",
+        Some(fm_rendezvous::ProblemRecord::Deleted) => "deleted",
+        None => "not created",
+    };
+    let current = if *revision_made_current { ", made current" } else { "" };
+    let (icon, published) = if *published {
+        ("   ", "published")
+    } else {
+        (ERRICON, "not published")
+    };
+    println!(
+        "{icon}     {problem_id}: {record}, {published}{current}; created \
+         {revisions_created} revisions, {alert_links_created} alert links, \
+         {support_bundle_links_created} support bundle links"
     );
 }
 
