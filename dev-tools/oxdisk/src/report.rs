@@ -84,8 +84,8 @@ pub struct Firmware {
     /// The version in the active slot.
     pub active_version: Option<String>,
     pub active_slot: u8,
-    /// The slot that becomes active at the next controller reset, if one is
-    /// pending.
+    /// The slot that becomes active at the next controller reset, if the
+    /// controller reports one. It may be the active slot.
     pub next_active_slot: Option<u8>,
     pub slot1_read_only: bool,
     pub number_of_slots: u8,
