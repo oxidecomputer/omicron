@@ -14,6 +14,7 @@ use crate::db::model::DbTypedUuid;
 use crate::db::model::fm;
 use crate::db::pagination::paginated_multicolumn;
 use crate::db::sitrep_guard::SitrepGuardedInsert;
+use crate::db::sitrep_guard::SitrepGuardedInsertError;
 use crate::db::sitrep_guard::SitrepGuardedInsertOutcome;
 use async_bb8_diesel::AsyncRunQueryDsl;
 use chrono::DateTime;
@@ -45,28 +46,6 @@ use omicron_uuid_kinds::CaseKind;
 use omicron_uuid_kinds::{AlertUuid, CaseUuid, GenericUuid};
 use std::collections::HashSet;
 use uuid::Uuid;
-
-/// Error returned by [`DataStore::fm_rendezvous_alert_create`].
-///
-/// Note that the non-FM [`DataStore::alert_create`] just returns an external
-/// [`Error`] as it's intended to be called from the API and doesn't have or
-/// need any of FM's sitrep-guarded insert machinery. In contrast, this error
-/// type signals what fm_rendezvous needs for its control flow and metrics.
-#[derive(Debug, thiserror::Error)]
-pub enum FmRendezvousAlertCreateError {
-    /// An alert with this id was already created by an earlier rendezvous
-    /// activation; the `rendezvous_alert_created` marker short-circuited the
-    /// insert.
-    #[error("alert was already created by a previous rendezvous activation")]
-    AlreadyCreated,
-    /// The sitrep being executed is stale: its `alert_generation` is behind the
-    /// current sitrep in the database, so no alert was created.
-    #[error("cannot create alert for a stale sitrep")]
-    StaleSitrep,
-    /// An error occurred while accessing the database.
-    #[error(transparent)]
-    Database(#[from] Error),
-}
 
 #[derive(Debug, Default)]
 pub struct AlertFilters {
@@ -348,14 +327,16 @@ impl DataStore {
     /// it is gated on the executing sitrep still being current. If the latest
     /// sitrep's `alert_generation` has advanced past `expected_alert_generation`,
     /// the sitrep being executed is stale and this returns
-    /// [`FmRendezvousAlertCreateError::StaleSitrep`].
+    /// [`SitrepGuardedInsertError::StaleSitrep`]. If the alert was already
+    /// created, this returns [`SitrepGuardedInsertOutcome::AlreadyCreated`].
     pub async fn fm_rendezvous_alert_create(
         &self,
         opctx: &OpContext,
         request: &AlertRequest,
         case_id: CaseUuid,
         expected_alert_generation: SitrepAlertGeneration,
-    ) -> Result<Alert, FmRendezvousAlertCreateError> {
+    ) -> Result<SitrepGuardedInsertOutcome<Alert>, SitrepGuardedInsertError>
+    {
         let conn = self.pool_connection_authorized(opctx).await?;
         let alert = Alert::for_fm_alert_request(request, case_id);
 
@@ -365,29 +346,18 @@ impl DataStore {
             Self::alert_insert_query(alert),
         );
 
-        let alert =
-            match guarded.execute_async(&conn).await.map_err(|e| {
-                public_error_from_diesel(e, ErrorHandler::Server)
-            })? {
-                SitrepGuardedInsertOutcome::Created(row) => row,
-                SitrepGuardedInsertOutcome::AlreadyExists => {
-                    return Err(FmRendezvousAlertCreateError::AlreadyCreated);
-                }
-                SitrepGuardedInsertOutcome::StaleSitrep => {
-                    return Err(FmRendezvousAlertCreateError::StaleSitrep);
-                }
-            };
-
-        slog::debug!(
-            &opctx.log,
-            "published alert for FM alert request";
-            "alert_id" => ?alert.id(),
-            "alert_class" => %alert.class,
-            "alert_case_id" => ?alert.case_id,
-            "time_created" => ?alert.identity.time_created,
-        );
-
-        Ok(alert)
+        let outcome = guarded.execute_async(&conn).await?;
+        if let SitrepGuardedInsertOutcome::Created(ref alert) = outcome {
+            slog::debug!(
+                &opctx.log,
+                "published alert for FM alert request";
+                "alert_id" => ?alert.id(),
+                "alert_class" => %alert.class,
+                "alert_case_id" => ?alert.case_id,
+                "time_created" => ?alert.identity.time_created,
+            );
+        }
+        Ok(outcome)
     }
 
     fn alert_insert_query(
@@ -993,7 +963,7 @@ mod tests {
 
         let alert_id = AlertUuid::new_v4();
         let case_id = CaseUuid::new_v4();
-        let inserted = datastore
+        let outcome = datastore
             .fm_rendezvous_alert_create(
                 opctx,
                 &make_alert_request(alert_id),
@@ -1002,6 +972,9 @@ mod tests {
             )
             .await
             .unwrap();
+        let SitrepGuardedInsertOutcome::Created(inserted) = outcome else {
+            panic!("expected the alert to be created, got {outcome:?}");
+        };
         assert_eq!(inserted.id(), alert_id);
         assert_eq!(inserted.case_id.map(Into::into), Some(case_id));
 
@@ -1048,7 +1021,7 @@ mod tests {
             .await
             .unwrap();
 
-        let err = datastore
+        let outcome = datastore
             .fm_rendezvous_alert_create(
                 opctx,
                 &make_alert_request(alert_id),
@@ -1056,8 +1029,8 @@ mod tests {
                 SitrepAlertGeneration::from_u32(1),
             )
             .await
-            .unwrap_err();
-        assert_matches!(err, FmRendezvousAlertCreateError::AlreadyCreated);
+            .unwrap();
+        assert_matches!(outcome, SitrepGuardedInsertOutcome::AlreadyCreated);
 
         // No marker may have been written: the `new_marker` CTE is gated
         // by `WHERE EXISTS (SELECT 1 FROM new_resource)`.
@@ -1099,7 +1072,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert_matches!(err, FmRendezvousAlertCreateError::StaleSitrep);
+        assert_matches!(err, SitrepGuardedInsertError::StaleSitrep(_));
 
         db.terminate().await;
         logctx.cleanup_successful();
