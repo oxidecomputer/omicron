@@ -1,0 +1,12 @@
+# Load example system
+load-example --nsleds 3 --ndisks-per-sled 3
+
+# Expunge a Nexus zone, so we can check that expunged zones are updated too.
+blueprint-edit latest expunge-zones 466a9f29-62bf-4e63-924a-b9efdb86afec
+
+# Replace the upstream DNS servers on all Nexus and boundary NTP zones.
+blueprint-edit latest set-upstream-dns-servers 1.1.1.1 2001:4860:4860::8888
+blueprint-diff latest
+
+# Setting the same servers again changes nothing.
+blueprint-edit latest set-upstream-dns-servers 1.1.1.1 2001:4860:4860::8888

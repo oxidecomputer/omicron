@@ -99,6 +99,7 @@ use std::collections::BTreeSet;
 use std::collections::btree_map::Entry;
 use std::fmt;
 use std::iter;
+use std::net::IpAddr;
 use std::net::Ipv6Addr;
 use std::net::SocketAddr;
 use std::net::SocketAddrV6;
@@ -127,6 +128,8 @@ pub enum Error {
     CommissionedSledMissingFromInput { sled_id: SledUuid },
     #[error("programming error in planner")]
     Planner(#[source] anyhow::Error),
+    #[error("at least one upstream DNS server is required")]
+    EmptyUpstreamDnsServers,
     #[error("error editing sled {sled_id}")]
     SledEditError {
         sled_id: SledUuid,
@@ -2191,6 +2194,61 @@ impl<'a> BlueprintBuilder<'a> {
         Ok(final_counts.difference_since(initial_counts))
     }
 
+    /// Replace the upstream DNS servers set at RSS on every zone in the
+    /// blueprint that has them: Nexus zones (`external_dns_servers`) and
+    /// boundary NTP zones (`dns_servers`).
+    ///
+    /// These values are carried forward from blueprint to blueprint after RSS,
+    /// there is no API yet to change them
+    /// (see <https://github.com/oxidecomputer/omicron/issues/3732>). This is
+    /// an escape hatch to not require clean-slating the rack.
+    ///
+    /// All such zones are updated, including expunged zones, because the
+    /// planner may read this configuration from any of them when creating new
+    /// zones (and carry stale values otherwise).
+    ///
+    /// We bump sled-agent generation for these to apply, which causes
+    /// sled-agent to restart the zones with the new config.
+    ///
+    /// Returns the IDs of the zones that changed, grouped by sled.
+    pub fn set_upstream_dns_servers(
+        &mut self,
+        dns_servers: &[IpAddr],
+        reason: BlueprintExpungedZoneAccessReason,
+    ) -> Result<BTreeMap<SledUuid, Vec<OmicronZoneUuid>>, Error> {
+        // same check as for RSS
+        if dns_servers.is_empty() {
+            return Err(Error::EmptyUpstreamDnsServers);
+        }
+
+        let mut changed = BTreeMap::new();
+        for (sled_id, editor) in &mut self.sled_editors {
+            let zones = editor.set_upstream_dns_servers(dns_servers, reason);
+            if !zones.is_empty() {
+                changed.insert(*sled_id, zones);
+            }
+        }
+
+        // decommissioned sleds are also included (see
+        // `DataStore::blueprint_upstream_ntp_config()`), so we edit their
+        // (expunged) zones in place (also since `SledEditor` doesn't use
+        // decommissioned sleds)
+        for (sled_id, edited) in &mut self.decommissioned_sleds {
+            let mut zones = Vec::new();
+            for mut zone in edited.config.zones.iter_mut() {
+                if zone.zone_type.set_upstream_dns_servers(dns_servers) {
+                    edited.edit_counts.zones.updated += 1;
+                    zones.push(zone.id);
+                }
+            }
+            if !zones.is_empty() {
+                changed.insert(*sled_id, zones);
+            }
+        }
+
+        Ok(changed)
+    }
+
     pub fn sled_set_zone_source(
         &mut self,
         sled_id: SledUuid,
@@ -3207,6 +3265,143 @@ pub mod test {
             blueprint3.sleds.get(&decommision_sled_id).map(|c| c.state),
             Some(SledState::Decommissioned),
         );
+
+        logctx.cleanup_successful();
+    }
+
+    #[test]
+    fn test_set_upstream_dns_servers() {
+        static TEST_NAME: &str = "blueprint_builder_test_set_upstream_dns";
+        let logctx = test_setup_log(TEST_NAME);
+        let mut rng = SimRngState::from_seed(TEST_NAME);
+        let reason = BlueprintExpungedZoneAccessReason::Test;
+
+        let (_example, blueprint1) =
+            ExampleSystemBuilder::new(&logctx.log, TEST_NAME)
+                .all_zone_types()
+                .expect("configured example")
+                .build();
+
+        // Expunge one boundary NTP zone on an otherwise-active sled.
+        let (ntp_sled_id, ntp_zone_id) = blueprint1
+            .in_service_zones()
+            .find(|(_, z)| z.zone_type.is_boundary_ntp())
+            .map(|(sled_id, z)| (sled_id, z.id))
+            .expect("example has a boundary NTP zone");
+        let mut builder = BlueprintBuilder::new_based_on(
+            &logctx.log,
+            &blueprint1,
+            ReflectsCollection::Indeterminate,
+            TEST_NAME,
+            rng.next_planner_rng(),
+        )
+        .expect("created builder");
+        builder.sled_expunge_zone(ntp_sled_id, ntp_zone_id).unwrap();
+        let mut blueprint2 = builder.build(BlueprintSource::Test);
+
+        // Decommission a different sled hosting a Nexus zone. As in
+        // `test_decommissioned_sleds`, go under the hood to do this.
+        let decommissioned_sled_id = blueprint2
+            .in_service_zones()
+            .find(|(sled_id, z)| {
+                *sled_id != ntp_sled_id && z.zone_type.is_nexus()
+            })
+            .map(|(sled_id, _)| sled_id)
+            .expect("example has a Nexus zone on another sled");
+        {
+            let config =
+                blueprint2.sleds.get_mut(&decommissioned_sled_id).unwrap();
+            config.state = SledState::Decommissioned;
+            for mut zone in &mut config.zones {
+                zone.disposition = BlueprintZoneDisposition::Expunged {
+                    as_of_generation: SledConfigGeneration::new(),
+                    ready_for_cleanup: false,
+                };
+            }
+        }
+
+        // Every zone that has upstream DNS servers, with its sled.
+        let carriers = |bp: &Blueprint| {
+            bp.all_in_service_and_expunged_zones(reason)
+                .filter_map(|(sled_id, z)| {
+                    z.zone_type
+                        .upstream_dns_servers()
+                        .map(|servers| (sled_id, z.id, servers.to_vec()))
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = carriers(&blueprint2);
+        assert!(before.iter().any(|(_, id, _)| *id == ntp_zone_id));
+        assert!(
+            before
+                .iter()
+                .any(|(sled_id, _, _)| *sled_id == decommissioned_sled_id)
+        );
+
+        let new_servers: Vec<IpAddr> =
+            vec!["1.1.1.1".parse().unwrap(), "2001:db8::53".parse().unwrap()];
+        let mut builder = BlueprintBuilder::new_based_on(
+            &logctx.log,
+            &blueprint2,
+            ReflectsCollection::Indeterminate,
+            TEST_NAME,
+            rng.next_planner_rng(),
+        )
+        .expect("created builder");
+
+        // An empty list is rejected.
+        assert!(matches!(
+            builder.set_upstream_dns_servers(&[], reason),
+            Err(Error::EmptyUpstreamDnsServers)
+        ));
+
+        let changed =
+            builder.set_upstream_dns_servers(&new_servers, reason).unwrap();
+        // Setting the same value again is a no-op.
+        assert!(
+            builder
+                .set_upstream_dns_servers(&new_servers, reason)
+                .unwrap()
+                .is_empty()
+        );
+        let blueprint3 = builder.build(BlueprintSource::Test);
+
+        // Every carrier changed, including the expunged boundary NTP zone and
+        // the zones on the decommissioned sled.
+        let changed_ids: BTreeSet<_> = changed.values().flatten().collect();
+        let expected_ids: BTreeSet<_> = before
+            .iter()
+            .filter(|(_, _, servers)| *servers != new_servers)
+            .map(|(_, id, _)| id)
+            .collect();
+        assert_eq!(changed_ids, expected_ids);
+        assert!(changed_ids.contains(&ntp_zone_id));
+        for (_, id, servers) in carriers(&blueprint3) {
+            assert_eq!(servers, new_servers, "zone {id}");
+        }
+
+        // Sled-agent generations are bumped exactly on commissioned sleds
+        // whose zones changed.
+        for (sled_id, config) in &blueprint3.sleds {
+            let gen_before = blueprint2.sleds[sled_id].sled_agent_generation;
+            let expected = if changed.contains_key(sled_id)
+                && *sled_id != decommissioned_sled_id
+            {
+                gen_before.next()
+            } else {
+                gen_before
+            };
+            assert_eq!(
+                config.sled_agent_generation, expected,
+                "sled {sled_id}"
+            );
+        }
+
+        // The diff treats this as a legitimate modification, not an error.
+        let diff = blueprint3.diff_since_blueprint(&blueprint2);
+        let diff = diff.display().to_string();
+        assert!(diff.contains("UPSTREAM DNS SERVERS"), "{diff}");
+        assert!(!diff.contains("ZONE ERRORS"), "{diff}");
 
         logctx.cleanup_successful();
     }
