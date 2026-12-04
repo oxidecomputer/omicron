@@ -14,6 +14,7 @@
 //!   * [`SwitchPortSettings`]
 //!   * [`SwitchPortSettingsCreate`]
 
+use crate::Unrepresentable;
 use crate::v2025_11_20_00::networking::{
     AddressConfig, LinkConfigCreate, RouteConfig, SwitchInterfaceConfigCreate,
     SwitchPortAddressView, SwitchPortConfig, SwitchPortConfigCreate,
@@ -291,7 +292,7 @@ pub struct SwitchPortSettings {
 impl TryFrom<SwitchPortSettings>
     for crate::v2026_05_07_00::networking::SwitchPortSettings
 {
-    type Error = NumberedPeerWithSrcAddrError;
+    type Error = Unrepresentable;
 
     fn try_from(value: SwitchPortSettings) -> Result<Self, Self::Error> {
         Ok(Self {
@@ -305,7 +306,10 @@ impl TryFrom<SwitchPortSettings>
                 .bgp_peers
                 .into_iter()
                 .map(TryFrom::try_from)
-                .collect::<Result<Vec<_>, _>>()?,
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|NumberedPeerWithSrcAddrError| Unrepresentable {
+                    what: "a BGP peer with a source address (`src_addr`)",
+                })?,
             addresses: value.addresses,
         })
     }
@@ -315,7 +319,7 @@ impl TryFrom<SwitchPortSettings>
 impl TryFrom<SwitchPortSettings>
     for crate::v2026_04_16_00::networking::SwitchPortSettings
 {
-    type Error = NumberedPeerWithSrcAddrError;
+    type Error = Unrepresentable;
 
     fn try_from(value: SwitchPortSettings) -> Result<Self, Self::Error> {
         crate::v2026_05_07_00::networking::SwitchPortSettings::try_from(value)

@@ -246,19 +246,7 @@ impl Server {
         // than repeat it for each server.
         let external_version_policy = || {
             dropshot::VersionPolicy::Dynamic(Box::new(
-                dropshot::ClientSpecifiesVersionInHeader::new(
-                    omicron_common::api::VERSION_HEADER,
-                    nexus_external_api::latest_version(),
-                )
-                // Reject requests for versions older than the oldest one that
-                // this server still supports.
-                .min_version(nexus_external_api::oldest_version())
-                // Since we don't have control over all clients to the external
-                // API, we allow the api-version header to not be specified
-                // (picking the latest version in that case). However, all
-                // clients that *are* under our control should specify the
-                // api-version header.
-                .on_missing(nexus_external_api::latest_version()),
+                nexus_external_api::ExternalVersionPolicy,
             ))
         };
 

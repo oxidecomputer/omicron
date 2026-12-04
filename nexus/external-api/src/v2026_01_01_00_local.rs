@@ -13,6 +13,7 @@ use nexus_types::external_api::instance::IpAssignment;
 use nexus_types::external_api::instance::PrivateIpStackCreate;
 use nexus_types::external_api::instance::PrivateIpv4StackCreate;
 use nexus_types::external_api::instance::PrivateIpv6StackCreate;
+use nexus_types_versions::Unrepresentable;
 use omicron_common::api::external;
 use omicron_common::api::external::IdentityMetadata;
 use omicron_common::api::external::IdentityMetadataCreateParams;
@@ -165,7 +166,7 @@ impl TryFrom<InstanceNetworkInterface> for external::InstanceNetworkInterface {
 }
 
 impl TryFrom<external::InstanceNetworkInterface> for InstanceNetworkInterface {
-    type Error = external::Error;
+    type Error = Unrepresentable;
 
     fn try_from(
         value: external::InstanceNetworkInterface,
@@ -179,16 +180,11 @@ impl TryFrom<external::InstanceNetworkInterface> for InstanceNetworkInterface {
                 v6.ip.into(),
                 v6.transit_ips.into_iter().map(Into::into).collect(),
             ),
-            PrivateIpStack::DualStack { v4, v6 } => {
-                return Err(external::Error::invalid_request(format!(
-                    "The network interface with ID '{}' is \
-                        a dual-stack NIC, with IPv4 address '{}' \
-                        and IPv6 address '{}'. However, the version \
-                        of the client being used is unable to fully \
-                        represent both IPv4 and IPv6 addresses. \
-                        Update your client and retry the request.",
-                    value.identity.id, v4.ip, v6.ip,
-                )));
+            PrivateIpStack::DualStack { .. } => {
+                return Err(Unrepresentable {
+                    what: "a network interface with both IPv4 and IPv6 \
+                           addresses",
+                });
             }
         };
         Ok(Self {

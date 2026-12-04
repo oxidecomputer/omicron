@@ -641,10 +641,10 @@ only_for_targets.image = "standard"
 # 3. Use source.type = "manual" instead of "prebuilt"
 source.type = "prebuilt"
 source.repo = "crucible"
-source.commit = "ab60c84355b9f2a8f83f3938d9395e636421a1f9"
+source.commit = "290e462c098dd0d809753b3263a19dc10ee1c8a2"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/crucible/image/<commit>/crucible.sha256.txt
-source.sha256 = "f86c83f6d8c7c31009785e8f01053435853794f8c26f9befbb16f699b0cca4f0"
+source.sha256 = "c52dfe781827dfd81dcfcc66fb385400c29b5d7981a1ebfcc232dcd9786698b5"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -653,10 +653,10 @@ service_name = "crucible_pantry_prebuilt"
 only_for_targets.image = "standard"
 source.type = "prebuilt"
 source.repo = "crucible"
-source.commit = "ab60c84355b9f2a8f83f3938d9395e636421a1f9"
+source.commit = "290e462c098dd0d809753b3263a19dc10ee1c8a2"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/crucible/image/<commit>/crucible-pantry.sha256.txt
-source.sha256 = "b9c027addfd7784f890b69fd73b2c3095e2be36b8d03b0842a39f66b31af9f69"
+source.sha256 = "02c8da6c48d2840d27632bf6c17319dc96da61f2e6c4c64c22de226b65a0b4fb"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -670,10 +670,10 @@ service_name = "crucible_utils"
 only_for_targets.image = "standard"
 source.type = "prebuilt"
 source.repo = "crucible"
-source.commit = "ab60c84355b9f2a8f83f3938d9395e636421a1f9"
+source.commit = "290e462c098dd0d809753b3263a19dc10ee1c8a2"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/crucible/image/<commit>/crucible-utils.sha256.txt
-source.sha256 = "574ffcd472cfd5a7e6aa7506942f1fdf305006e5c4d90a309a2e40a4e7c1d777"
+source.sha256 = "6c448e781b4de8d77a7e784a9133ff7140ea64e98e635b1daceb1b15eb40fd55"
 output.type = "tarball"
 
 # Refer to
@@ -684,10 +684,10 @@ service_name = "propolis-server"
 only_for_targets.image = "standard"
 source.type = "prebuilt"
 source.repo = "propolis"
-source.commit = "926606e05a4ce46529681e18452f9b6c7b9cd4c8"
+source.commit = "d37f11bd60afa1abb122792282fa863a52fb4690"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/propolis/image/<commit>/propolis-server.sha256.txt
-source.sha256 = "5d949315c7e8375c7ea988716090b113f1dc7c2196640f8dcefaf4631b264b99"
+source.sha256 = "fe4640abba13edb528e82bba9dcd09f3d0e4b1455c4ef3635ad4048a363afcf1"
 output.type = "zone"
 
 [package.mg-ddm-gz]
