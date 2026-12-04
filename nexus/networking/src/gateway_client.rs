@@ -234,16 +234,34 @@ impl GatewaysByRack {
     ) {
         match rack_id {
             Ok(rack_id) => {
-                self.by_rack
-                    .entry(&rack_id)
-                    .or_insert_with(|| RackGateways {
-                        rack_id,
-                        gateways: Vec::new(),
-                    })
-                    .gateways
-                    .push(gateway);
+                let addr = gateway.addr;
+                let mut rack =
+                    self.by_rack.entry(&rack_id).or_insert_with(|| {
+                        RackGateways { rack_id, gateways: Vec::new() }
+                    });
+                let rack_gateways = &mut rack.gateways;
+                // The DNS lookup may have returned this MGS address multiple
+                // times, so only insert it if we don't already have a client
+                // for this address.
+                //
+                // If you're wondering why this is a `Vec` rather than a map,
+                // given that we look up things by address...well, recall that
+                // we expect there to only ever be a maximum of two unique
+                // gateway addresses per rack. The Vec is less indirection than
+                // a map, and a linear scan over a two-element array is probably
+                // faster, too!
+                if !rack_gateways.iter().any(|g| g.addr == addr) {
+                    rack_gateways.push(gateway);
+                }
+
+                // Again, because we may have already resolved this address, we
+                // may have previously recorded that we *couldn't* discover the
+                // rack ID for this address. If we did so, un-record the error.
+                let _ = self.unknown.remove(&addr);
             }
             Err(error) => {
+                // The DNS lookup may have returned this MGS address multiple
+                // times, so we use `insert_overwrite` to de-duplicate errors.
                 self.unknown.insert_overwrite(UnknownGateway {
                     client: gateway,
                     error,
