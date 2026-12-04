@@ -49,3 +49,4 @@ pub mod sled_expunge;
 pub mod support_bundle;
 pub mod trust_quorum;
 pub mod tuf_repo;
+pub mod wicket_ssh_auth;

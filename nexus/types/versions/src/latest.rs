@@ -665,3 +665,15 @@ pub mod path_params {
     pub use crate::v2025_11_20_00::path_params::UserPath;
     pub use crate::v2025_11_20_00::path_params::VpcPath;
 }
+
+pub mod wicket_ssh_auth {
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuth;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthCreate;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthGenerationSelector;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthKind;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthStatus;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthStatusSled;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthStatusSledLatest;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthSwitchZoneStatus;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshKey;
+}
