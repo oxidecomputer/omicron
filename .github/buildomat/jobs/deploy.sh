@@ -364,8 +364,9 @@ pfexec curl -sSfL -o /usr/oxide/oxide \
 	http://catacomb.eng.oxide.computer:12346/oxide-v2025112000
 pfexec chmod +x /usr/oxide/oxide
 
-curl -sSfL -o debian-11-genericcloud-amd64.raw \
-	http://catacomb.eng.oxide.computer:12346/debian-11-genericcloud-amd64.raw
+curl -sSfL \
+	http://catacomb.eng.oxide.computer:12346/nocloud_alpine-3.22.4-x86_64-uefi-cloudinit-r0.raw.zst |
+	zstd -q -d -o nocloud_alpine-3.22.4-x86_64-uefi-cloudinit-r0.raw
 
 #
 # The lab-netdev target is a ramdisk system that is always cleared
@@ -509,17 +510,17 @@ done
     --cacert "$E2E_TLS_CERT" \
     --timeout 60 \
 	disk import \
-	--path debian-11-genericcloud-amd64.raw \
-	--disk debian11-boot \
+	--path nocloud_alpine-3.22.4-x86_64-uefi-cloudinit-r0.raw \
+	--disk alpine-boot \
 	--project images \
-	--description "debian 11 cloud image from distros" \
-	--snapshot debian11-snapshot \
-	--image debian11 \
-	--image-description "debian 11 original base image" \
-	--image-os debian \
-	--image-version "11"
+	--description "alpine 3.22.4 nocloud uefi cloud-init image" \
+	--snapshot alpine-snapshot \
+	--image alpine \
+	--image-description "alpine 3.22.4 base image" \
+	--image-os alpine \
+	--image-version "3.22.4"
 /usr/oxide/oxide --resolve "$OXIDE_RESOLVE" --cacert "$E2E_TLS_CERT" \
-	image promote --project images --image debian11
+	image promote --project images --image alpine
 
 for test_bin in tests/*; do
 	./"$test_bin"

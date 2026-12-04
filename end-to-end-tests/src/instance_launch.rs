@@ -52,7 +52,7 @@ async fn instance_launch() -> Result<()> {
             name: disk_name.clone(),
             description: String::new(),
             disk_backend: DiskBackend::Distributed(DiskSource::Image {
-                image_id: ctx.get_silo_image_id("debian11").await?,
+                image_id: ctx.get_silo_image_id("alpine").await?,
                 read_only: false,
             }),
             size: ByteCount(2048 * 1024 * 1024),
@@ -172,14 +172,14 @@ async fn instance_launch() -> Result<()> {
     .await?;
     eprintln!("authenticating ssh");
     ensure!(
-        session.authenticate_publickey("debian", key).await?.success(),
+        session.authenticate_publickey("alpine", key).await?.success(),
         "authentication failed"
     );
 
     eprintln!("open session");
     let mut channel = session.channel_open_session().await?;
     eprintln!("exec");
-    channel.exec(true, "echo 'Hello, Oxide!' | sudo tee /dev/ttyS0").await?;
+    channel.exec(true, "echo 'Hello, Oxide!' | doas tee /dev/ttyS0").await?;
     while let Some(msg) = channel.wait().await {
         eprintln!("msg: {:?}", msg);
         match msg {
