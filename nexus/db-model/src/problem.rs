@@ -50,6 +50,7 @@ use nexus_db_schema::schema::{
 use nexus_types::external_api::problem as api;
 use nexus_types::fm::problem::AlertLink;
 use nexus_types::fm::problem::ProblemCode;
+use nexus_types::fm::problem::SitrepRevision;
 use nexus_types::fm::problem::SupportBundleLink;
 use nexus_types::identity::Asset;
 use omicron_common::api::external::Error;
@@ -109,6 +110,36 @@ pub struct ProblemRevision {
     pub summary: String,
     pub description: String,
     pub action_required: String,
+}
+
+impl ProblemRevision {
+    /// Constructs the `problem_revision` record that should be created for a
+    /// for a sitrep revision request for `problem_id`.
+    pub fn from_sitrep(
+        problem_id: ProblemUuid,
+        revision: &SitrepRevision,
+        time_created: DateTime<Utc>,
+    ) -> Self {
+        let SitrepRevision {
+            number,
+            requested_sitrep_id: _,
+            time_resolved,
+            code,
+            summary,
+            description,
+            action_required,
+        } = revision;
+        Self {
+            problem_id: problem_id.into(),
+            revision: (*number).into(),
+            time_created,
+            time_resolved: *time_resolved,
+            code: SqlU32::new((*code).into()),
+            summary: summary.clone(),
+            description: description.clone(),
+            action_required: action_required.clone(),
+        }
+    }
 }
 
 /// An alert attached to a problem.

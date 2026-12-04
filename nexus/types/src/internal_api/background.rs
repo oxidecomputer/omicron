@@ -23,6 +23,7 @@ use omicron_uuid_kinds::AlertReceiverUuid;
 use omicron_uuid_kinds::AlertUuid;
 use omicron_uuid_kinds::BlueprintUuid;
 use omicron_uuid_kinds::CollectionUuid;
+use omicron_uuid_kinds::ProblemUuid;
 use omicron_uuid_kinds::PropolisUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SitrepUuid;
@@ -1690,6 +1691,8 @@ pub mod fm_analysis {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct FmRendezvousStatus {
     pub sitrep_id: Option<SitrepUuid>,
+    pub problems:
+        fm_rendezvous::OpStatus<Arc<fm_rendezvous::ProblemRendezvousStatus>>,
     pub alerts: fm_rendezvous::OpStatus<fm_rendezvous::AlertCreationStatus>,
     pub support_bundles:
         fm_rendezvous::OpStatus<fm_rendezvous::SupportBundleCreationStatus>,
@@ -1710,6 +1713,7 @@ impl FmRendezvousStatus {
         // to compile until it is explicitly handled here.
         let Self {
             sitrep_id: _,
+            problems,
             alerts,
             support_bundles,
             ereport_marking,
@@ -1717,7 +1721,8 @@ impl FmRendezvousStatus {
             support_bundle_marker_gc,
             problem_marker_gc,
         } = self;
-        alerts.is_stale_sitrep()
+        problems.is_stale_sitrep()
+            || alerts.is_stale_sitrep()
             || support_bundles.is_stale_sitrep()
             || ereport_marking.is_stale_sitrep()
             || alert_marker_gc.is_stale_sitrep()
@@ -1805,6 +1810,90 @@ pub mod fm_rendezvous {
         /// activation (the `SitrepGuardedInsert` short-circuited on the
         /// `rendezvous_alert_created` marker).
         pub alerts_already_existed: usize,
+        /// The number of alerts not created yet because they are linked to
+        /// problems that haven't been published.
+        pub waiting_for_missing_problems: usize,
+    }
+
+    #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+    pub struct ProblemRendezvousStatus {
+        /// The number of problems in the current sitrep.
+        pub total_problems_requested: usize,
+        /// Of those, the number which were *first* requested in the current
+        /// sitrep (rather than carried forward from an ancestor).
+        pub current_sitrep_problems_requested: usize,
+        /// What this activation did for each problem it got to.
+        ///
+        /// If the activation stopped early because its sitrep was stale, the
+        /// problems it didn't get to aren't in here.
+        pub problems: IdOrdMap<ProblemStatus>,
+    }
+
+    impl ProblemRendezvousStatus {
+        /// Returns the IDs of problems that have a current revision, or had one
+        /// before they were deleted.
+        pub fn published_problem_ids(&self) -> BTreeSet<ProblemUuid> {
+            self.problems
+                .iter()
+                .filter(|problem| problem.published)
+                .map(|problem| problem.problem_id)
+                .collect()
+        }
+    }
+
+    /// What one activation of FM rendezvous did for one problem.
+    #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+    pub struct ProblemStatus {
+        pub problem_id: ProblemUuid,
+        /// What we found when we tried to create the problem record, or `None`
+        /// if we failed to create it.
+        pub record: Option<ProblemRecord>,
+        /// The number of revisions this activation created.
+        pub revisions_created: usize,
+        /// The number of alert links this activation created.
+        pub alert_links_created: usize,
+        /// The number of support bundle links this activation created.
+        pub support_bundle_links_created: usize,
+        /// `true` if this activation advanced the problem's current revision.
+        pub revision_made_current: bool,
+        /// `true` if the problem has a current revision, or had one before it
+        /// was deleted. We don't create alerts linked to a problem until it's
+        /// published.
+        pub published: bool,
+    }
+
+    impl ProblemStatus {
+        pub fn new(problem_id: ProblemUuid) -> Self {
+            Self {
+                problem_id,
+                record: None,
+                revisions_created: 0,
+                alert_links_created: 0,
+                support_bundle_links_created: 0,
+                revision_made_current: false,
+                published: false,
+            }
+        }
+    }
+
+    impl IdOrdItem for ProblemStatus {
+        type Key<'a> = &'a ProblemUuid;
+        fn key(&self) -> Self::Key<'_> {
+            &self.problem_id
+        }
+
+        id_upcast!();
+    }
+
+    #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+    pub enum ProblemRecord {
+        /// This activation created the problem record.
+        Created,
+        /// An earlier activation created the problem record.
+        AlreadyExisted,
+        /// An earlier activation created the problem, and it has since been
+        /// deleted. We don't create any more records for deleted problems.
+        Deleted,
     }
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

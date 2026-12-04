@@ -8,21 +8,31 @@
 use crate::app::background::BackgroundTask;
 use futures::future::BoxFuture;
 use nexus_background_task_interface::Activator;
+use nexus_db_lookup::LookupPath;
+use nexus_db_queries::authz;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
-
 use nexus_db_queries::db::datastore::MarkerGcResult;
 use nexus_db_queries::db::datastore::SupportBundleCreateParams;
+use nexus_db_queries::db::datastore::problem::SetCurrentRevisionOutcome;
+use nexus_db_queries::db::model::ProblemIdentity;
+use nexus_db_queries::db::model::ProblemRevision;
 use nexus_db_queries::db::sitrep_guard::SitrepGuardedInsertOutcome;
 use nexus_types::fm;
 use nexus_types::fm::CurrentSitrep;
 use nexus_types::fm::case::AlertRequest;
+use nexus_types::fm::problem::SitrepProblem;
 use nexus_types::internal_api::background::FmRendezvousStatus as Status;
 use nexus_types::internal_api::background::fm_rendezvous::*;
 use omicron_common::api::external::Error;
+use omicron_common::api::external::LookupType;
+use omicron_generation_kinds::SitrepProblemGeneration;
+use omicron_uuid_kinds::AlertUuid;
 use omicron_uuid_kinds::OmicronZoneUuid;
+use omicron_uuid_kinds::ProblemUuid;
 use serde_json::json;
 use slog_error_chain::InlineErrorChain;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::watch;
 
@@ -82,11 +92,19 @@ impl FmRendezvous {
             return Status::default();
         };
 
-        let alerts = self.spawn_op(
+        const TASKS_SHOULDNT_FAIL: &str = "\
+            rendezvous op tasks should never return a `JoinError`. Nexus is \
+            compiled with `panic = \"abort\"`, so if the spawned task has \
+            panicked the whole process should already have panicked. and, \
+            we never abort the tasks here, so we will never see a `JoinError` \
+            indicating that they were aborted.
+        ";
+
+        let problems = self.spawn_op(
             &sitrep,
             opctx,
-            "creating requested alerts",
-            Self::create_requested_alerts,
+            "ensuring requested problems",
+            Self::ensure_problems,
         );
         let support_bundles = self.spawn_op(
             &sitrep,
@@ -124,16 +142,25 @@ impl FmRendezvous {
             Self::gc_problem_markers,
         );
 
-        const TASKS_SHOULDNT_FAIL: &str = "\
-            rendezvous op tasks should never return a `JoinError`. Nexus is \
-            compiled with `panic = \"abort\"`, so if the spawned task has \
-            panicked the whole process should already have panicked. and, \
-            we never abort the tasks here, so we will never see a `JoinError` \
-            indicating that they were aborted.
-        ";
+        // We want to avoid sending alerts that might reference the ID of a
+        // problem when the problem referenced doesn't exist yet. Therefore, we
+        // must wait to publish alerts until we have created any
+        // newly-requested problems.
+        let problems = problems.await.expect(TASKS_SHOULDNT_FAIL);
+        let ensured_problems = problems.details.clone();
+
+        let alerts = self.spawn_op(
+            &sitrep,
+            opctx,
+            "creating requested alerts",
+            move |this, sitrep, opctx| {
+                this.create_requested_alerts(sitrep, opctx, ensured_problems)
+            },
+        );
 
         let status = Status {
             sitrep_id: Some(sitrep.1.id()),
+            problems: problems.into(),
             alerts: alerts.await.expect(TASKS_SHOULDNT_FAIL).into(),
             support_bundles: support_bundles
                 .await
@@ -198,10 +225,14 @@ impl FmRendezvous {
         })
     }
 
+    /// If an alert is linked to any problems that aren't in
+    /// `problems_published`, we don't create it yet. We'll try again on a
+    /// later activation, once those problems have been published.
     async fn create_requested_alerts(
         self,
         sitrep: CurrentSitrep,
         opctx: OpContext,
+        ensured_problems: Arc<ProblemRendezvousStatus>,
     ) -> OpOutput<AlertCreationStatus> {
         let (_, ref sitrep) = *sitrep;
         let mut status = AlertCreationStatus::default();
@@ -217,6 +248,19 @@ impl FmRendezvous {
             .filter(|(_, req)| req.requested_sitrep_id == sitrep.id())
             .count();
 
+        let mut alert_problems: HashMap<AlertUuid, Vec<ProblemUuid>> =
+            HashMap::new();
+        for problem in sitrep.problems.by_id() {
+            for link in &problem.alerts {
+                alert_problems
+                    .entry(link.alert_id)
+                    .or_default()
+                    .push(problem.id);
+            }
+        }
+
+        let ensured_problems = &ensured_problems.problems;
+
         let mut result = OpResult::Completed;
         // XXX(eliza): is it better to allocate all of these into a big array
         // and do a single `INSERT INTO` query, or iterate over them one by one
@@ -224,6 +268,27 @@ impl FmRendezvous {
         // would require changes to `SitrepGuardedInsert`.
         for (case_id, req) in sitrep.alerts_requested() {
             let &AlertRequest { id, class, .. } = req;
+            if let Some(problems) = alert_problems.get(&id) {
+                let mut linked_problems_exist = true;
+                for problem in problems {
+                    if !ensured_problems.contains_key(problem) {
+                        linked_problems_exist = false;
+                        slog::debug!(
+                            opctx.log,
+                            "alert {id} is linked to active problem {problem}, \
+                             which has not yet been created";
+                            "case_id" => %case_id,
+                            "alert_id" => %id,
+                            "alert_class" => %class,
+                            "problem_id" => %problem,
+                        );
+                    }
+                }
+                if !linked_problems_exist {
+                    status.waiting_for_missing_problems += 1;
+                    continue;
+                }
+            }
             match self
                 .datastore
                 .fm_rendezvous_alert_create(
@@ -278,6 +343,8 @@ impl FmRendezvous {
                 "expected_alert_generation" => expected_alert_generation,
                 "alerts_created" => status.alerts_created,
                 "alerts_already_existed" => status.alerts_already_existed,
+                "waiting_for_missing_problems" =>
+                    status.waiting_for_missing_problems,
                 "errors" => n_errors,
             );
         } else if n_errors > 0 {
@@ -290,7 +357,23 @@ impl FmRendezvous {
                 "total_alerts_requested" => status.total_alerts_requested,
                 "alerts_created" => status.alerts_created,
                 "alerts_already_existed" => status.alerts_already_existed,
+                "waiting_for_missing_problems" =>
+                    status.waiting_for_missing_problems,
                 "errors" => n_errors,
+            );
+        } else if status.waiting_for_missing_problems > 0 {
+            slog::info!(
+                opctx.log,
+                "created {} alerts requested by the current sitrep; {} alerts \
+                 are waiting for their problems to be published",
+                status.alerts_created,
+                status.waiting_for_missing_problems;
+                "sitrep_id" => %sitrep.id(),
+                "total_alerts_requested" => status.total_alerts_requested,
+                "alerts_created" => status.alerts_created,
+                "alerts_already_existed" => status.alerts_already_existed,
+                "waiting_for_missing_problems" =>
+                    status.waiting_for_missing_problems,
             );
         } else if status.alerts_created > 0 {
             slog::info!(
@@ -577,6 +660,273 @@ impl FmRendezvous {
         OpOutput { details: status, errors, result }
     }
 
+    async fn ensure_problems(
+        self,
+        sitrep: CurrentSitrep,
+        opctx: OpContext,
+    ) -> OpOutput<Arc<ProblemRendezvousStatus>> {
+        let (_, ref sitrep) = *sitrep;
+        let mut status = ProblemRendezvousStatus::default();
+        let mut errors = Vec::new();
+        let expected_problem_generation = sitrep.metadata.problem_generation;
+
+        // Count the request set up front, so the totals describe the sitrep
+        // itself even if the loop below aborts partway through on a stale
+        // sitrep.
+        let problems = sitrep.problems.by_id();
+        status.total_problems_requested = problems.len();
+        status.current_sitrep_problems_requested = problems
+            .iter()
+            .filter(|problem| problem.requested_sitrep_id == sitrep.id())
+            .count();
+
+        let mut result = OpResult::Completed;
+        for problem in problems {
+            let problem_id = problem.id;
+            let mut problem_status = ProblemStatus::new(problem_id);
+            match self
+                .ensure_problem(
+                    &opctx,
+                    problem,
+                    expected_problem_generation,
+                    &mut problem_status,
+                )
+                .await
+            {
+                Ok(()) => {}
+                // We found out that our sitrep is stale before doing anything
+                // for this problem, so we don't record a status for it.
+                Err(EnsureProblemError::StaleSitrep) => {
+                    // The current sitrep in the database has moved past ours.
+                    // Abort the rest of this activation; a fresher one will
+                    // pick up where we left off.
+                    slog::info!(
+                        opctx.log,
+                        "aborting problem rendezvous: sitrep is stale";
+                        "problem_id" => %problem_id,
+                        "expected_problem_generation" =>
+                            %expected_problem_generation,
+                    );
+                    result = OpResult::StaleSitrep;
+                    break;
+                }
+                Err(EnsureProblemError::Other(e)) => {
+                    let e = format!("{e:#}");
+                    slog::warn!(
+                        opctx.log,
+                        "failed to ensure requested problem";
+                        "problem_id" => %problem_id,
+                        "error" => %e,
+                    );
+                    errors.push(format!("problem {problem_id}: {e}"));
+                }
+            }
+            status
+                .problems
+                .insert_unique(problem_status)
+                .expect("problem IDs in the sitrep are unique");
+        }
+
+        let n_errors = errors.len();
+        let n_published =
+            status.problems.iter().filter(|problem| problem.published).count();
+        let n_created = status
+            .problems
+            .iter()
+            .filter(|problem| problem.record == Some(ProblemRecord::Created))
+            .count();
+        let n_made_current = status
+            .problems
+            .iter()
+            .filter(|problem| problem.revision_made_current)
+            .count();
+        if result == OpResult::StaleSitrep {
+            slog::info!(
+                opctx.log,
+                "problem rendezvous aborted: sitrep stale relative to \
+                 current";
+                "sitrep_id" => %sitrep.id(),
+                "expected_problem_generation" => %expected_problem_generation,
+                "problems_published" => n_published,
+                "errors" => n_errors,
+            );
+        } else if n_errors > 0 {
+            slog::warn!(
+                opctx.log,
+                "published {n_published} problems requested by the current \
+                 sitrep, but {n_errors} problems could not be published!";
+                "sitrep_id" => %sitrep.id(),
+                "total_problems_requested" => status.total_problems_requested,
+                "problems_published" => n_published,
+                "errors" => n_errors,
+            );
+        } else {
+            slog::debug!(
+                opctx.log,
+                "published {n_published} problems requested by the current \
+                 sitrep";
+                "sitrep_id" => %sitrep.id(),
+                "total_problems_requested" => status.total_problems_requested,
+                "problems_created" => n_created,
+                "revisions_made_current" => n_made_current,
+            );
+        }
+
+        OpOutput { details: Arc::new(status), errors, result }
+    }
+
+    /// Creates a problem and its revisions and links, then sets its current
+    /// revision.
+    ///
+    /// We must set the current revision last. When we create alerts, we assume
+    /// that if a problem's current revision is R, we have already created
+    /// every record for revisions up to R. Diagnosis engines will also rely on
+    /// this when deciding whether to drop a resolved problem from the sitrep.
+    async fn ensure_problem(
+        &self,
+        opctx: &OpContext,
+        problem: &SitrepProblem,
+        expected_problem_generation: SitrepProblemGeneration,
+        status: &mut ProblemStatus,
+    ) -> Result<(), EnsureProblemError> {
+        let problem_id = problem.id;
+
+        let created = match self
+            .datastore
+            .problem_create(
+                opctx,
+                ProblemIdentity::new(problem_id),
+                expected_problem_generation,
+            )
+            .await
+        {
+            Ok(SitrepGuardedInsertOutcome::Created(_)) => {
+                status.record = Some(ProblemRecord::Created);
+                true
+            }
+            Ok(SitrepGuardedInsertOutcome::AlreadyCreated) => false,
+            Ok(SitrepGuardedInsertOutcome::StaleSitrep) => {
+                return Err(EnsureProblemError::StaleSitrep);
+            }
+            Err(e) => {
+                return Err(anyhow::Error::new(e)
+                    .context("failed to create problem")
+                    .into());
+            }
+        };
+
+        let authz_problem = if created {
+            authz::Problem::new(
+                authz::FLEET,
+                problem_id,
+                LookupType::by_id(problem_id),
+            )
+        } else {
+            // An earlier activation already created this problem, but someone
+            // may have deleted it since then. If they did, we must not create
+            // any more records for it.
+            match LookupPath::new(opctx, &self.datastore)
+                .problem_id(problem_id)
+                .lookup_for(authz::Action::Modify)
+                .await
+            {
+                Ok((authz_problem,)) => {
+                    status.record = Some(ProblemRecord::AlreadyExisted);
+                    authz_problem
+                }
+                Err(Error::ObjectNotFound { .. }) => {
+                    // We can treat a deleted problem as published. A problem
+                    // can't be deleted until it has been resolved, and we only
+                    // resolve a problem by giving it a current revision.
+                    slog::debug!(
+                        opctx.log,
+                        "problem has been deleted";
+                        "problem_id" => %problem_id,
+                    );
+                    status.record = Some(ProblemRecord::Deleted);
+                    status.published = true;
+                    return Ok(());
+                }
+                Err(e) => {
+                    return Err(anyhow::Error::new(e)
+                        .context("failed to look up problem")
+                        .into());
+                }
+            }
+        };
+
+        for revision in &problem.revisions {
+            let record = ProblemRevision::from_sitrep(
+                problem_id,
+                revision,
+                omicron_common::now_db_precision(),
+            );
+            let inserted = self
+                .datastore
+                .problem_revision_insert(opctx, &authz_problem, record)
+                .await
+                .with_context(|| {
+                    format!("failed to insert revision {}", revision.number)
+                })?;
+            if inserted {
+                status.revisions_created += 1;
+            }
+        }
+
+        status.alert_links_created += self
+            .datastore
+            .problem_attach_alerts(opctx, &authz_problem, &problem.alerts)
+            .await
+            .context("failed to attach alerts")?;
+        status.support_bundle_links_created += self
+            .datastore
+            .problem_attach_support_bundles(
+                opctx,
+                &authz_problem,
+                &problem.support_bundles,
+            )
+            .await
+            .context("failed to attach support bundles")?;
+
+        let current_revision = problem.current_revision().number;
+        match self
+            .datastore
+            .problem_set_current_revision(
+                opctx,
+                &authz_problem,
+                current_revision,
+            )
+            .await
+        {
+            Ok(SetCurrentRevisionOutcome::Updated) => {
+                status.revision_made_current = true;
+            }
+            Ok(
+                SetCurrentRevisionOutcome::AlreadyCurrent
+                | SetCurrentRevisionOutcome::Superseded { .. },
+            ) => {}
+            Err(Error::ObjectNotFound { .. }) => {
+                // Someone deleted the problem while we were working on it. As
+                // above, this means it must have been published.
+                slog::debug!(
+                    opctx.log,
+                    "problem was deleted while ensuring its records";
+                    "problem_id" => %problem_id,
+                );
+            }
+            Err(e) => {
+                return Err(anyhow::Error::new(e)
+                    .context(format!(
+                        "failed to make revision {current_revision} current"
+                    ))
+                    .into());
+            }
+        }
+        status.published = true;
+
+        Ok(())
+    }
+
     /// Sweep the `rendezvous_alert_created` marker table, using this
     /// activation's sitrep to decide which rows are still needed.
     async fn gc_alert_markers(
@@ -667,6 +1017,14 @@ impl FmRendezvous {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+enum EnsureProblemError {
+    #[error("no problem was created, as the sitrep is out of date")]
+    StaleSitrep,
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
+}
+
 /// What a rendezvous op returns to [`FmRendezvous::spawn_op`].
 struct OpOutput<T> {
     /// What the op did, reported as [`ExecutedOpStatus::details`].
@@ -696,6 +1054,7 @@ mod tests {
     use nexus_types::fm::ereport::EreportData;
     use nexus_types::fm::ereport::Reporter;
     use nexus_types::support_bundle::BundleDataSelection;
+    use omicron_generation_kinds::ProblemRevNum;
     use omicron_generation_kinds::SitrepAlertGeneration;
     use omicron_generation_kinds::SitrepProblemGeneration;
     use omicron_generation_kinds::SitrepSupportBundleGeneration;
@@ -865,6 +1224,7 @@ mod tests {
                 current_sitrep_alerts_requested: 1,
                 alerts_created: 1,
                 alerts_already_existed: 0,
+                waiting_for_missing_problems: 0,
             }
         );
         assert_matches!(alerts.result, OpResult::Completed);
@@ -984,6 +1344,7 @@ mod tests {
                 current_sitrep_alerts_requested: 2,
                 alerts_created: 2,
                 alerts_already_existed: 1,
+                waiting_for_missing_problems: 0,
             }
         );
         assert_matches!(alerts.result, OpResult::Completed);
@@ -1182,6 +1543,7 @@ mod tests {
                 current_sitrep_alerts_requested: 2,
                 alerts_created: 0,
                 alerts_already_existed: 0,
+                waiting_for_missing_problems: 0,
             }
         );
         assert_matches!(alerts.result, OpResult::StaleSitrep);
@@ -2447,6 +2809,532 @@ mod tests {
         );
 
         // Cleanup
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    // --- Problem rendezvous ---
+
+    fn problem_revision(
+        number: u32,
+        sitrep_id: SitrepUuid,
+        resolved: bool,
+    ) -> fm::problem::SitrepRevision {
+        fm::problem::SitrepRevision {
+            number: ProblemRevNum::from_u32(number),
+            requested_sitrep_id: sitrep_id,
+            time_resolved: resolved.then(omicron_common::now_db_precision),
+            code: fm::problem::ProblemCode::UnhealthyZpool,
+            summary: format!("test problem (rev {number})"),
+            description: format!("a test problem at revision {number}"),
+            action_required: "none".to_string(),
+        }
+    }
+
+    fn alert_link(
+        alert_id: AlertUuid,
+        revision: u32,
+        sitrep_id: SitrepUuid,
+    ) -> fm::problem::AlertLink {
+        fm::problem::AlertLink {
+            alert_id,
+            revision: ProblemRevNum::from_u32(revision),
+            linked_sitrep_id: sitrep_id,
+            comment: String::new(),
+        }
+    }
+
+    /// Returns a case requesting an alert for each of `alert_ids`.
+    fn case_requesting_alerts(
+        sitrep_id: SitrepUuid,
+        alert_ids: impl IntoIterator<Item = AlertUuid>,
+    ) -> fm::Case {
+        let mut case = fm::Case {
+            id: CaseUuid::new_v4(),
+            metadata: fm::case::Metadata {
+                created_sitrep_id: sitrep_id,
+                closed_sitrep_id: None,
+                de: fm::DiagnosisEngineKind::PowerShelf,
+                comment: "case with problems".to_string(),
+            },
+            alerts_requested: iddqd::IdOrdMap::new(),
+            ereports: iddqd::IdOrdMap::new(),
+            support_bundles_requested: iddqd::IdOrdMap::new(),
+            facts: iddqd::IdOrdMap::new(),
+            problems: iddqd::IdOrdMap::new(),
+        };
+        for id in alert_ids {
+            case.alerts_requested
+                .insert_unique(fm::case::AlertRequest {
+                    id,
+                    class: AlertClass::TestFoo,
+                    version: 0,
+                    requested_sitrep_id: sitrep_id,
+                    payload: serde_json::json!({}),
+                    comment: String::new(),
+                })
+                .unwrap();
+        }
+        case
+    }
+
+    fn sitrep_with_problems(
+        id: SitrepUuid,
+        parent_sitrep_id: Option<SitrepUuid>,
+        problem_generation: SitrepProblemGeneration,
+        cases: impl IntoIterator<Item = fm::Case>,
+        problems: impl IntoIterator<Item = fm::problem::SitrepProblem>,
+    ) -> fm::Sitrep {
+        fm::Sitrep {
+            metadata: fm::SitrepMetadata {
+                id,
+                inv_collection_id: CollectionUuid::new_v4(),
+                parent_sitrep_id,
+                creator_id: OmicronZoneUuid::new_v4(),
+                comment: format!("sitrep {id}"),
+                time_created: Utc::now(),
+                next_inv_min_time_started: Utc::now(),
+                alert_generation: SitrepAlertGeneration::new(),
+                support_bundle_generation: SitrepSupportBundleGeneration::new(),
+                problem_generation,
+            },
+            cases: cases.into_iter().collect(),
+            ereports_by_id: Default::default(),
+            problems: fm::problem::AllProblems::try_from_iter(problems)
+                .expect("test problems should be valid"),
+        }
+    }
+
+    /// Inserts `sitrep` into the database, hands it to the rendezvous task,
+    /// and activates the task.
+    async fn activate_with(
+        task: &mut FmRendezvous,
+        opctx: &OpContext,
+        datastore: &DataStore,
+        sitrep_tx: &watch::Sender<Option<CurrentSitrep>>,
+        sitrep: fm::Sitrep,
+        version: u32,
+    ) -> Status {
+        let id = sitrep.id();
+        datastore
+            .fm_sitrep_insert(opctx, sitrep.clone(), None)
+            .await
+            .expect("inserted sitrep");
+        sitrep_tx
+            .send(Some(Arc::new((
+                fm::SitrepVersion {
+                    id,
+                    version,
+                    time_made_current: Utc::now(),
+                },
+                sitrep,
+            ))))
+            .unwrap();
+        dbg!(task.actually_activate(opctx).await)
+    }
+
+    /// Loads a problem's record, including if it has been deleted.
+    async fn load_problem(
+        datastore: &DataStore,
+        id: ProblemUuid,
+    ) -> db::model::Problem {
+        use nexus_db_schema::schema::problem::dsl;
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        dsl::problem
+            .filter(dsl::id.eq(id.into_untyped_uuid()))
+            .select(db::model::Problem::as_select())
+            .first_async(&*conn)
+            .await
+            .expect("problem should exist")
+    }
+
+    /// Counts a problem's revision records.
+    async fn count_revisions(datastore: &DataStore, id: ProblemUuid) -> i64 {
+        use nexus_db_schema::schema::problem_revision::dsl;
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        dsl::problem_revision
+            .filter(dsl::problem_id.eq(id.into_untyped_uuid()))
+            .count()
+            .get_result_async(&*conn)
+            .await
+            .unwrap()
+    }
+
+    /// Counts a problem's alert link records.
+    async fn count_alert_links(datastore: &DataStore, id: ProblemUuid) -> i64 {
+        use nexus_db_schema::schema::problem_alert::dsl;
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        dsl::problem_alert
+            .filter(dsl::problem_id.eq(id.into_untyped_uuid()))
+            .count()
+            .get_result_async(&*conn)
+            .await
+            .unwrap()
+    }
+
+    /// Tests creating a problem with its revisions and links, sending an alert
+    /// linked to it, and then publishing a later revision.
+    #[tokio::test]
+    async fn test_problem_requests() {
+        let logctx = dev::test_setup_log("test_problem_requests");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        let (sitrep_tx, sitrep_rx) = watch::channel(None);
+        let TestActivators {
+            alert_dispatcher_activator,
+            support_bundle_collector_activator,
+            sitrep_loader_activator,
+        } = make_activators();
+        let mut task = FmRendezvous::new(
+            datastore.clone(),
+            sitrep_rx,
+            alert_dispatcher_activator.clone(),
+            support_bundle_collector_activator.clone(),
+            sitrep_loader_activator.clone(),
+            OmicronZoneUuid::new_v4(),
+        );
+
+        let sitrep1_id = SitrepUuid::new_v4();
+        let problem_id = ProblemUuid::new_v4();
+        let alert_id = AlertUuid::new_v4();
+        let bundle_id = SupportBundleUuid::new_v4();
+        let mut problem = fm::problem::SitrepProblem {
+            id: problem_id,
+            requested_sitrep_id: sitrep1_id,
+            comment: "a test problem".to_string(),
+            revisions: [problem_revision(1, sitrep1_id, false)]
+                .into_iter()
+                .collect(),
+            alerts: [alert_link(alert_id, 1, sitrep1_id)].into_iter().collect(),
+            support_bundles: [fm::problem::SupportBundleLink {
+                support_bundle_id: bundle_id,
+                revision: ProblemRevNum::from_u32(1),
+                linked_sitrep_id: sitrep1_id,
+                comment: String::new(),
+            }]
+            .into_iter()
+            .collect(),
+        };
+        let case = case_requesting_alerts(sitrep1_id, [alert_id]);
+        let sitrep1 = sitrep_with_problems(
+            sitrep1_id,
+            None,
+            SitrepProblemGeneration::new(),
+            [case.clone()],
+            [problem.clone()],
+        );
+
+        let status =
+            activate_with(&mut task, opctx, datastore, &sitrep_tx, sitrep1, 1)
+                .await;
+        let problems = executed(&status.problems);
+        assert_matches!(problems.result, OpResult::Completed);
+        assert!(problems.errors.is_empty());
+        assert_eq!(
+            problems.details.as_ref(),
+            ProblemRendezvousStatus {
+                total_problems_requested: 1,
+                current_sitrep_problems_requested: 1,
+                problems: [ProblemStatus {
+                    problem_id,
+                    record: Some(ProblemRecord::Created),
+                    revisions_created: 1,
+                    alert_links_created: 1,
+                    support_bundle_links_created: 1,
+                    revision_made_current: true,
+                    published: true,
+                }]
+                .into_iter()
+                .collect(),
+            }
+        );
+        assert_eq!(
+            load_problem(&datastore, problem_id).await.current_revision(),
+            ProblemRevNum::from_u32(1),
+        );
+        // We created the problem before we started creating alerts, so we
+        // should have created the linked alert in this activation, too.
+        let alerts = executed(&status.alerts);
+        assert_eq!(alerts.details.alerts_created, 1);
+        assert_eq!(alerts.details.waiting_for_missing_problems, 0);
+        fetch_alert(&datastore, alert_id)
+            .await
+            .expect("the alert linked to a published problem is created");
+
+        // A later sitrep resolves the problem in a new revision.
+        let sitrep2_id = SitrepUuid::new_v4();
+        problem
+            .revisions
+            .insert_unique(problem_revision(2, sitrep2_id, true))
+            .unwrap();
+        let sitrep2 = sitrep_with_problems(
+            sitrep2_id,
+            Some(sitrep1_id),
+            SitrepProblemGeneration::new(),
+            [case],
+            [problem],
+        );
+        let status =
+            activate_with(&mut task, opctx, datastore, &sitrep_tx, sitrep2, 2)
+                .await;
+        let problems = executed(&status.problems);
+        assert_matches!(problems.result, OpResult::Completed);
+        assert!(problems.errors.is_empty());
+        assert_eq!(
+            problems.details.as_ref(),
+            ProblemRendezvousStatus {
+                total_problems_requested: 1,
+                current_sitrep_problems_requested: 0,
+                problems: [ProblemStatus {
+                    problem_id,
+                    record: Some(ProblemRecord::AlreadyExisted),
+                    revisions_created: 1,
+                    alert_links_created: 0,
+                    support_bundle_links_created: 0,
+                    revision_made_current: true,
+                    published: true,
+                }]
+                .into_iter()
+                .collect(),
+            }
+        );
+        assert_eq!(
+            load_problem(&datastore, problem_id).await.current_revision(),
+            ProblemRevNum::from_u32(2),
+        );
+        assert_eq!(count_revisions(&datastore, problem_id).await, 2);
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// Tests that an alert linked to an unpublished problem isn't created,
+    /// while an unlinked alert is.
+    ///
+    /// We give the task a sitrep with a stale `problem_generation` and a
+    /// current `alert_generation`, so that it can't publish the problem but
+    /// can still create alerts.
+    #[tokio::test]
+    async fn test_alerts_wait_for_missing_problems() {
+        let logctx =
+            dev::test_setup_log("test_alerts_wait_for_missing_problems");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        let (sitrep_tx, sitrep_rx) = watch::channel(None);
+        let TestActivators {
+            alert_dispatcher_activator,
+            support_bundle_collector_activator,
+            sitrep_loader_activator,
+        } = make_activators();
+        let mut task = FmRendezvous::new(
+            datastore.clone(),
+            sitrep_rx,
+            alert_dispatcher_activator.clone(),
+            support_bundle_collector_activator.clone(),
+            sitrep_loader_activator.clone(),
+            OmicronZoneUuid::new_v4(),
+        );
+
+        let stale_sitrep_id = SitrepUuid::new_v4();
+        let problem_id = ProblemUuid::new_v4();
+        let linked_alert_id = AlertUuid::new_v4();
+        let unlinked_alert_id = AlertUuid::new_v4();
+        let problem = fm::problem::SitrepProblem {
+            id: problem_id,
+            requested_sitrep_id: stale_sitrep_id,
+            comment: "a test problem".to_string(),
+            revisions: [problem_revision(1, stale_sitrep_id, false)]
+                .into_iter()
+                .collect(),
+            alerts: [alert_link(linked_alert_id, 1, stale_sitrep_id)]
+                .into_iter()
+                .collect(),
+            support_bundles: iddqd::IdOrdMap::new(),
+        };
+        let stale_sitrep = sitrep_with_problems(
+            stale_sitrep_id,
+            None,
+            SitrepProblemGeneration::new(),
+            [case_requesting_alerts(
+                stale_sitrep_id,
+                [linked_alert_id, unlinked_alert_id],
+            )],
+            [problem],
+        );
+        datastore
+            .fm_sitrep_insert(opctx, stale_sitrep.clone(), None)
+            .await
+            .expect("inserted stale sitrep");
+
+        // Insert a newer sitrep with a later problem generation, but the same
+        // alert generation. The task will find that its sitrep is stale when
+        // it tries to create the problem, but not when it creates alerts.
+        let current_sitrep = sitrep_with_problems(
+            SitrepUuid::new_v4(),
+            Some(stale_sitrep_id),
+            SitrepProblemGeneration::new().next(),
+            [],
+            [],
+        );
+        datastore
+            .fm_sitrep_insert(opctx, current_sitrep, None)
+            .await
+            .expect("inserted current sitrep");
+
+        sitrep_tx
+            .send(Some(Arc::new((
+                fm::SitrepVersion {
+                    id: stale_sitrep_id,
+                    version: 1,
+                    time_made_current: Utc::now(),
+                },
+                stale_sitrep,
+            ))))
+            .unwrap();
+        let status = dbg!(task.actually_activate(opctx).await);
+
+        let problems = executed(&status.problems);
+        assert_matches!(problems.result, OpResult::StaleSitrep);
+        // The task found out its sitrep was stale when it tried to create the
+        // first problem, before it did anything for that problem.
+        assert!(problems.details.problems.is_empty());
+
+        let alerts = executed(&status.alerts);
+        assert_matches!(alerts.result, OpResult::Completed);
+        assert!(alerts.errors.is_empty());
+        assert_eq!(alerts.details.alerts_created, 1);
+        assert_eq!(alerts.details.waiting_for_missing_problems, 1);
+        assert_matches!(
+            fetch_alert(&datastore, linked_alert_id).await,
+            Err(diesel::result::Error::NotFound),
+            "an alert linked to an unpublished problem must not be created"
+        );
+        fetch_alert(&datastore, unlinked_alert_id)
+            .await
+            .expect("an alert with no linked problems should be created");
+
+        sitrep_loader_activator.assert_activated(
+            "sitrep loader should be activated when a stale sitrep is detected",
+        );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// Tests that rendezvous doesn't create new records for a deleted problem,
+    /// but still creates alerts that are linked to it.
+    #[tokio::test]
+    async fn test_deleted_problem() {
+        let logctx = dev::test_setup_log("test_deleted_problem");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        let (sitrep_tx, sitrep_rx) = watch::channel(None);
+        let TestActivators {
+            alert_dispatcher_activator,
+            support_bundle_collector_activator,
+            sitrep_loader_activator,
+        } = make_activators();
+        let mut task = FmRendezvous::new(
+            datastore.clone(),
+            sitrep_rx,
+            alert_dispatcher_activator.clone(),
+            support_bundle_collector_activator.clone(),
+            sitrep_loader_activator.clone(),
+            OmicronZoneUuid::new_v4(),
+        );
+
+        let sitrep1_id = SitrepUuid::new_v4();
+        let problem_id = ProblemUuid::new_v4();
+        let mut problem = fm::problem::SitrepProblem {
+            id: problem_id,
+            requested_sitrep_id: sitrep1_id,
+            comment: "a test problem".to_string(),
+            revisions: [problem_revision(1, sitrep1_id, true)]
+                .into_iter()
+                .collect(),
+            alerts: iddqd::IdOrdMap::new(),
+            support_bundles: iddqd::IdOrdMap::new(),
+        };
+        let sitrep1 = sitrep_with_problems(
+            sitrep1_id,
+            None,
+            SitrepProblemGeneration::new(),
+            [],
+            [problem.clone()],
+        );
+        let status =
+            activate_with(&mut task, opctx, datastore, &sitrep_tx, sitrep1, 1)
+                .await;
+        assert_eq!(
+            executed(&status.problems).details.published_problem_ids(),
+            [problem_id].into_iter().collect(),
+        );
+
+        // The (resolved) problem is deleted.
+        {
+            use nexus_db_schema::schema::problem::dsl;
+            let conn = datastore.pool_connection_for_tests().await.unwrap();
+            diesel::update(dsl::problem)
+                .filter(dsl::id.eq(problem_id.into_untyped_uuid()))
+                .set(dsl::time_deleted.eq(Utc::now()))
+                .execute_async(&*conn)
+                .await
+                .unwrap();
+        }
+
+        // A later sitrep still carries the problem, now with an additional
+        // revision and a linked alert.
+        let sitrep2_id = SitrepUuid::new_v4();
+        let alert_id = AlertUuid::new_v4();
+        problem
+            .revisions
+            .insert_unique(problem_revision(2, sitrep2_id, true))
+            .unwrap();
+        problem
+            .alerts
+            .insert_unique(alert_link(alert_id, 2, sitrep2_id))
+            .unwrap();
+        let sitrep2 = sitrep_with_problems(
+            sitrep2_id,
+            Some(sitrep1_id),
+            SitrepProblemGeneration::new(),
+            [case_requesting_alerts(sitrep2_id, [alert_id])],
+            [problem],
+        );
+        let status =
+            activate_with(&mut task, opctx, datastore, &sitrep_tx, sitrep2, 2)
+                .await;
+
+        let problems = executed(&status.problems);
+        assert_matches!(problems.result, OpResult::Completed);
+        assert!(problems.errors.is_empty());
+        assert_eq!(
+            problems.details,
+            ProblemRendezvousStatus {
+                total_problems_requested: 1,
+                current_sitrep_problems_requested: 0,
+                problems: [ProblemStatus {
+                    problem_id,
+                    record: Some(ProblemRecord::Deleted),
+                    revisions_created: 0,
+                    alert_links_created: 0,
+                    support_bundle_links_created: 0,
+                    revision_made_current: false,
+                    published: true,
+                }]
+                .into_iter()
+                .collect(),
+            }
+        );
+        // No records were created for the deleted problem.
+        assert_eq!(count_revisions(&datastore, problem_id).await, 1);
+        assert_eq!(count_alert_links(&datastore, problem_id).await, 0);
+        // We treat a deleted problem as published, so we should have created
+        // the linked alert.
+        let alerts = executed(&status.alerts);
+        assert_eq!(alerts.details.alerts_created, 1);
+        assert_eq!(alerts.details.waiting_for_missing_problems, 0);
+
         db.terminate().await;
         logctx.cleanup_successful();
     }
