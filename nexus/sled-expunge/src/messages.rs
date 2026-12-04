@@ -4,8 +4,7 @@
 
 use crate::trust_quorum::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
 use nexus_types::trust_quorum::SledTqRemovalPreparing;
-use swrite::SWrite;
-use swrite::swrite;
+use std::fmt;
 use trust_quorum_types::types::Epoch;
 
 #[derive(Clone, Debug)]
@@ -13,9 +12,9 @@ pub enum NeedsAttention {
     TqRemovalStuckPreparing(SledTqRemovalPreparing),
 }
 
-impl NeedsAttention {
-    /// Renders the operator-facing `last_error` text for this reason.
-    pub fn render(&self) -> String {
+/// Displays the operator-facing `last_error` text for this reason.
+impl fmt::Display for NeedsAttention {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             NeedsAttention::TqRemovalStuckPreparing(preparing) => {
                 let SledTqRemovalPreparing {
@@ -26,31 +25,31 @@ impl NeedsAttention {
                     acknowledged,
                     unacknowledged,
                 } = preparing;
-                let mut text = format!(
+                write!(
+                    f,
                     "The rack membership change that removes this sled \
                      (version {tq_epoch}) has stayed preparing for more than \
                      {} minutes. It needs {min_acks} acknowledgements to \
                      commit, and has {} so far.",
                     REMOVAL_PREPARING_ATTENTION_THRESHOLD.num_minutes(),
                     acknowledged.len(),
-                );
+                )?;
                 if !unacknowledged.is_empty() {
-                    swrite!(text, " These members have not acknowledged it:");
+                    write!(f, " These members have not acknowledged it:")?;
                     let mut sep = " ";
                     for member in unacknowledged {
-                        swrite!(text, "{sep}{member}");
+                        write!(f, "{sep}{member}")?;
                         sep = ", ";
                     }
-                    swrite!(text, ".");
+                    write!(f, ".")?;
                 }
-                swrite!(
-                    text,
+                write!(
+                    f,
                     " The change's coordinator is {coordinator}. To give up \
                      on this change, abort version {tq_epoch} for rack \
                      {rack_id} with rack_membership_abort, and then submit a \
                      new expunge request for this sled."
-                );
-                text
+                )
             }
         }
     }
@@ -62,15 +61,16 @@ pub enum InvariantViolationReason {
     TqRemovalConfigMissing { tq_epoch: Epoch },
 }
 
-impl InvariantViolationReason {
-    /// Renders the operator-facing `stop_reason` text for this reason.
-    pub fn render(self) -> String {
+/// Displays the operator-facing `stop_reason` text for this reason.
+impl fmt::Display for InvariantViolationReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             InvariantViolationReason::TqRemovalConfigMissing { tq_epoch } => {
-                format!(
+                write!(
+                    f,
                     "This request's rack membership change (version {tq_epoch}) \
-                 could not be found, so the sled was not expunged. \
-                 Contact Oxide support."
+                     could not be found, so the sled was not expunged. \
+                     Contact Oxide support."
                 )
             }
         }
@@ -83,6 +83,7 @@ mod tests {
     use omicron_uuid_kinds::RackUuid;
     use sled_hardware_types::BaseboardId;
     use std::collections::BTreeSet;
+    use swrite::SWrite;
     use swrite::swriteln;
 
     #[test]
@@ -139,15 +140,14 @@ mod tests {
         let mut out = String::new();
         for (description, attention) in attention {
             swriteln!(out, "{description}:");
-            swriteln!(out, "  {}", attention.render());
+            swriteln!(out, "  {attention}");
             swriteln!(out);
         }
         swriteln!(out, "a missing removal configuration:");
         swriteln!(
             out,
             "  {}",
-            InvariantViolationReason::TqRemovalConfigMissing { tq_epoch }
-                .render(),
+            InvariantViolationReason::TqRemovalConfigMissing { tq_epoch },
         );
 
         expectorate::assert_contents("tests/output/messages.txt", &out);

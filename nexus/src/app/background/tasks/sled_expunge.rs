@@ -119,7 +119,7 @@ impl SledExpunge {
                     statuses
                         .insert_unique(SledExpungeRequestStatus::new(
                             &request,
-                            SledExpungeRequestActivity::NotDrivenYet,
+                            SledExpungeRequestActivity::Unimplemented,
                         ))
                         .expect("requests have unique request IDs");
                 }
@@ -254,8 +254,8 @@ impl SledExpunge {
                     WriteOutcome::Updated => {
                         info!(
                             log,
-                            "the rack membership change that removes the sled \
-                             was aborted; aborted the sled expunge request";
+                            "the rack membership change to remove this sled \
+                             was aborted, aborting the sled expunge request";
                             "reason" => &reason,
                         );
                         SledExpungeRequestActivity::Aborted { reason }
@@ -273,7 +273,7 @@ impl SledExpunge {
         request: &SledExpungeRequest,
         attention: NeedsAttention,
     ) -> SledExpungeRequestActivity {
-        let last_error = attention.render();
+        let last_error = attention.to_string();
         // Skip the write when the message hasn't changed, so that
         // `time_modified` indicates when the request last changed.
         if request.state.last_error() == Some(last_error.as_str()) {
@@ -281,6 +281,7 @@ impl SledExpunge {
                 log,
                 "sled expunge request still needs attention";
                 "last_error" => &last_error,
+                "time_modified" => %request.time_modified,
             );
             return SledExpungeRequestActivity::RemovalStuck { last_error };
         }
@@ -312,7 +313,7 @@ impl SledExpunge {
         request: &SledExpungeRequest,
         reason: InvariantViolationReason,
     ) -> SledExpungeRequestActivity {
-        let reason = reason.render();
+        let reason = reason.to_string();
         let result = self
             .datastore
             .sled_expunge_request_record_invariant_violation(
@@ -326,8 +327,8 @@ impl SledExpunge {
             WriteOutcome::Updated => {
                 error!(
                     log,
-                    "recorded an invariant violation for the sled expunge \
-                     request";
+                    "sled expunge request cannot complete due to an invariant \
+                     violation";
                     "reason" => &reason,
                 );
                 SledExpungeRequestActivity::InvariantViolation { reason }
@@ -403,7 +404,7 @@ fn stale_activity(
         "sled expunge request changed concurrently; leaving it to the next \
          activation";
         "operation" => operation,
-        "current_state" => current.state.kind().to_string(),
+        "current_state" => %current.state.kind(),
     );
     SledExpungeRequestActivity::Stale { current_state: current.state.kind() }
 }
@@ -615,7 +616,7 @@ mod tests {
             panic!("the version 2 removal is preparing");
         };
         let stuck_text =
-            NeedsAttention::TqRemovalStuckPreparing(preparing).render();
+            NeedsAttention::TqRemovalStuckPreparing(preparing).to_string();
         assert_eq!(
             task.actually_activate(db.opctx(), threshold_at).await,
             SledExpungeStatus::Listed {
@@ -784,7 +785,7 @@ mod tests {
         expected
             .insert_unique(SledExpungeRequestStatus::new(
                 &not_driven_request,
-                SledExpungeRequestActivity::NotDrivenYet,
+                SledExpungeRequestActivity::Unimplemented,
             ))
             .expect("request IDs are unique");
 
@@ -803,7 +804,7 @@ mod tests {
                     reason: InvariantViolationReason::TqRemovalConfigMissing {
                         tq_epoch: Epoch(9),
                     }
-                    .render(),
+                    .to_string(),
                 },
             ))
             .expect("request IDs are unique");

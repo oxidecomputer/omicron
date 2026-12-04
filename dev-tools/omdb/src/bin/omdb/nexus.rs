@@ -3238,7 +3238,7 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                          preparing)"
                     )?;
                 }
-                SledExpungeRequestActivity::NotDrivenYet => {
+                SledExpungeRequestActivity::Unimplemented => {
                     writeln!(
                         f,
                         "        {ACTIVITY:<WIDTH$}left alone (unimplemented)"
@@ -6525,7 +6525,7 @@ mod tests {
             status(waiting, SledExpungeRequestActivity::AdvancedToPoweringOff),
             status(
                 SledExpungeRequestStateKind::PoweringOff,
-                SledExpungeRequestActivity::NotDrivenYet,
+                SledExpungeRequestActivity::Unimplemented,
             ),
             status(
                 waiting,

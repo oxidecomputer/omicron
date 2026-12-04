@@ -2069,7 +2069,7 @@ pub enum SledExpungeRequestActivity {
     /// The request is in the `powering_off` or `expunging` states. This is a
     /// temporary status that will go away once the other states are
     /// implemented.
-    NotDrivenYet,
+    Unimplemented,
 }
 
 impl SledExpungeRequestActivity {
@@ -2081,7 +2081,7 @@ impl SledExpungeRequestActivity {
         match self {
             Self::RemovalPreparing
             | Self::RemovalStuck { .. }
-            | Self::NotDrivenYet => SledExpungeStateAfter::Known(listed),
+            | Self::Unimplemented => SledExpungeStateAfter::Known(listed),
             Self::AdvancedToPoweringOff => SledExpungeStateAfter::Known(
                 SledExpungeRequestStateKind::PoweringOff,
             ),
