@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use gateway_types::component::PowerState;
 use gateway_types::component::SpIdentifier;
 use gateway_types::component::SpType;
 use iddqd::IdHashMap;
@@ -11,6 +12,7 @@ use omicron_common::http_client::internal_http_client;
 use omicron_uuid_kinds::RackUuid;
 use parallel_task_set::ParallelTaskSet;
 use sled_agent_types::early_networking::SwitchSlot;
+use sled_hardware_types::BaseboardId;
 use slog::{Logger, o};
 use slog_error_chain::InlineErrorChain;
 use std::net::SocketAddrV6;
@@ -27,10 +29,11 @@ pub enum RackIdError {
     #[error("this MGS' rack ID has not been set")]
     RackIdNotSet,
     #[error(transparent)]
-    Other(#[from] ClientError),
+    Other(#[from] GatewayClientError),
 }
 
-type ClientError = gateway_client::Error<gateway_client::types::Error>;
+pub type GatewayClientError =
+    gateway_client::Error<gateway_client::types::Error>;
 
 impl GatewayClient {
     pub fn from_addr(log: &Logger, addr: SocketAddrV6) -> Self {
@@ -81,7 +84,7 @@ impl GatewayClient {
                         // If this gateway has indicated affirmatively that it
                         // does not have a rack ID, don't bother retrying any
                         // longer.
-                        ClientError::ErrorResponse(ref rsp)
+                        GatewayClientError::ErrorResponse(rsp)
                             if rsp.error_code.as_deref()
                                 == Some("RackIdNotSet") =>
                         {
@@ -128,6 +131,21 @@ impl GatewayClient {
             },
         )
         .await
+    }
+
+    /// Read the baseboard and power state of the SP of type `sp_type` in
+    /// slot `slot` through this MGS.
+    pub async fn read_sp(
+        &self,
+        sp_type: SpType,
+        slot: u16,
+    ) -> Result<SpReading, GatewaySpError> {
+        let state = self.client.sp_get(&sp_type, slot).await?.into_inner();
+        let baseboard_id = BaseboardId {
+            part_number: state.model,
+            serial_number: state.serial_number,
+        };
+        Ok(SpReading { baseboard_id, power_state: state.power_state })
     }
 }
 
@@ -344,4 +362,104 @@ impl iddqd::IdOrdItem for UnknownGateway {
     }
 
     iddqd::id_upcast! {}
+}
+
+/// Data read from an SP.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpReading {
+    /// The baseboard ID.
+    pub baseboard_id: BaseboardId,
+    /// Power information.
+    pub power_state: PowerState,
+}
+
+/// Why a request to MGS about an SP failed.
+#[derive(Debug, thiserror::Error)]
+pub enum GatewaySpError {
+    /// We were able to reach MGS successfully, but the SP didn't answer the
+    /// request.
+    #[error("SP unreachable")]
+    SpUnreachable(#[source] GatewayClientError),
+    /// We were unable to reach MGS successfully.
+    #[error("MGS request failed")]
+    MgsRequestFailed(#[source] GatewayClientError),
+    // TODO: detect invalid/non-retryable requests?
+}
+
+impl From<GatewayClientError> for GatewaySpError {
+    fn from(error: GatewayClientError) -> Self {
+        match &error {
+            GatewayClientError::ErrorResponse(response)
+                if response.error_code.as_deref()
+                    == Some("SpCommunicationFailed") =>
+            {
+                GatewaySpError::SpUnreachable(error)
+            }
+            GatewayClientError::ErrorResponse(_)
+            | GatewayClientError::InvalidRequest(_)
+            | GatewayClientError::CommunicationError(_)
+            | GatewayClientError::InvalidUpgrade(_)
+            | GatewayClientError::ResponseBodyError(_)
+            | GatewayClientError::InvalidResponsePayload(_, _)
+            | GatewayClientError::UnexpectedResponse(_)
+            | GatewayClientError::Custom(_) => {
+                GatewaySpError::MgsRequestFailed(error)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gateway_client::ResponseValue;
+    use reqwest::StatusCode;
+    use reqwest::header::HeaderMap;
+
+    // --- MGS errors ---
+
+    #[test]
+    fn test_gateway_sp_error_from_client_error() {
+        let response = |error_code: Option<&str>| {
+            GatewayClientError::ErrorResponse(ResponseValue::new(
+                gateway_client::types::Error {
+                    error_code: error_code.map(str::to_string),
+                    message: String::new(),
+                    request_id: String::new(),
+                },
+                StatusCode::SERVICE_UNAVAILABLE,
+                HeaderMap::new(),
+            ))
+        };
+        let sp_unreachable = response(Some("SpCommunicationFailed"));
+        let message = InlineErrorChain::new(&sp_unreachable).to_string();
+        match GatewaySpError::from(sp_unreachable) {
+            GatewaySpError::SpUnreachable(error) => {
+                assert_eq!(InlineErrorChain::new(&error).to_string(), message);
+            }
+            other @ GatewaySpError::MgsRequestFailed(_) => {
+                panic!("SpCommunicationFailed is SpUnreachable: {other:?}");
+            }
+        }
+        let mgs_request_failed = [
+            response(Some("DiscoveryNotYetComplete")),
+            response(Some("Timeout")),
+            response(None),
+            GatewayClientError::InvalidRequest(String::new()),
+        ];
+        for error in mgs_request_failed {
+            let message = InlineErrorChain::new(&error).to_string();
+            match GatewaySpError::from(error) {
+                GatewaySpError::MgsRequestFailed(error) => {
+                    assert_eq!(
+                        InlineErrorChain::new(&error).to_string(),
+                        message,
+                    );
+                }
+                other @ GatewaySpError::SpUnreachable(_) => {
+                    panic!("{message} is MgsRequestFailed: {other:?}");
+                }
+            }
+        }
+    }
 }
