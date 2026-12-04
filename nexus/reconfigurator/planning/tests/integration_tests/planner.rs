@@ -2298,6 +2298,64 @@ fn test_ensure_preserve_downgrade_option() {
     logctx.cleanup_successful();
 }
 
+// Verifies that the operator status reports "at rest" when the only thing in
+// the planning report is the (generally expected)
+// `cluster.preserve_downgrade_option` CockroachDB setting.
+#[test]
+fn test_operator_status_at_rest_with_cockroachdb_settings() {
+    static TEST_NAME: &str =
+        "planner_operator_status_at_rest_with_cockroachdb_settings";
+    let logctx = test_setup_log(TEST_NAME);
+
+    // Start with a system that has a target release, so that the planner is
+    // not waiting on MUPdate resolution.
+    let mut sim = ReconfiguratorCliTestState::new(TEST_NAME, &logctx.log);
+    sim.load_example_customized(|builder| builder.with_target_release_0_0_1())
+        .expect("loaded example system");
+
+    // Report the CockroachDB settings that a settled real system would
+    // report.
+    let policy_version = CockroachDbClusterVersion::POLICY;
+    sim.change_description("set crdb settings", |desc| {
+        desc.set_cockroachdb_settings(CockroachDbSettings {
+            state_fingerprint: "fingerprint".to_owned(),
+            version: policy_version.to_string(),
+            preserve_downgrade: policy_version.to_string(),
+        });
+        Ok(())
+    })
+    .unwrap();
+
+    // The first planning run records the setting in the blueprint.
+    let blueprint = sim.run_planner().expect("planning succeeded");
+    assert_eq!(
+        blueprint.cockroachdb_setting_preserve_downgrade,
+        policy_version.into()
+    );
+
+    // After that, the planner has nothing to do.  Its report still says that
+    // it will ensure the CockroachDB setting, but the operator status should
+    // say that the system is at rest.
+    let blueprint = sim_assert_planning_makes_no_changes(
+        &mut sim,
+        AssertPlanningMakesNoChangesMode::DeployLatestConfigs,
+    );
+    let BlueprintSource::Planner(report) = &blueprint.source else {
+        panic!("expected a blueprint from the planner: {:?}", blueprint.source);
+    };
+    assert_eq!(
+        report.cockroachdb_settings.preserve_downgrade,
+        policy_version.into()
+    );
+    assert_eq!(
+        report.operator_status(QuiesceInfo::Unknown),
+        OperatorStatus::AtRest,
+        "planning report:\n{report}",
+    );
+
+    logctx.cleanup_successful();
+}
+
 #[test]
 fn test_crucible_pantry() {
     static TEST_NAME: &str = "test_crucible_pantry";

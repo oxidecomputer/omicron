@@ -106,17 +106,50 @@ impl PlanningReport {
         }
     }
 
+    /// Returns true if there's nothing meaningful to print out about this
+    /// report
     pub fn is_empty(&self) -> bool {
-        self.expunge.is_empty()
-            && self.decommission.is_empty()
-            && self.noop_image_source.is_empty()
-            && self.mgs_updates.is_empty()
-            && self.add.is_empty()
-            && self.zone_updates.is_empty()
-            && self.nexus_generation_bump.is_empty()
-            && self.cockroachdb_settings.is_empty()
+        // `has_changes()` does almost the same thing as this function, but
+        // ignores `cockroachdb_settings`.  Unlike that function, we care about
+        // that field here.
+        !self.has_changes() && self.cockroachdb_settings.is_empty()
+    }
+
+    /// Returns whether the report reflects that the planner either has made
+    /// changes to the system or wants to make changes to the system but can't
+    ///
+    /// Changes to the CockroachDB setting are ignored here for two reasons:
+    /// they never happen in practice (we don't update CockroachDB) and we can't
+    /// tell from the report alone whether the setting is actually causing a
+    /// change.
+    pub fn has_changes(&self) -> bool {
+        // The exhaustive match catches newly-added fields that require an
+        // update to this function.
+        let Self {
+            planner_config: _,
+            expunge,
+            decommission,
+            noop_image_source,
+            mgs_updates,
+            add,
+            zone_updates,
+            nexus_generation_bump,
+            // cockroachdb_settings is explicitly left out of this because it's
+            // non-empty even when its value doesn't reflect a change from the
+            // previous blueprint.
+            cockroachdb_settings: _,
+            measurement_updates,
+        } = self;
+
+        !(expunge.is_empty()
+            && decommission.is_empty()
+            && noop_image_source.is_empty()
+            && mgs_updates.is_empty()
+            && add.is_empty()
+            && zone_updates.is_empty()
+            && nexus_generation_bump.is_empty()
             // This is equivalent to empty i.e. nothing more to do
-            && self.measurement_updates.all_sleds_updated()
+            && measurement_updates.all_sleds_updated())
     }
 }
 
@@ -2462,10 +2495,10 @@ impl PlanningReport {
         // At this point, we've determined that we're not doing any of the
         // things that we've explicitly broken out a status variant for.  It's
         // possible that we're doing something else.
-        if self.is_empty() {
-            OperatorStatus::AtRest
-        } else {
+        if self.has_changes() {
             OperatorStatus::Busy
+        } else {
+            OperatorStatus::AtRest
         }
     }
 }
@@ -2474,6 +2507,7 @@ impl PlanningReport {
 mod tests {
     use super::*;
 
+    use crate::deployment::CockroachDbClusterVersion;
     use crate::deployment::ReconfiguratorDisruptionPolicy;
     use chrono::Utc;
     use omicron_uuid_kinds::GenericUuid;
@@ -2630,6 +2664,37 @@ mod tests {
                 "blocked reason: {reason:?}",
             );
         }
+    }
+
+    // A planning report that only asks to ensure the CockroachDB
+    // `cluster.preserve_downgrade_option` setting is still worth printing, but
+    // it does not mean that the system is busy.  Real systems produce a report
+    // like this on most planning runs.
+    #[test]
+    fn operator_status_ignores_cockroachdb_settings() {
+        // Start with a report from a system that has nothing to do.  Note that
+        // `PlanningReport::new()` alone does not produce such a report because
+        // the measurement step's initial state counts as unfinished.
+        let mut report = PlanningReport::new();
+        report.measurement_updates =
+            PlanningMeasurementUpdatesStepReport::MatchesInventory;
+        assert!(report.is_empty());
+        assert!(!report.has_changes());
+        assert_eq!(
+            report.operator_status(QuiesceInfo::Unknown),
+            OperatorStatus::AtRest
+        );
+
+        report.cockroachdb_settings.preserve_downgrade =
+            CockroachDbPreserveDowngrade::Set(
+                CockroachDbClusterVersion::POLICY,
+            );
+        assert!(!report.is_empty());
+        assert!(!report.has_changes());
+        assert_eq!(
+            report.operator_status(QuiesceInfo::Unknown),
+            OperatorStatus::AtRest
+        );
     }
 
     // The operator status reports a handoff only when the caller knows that

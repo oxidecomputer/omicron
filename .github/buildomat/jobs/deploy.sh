@@ -507,6 +507,7 @@ done
 /usr/oxide/oxide \
     --resolve "$OXIDE_RESOLVE" \
     --cacert "$E2E_TLS_CERT" \
+    --timeout 60 \
 	disk import \
 	--path debian-11-genericcloud-amd64.raw \
 	--disk debian11-boot \
@@ -516,8 +517,7 @@ done
 	--image debian11 \
 	--image-description "debian 11 original base image" \
 	--image-os debian \
-	--image-version "11" \
-	--parallelism 1
+	--image-version "11"
 /usr/oxide/oxide --resolve "$OXIDE_RESOLVE" --cacert "$E2E_TLS_CERT" \
 	image promote --project images --image debian11
 
