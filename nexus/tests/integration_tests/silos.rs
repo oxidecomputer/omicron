@@ -18,20 +18,23 @@ use nexus_db_queries::db::fixed_data::silo::DEFAULT_SILO;
 use nexus_db_queries::db::identity::Asset;
 use nexus_test_utils::http_testing::{AuthnMode, NexusRequest, RequestBuilder};
 use nexus_test_utils::resource_helpers::{
-    create_ip_pool, create_local_user, create_project, create_silo,
-    create_subnet_pool, grant_iam, grant_iam_for_group, link_ip_pool,
-    link_subnet_pool, object_create, object_delete, objects_list_page_authz,
-    projects_list, test_params,
+    create_console_session, create_ip_pool, create_local_user, create_project,
+    create_silo, create_subnet_pool, grant_iam, grant_iam_for_group,
+    link_ip_pool, link_subnet_pool, object_create, object_delete,
+    objects_list_page_authz, projects_list, test_params,
 };
 use nexus_test_utils_macros::nexus_test;
 use nexus_types::external_api::certificate;
 use nexus_types::external_api::identity_provider;
 use nexus_types::external_api::ip_pool;
 use nexus_types::external_api::project;
-use nexus_types::external_api::silo;
+use nexus_types::external_api::silo::{
+    self, SiloAuthSettings, SiloAuthSettingsUpdate, SiloLoginAgreement,
+};
 use nexus_types::external_api::subnet_pool;
 use nexus_types::external_api::user;
 use nexus_types::silo::DEFAULT_SILO_ID;
+use nexus_types_versions::v2025_11_20_00;
 use omicron_common::address::{IpRange, Ipv4Range};
 use omicron_common::api::external::{
     DataPageParams, IdentityMetadataCreateParams, LookupType, Name,
@@ -43,6 +46,7 @@ use omicron_uuid_kinds::SiloUserUuid;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 
 use base64::Engine;
@@ -3059,4 +3063,195 @@ async fn test_silo_delete_cleans_up_subnet_pool_links(
 
     object_delete(client, "/v1/system/subnet-pools/pool1").await;
     object_delete(client, "/v1/system/subnet-pools/pool2").await;
+}
+
+#[nexus_test]
+async fn test_silo_auth_settings_can_be_updated(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    let client = &cptestctx.external_client;
+    let url = "/v1/auth-settings";
+
+    let settings: SiloAuthSettings = NexusRequest::object_get(client, url)
+        .authn_as(AuthnMode::PrivilegedUser)
+        .execute_and_parse_unwrap()
+        .await;
+
+    assert_eq!(settings.agreement_text, None);
+    assert_eq!(settings.device_token_max_ttl_seconds, None);
+
+    let settings: SiloAuthSettings = NexusRequest::object_put(
+        client,
+        url,
+        Some(&SiloAuthSettingsUpdate {
+            agreement_text: Some("Please enjoy my website.".to_string()).into(),
+            device_token_max_ttl_seconds: NonZeroU32::new(3).into(),
+        }),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute_and_parse_unwrap()
+    .await;
+
+    assert_eq!(
+        settings.agreement_text,
+        Some("Please enjoy my website.".to_string())
+    );
+    assert_eq!(settings.device_token_max_ttl_seconds, Some(3));
+
+    let settings: SiloAuthSettings = NexusRequest::object_put(
+        client,
+        url,
+        Some(&SiloAuthSettingsUpdate {
+            agreement_text: None.into(),
+            device_token_max_ttl_seconds: None.into(),
+        }),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute_and_parse_unwrap()
+    .await;
+
+    assert_eq!(settings.agreement_text, None);
+    assert_eq!(settings.device_token_max_ttl_seconds, None);
+}
+
+#[nexus_test]
+async fn test_outdated_silo_auth_settings_update_clears_agreement_text(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    let client = &cptestctx.external_client;
+    let url = "/v1/auth-settings";
+
+    let settings: SiloAuthSettings = NexusRequest::object_get(client, url)
+        .authn_as(AuthnMode::PrivilegedUser)
+        .execute_and_parse_unwrap()
+        .await;
+
+    assert_eq!(settings.agreement_text, None);
+    assert_eq!(settings.device_token_max_ttl_seconds, None);
+
+    let settings: SiloAuthSettings = NexusRequest::object_put(
+        client,
+        url,
+        Some(&SiloAuthSettingsUpdate {
+            agreement_text: Some("Please enjoy my website.".to_string()).into(),
+            device_token_max_ttl_seconds: None.into(),
+        }),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute_and_parse_unwrap()
+    .await;
+
+    assert_eq!(
+        settings.agreement_text,
+        Some("Please enjoy my website.".to_string())
+    );
+
+    NexusRequest::new(
+        RequestBuilder::new(client, Method::PUT, url)
+            .header(
+                omicron_common::api::VERSION_HEADER,
+                nexus_external_api::VERSION_EXPUNGE_PRECHECK.to_string(),
+            )
+            .body(Some(&v2025_11_20_00::silo::SiloAuthSettingsUpdate {
+                device_token_max_ttl_seconds: None.into(),
+            }))
+            .expect_status(Some(StatusCode::OK)),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute_and_parse_unwrap::<v2025_11_20_00::silo::SiloAuthSettings>()
+    .await;
+
+    let settings: SiloAuthSettings = NexusRequest::object_get(client, url)
+        .authn_as(AuthnMode::PrivilegedUser)
+        .execute_and_parse_unwrap()
+        .await;
+
+    // Old clients can't send `agreement_text`, so for now, a PUT from one will
+    // clear the field. Expect this to change prior to merge.
+    assert_eq!(settings.agreement_text, None);
+}
+
+#[nexus_test]
+async fn test_unauthed_users_see_agreement_text(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    let client = &cptestctx.external_client;
+    let no_agreement = create_silo(
+        client,
+        "no-agreement-needed",
+        silo::SiloIdentityMode::LocalOnly,
+    )
+    .await;
+
+    let session = create_console_session(cptestctx).await;
+    let settings: SiloAuthSettings = NexusRequest::object_put(
+        client,
+        "/v1/auth-settings",
+        Some(&SiloAuthSettingsUpdate {
+            agreement_text: Some("Please enjoy my website.".to_string()).into(),
+            device_token_max_ttl_seconds: None.into(),
+        }),
+    )
+    .authn_as(AuthnMode::Session(session))
+    .execute_and_parse_unwrap()
+    .await;
+    let silo_host = format!(
+        "{}.sys.{}",
+        cptestctx.silo_name, cptestctx.external_dns_zone_name
+    );
+
+    // Don't bother waiting for the update if this failed for some other reason.
+    assert_eq!(
+        settings.agreement_text,
+        Some("Please enjoy my website.".to_string())
+    );
+
+    wait_for_condition(
+        || async {
+            let settings: SiloLoginAgreement = NexusRequest::new(
+                RequestBuilder::new(
+                    client,
+                    http::Method::GET,
+                    "/v1/login-agreement",
+                )
+                .header(http::header::HOST, silo_host.as_str())
+                .expect_status(Some(http::StatusCode::OK)),
+            )
+            .execute_and_parse_unwrap()
+            .await;
+
+            if settings.agreement_text
+                == Some("Please enjoy my website.".to_string())
+            {
+                Ok(())
+            } else {
+                Err::<_, CondCheckError<Infallible>>(CondCheckError::NotYet {
+                    status: settings.agreement_text.clone(),
+                })
+            }
+        },
+        &Duration::from_millis(50),
+        &Duration::from_secs(80),
+    )
+    .await
+    .expect("failed to update agreement text");
+
+    // It's important to run this after the wait_for_condition above, AND that
+    // this silo is created prior to the other one's agreement edit. The
+    // background task updates agreement texts for all hosts at once, so if the
+    // condition above is met, then the agreement text for this silo is also
+    // up-to-date (and `None` because it's correct, not just cause the task
+    // hasn't run)
+    let no_agreement_silo_host = format!(
+        "{}.sys.{}",
+        no_agreement.identity.name, cptestctx.external_dns_zone_name
+    );
+    let no_agreement_silo_settings: SiloLoginAgreement = NexusRequest::new(
+        RequestBuilder::new(client, http::Method::GET, "/v1/login-agreement")
+            .header(http::header::HOST, no_agreement_silo_host.as_str())
+            .expect_status(Some(http::StatusCode::OK)),
+    )
+    .execute_and_parse_unwrap()
+    .await;
+    assert_eq!(no_agreement_silo_settings.agreement_text, None);
 }

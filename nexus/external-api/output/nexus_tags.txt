@@ -128,6 +128,7 @@ ip_pool_view                             GET      /v1/ip-pools/{pool}
 
 API operations found with tag "login"
 OPERATION ID                             METHOD   URL PATH
+login_agreement                          GET      /v1/login-agreement
 login_local                              POST     /v1/login/{silo_name}/local
 login_saml                               POST     /login/{silo_name}/saml/{provider_name}
 

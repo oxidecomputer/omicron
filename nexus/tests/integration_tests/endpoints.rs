@@ -2260,6 +2260,7 @@ pub static VERIFY_ENDPOINTS: LazyLock<Vec<VerifyEndpoint>> = LazyLock::new(
                             device_token_max_ttl_seconds: Nullable(
                                 NonZeroU32::new(3),
                             ),
+                            agreement_text: Nullable(None),
                         })
                         .unwrap(),
                     ),

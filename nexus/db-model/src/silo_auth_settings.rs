@@ -31,6 +31,11 @@ pub struct SiloAuthSettings {
     /// Max token lifetime in seconds. Null means no max: users can create
     /// tokens that never expire.
     pub device_token_max_ttl_seconds: Option<SqlU32>,
+
+    /// Agreement text to display on local login pages. Users must agree before
+    /// proceeding. Not intended to be shown on SAML login pages, as we expect
+    /// the IdP login to provide this text.
+    pub agreement_text: Option<String>,
 }
 
 impl SiloAuthSettings {
@@ -43,6 +48,7 @@ impl SiloAuthSettings {
             silo_id: silo_id.into(),
             time_created: Utc::now(),
             time_modified: Utc::now(),
+            agreement_text: None,
             device_token_max_ttl_seconds: None,
         }
     }
@@ -52,6 +58,7 @@ impl From<SiloAuthSettings> for silo::SiloAuthSettings {
     fn from(silo_auth_settings: SiloAuthSettings) -> Self {
         Self {
             silo_id: silo_auth_settings.silo_id.into_untyped_uuid(),
+            agreement_text: silo_auth_settings.agreement_text,
             device_token_max_ttl_seconds: silo_auth_settings
                 .device_token_max_ttl_seconds
                 .map(|ttl| ttl.0),
@@ -66,6 +73,7 @@ pub struct SiloAuthSettingsUpdate {
     // Needs to be double Option so we can set a value of null in the DB by
     // passing Some(None). None by itself is ignored by Diesel.
     pub device_token_max_ttl_seconds: Option<Option<i64>>,
+    pub agreement_text: Option<Option<String>>,
     pub time_modified: DateTime<Utc>,
 }
 
@@ -75,6 +83,7 @@ impl From<silo::SiloAuthSettingsUpdate> for SiloAuthSettingsUpdate {
             device_token_max_ttl_seconds: Some(
                 params.device_token_max_ttl_seconds.map(|ttl| ttl.get().into()),
             ),
+            agreement_text: Some(params.agreement_text.0),
             time_modified: Utc::now(),
         }
     }

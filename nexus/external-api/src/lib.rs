@@ -105,6 +105,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_02_01, SILO_LOGIN_AGREEMENT),
     (2026_12_02_00, ADD_OPERATOR_NOTES_TO_UPDATE_STATUS),
     (2026_12_01_00, ADOPT_RACK),
     (2026_11_30_00, STOP_TIMEOUT_SECS),
@@ -582,9 +583,39 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/auth-settings",
         tags = ["silos"],
+        versions = VERSION_SILO_LOGIN_AGREEMENT..,
     }]
     async fn auth_settings_view(
         rqctx: RequestContext<Self::Context>,
+    ) -> Result<HttpResponseOk<latest::silo::SiloAuthSettings>, HttpError>;
+
+    /// Fetch current silo's auth settings
+    #[endpoint {
+        method = GET,
+        path = "/v1/auth-settings",
+        tags = ["silos"],
+        operation_id = "auth_settings_view",
+        versions = ..VERSION_SILO_LOGIN_AGREEMENT,
+    }]
+    async fn auth_settings_view_v2025_11_20_00(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<HttpResponseOk<v2025_11_20_00::silo::SiloAuthSettings>, HttpError>
+    {
+        Self::auth_settings_view(rqctx)
+            .await
+            .map(|response| response.map(From::from))
+    }
+
+    /// Update current silo's auth settings
+    #[endpoint {
+        method = PUT,
+        path = "/v1/auth-settings",
+        tags = ["silos"],
+        versions = VERSION_SILO_LOGIN_AGREEMENT..,
+    }]
+    async fn auth_settings_update(
+        rqctx: RequestContext<Self::Context>,
+        new_settings: TypedBody<latest::silo::SiloAuthSettingsUpdate>,
     ) -> Result<HttpResponseOk<latest::silo::SiloAuthSettings>, HttpError>;
 
     /// Update current silo's auth settings
@@ -592,11 +623,18 @@ pub trait NexusExternalApi {
         method = PUT,
         path = "/v1/auth-settings",
         tags = ["silos"],
+        operation_id = "auth_settings_update",
+        versions = ..VERSION_SILO_LOGIN_AGREEMENT,
     }]
-    async fn auth_settings_update(
+    async fn auth_settings_update_v2025_11_20_00(
         rqctx: RequestContext<Self::Context>,
-        new_settings: TypedBody<latest::silo::SiloAuthSettingsUpdate>,
-    ) -> Result<HttpResponseOk<latest::silo::SiloAuthSettings>, HttpError>;
+        new_settings: TypedBody<v2025_11_20_00::silo::SiloAuthSettingsUpdate>,
+    ) -> Result<HttpResponseOk<v2025_11_20_00::silo::SiloAuthSettings>, HttpError>
+    {
+        Self::auth_settings_update(rqctx, new_settings.map(Into::into))
+            .await
+            .map(|response| response.map(From::from))
+    }
 
     /// Fetch resource utilization for user's current silo
     #[endpoint {
@@ -9854,6 +9892,21 @@ pub trait NexusExternalApi {
         path_params: Path<latest::console::LoginToProviderPathParam>,
         body_bytes: dropshot::UntypedBody,
     ) -> Result<HttpResponseSeeOther, HttpError>;
+
+    /// Fetch silo login agreement
+    ///
+    /// Returns the terms users must agree to before logging in with
+    /// username/password (with SAML, IdPs provide the text). No authentication
+    /// required, so this endpoint can be called to show on login pages.
+    #[endpoint {
+        method = GET,
+        path = "/v1/login-agreement",
+        tags = ["login"],
+        versions = VERSION_SILO_LOGIN_AGREEMENT..,
+    }]
+    async fn login_agreement(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<HttpResponseOk<latest::silo::SiloLoginAgreement>, HttpError>;
 
     #[endpoint {
         method = GET,
