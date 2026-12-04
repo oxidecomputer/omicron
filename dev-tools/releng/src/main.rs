@@ -95,6 +95,9 @@ const TUF_PACKAGES: [&PackageName; 12] = [
 
 const HELIOS_PKGREPO: &str = "https://pkg.oxide.computer/helios/3/dev/";
 const HELIOS_REPO: &str = "https://github.com/oxidecomputer/helios.git";
+/// The default branch for Helios packages; appended to `opte_version` when a
+/// branch is not listed.
+const HELIOS_BRANCH: &str = "3.0";
 const GITHUB_API: &str = "https://api.github.com";
 
 static WORKSPACE_DIR: LazyLock<Utf8PathBuf> = LazyLock::new(|| {
@@ -324,7 +327,7 @@ async fn fetch_opte_details(
 
     // If we have an override, get the version from GitHub, otherwise use the
     // file in the repo.
-    let version = if let Some(ov) = &override_ {
+    let mut version = if let Some(ov) = &override_ {
         info!(logger, "OPTE override active: commit={}", ov.commit);
         fetch_opte_override_version(&ov.commit, client).await?
     } else {
@@ -333,6 +336,12 @@ async fn fetch_opte_details(
             .trim()
             .to_string()
     };
+    if !version.contains('-') {
+        // If no branch is present, append the default Helios branch, so that we
+        // don't accidentally install a version from a backport.
+        version.push('-');
+        version.push_str(HELIOS_BRANCH);
+    }
     Ok(OpteDetails { version, r#override: override_ })
 }
 
