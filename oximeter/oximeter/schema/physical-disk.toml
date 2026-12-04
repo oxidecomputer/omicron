@@ -5,12 +5,16 @@ name = "physical_disk"
 description = "A physical NVMe disk in a sled"
 authz_scope = "fleet"
 versions = [
-  { version = 1, fields = [ "disk_vendor", "disk_model", "disk_serial", "rack_id", "sled_id", "sled_model", "sled_revision", "sled_serial" ] },
+  { version = 1, fields = [ "disk_pci_vendor_id", "disk_model", "disk_serial", "disk_firmware_revision", "disk_capacity", "disk_location", "rack_id", "sled_id", "sled_model", "sled_revision", "sled_serial" ] },
 ]
 
-[fields.disk_vendor]
+[fields.disk_pci_vendor_id]
 type = "string"
-description = "Vendor of the disk"
+description = """\
+PCI vendor ID of the disk's NVMe controller, in lowercase hexadecimal with no \
+'0x' prefix. A disk not backed by an NVMe controller reports the vendor \
+string it was configured with.\
+"""
 
 [fields.disk_model]
 type = "string"
@@ -19,6 +23,27 @@ description = "Model number of the disk"
 [fields.disk_serial]
 type = "string"
 description = "Serial number of the disk"
+
+[fields.disk_firmware_revision]
+type = "string"
+description = """\
+Firmware revision in the disk's active firmware slot when sampled\
+"""
+
+[fields.disk_capacity]
+type = "u64"
+description = """\
+Size in bytes of the disk's NVMe namespace when sampled. This can be less \
+than the controller's total capacity. A disk not backed by an NVMe controller \
+reports zero.\
+"""
+
+[fields.disk_location]
+type = "string"
+description = """\
+Label of the bay or socket the disk was in when sampled, as printed on the \
+sled, such as 'N5' or 'M.2 East'\
+"""
 
 [fields.rack_id]
 type = "uuid"
@@ -243,6 +268,30 @@ threshold, over the disk's life. The disk counts this in minutes.\
 """
 units = "seconds"
 datum_type = "u64"
+versions = [
+  { added_in = 1, fields = [ ] }
+]
+
+[[metrics]]
+name = "warning_temperature_threshold"
+description = """\
+Composite temperature at which the controller begins counting \
+`warning_temperature_time`\
+"""
+units = "degrees_celsius"
+datum_type = "f32"
+versions = [
+  { added_in = 1, fields = [ ] }
+]
+
+[[metrics]]
+name = "critical_temperature_threshold"
+description = """\
+Composite temperature at which the controller begins counting \
+`critical_temperature_time`\
+"""
+units = "degrees_celsius"
+datum_type = "f32"
 versions = [
   { added_in = 1, fields = [ ] }
 ]

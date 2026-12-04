@@ -4,6 +4,7 @@
 
 use crate::DiskFirmware;
 use crate::DiskHealthMap;
+use crate::DiskHealthReading;
 use crate::ExternalDisks;
 use crate::HardwareView;
 use crate::TofinoSnapshot;
@@ -23,7 +24,7 @@ use gethostname::gethostname;
 use iddqd::IdOrdMap;
 use illumos_devinfo::{DevInfo, Node, Property};
 use libnvme::health::{HealthLogPage, HealthLogPageError};
-use libnvme::namespace::NamespaceDiscoveryLevel;
+use libnvme::namespace::{Namespace, NamespaceDiscoveryLevel};
 use libnvme::{Nvme, controller::Controller};
 use libtopo::{Snapshot, TopoHdl};
 use sled_agent_types::disk::DiskIdentity;
@@ -216,7 +217,7 @@ impl HardwareSnapshot {
                     },
                     disk: Some(Box::new(PolledDisk {
                         disk: disk.clone(),
-                        health: Ok(NvmeHealthLogPage::new_fake(now)),
+                        reading: DiskHealthReading::new_fake(disk, now),
                     })),
                 });
                 Ok(collect_polled_bays(log, bays))
@@ -401,7 +402,7 @@ fn poll_bay(
     };
 
     let instance = nvme_bay.instance();
-    let (facts, health) = match nvme_facts(nvme, instance) {
+    let (facts, health) = match nvme_facts(log, nvme, instance) {
         Ok(facts) => facts,
         Err(err) => {
             let err = InlineErrorChain::new(&err);
@@ -436,7 +437,7 @@ fn poll_bay(
                         message: err.to_string(),
                     }
                 });
-                Box::new(PolledDisk { disk, health })
+                Box::new(PolledDisk::new(disk, &facts, health))
             });
             PolledBay::Described { bay, disk }
         }
@@ -445,25 +446,51 @@ fn poll_bay(
 }
 
 /// Asks libnvme for the controller details that the topology does not report:
-/// its PCI vendor id, how many namespaces it has that are not ignored by the
-/// nvme driver, and its firmware slots.
+/// its PCI vendor id, its temperature thresholds, how many namespaces it has
+/// that are not ignored by the nvme driver, their total size, and its
+/// firmware slots.
 ///
 /// Also reads the controller's SMART / Health Information log page. A failure
 /// to read it is returned alongside the other details, rather than in place
 /// of them.
 fn nvme_facts(
+    log: &Logger,
     nvme: &Nvme,
     instance: NvmeInstance,
 ) -> Result<(NvmeFacts, Result<NvmeHealthLogPage, HealthLogPageError>), Error> {
     let controller = Controller::init_by_instance(nvme, instance.as_i32())?;
-    let pci_vid = controller.get_info()?.pci_vid()?;
+    let (pci_vid, warning_temperature_kelvin, critical_temperature_kelvin) = {
+        let info = controller.get_info()?;
+        (
+            info.pci_vid()?,
+            info.warning_composite_temp().map(|t| t.kelvin()),
+            info.critical_composite_temp().map(|t| t.kelvin()),
+        )
+    };
 
     let mut usable_namespaces = 0;
+    let mut namespace_bytes = Some(0u64);
     for namespace in
         controller.namespace_discovery(NamespaceDiscoveryLevel::NotIgnored)?
     {
-        namespace?;
+        let namespace = namespace?;
         usable_namespaces += 1;
+        match namespace_size_bytes(&namespace) {
+            Ok(bytes) => {
+                namespace_bytes =
+                    namespace_bytes.map(|total| total.saturating_add(bytes));
+            }
+            Err(err) => {
+                let err = InlineErrorChain::new(&err);
+                warn!(
+                    log,
+                    "Failed to read NVMe namespace size";
+                    "nvme_instance" => %instance,
+                    &err,
+                );
+                namespace_bytes = None;
+            }
+        }
     }
 
     let controller_lock = match controller.try_read_lock() {
@@ -490,7 +517,19 @@ fn nvme_facts(
         .get_health_log_page()
         .map(|page| nvme_health_from_log_page(page, Utc::now()));
 
-    Ok((NvmeFacts { pci_vid, usable_namespaces, firmware }, health))
+    let facts = NvmeFacts {
+        pci_vid,
+        usable_namespaces,
+        firmware,
+        namespace_bytes,
+        warning_temperature_kelvin,
+        critical_temperature_kelvin,
+    };
+    Ok((facts, health))
+}
+
+fn namespace_size_bytes(namespace: &Namespace<'_>) -> Result<u64, Error> {
+    Ok(namespace.get_info()?.size_bytes()?)
 }
 
 fn nvme_health_from_log_page(
@@ -633,8 +672,9 @@ fn poll_device_tree(
                     disks
                         .iter()
                         .map(|disk| {
-                            let health = Ok(NvmeHealthLogPage::new_fake(now));
-                            (disk.identity().clone(), health)
+                            let reading =
+                                DiskHealthReading::new_fake(disk, now);
+                            (disk.identity().clone(), reading)
                         })
                         .collect()
                 }

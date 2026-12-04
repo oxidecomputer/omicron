@@ -181,6 +181,13 @@ impl DiskFirmware {
     pub fn slots(&self) -> &[Option<String>] {
         self.slot_firmware_versions.as_slice()
     }
+
+    /// The firmware version in the active slot. `None` if the controller
+    /// reported no version for that slot.
+    pub fn active_version(&self) -> Option<&str> {
+        let index = usize::from(self.active_slot.checked_sub(1)?);
+        self.slot_firmware_versions.get(index)?.as_deref()
+    }
 }
 
 impl DiskFirmware {
@@ -615,5 +622,22 @@ mod test {
                 .expect_err("Should not have found partition"),
             PooledDiskError::NotFound { .. },
         ));
+    }
+
+    #[test]
+    fn firmware_active_version_is_that_of_the_active_slot() {
+        let firmware = |active_slot, versions: &[Option<&str>]| {
+            let versions =
+                versions.iter().map(|v| v.map(str::to_string)).collect();
+            DiskFirmware::new(active_slot, None, true, 3, versions)
+        };
+        let versions = [Some("FW1"), None, Some("FW3")];
+        assert_eq!(firmware(1, &versions).active_version(), Some("FW1"));
+        assert_eq!(firmware(3, &versions).active_version(), Some("FW3"));
+        // The active slot has no version.
+        assert_eq!(firmware(2, &versions).active_version(), None);
+        // Slots are numbered from 1, and there are only three.
+        assert_eq!(firmware(0, &versions).active_version(), None);
+        assert_eq!(firmware(4, &versions).active_version(), None);
     }
 }

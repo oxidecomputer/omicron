@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Report each disk's NVMe SMART / Health Information log page as metrics.
+//! Report each disk's NVMe SMART / Health Information log page and
+//! temperature thresholds as metrics.
 
 use chrono::DateTime;
 use chrono::Utc;
@@ -12,6 +13,7 @@ use oximeter::Sample;
 use oximeter::queue::BoundedQueue;
 use sled_agent_types::disk::DiskIdentity;
 use sled_hardware::DiskHealthMap;
+use sled_hardware::DiskHealthReading;
 use sled_hardware::NvmeHealthLogPage;
 use slog::Logger;
 use slog::warn;
@@ -96,8 +98,8 @@ async fn worker(
 /// Returns samples for every disk in `disk_health` with a reading newer than
 /// the one last sampled, as recorded in `last_sampled`.
 ///
-/// A disk with an error in place of a reading produces no samples, nor does
-/// one whose reading was collected before `not_before`.
+/// A disk whose health could not be read produces no samples, nor does one
+/// whose reading was collected before `not_before`.
 fn sample_disks(
     log: &Logger,
     sled: &SledIdentifiers,
@@ -108,8 +110,8 @@ fn sample_disks(
     last_sampled.retain(|identity, _| disk_health.contains_key(identity));
 
     let mut samples = Vec::new();
-    for (identity, health) in disk_health {
-        let Ok(page) = health else {
+    for (identity, reading) in disk_health {
+        let Ok(page) = &reading.health else {
             continue;
         };
         if page.time_collected < not_before {
@@ -120,7 +122,7 @@ fn sample_disks(
         if last_sampled.get(identity) == Some(&page.time_collected) {
             continue;
         }
-        match disk_samples(sled, identity, page) {
+        match disk_samples(sled, identity, reading) {
             Ok(disk_samples) => {
                 samples.extend(disk_samples);
                 last_sampled.insert(identity.clone(), page.time_collected);
@@ -136,15 +138,37 @@ fn sample_disks(
     samples
 }
 
+/// Returns the samples for one disk's reading.
+///
+/// A reading produces no samples if its health could not be read. Nor does
+/// one with no capacity, which is a field of every sample.
 fn disk_samples(
     sled: &SledIdentifiers,
     identity: &DiskIdentity,
-    page: &NvmeHealthLogPage,
+    reading: &DiskHealthReading,
 ) -> Result<Vec<Sample>, MetricsError> {
+    let DiskHealthReading {
+        location,
+        firmware_revision,
+        capacity_bytes,
+        warning_temperature_kelvin,
+        critical_temperature_kelvin,
+        health,
+    } = reading;
+    let (Ok(page), Some(capacity_bytes)) = (health, capacity_bytes) else {
+        return Ok(Vec::new());
+    };
+
     let target = physical_disk::PhysicalDisk {
-        disk_vendor: identity.vendor.clone().into(),
+        disk_pci_vendor_id: identity.vendor.clone().into(),
         disk_model: identity.model.clone().into(),
         disk_serial: identity.serial.clone().into(),
+        disk_firmware_revision: firmware_revision
+            .clone()
+            .unwrap_or_default()
+            .into(),
+        disk_capacity: *capacity_bytes,
+        disk_location: location.to_string().into(),
         rack_id: sled.rack_id,
         sled_id: sled.sled_id,
         sled_model: sled.model.clone().into(),
@@ -231,6 +255,16 @@ fn disk_samples(
             datum: u64::from(*minutes) * SECONDS_PER_MINUTE,
         });
     }
+    if let Some(kelvin) = warning_temperature_kelvin {
+        sample!(physical_disk::WarningTemperatureThreshold {
+            datum: celsius(*kelvin),
+        });
+    }
+    if let Some(kelvin) = critical_temperature_kelvin {
+        sample!(physical_disk::CriticalTemperatureThreshold {
+            datum: celsius(*kelvin),
+        });
+    }
     if let Some(thermal) = thermal_management {
         for (level, transitions, seconds) in [
             (1, thermal.temp1_transitions, thermal.temp1_seconds),
@@ -306,6 +340,7 @@ mod tests {
     use oximeter::FieldValue;
     use sled_agent_types::inventory::NvmeHealthError;
     use sled_agent_types::inventory::NvmeHealthErrorKind;
+    use sled_hardware::DiskLocation;
     use sled_hardware::NvmeCriticalWarnings;
     use sled_hardware::NvmeEnduranceGroupWarnings;
     use sled_hardware::NvmeThermalManagement;
@@ -326,6 +361,27 @@ mod tests {
             vendor: "disk-vendor".to_string(),
             model: "disk-model".to_string(),
             serial: serial.to_string(),
+        }
+    }
+
+    /// A reading of `page` with every optional part present.
+    fn reading(page: NvmeHealthLogPage) -> DiskHealthReading {
+        DiskHealthReading {
+            location: DiskLocation::new("disk-location"),
+            firmware_revision: Some("disk-firmware".to_string()),
+            capacity_bytes: Some(123_456),
+            warning_temperature_kelvin: Some(340),
+            critical_temperature_kelvin: Some(350),
+            health: Ok(page),
+        }
+    }
+
+    /// A reading of a fake page, with no temperature thresholds.
+    fn fake_reading(time_collected: DateTime<Utc>) -> DiskHealthReading {
+        DiskHealthReading {
+            warning_temperature_kelvin: None,
+            critical_temperature_kelvin: None,
+            ..reading(NvmeHealthLogPage::new_fake(time_collected))
         }
     }
 
@@ -407,16 +463,20 @@ mod tests {
         let sled = sled();
         let identity = identity("disk-serial");
         let page = full_page();
-        let samples = disk_samples(&sled, &identity, &page).unwrap();
+        let samples =
+            disk_samples(&sled, &identity, &reading(page.clone())).unwrap();
 
         for sample in &samples {
             assert_eq!(sample.measurement.timestamp(), page.time_collected);
             let target = sample.sorted_target_fields();
             let string = |value: &'static str| FieldValue::String(value.into());
             for (field, value) in [
-                ("disk_vendor", string("disk-vendor")),
+                ("disk_pci_vendor_id", string("disk-vendor")),
                 ("disk_model", string("disk-model")),
                 ("disk_serial", string("disk-serial")),
+                ("disk_firmware_revision", string("disk-firmware")),
+                ("disk_capacity", FieldValue::U64(123_456)),
+                ("disk_location", string("disk-location")),
                 ("rack_id", FieldValue::Uuid(sled.rack_id)),
                 ("sled_id", FieldValue::Uuid(sled.sled_id)),
                 ("sled_model", string("sled-model")),
@@ -463,6 +523,8 @@ mod tests {
         assert_eq!(datum("error_log_entries"), Datum::U64(8));
         assert_eq!(datum("warning_temperature_time"), Datum::U64(9 * 60));
         assert_eq!(datum("critical_temperature_time"), Datum::U64(10 * 60));
+        assert_eq!(datum("warning_temperature_threshold"), Datum::F32(67.0));
+        assert_eq!(datum("critical_temperature_threshold"), Datum::F32(77.0));
         assert_eq!(
             numbered("thermal_management_transitions", "level", 1),
             Datum::U64(11)
@@ -507,14 +569,14 @@ mod tests {
         }
 
         // Every sample was checked above: 2 of the 8 sensors are present.
-        assert_eq!(samples.len(), 32);
+        assert_eq!(samples.len(), 34);
     }
 
     #[test]
     fn disk_samples_leave_out_what_the_controller_does_not_report() {
-        let page = NvmeHealthLogPage::new_fake(Utc::now());
+        let reading = fake_reading(Utc::now());
         let samples =
-            disk_samples(&sled(), &identity("serial"), &page).unwrap();
+            disk_samples(&sled(), &identity("serial"), &reading).unwrap();
 
         let names = samples
             .iter()
@@ -525,6 +587,8 @@ mod tests {
             "physical_disk:sensor_temperature",
             "physical_disk:warning_temperature_time",
             "physical_disk:critical_temperature_time",
+            "physical_disk:warning_temperature_threshold",
+            "physical_disk:critical_temperature_threshold",
             "physical_disk:thermal_management_transitions",
             "physical_disk:thermal_management_time",
             "physical_disk:endurance_group_critical_warning",
@@ -546,21 +610,52 @@ mod tests {
     }
 
     #[test]
+    fn disk_samples_need_a_capacity() {
+        let reading =
+            DiskHealthReading { capacity_bytes: None, ..reading(full_page()) };
+        let samples =
+            disk_samples(&sled(), &identity("serial"), &reading).unwrap();
+        assert!(samples.is_empty());
+    }
+
+    #[test]
+    fn disk_samples_report_a_missing_firmware_revision_as_empty() {
+        let reading = DiskHealthReading {
+            firmware_revision: None,
+            ..reading(full_page())
+        };
+        let samples =
+            disk_samples(&sled(), &identity("serial"), &reading).unwrap();
+        assert!(!samples.is_empty());
+        for sample in &samples {
+            assert_eq!(
+                sample.sorted_target_fields()["disk_firmware_revision"].value,
+                FieldValue::String("".into()),
+            );
+        }
+    }
+
+    #[test]
     fn sample_disks_reports_each_reading_once() {
         let logctx = test_setup_log("sample_disks_reports_each_reading_once");
         let sled = sled();
         let read = identity("read");
         let unreadable = identity("unreadable");
-        let page = NvmeHealthLogPage::new_fake(Utc::now());
-        let samples_per_disk = disk_samples(&sled, &read, &page).unwrap().len();
+        let time_collected = Utc::now();
+        let first = fake_reading(time_collected);
+        let samples_per_disk =
+            disk_samples(&sled, &read, &first).unwrap().len();
         let mut disk_health = DiskHealthMap::from([
-            (read.clone(), Ok(page.clone())),
+            (read.clone(), first.clone()),
             (
                 unreadable.clone(),
-                Err(NvmeHealthError {
-                    kind: NvmeHealthErrorKind::LogPageReadFailed,
-                    message: "test read failure".to_string(),
-                }),
+                DiskHealthReading {
+                    health: Err(NvmeHealthError {
+                        kind: NvmeHealthErrorKind::LogPageReadFailed,
+                        message: "test read failure".to_string(),
+                    }),
+                    ..first
+                },
             ),
         ]);
         let mut last_sampled = HashMap::new();
@@ -575,11 +670,11 @@ mod tests {
         };
 
         // A reading from before the cutoff is not sampled.
-        let after_reading = page.time_collected + chrono::Duration::seconds(1);
+        let after_reading = time_collected + chrono::Duration::seconds(1);
         assert!(sample_since(&disk_health, after_reading).is_empty());
 
         let mut sample = |disk_health: &DiskHealthMap| {
-            sample_since(disk_health, page.time_collected)
+            sample_since(disk_health, time_collected)
         };
 
         // Only the disk with a reading is sampled.
@@ -594,18 +689,16 @@ mod tests {
         assert!(sample(&disk_health).is_empty());
 
         // A newer reading is, as is one for a disk that now has a reading.
-        let newer = NvmeHealthLogPage::new_fake(
-            page.time_collected + chrono::Duration::seconds(5),
-        );
-        disk_health.insert(read.clone(), Ok(newer.clone()));
-        disk_health.insert(unreadable, Ok(newer.clone()));
+        let newer = fake_reading(time_collected + chrono::Duration::seconds(5));
+        disk_health.insert(read.clone(), newer.clone());
+        disk_health.insert(unreadable, newer.clone());
         assert_eq!(sample(&disk_health).len(), 2 * samples_per_disk);
 
         // A disk that left and came back is sampled again, even if its
         // reading has the same timestamp.
         disk_health.remove(&read);
         assert!(sample(&disk_health).is_empty());
-        disk_health.insert(read, Ok(newer));
+        disk_health.insert(read, newer);
         assert_eq!(sample(&disk_health).len(), samples_per_disk);
 
         logctx.cleanup_successful();

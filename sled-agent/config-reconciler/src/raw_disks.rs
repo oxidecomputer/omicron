@@ -125,7 +125,10 @@ impl RawDisksSender {
                 let nvme_health = match disk {
                     RawDisk::Synthetic(_) => Ok(NvmeHealth::new_fake(now)),
                     RawDisk::Real(_) => {
-                        match disk_health.get(disk.identity()) {
+                        match disk_health
+                            .get(disk.identity())
+                            .map(|reading| &reading.health)
+                        {
                             Some(Ok(page)) => Ok(page.inventory_health()),
                             Some(Err(error)) => Err(error.clone()),
                             None => Err(NvmeHealthError {
@@ -181,6 +184,7 @@ mod tests {
     use sled_agent_types::disk::DiskIdentity;
     use sled_agent_types::disk::DiskVariant;
     use sled_hardware::DiskFirmware;
+    use sled_hardware::DiskHealthReading;
     use sled_hardware::DiskLocation;
     use sled_hardware::NvmeHealthLogPage;
     use sled_hardware::UnparsedDisk;
@@ -437,10 +441,22 @@ mod tests {
             kind: NvmeHealthErrorKind::LogPageReadFailed,
             message: "controller is on fire".to_string(),
         };
+        // Inventory reports only the health of a reading.
+        let reading = |health| DiskHealthReading {
+            location: DiskLocation::new("N0"),
+            firmware_revision: None,
+            capacity_bytes: None,
+            warning_temperature_kelvin: None,
+            critical_temperature_kelvin: None,
+            health,
+        };
         let (_health_tx, health_rx) =
             watch::channel(Arc::new(DiskHealthMap::from([
-                (polled.identity().clone(), Ok(polled_page.clone())),
-                (unreadable.identity().clone(), Err(read_error.clone())),
+                (polled.identity().clone(), reading(Ok(polled_page.clone()))),
+                (
+                    unreadable.identity().clone(),
+                    reading(Err(read_error.clone())),
+                ),
             ])));
 
         let inventory = tx.to_inventory(&health_rx);

@@ -2,11 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What the hardware poll reads from an NVMe controller's SMART / Health
-//! Information log page.
+//! What the hardware poll reads from a disk's NVMe controller.
 
+use crate::DiskLocation;
+use crate::UnparsedDisk;
 use chrono::{DateTime, Utc};
 use sled_agent_types::inventory::NvmeHealth;
+use sled_agent_types::inventory::NvmeHealthError;
 
 /// The Critical Warning field of an NVMe SMART / Health Information log
 /// page. Each is `true` if that warning is raised.
@@ -154,6 +156,51 @@ impl NvmeHealthLogPage {
             time_collected: self.time_collected,
             reliability_degraded: self.critical_warnings.reliability_degraded,
             read_only: self.critical_warnings.read_only,
+        }
+    }
+}
+
+/// What one hardware poll read from a disk's NVMe controller, with where the
+/// disk was and the firmware it was running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskHealthReading {
+    /// Where the disk sat in the chassis.
+    pub location: DiskLocation,
+    /// The firmware version in the controller's active slot. `None` if the
+    /// controller reported no version for that slot.
+    pub firmware_revision: Option<String>,
+    /// Size of the disk's namespace in bytes. `None` if it could not be read.
+    pub capacity_bytes: Option<u64>,
+    /// The composite temperature at which the controller starts counting
+    /// `warning_temperature_minutes`. `None` if the controller reports no
+    /// warning threshold.
+    pub warning_temperature_kelvin: Option<u16>,
+    /// The composite temperature at which the controller starts counting
+    /// `critical_temperature_minutes`. `None` if the controller reports no
+    /// critical threshold.
+    pub critical_temperature_kelvin: Option<u16>,
+    /// The SMART / Health Information log page, or why it could not be read.
+    pub health: Result<NvmeHealthLogPage, NvmeHealthError>,
+}
+
+impl DiskHealthReading {
+    /// Returns a reading with no problems for `disk`, which is not backed by
+    /// a real NVMe controller. Its capacity is zero and it has no temperature
+    /// thresholds.
+    pub fn new_fake(
+        disk: &UnparsedDisk,
+        time_collected: DateTime<Utc>,
+    ) -> DiskHealthReading {
+        DiskHealthReading {
+            location: disk.location().clone(),
+            firmware_revision: disk
+                .firmware()
+                .active_version()
+                .map(str::to_string),
+            capacity_bytes: Some(0),
+            warning_temperature_kelvin: None,
+            critical_temperature_kelvin: None,
+            health: Ok(NvmeHealthLogPage::new_fake(time_collected)),
         }
     }
 }
