@@ -219,7 +219,7 @@ impl SledExpunge {
                     "advancing to powering_off",
                     result,
                 ) {
-                    WriteOutcome::Updated(_) => {
+                    WriteOutcome::Updated => {
                         info!(
                             log,
                             "trust quorum removed the sled; advanced the \
@@ -249,7 +249,7 @@ impl SledExpunge {
                     .sled_expunge_request_abort(opctx, request, reason.clone())
                     .await;
                 match WriteOutcome::new(log, "aborting the request", result) {
-                    WriteOutcome::Updated(_) => {
+                    WriteOutcome::Updated => {
                         info!(
                             log,
                             "the rack membership change that removes the sled \
@@ -291,7 +291,7 @@ impl SledExpunge {
             )
             .await;
         match WriteOutcome::new(log, "setting last_error", result) {
-            WriteOutcome::Updated(_) => {
+            WriteOutcome::Updated => {
                 warn!(
                     log,
                     "sled expunge request needs attention";
@@ -321,7 +321,7 @@ impl SledExpunge {
             .await;
         match WriteOutcome::new(log, "recording an invariant violation", result)
         {
-            WriteOutcome::Updated(_) => {
+            WriteOutcome::Updated => {
                 error!(
                     log,
                     "recorded an invariant violation for the sled expunge \
@@ -376,7 +376,7 @@ fn internal_error_status(
 /// The result of a compare-and-swap write to the database.
 enum WriteOutcome {
     /// The row was updated successfully.
-    Updated(SledExpungeRequest),
+    Updated,
     /// The row was not updated, either because it was stale or due to a
     /// miscellaneous error like a database error.
     Stopped(SledExpungeRequestActivity),
@@ -389,8 +389,8 @@ impl WriteOutcome {
         result: Result<SledExpungeRequestUpdateOutcome, Error>,
     ) -> Self {
         match result {
-            Ok(SledExpungeRequestUpdateOutcome::Updated { request }) => {
-                Self::Updated(request)
+            Ok(SledExpungeRequestUpdateOutcome::Updated { request: _ }) => {
+                Self::Updated
             }
             Ok(SledExpungeRequestUpdateOutcome::Stale { current }) => {
                 Self::Stopped(stale_activity(log, step, &current))
