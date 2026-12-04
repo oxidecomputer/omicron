@@ -8,6 +8,7 @@ use anyhow::bail;
 use camino::{Utf8Path, Utf8PathBuf};
 use derive_more::From;
 use iddqd::{IdOrdItem, id_upcast};
+use illumos_utils::zpool::Zpool;
 use key_manager::StorageKeyRequester;
 use omicron_common::zpool_name::ZpoolName;
 use omicron_uuid_kinds::ZpoolUuid;
@@ -89,6 +90,10 @@ impl SyntheticDisk {
         )
         .await
         .unwrap();
+
+        // Enable autotrim to release freed blocks from the sparse backing
+        // file, which otherwise only grows and can fill its filesystem.
+        Zpool::set_autotrim_on(&zpool_name).await.unwrap();
 
         Self { raw, zpool_name }
     }
