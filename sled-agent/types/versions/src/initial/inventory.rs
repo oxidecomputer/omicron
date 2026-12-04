@@ -111,7 +111,7 @@ pub struct InventoryZpool {
 }
 
 /// Identifies information about datasets within Oxide-managed zpools
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema, Serialize)]
 pub struct InventoryDataset {
     /// Although datasets mandated by the control plane will have UUIDs,
     /// datasets can be created (and have been created) without UUIDs.

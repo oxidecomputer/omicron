@@ -4269,7 +4269,7 @@ impl DataStore {
                                          generation {wicket_auth_gen}"
                                     ))
                                 })?;
-                                entry.insert(auth).clone()
+                                entry.insert(auth.into()).clone()
                             }
                         };
                     configs
@@ -6178,6 +6178,9 @@ mod test {
     use sled_agent_types::inventory::OmicronZoneType;
     use sled_agent_types::inventory::OrphanedDataset;
     use sled_agent_types::inventory::SourceNatConfigGeneric;
+    use sled_agent_types::inventory::WicketSshAuth;
+    use sled_agent_types::inventory::WicketSshAuthKind;
+    use sled_agent_types::inventory::WicketSshAuthStatus;
     use sled_agent_types::inventory::{
         BootImageHeader, RemoveMupdateOverrideBootSuccessInventory,
         RemoveMupdateOverrideInventory,
@@ -7320,9 +7323,6 @@ mod test {
     // what the sled reported).
     #[tokio::test]
     async fn test_inventory_insert_validates_wicket_ssh_auth() {
-        use sled_agent_types::inventory::WicketSshAuth;
-        use sled_agent_types::inventory::WicketSshAuthKind;
-
         let logctx = dev::test_setup_log(
             "test_inventory_insert_validates_wicket_ssh_auth",
         );
@@ -7487,9 +7487,8 @@ mod test {
     // through an insert/read.
     #[tokio::test]
     async fn test_inventory_wicket_ssh_auth_round_trip() {
-        use sled_agent_types::inventory::WicketSshAuth;
-        use sled_agent_types::inventory::WicketSshAuthKind;
-        use sled_agent_types::inventory::WicketSshAuthStatus;
+        use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthCreate;
+        use nexus_types::external_api::wicket_ssh_auth::WicketSshAuthKind;
 
         let logctx =
             dev::test_setup_log("test_inventory_wicket_ssh_auth_round_trip");
@@ -7497,25 +7496,38 @@ mod test {
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
         let initial = WicketSshAuth::initial();
-        let gen2 = WicketSshAuth {
-            generation: initial.generation.next(),
-            kind: WicketSshAuthKind::PublicKeys {
-                authorized_keys: ["fake key 1", "fake key 2"]
-                    .into_iter()
-                    .map(String::from)
-                    .collect(),
-                allow_support_keys: false,
-            },
-        };
-        let gen3 = WicketSshAuth {
-            generation: gen2.generation.next(),
-            kind: WicketSshAuthKind::PublicKeys {
-                authorized_keys: BTreeSet::new(),
-                allow_support_keys: true,
-            },
-        };
-        datastore.wicket_ssh_auth_insert_for_tests(gen2.clone()).await;
-        datastore.wicket_ssh_auth_insert_for_tests(gen3.clone()).await;
+        let gen2: WicketSshAuth = datastore
+            .wicket_ssh_auth_insert(
+                opctx,
+                WicketSshAuthCreate {
+                    description: "test gen 2".into(),
+                    kind: WicketSshAuthKind::PublicKeys {
+                        authorized_keys: Vec::new(),
+                        allow_support_keys: true,
+                    },
+                }
+                .try_into()
+                .unwrap(),
+            )
+            .await
+            .unwrap()
+            .into();
+        let gen3: WicketSshAuth = datastore
+            .wicket_ssh_auth_insert(
+                opctx,
+                WicketSshAuthCreate {
+                    description: "test gen 3".into(),
+                    kind: WicketSshAuthKind::PublicKeys {
+                        authorized_keys: Vec::new(),
+                        allow_support_keys: false,
+                    },
+                }
+                .try_into()
+                .unwrap(),
+            )
+            .await
+            .unwrap()
+            .into();
 
         let Representative { builder, .. } = representative();
         let mut collection = builder.build();

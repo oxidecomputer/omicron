@@ -105,6 +105,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_02_01, WICKET_SSH_AUTH),
     (2026_12_02_00, ADD_OPERATOR_NOTES_TO_UPDATE_STATUS),
     (2026_12_01_00, ADOPT_RACK),
     (2026_11_30_00, STOP_TIMEOUT_SECS),
@@ -450,6 +451,12 @@ const PUT_UPDATE_REPOSITORY_MAX_BYTES: usize = 4 * GIB;
                 description = "Upload and manage system updates",
                 external_docs = {
                     url = "http://docs.oxide.computer/api/system-update"
+                }
+            },
+            "system/wicket" = {
+                description = "Control and status of access to `wicket` on the technican port.",
+                external_docs = {
+                    url = "http://docs.oxide.computer/api/system-wicket"
                 }
             },
         }
@@ -10489,6 +10496,68 @@ pub trait NexusExternalApi {
         rqctx: RequestContext<Self::Context>,
         path_params: Path<latest::alert::WebhookSecretSelector>,
     ) -> Result<HttpResponseDeleted, HttpError>;
+
+    // WICKET SSH AUTH
+
+    /// Add an SSH authentication setting for access to `wicket`
+    ///
+    /// This setting is applied system-wide to SSH connections to `wicket` via
+    /// the technician port. Application of the requested setting happens
+    /// asynchronously in the background. Use the `wicket` SSH auth status
+    /// endpoint to view the setting in effect on all sleds.
+    #[endpoint {
+        method = POST,
+        path = "/v1/system/wicket/ssh-auth",
+        tags = ["system/wicket"],
+        versions = VERSION_WICKET_SSH_AUTH..,
+    }]
+    async fn wicket_ssh_auth_create(
+        rqctx: RequestContext<Self::Context>,
+        params: TypedBody<latest::wicket_ssh_auth::WicketSshAuthCreate>,
+    ) -> Result<
+        HttpResponseCreated<latest::wicket_ssh_auth::WicketSshAuth>,
+        HttpError,
+    >;
+
+    /// View the details of a `wicket` SSH setting
+    ///
+    /// This endpoint returns the most-recently-created setting by default. It
+    /// can also return a setting specified by generation number; e.g., if the
+    /// `wicket` SSH auth status endpoint indicates an older generation is still
+    /// in effect.
+    #[endpoint {
+        method = GET,
+        path = "/v1/system/wicket/ssh-auth",
+        tags = ["system/wicket"],
+        versions = VERSION_WICKET_SSH_AUTH..,
+    }]
+    async fn wicket_ssh_auth_view(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<
+            latest::wicket_ssh_auth::WicketSshAuthGenerationSelector,
+        >,
+    ) -> Result<HttpResponseOk<latest::wicket_ssh_auth::WicketSshAuth>, HttpError>;
+
+    /// View the status of `wicket` SSH authentication across the system
+    ///
+    /// When a new `wicket` SSH authentication setting is created, the Oxide
+    /// control plane asynchronously distributes that setting to all sleds. This
+    /// endpoint reports the progress of that distribution. When
+    /// `effective_generation` matches `target_generation`, then the latest
+    /// setting is in effect. The response also includes details about the
+    /// progress of distribution to each sled in the system.
+    #[endpoint {
+        method = GET,
+        path = "/v1/system/wicket/ssh-auth/status",
+        tags = ["system/wicket"],
+        versions = VERSION_WICKET_SSH_AUTH..,
+    }]
+    async fn wicket_ssh_auth_status(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<
+        HttpResponseOk<latest::wicket_ssh_auth::WicketSshAuthStatus>,
+        HttpError,
+    >;
 }
 
 /// Perform extra validations on the OpenAPI document, and generate the

@@ -74,6 +74,7 @@ mod vpc_routers;
 mod vpc_subnets;
 mod vpcs;
 mod webhooks;
+mod wicket_ssh_auth;
 
 // These modules are used only for shared data/utilities, not test cases.
 mod endpoint_coverage;
