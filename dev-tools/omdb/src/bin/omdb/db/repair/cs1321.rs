@@ -182,8 +182,18 @@ impl DatabaseCorruptionDetector for ZombieLocalStorageAllocations {
         let mut results = vec![];
 
         for disk_id in disk_with_zombie_allocations {
-            let allocation =
-                self.get_allocation_for_deleted_disk(&conn, disk_id).await?;
+            let allocation = match self
+                .get_allocation_for_deleted_disk(&conn, disk_id)
+                .await
+            {
+                Ok(allocation) => allocation,
+                Err(e) => {
+                    eprintln!(
+                        "could not get allocation for disk {disk_id}: {e}"
+                    );
+                    continue;
+                }
+            };
 
             results.push(CorruptedStateInfo {
                 message: format!(
