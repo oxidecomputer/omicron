@@ -29,6 +29,7 @@ mod add_rendezvous_sled_bp_availability;
 mod add_sled_update_disposition;
 mod bgp_unnumbered_peer_cleanup;
 mod blueprint_zone_multiple_external_ips;
+mod bootstore_initial_generation;
 mod bootstore_per_rack;
 mod delete_nexus_default_allow_firewall_rule;
 mod drop_multicast_deleted_state;
@@ -102,6 +103,7 @@ pub(crate) fn get_migration_checks() -> BTreeMap<Version, DataMigrationFns> {
     register!(remove_cross_project_affinity_memberships);
     register!(wicket_ssh_auth);
     register!(bootstore_per_rack);
+    register!(bootstore_initial_generation);
 
     map
 }
