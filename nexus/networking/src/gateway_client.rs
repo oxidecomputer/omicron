@@ -129,6 +129,16 @@ impl GatewayClient {
     }
 }
 
+impl iddqd::IdOrdItem for GatewayClient {
+    type Key<'a> = SocketAddrV6;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.addr
+    }
+
+    iddqd::id_upcast!();
+}
+
 pub fn local_switch_slot(
     id: &SpIdentifier,
 ) -> Result<SwitchSlot, LocalSwitchSlotError> {

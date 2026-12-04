@@ -3,7 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use crate::trust_quorum::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
+use nexus_types::internal_api::background::SledExpungePowerOffWait;
+use nexus_types::sled_expunge::CubbyUnidentified;
+use nexus_types::sled_expunge::MgsPowerOffFailure;
 use nexus_types::trust_quorum::SledTqRemovalPreparing;
+use std::collections::BTreeSet;
 use swrite::SWrite;
 use swrite::swrite;
 use trust_quorum_types::types::Epoch;
@@ -11,6 +15,7 @@ use trust_quorum_types::types::Epoch;
 #[derive(Clone, Debug)]
 pub enum NeedsAttention {
     TqRemovalStuckPreparing(SledTqRemovalPreparing),
+    PowerOff(SledExpungePowerOffWait),
 }
 
 impl NeedsAttention {
@@ -52,6 +57,7 @@ impl NeedsAttention {
                 );
                 text
             }
+            NeedsAttention::PowerOff(wait) => power_off_wait_text(wait),
         }
     }
 }
@@ -77,12 +83,73 @@ impl InvariantViolationReason {
     }
 }
 
+const KEEPS_RETRYING: &str = "Nexus will keep retrying.";
+
+fn power_off_wait_text(wait: &SledExpungePowerOffWait) -> String {
+    match wait {
+        SledExpungePowerOffWait::NoMgs => format!(
+            "Nexus could not reach any management gateway for this sled's \
+             rack, so it cannot power the sled off. {KEEPS_RETRYING}"
+        ),
+        SledExpungePowerOffWait::NotPoweredOff {
+            slot,
+            located: _,
+            failed_attempts,
+        } => {
+            let failures: BTreeSet<_> = failed_attempts
+                .iter()
+                .map(|attempt| power_off_failure_text(&attempt.failure))
+                .collect();
+            let mut text = format!(
+                "Nexus could not power off this sled in cubby {slot} ("
+            );
+            let mut sep = "";
+            for failure in failures {
+                swrite!(text, "{sep}{failure}");
+                sep = "; ";
+            }
+            swrite!(text, "). {KEEPS_RETRYING}");
+            text
+        }
+        SledExpungePowerOffWait::AbsentAtCreation => {
+            "This sled was not found when the request was created, so Nexus \
+             does not know which cubby to power off."
+                .to_string()
+        }
+    }
+}
+
+fn power_off_failure_text(failure: &MgsPowerOffFailure) -> &'static str {
+    match failure {
+        MgsPowerOffFailure::Unidentified {
+            reason: CubbyUnidentified::MgsRequestFailed { error: _ },
+        } => "a management gateway's request for the sled's state failed",
+        MgsPowerOffFailure::Unidentified {
+            reason: CubbyUnidentified::SpUnreachable { error: _ },
+        } => {
+            "a management gateway could not reach the sled's service processor"
+        }
+        MgsPowerOffFailure::OtherBaseboardPresent { found: _ } => {
+            "a management gateway found another baseboard in the cubby"
+        }
+        MgsPowerOffFailure::IgnitionPowerOffFailed { error: _ } => {
+            "a management gateway did not confirm the power-off"
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iddqd::id_ord_map;
+    use nexus_types::internal_api::background::SledExpungeCubbyLocated;
+    use nexus_types::internal_api::background::SledExpungeMgsPowerOffFailure;
+    use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
+    use nexus_types::sled_expunge::SledExpungeSpSlotSource;
     use omicron_uuid_kinds::RackUuid;
     use sled_hardware_types::BaseboardId;
-    use std::collections::BTreeSet;
+    use std::net::Ipv6Addr;
+    use std::net::SocketAddrV6;
     use swrite::swriteln;
 
     #[test]
@@ -132,6 +199,84 @@ mod tests {
                         ]),
                         unacknowledged: BTreeSet::new(),
                     },
+                ),
+            ),
+            (
+                "a power-off with no MGS for the rack",
+                NeedsAttention::PowerOff(SledExpungePowerOffWait::NoMgs),
+            ),
+            (
+                "a power-off that failed in every way, with repeats",
+                NeedsAttention::PowerOff(
+                    SledExpungePowerOffWait::NotPoweredOff {
+                        slot: 3,
+                        located: SledExpungeCubbyLocated::Recorded {
+                            source: SledExpungeSpSlotSource::AtCreation(
+                                SledExpungeCreationSpSlotSource::Inventory,
+                            ),
+                        },
+                        failed_attempts: id_ord_map! {
+                            SledExpungeMgsPowerOffFailure {
+                                mgs: SocketAddrV6::new(
+                                    Ipv6Addr::LOCALHOST, 1, 0, 0,
+                                ),
+                                failure:
+                                    MgsPowerOffFailure::IgnitionPowerOffFailed {
+                                        error: "error".to_string(),
+                                    },
+                            },
+                            SledExpungeMgsPowerOffFailure {
+                                mgs: SocketAddrV6::new(
+                                    Ipv6Addr::LOCALHOST, 2, 0, 0,
+                                ),
+                                failure: MgsPowerOffFailure::Unidentified {
+                                    reason:
+                                        CubbyUnidentified::MgsRequestFailed {
+                                            error: "error".to_string(),
+                                        },
+                                },
+                            },
+                            SledExpungeMgsPowerOffFailure {
+                                mgs: SocketAddrV6::new(
+                                    Ipv6Addr::LOCALHOST, 3, 0, 0,
+                                ),
+                                failure:
+                                    MgsPowerOffFailure::IgnitionPowerOffFailed {
+                                        error: "error".to_string(),
+                                    },
+                            },
+                            SledExpungeMgsPowerOffFailure {
+                                mgs: SocketAddrV6::new(
+                                    Ipv6Addr::LOCALHOST, 4, 0, 0,
+                                ),
+                                failure:
+                                    MgsPowerOffFailure::OtherBaseboardPresent {
+                                        found: BaseboardId {
+                                            part_number: "913-0000019"
+                                                .to_string(),
+                                            serial_number: "BRM42220004"
+                                                .to_string(),
+                                        },
+                                    },
+                            },
+                            SledExpungeMgsPowerOffFailure {
+                                mgs: SocketAddrV6::new(
+                                    Ipv6Addr::LOCALHOST, 5, 0, 0,
+                                ),
+                                failure: MgsPowerOffFailure::Unidentified {
+                                    reason: CubbyUnidentified::SpUnreachable {
+                                        error: "error".to_string(),
+                                    },
+                                },
+                            },
+                        },
+                    },
+                ),
+            ),
+            (
+                "a power-off with no recorded cubby",
+                NeedsAttention::PowerOff(
+                    SledExpungePowerOffWait::AbsentAtCreation,
                 ),
             ),
         ];
