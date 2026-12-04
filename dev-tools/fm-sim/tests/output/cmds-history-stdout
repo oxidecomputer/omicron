@@ -1,6 +1,17 @@
-> # A new session has one state, the root.
+> # A new session has one state, the root, and one operation.
 > state log
 @  0  (root)
+
+> op log
+0  initialize simulator
+
+
+> # There is nothing to undo or redo yet.
+> op undo
+error: nothing to undo
+
+> op redo
+error: nothing to redo
 
 
 > # Each command that changes the simulation adds a state.
@@ -17,6 +28,11 @@ advanced time by 2m to 1970-01-01T00:03:00Z
 │
 ○  0  (root)
 
+> op log
+2  add state 2: time advance 2m
+1  add state 1: time advance 1m
+0  initialize simulator
+
 
 > # A command that only reads adds nothing, and neither does one that fails.
 > time show
@@ -31,6 +47,11 @@ error: duration out of range for the simulated clock
 ○  1  time advance 1m
 │
 ○  0  (root)
+
+> op log
+2  add state 2: time advance 2m
+1  add state 1: time advance 1m
+0  initialize simulator
 
 
 > # `state switch` makes an earlier state current again. The next change then
@@ -53,6 +74,13 @@ advanced time by 5m to 1970-01-01T00:06:00Z
 │
 ○  0  (root)
 
+> op log
+4  add state 3: time advance 5m
+3  switch to state 1
+2  add state 2: time advance 2m
+1  add state 1: time advance 1m
+0  initialize simulator
+
 
 > # Every state stays reachable.
 > state switch 2
@@ -71,9 +99,170 @@ switched to state 2
 ○  0  (root)
 
 
-> # States that don't exist.
+> # Undo goes back to the state before the latest operation.
+> op undo
+undid to op 4 (state 3)
+
+> time show
+1970-01-01T00:06:00Z
+
+
+> # Repeated undos walk back through the log, and stop at the first operation.
+> op undo
+undid to op 3 (state 1)
+
+> op undo
+undid to op 2 (state 2)
+
+> op undo
+undid to op 1 (state 1)
+
+> op undo
+undid to op 0 (state 0)
+
+> op undo
+error: nothing to undo
+
+> time show
+1970-01-01T00:00:00Z
+
+
+> # Redo retraces the undos, and stops when there are none left.
+> op redo
+redid to op 9 (state 1)
+
+> op redo
+redid to op 8 (state 2)
+
+> op redo
+redid to op 7 (state 1)
+
+> op redo
+redid to op 6 (state 3)
+
+> op redo
+redid to op 5 (state 2)
+
+> op redo
+error: nothing to redo
+
+> time show
+1970-01-01T00:03:00Z
+
+> op log
+15  redo to op 5 (state 2)
+14  redo to op 6 (state 3)
+13  redo to op 7 (state 1)
+12  redo to op 8 (state 2)
+11  redo to op 9 (state 1)
+10  undo to op 0 (state 0)
+ 9  undo to op 1 (state 1)
+ 8  undo to op 2 (state 2)
+ 7  undo to op 3 (state 1)
+ 6  undo to op 4 (state 3)
+ 5  switch to state 2
+ 4  add state 3: time advance 5m
+ 3  switch to state 1
+ 2  add state 2: time advance 2m
+ 1  add state 1: time advance 1m
+ 0  initialize simulator
+
+
+> # A change after an undo builds on the state the undo returned to.
+> op undo
+undid to op 14 (state 3)
+
+> time advance 10m
+advanced time by 10m to 1970-01-01T00:16:00Z
+
+> state log
+@  4  time advance 10m
+│
+○  3  time advance 5m
+│
+│ ○  2  time advance 2m
+├─╯
+○  1  time advance 1m
+│
+○  0  (root)
+
+
+> # Restore returns to where things stood after any earlier operation.
+> op restore 4
+restored to op 4 (state 3)
+
+> time show
+1970-01-01T00:06:00Z
+
+> state log
+○  4  time advance 10m
+│
+@  3  time advance 5m
+│
+│ ○  2  time advance 2m
+├─╯
+○  1  time advance 1m
+│
+○  0  (root)
+
+
+> # A restore can be undone like any other operation, and the undo redone.
+> op undo
+undid to op 17 (state 4)
+
+> time show
+1970-01-01T00:16:00Z
+
+> op redo
+redid to op 18 (state 3)
+
+> op undo
+undid to op 17 (state 4)
+
+> op redo
+redid to op 18 (state 3)
+
+> time show
+1970-01-01T00:06:00Z
+
+
+> # Switching to the state that is already current is an operation too.
+> state switch 3
+switched to state 3
+
+> op log
+23  switch to state 3
+22  redo to op 18 (state 3)
+21  undo to op 17 (state 4)
+20  redo to op 18 (state 3)
+19  undo to op 17 (state 4)
+18  restore to op 4 (state 3)
+17  add state 4: time advance 10m
+16  undo to op 14 (state 3)
+15  redo to op 5 (state 2)
+14  redo to op 6 (state 3)
+13  redo to op 7 (state 1)
+12  redo to op 8 (state 2)
+11  redo to op 9 (state 1)
+10  undo to op 0 (state 0)
+ 9  undo to op 1 (state 1)
+ 8  undo to op 2 (state 2)
+ 7  undo to op 3 (state 1)
+ 6  undo to op 4 (state 3)
+ 5  switch to state 2
+ 4  add state 3: time advance 5m
+ 3  switch to state 1
+ 2  add state 2: time advance 2m
+ 1  add state 1: time advance 1m
+ 0  initialize simulator
+
+
+> # States and operations that don't exist.
 > state switch 9
 error: no such state: 9
+
+> op restore 99
+error: no such operation: 99
 
 > state switch latest
 
