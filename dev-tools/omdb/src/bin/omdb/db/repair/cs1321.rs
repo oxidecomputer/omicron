@@ -4,7 +4,7 @@
 
 use crate::check_allow_destructive::DestructiveOperationToken;
 use crate::db::repair::CorruptedStateInfo;
-use crate::db::repair::DatabaseCorruption;
+use crate::db::repair::DatabaseCorruptionDetector;
 use crate::db::repair::common;
 use anyhow::Result;
 use async_bb8_diesel::AsyncConnection;
@@ -142,7 +142,7 @@ impl ZombieLocalStorageAllocations {
 }
 
 #[async_trait::async_trait]
-impl DatabaseCorruption for ZombieLocalStorageAllocations {
+impl DatabaseCorruptionDetector for ZombieLocalStorageAllocations {
     async fn new(datastore: Arc<DataStore>, log: &Logger) -> Self {
         ZombieLocalStorageAllocations {
             datastore,

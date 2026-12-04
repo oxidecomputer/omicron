@@ -159,7 +159,7 @@ pub struct CorruptedStateInfo {
 }
 
 #[async_trait::async_trait]
-trait DatabaseCorruption {
+trait DatabaseCorruptionDetector {
     async fn new(datastore: Arc<DataStore>, log: &Logger) -> Self;
 
     async fn detect(&self) -> Result<Vec<CorruptedStateInfo>>;
@@ -171,7 +171,7 @@ trait DatabaseCorruption {
 async fn show_detected_issues(
     show_issue_only: bool,
     name: &'static str,
-    dc: impl DatabaseCorruption,
+    dc: impl DatabaseCorruptionDetector,
 ) -> Result<bool> {
     let issues = dc.detect().await?;
 

@@ -4,7 +4,7 @@
 
 use crate::check_allow_destructive::DestructiveOperationToken;
 use crate::db::repair::CorruptedStateInfo;
-use crate::db::repair::DatabaseCorruption;
+use crate::db::repair::DatabaseCorruptionDetector;
 use crate::db::repair::common;
 use crate::helpers::ConfirmationPrompt;
 use anyhow::Result;
@@ -1123,7 +1123,7 @@ vmm {vmm_id} is in state SagaUnwound and therefore was never booted."#
 }
 
 #[async_trait::async_trait]
-impl DatabaseCorruption for OrphanedLocalStorageAllocations {
+impl DatabaseCorruptionDetector for OrphanedLocalStorageAllocations {
     async fn new(datastore: Arc<DataStore>, log: &Logger) -> Self {
         OrphanedLocalStorageAllocations {
             datastore,
