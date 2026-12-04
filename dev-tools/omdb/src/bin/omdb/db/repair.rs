@@ -180,7 +180,7 @@ async fn show_detected_issues(
     }
 
     if show_issue_only {
-        println!("{name}");
+        println!("{name} ({} detected issues)", issues.len());
     } else {
         println!("{name}: ");
 
