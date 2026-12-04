@@ -2065,7 +2065,7 @@ pub enum SledExpungeRequestActivity {
     ///
     /// This is not a terminal state. The request will be retried on the next
     /// activation.
-    StepFailed { error: String },
+    OperationFailed { error: String },
     /// The request is in the `powering_off` or `expunging` states. This is a
     /// temporary status that will go away once the other states are
     /// implemented.
@@ -2094,7 +2094,7 @@ impl SledExpungeRequestActivity {
             Self::Stale { current_state } => {
                 SledExpungeStateAfter::MovedConcurrently(*current_state)
             }
-            Self::StepFailed { .. } => SledExpungeStateAfter::Unknown,
+            Self::OperationFailed { .. } => SledExpungeStateAfter::Unknown,
         }
     }
 }

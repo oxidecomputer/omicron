@@ -131,7 +131,7 @@ impl SledExpunge {
                     statuses
                         .insert_unique(SledExpungeRequestStatus::new(
                             &request,
-                            step_failed_activity(
+                            operation_failed_activity(
                                 &request_log(&opctx.log, &request),
                                 "sorting the listed requests by state",
                                 &Error::internal_error(format!(
@@ -203,7 +203,7 @@ impl SledExpunge {
                     .await;
             }
             Err(error) => {
-                return step_failed_activity(
+                return operation_failed_activity(
                     log,
                     "checking the trust quorum removal status",
                     &error,
@@ -376,7 +376,7 @@ enum WriteOutcome {
 impl WriteOutcome {
     fn new(
         log: &Logger,
-        step: &str,
+        operation: &str,
         result: Result<SledExpungeRequestUpdateOutcome, Error>,
     ) -> Self {
         match result {
@@ -384,10 +384,10 @@ impl WriteOutcome {
                 Self::Updated
             }
             Ok(SledExpungeRequestUpdateOutcome::Stale { current }) => {
-                Self::Stopped(stale_activity(log, step, &current))
+                Self::Stopped(stale_activity(log, operation, &current))
             }
             Err(error) => {
-                Self::Stopped(step_failed_activity(log, step, &error))
+                Self::Stopped(operation_failed_activity(log, operation, &error))
             }
         }
     }
@@ -395,35 +395,35 @@ impl WriteOutcome {
 
 fn stale_activity(
     log: &Logger,
-    step: &str,
+    operation: &str,
     current: &SledExpungeRequest,
 ) -> SledExpungeRequestActivity {
     info!(
         log,
         "sled expunge request changed concurrently; leaving it to the next \
          activation";
-        "step" => step,
+        "operation" => operation,
         "current_state" => current.state.kind().to_string(),
     );
     SledExpungeRequestActivity::Stale { current_state: current.state.kind() }
 }
 
-/// Logs a step that failed due to a temporary error and reports it in the
+/// Logs an operation that failed due to a temporary error and reports it in the
 /// task's status.
 ///
 /// This is unrelated to the operator-facing `last_error`.
-fn step_failed_activity(
+fn operation_failed_activity(
     log: &Logger,
-    step: &str,
+    operation: &str,
     error: &Error,
 ) -> SledExpungeRequestActivity {
     if error.retryable() {
-        warn!(log, "sled expunge request step failed"; "step" => step, error);
+        warn!(log, "sled expunge request operation failed"; "operation" => operation, error);
     } else {
-        error!(log, "sled expunge request step failed"; "step" => step, error);
+        error!(log, "sled expunge request operation failed"; "operation" => operation, error);
     }
-    SledExpungeRequestActivity::StepFailed {
-        error: format!("{step}: {}", InlineErrorChain::new(error)),
+    SledExpungeRequestActivity::OperationFailed {
+        error: format!("{operation}: {}", InlineErrorChain::new(error)),
     }
 }
 

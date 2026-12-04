@@ -3267,8 +3267,8 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                          for the next activation"
                     )?;
                 }
-                SledExpungeRequestActivity::StepFailed { error } => {
-                    writeln!(f, "        {ACTIVITY:<WIDTH$}step failed")?;
+                SledExpungeRequestActivity::OperationFailed { error } => {
+                    writeln!(f, "        {ACTIVITY:<WIDTH$}operation failed")?;
                     writeln!(f, "        {ERROR:<WIDTH$}{error}")?;
                 }
             }
