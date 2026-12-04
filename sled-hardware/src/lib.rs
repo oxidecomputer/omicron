@@ -8,7 +8,6 @@ use iddqd::IdOrdMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sled_agent_types::disk::DiskIdentity;
-use sled_agent_types::inventory::{NvmeHealth, NvmeHealthError};
 use sled_hardware_types::Baseboard;
 use slog::{Logger, info};
 
@@ -27,21 +26,24 @@ pub mod disk;
 pub use disk::*;
 pub mod disk_bay;
 pub use disk_bay::{DiskBay, DiskBayOccupant, UnusableReason};
+pub mod nvme_health;
+pub use nvme_health::{
+    DiskHealthReading, NvmeCriticalWarnings, NvmeEnduranceGroupWarnings,
+    NvmeHealthLogPage, NvmeThermalManagement,
+};
 pub mod nvme_instance;
 pub mod softnpu;
 mod topo_bays;
 mod topo_nodes;
 pub mod underlay;
 
-/// What the latest hardware poll read from each disk's SMART / Health
-/// Information log page.
+/// What the latest hardware poll read from each disk's NVMe controller.
 ///
 /// This is published separately from [`HardwareView`] because it changes on
 /// nearly every poll, and nothing needs to be notified when it does. The two
 /// are not updated together: a disk in one may briefly be missing from the
 /// other.
-pub type DiskHealthMap =
-    HashMap<DiskIdentity, Result<NvmeHealth, NvmeHealthError>>;
+pub type DiskHealthMap = HashMap<DiskIdentity, DiskHealthReading>;
 
 /// Failure while probing for switch hardware at startup.
 #[derive(Debug, thiserror::Error)]

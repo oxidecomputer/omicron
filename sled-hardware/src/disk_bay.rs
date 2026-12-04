@@ -26,7 +26,9 @@
 
 use crate::DiskFirmware;
 use crate::DiskHealthMap;
+use crate::DiskHealthReading;
 use crate::DiskLocation;
+use crate::NvmeHealthLogPage;
 use crate::UnparsedDisk;
 use crate::nvme_instance::NvmeInstance;
 use camino::Utf8PathBuf;
@@ -34,7 +36,7 @@ use iddqd::{IdOrdItem, IdOrdMap, id_upcast};
 use serde::{Deserialize, Serialize};
 use sled_agent_types::disk::DiskIdentity;
 use sled_agent_types::disk::DiskVariant;
-use sled_agent_types::inventory::{NvmeHealth, NvmeHealthError};
+use sled_agent_types::inventory::NvmeHealthError;
 use slog::{Logger, warn};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -220,6 +222,15 @@ pub(crate) struct NvmeFacts {
     /// topology.
     pub usable_namespaces: usize,
     pub firmware: DiskFirmware,
+    /// Total size in bytes of the namespaces counted in `usable_namespaces`.
+    /// `None` if the size of any of them could not be read.
+    pub namespace_bytes: Option<u64>,
+    /// The warning composite temperature threshold. `None` if the controller
+    /// reports none.
+    pub warning_temperature_kelvin: Option<u16>,
+    /// The critical composite temperature threshold. `None` if the
+    /// controller reports none.
+    pub critical_temperature_kelvin: Option<u16>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -405,8 +416,31 @@ impl ObservedNvmeBay<'_> {
 #[derive(Clone, Debug)]
 pub(crate) struct PolledDisk {
     pub disk: UnparsedDisk,
-    /// The disk's health, or why it could not be read.
-    pub health: Result<NvmeHealth, NvmeHealthError>,
+    /// What the poll read from the disk's controller.
+    pub reading: DiskHealthReading,
+}
+
+impl PolledDisk {
+    /// Pairs `disk` with what the same poll read from its controller:
+    /// `facts`, and its health or why that could not be read.
+    pub(crate) fn new(
+        disk: UnparsedDisk,
+        facts: &NvmeFacts,
+        health: Result<NvmeHealthLogPage, NvmeHealthError>,
+    ) -> Self {
+        let reading = DiskHealthReading {
+            location: disk.location().clone(),
+            firmware_revision: disk
+                .firmware()
+                .active_version()
+                .map(str::to_string),
+            capacity_bytes: facts.namespace_bytes,
+            warning_temperature_kelvin: facts.warning_temperature_kelvin,
+            critical_temperature_kelvin: facts.critical_temperature_kelvin,
+            health,
+        };
+        Self { disk, reading }
+    }
 }
 
 /// One bay from a single hardware poll.
@@ -470,8 +504,8 @@ pub(crate) fn collect_polled_bays(
 /// The disk previously seen at its location stays in the disk list, so a fault
 /// in one bay neither drops its disk nor holds up the others.
 ///
-/// Health is reported only for a disk this poll read, from the bay that
-/// keeps the disk. It is never carried over from the previous view.
+/// A health reading is reported only for a disk this poll read, from the bay
+/// that keeps the disk. It is never carried over from the previous view.
 ///
 /// If two bays have a disk with the same identity, a bay that saw the disk on
 /// this poll keeps it over a bay whose disk is from the previous poll (the
@@ -507,7 +541,7 @@ pub(crate) fn resolve_bays(
         bay: DiskBay,
         disk: Option<UnparsedDisk>,
         // Only for a disk read on this poll.
-        health: Option<Result<NvmeHealth, NvmeHealthError>>,
+        reading: Option<DiskHealthReading>,
         disk_source: DiskSource,
     }
 
@@ -528,16 +562,16 @@ pub(crate) fn resolve_bays(
         .into_iter()
         .map(|polled_bay| match polled_bay {
             PolledBay::Described { bay, disk } => {
-                let (disk, health) = match disk.map(|d| *d) {
-                    Some(PolledDisk { disk, health }) => {
-                        (Some(disk), Some(health))
+                let (disk, reading) = match disk.map(|d| *d) {
+                    Some(PolledDisk { disk, reading }) => {
+                        (Some(disk), Some(reading))
                     }
                     None => (None, None),
                 };
                 ResolvedBay {
                     bay,
                     disk,
-                    health,
+                    reading,
                     disk_source: DiskSource::ThisPoll,
                 }
             }
@@ -550,7 +584,7 @@ pub(crate) fn resolve_bays(
                 ResolvedBay {
                     bay: DiskBay { location, kind, occupant },
                     disk,
-                    health: None,
+                    reading: None,
                     disk_source: DiskSource::PreviousPoll,
                 }
             }
@@ -573,12 +607,12 @@ pub(crate) fn resolve_bays(
     let mut disks = HashMap::new();
     let mut bays = IdOrdMap::new();
     let mut disk_health = DiskHealthMap::new();
-    for ResolvedBay { mut bay, disk, health, disk_source } in resolved {
+    for ResolvedBay { mut bay, disk, reading, disk_source } in resolved {
         if let Some(disk) = disk {
             match disks.entry(disk.identity().clone()) {
                 Entry::Vacant(entry) => {
-                    if let Some(health) = health {
-                        disk_health.insert(entry.key().clone(), health);
+                    if let Some(reading) = reading {
+                        disk_health.insert(entry.key().clone(), reading);
                     }
                     entry.insert(disk);
                 }
@@ -639,7 +673,14 @@ mod tests {
     }
 
     fn facts(usable_namespaces: usize) -> NvmeFacts {
-        NvmeFacts { pci_vid: 0x1344, usable_namespaces, firmware: firmware() }
+        NvmeFacts {
+            pci_vid: 0x1344,
+            usable_namespaces,
+            firmware: firmware(),
+            namespace_bytes: Some(1111),
+            warning_temperature_kelvin: Some(222),
+            critical_temperature_kelvin: Some(333),
+        }
     }
 
     fn instance() -> NvmeInstance {
@@ -930,22 +971,41 @@ mod tests {
     fn described_with_health(
         observed: &ObservedBay,
         facts: Option<&NvmeFacts>,
-        health: Result<NvmeHealth, NvmeHealthError>,
+        health: Result<NvmeHealthLogPage, NvmeHealthError>,
     ) -> PolledBay {
         let (bay, disk) = match BayDescription::from_topology(observed).unwrap()
         {
             BayDescription::Complete(bay) => (bay, None),
             BayDescription::NeedsNvmeFacts(nvme) => {
                 let facts = facts.expect("an NVMe bay needs libnvme facts");
-                nvme.combine_with_nvme_facts(facts, false).unwrap()
+                let (bay, disk) =
+                    nvme.combine_with_nvme_facts(facts, false).unwrap();
+                let disk = disk
+                    .map(|disk| Box::new(PolledDisk::new(disk, facts, health)));
+                (bay, disk)
             }
         };
-        let disk = disk.map(|disk| Box::new(PolledDisk { disk, health }));
         PolledBay::Described { bay, disk }
     }
 
-    fn fake_health() -> NvmeHealth {
-        NvmeHealth::new_fake(chrono::DateTime::UNIX_EPOCH)
+    /// The reading `described_with_health` gives the disk in `location`, when
+    /// it is passed `facts(1)`.
+    fn reading(
+        location: &str,
+        health: Result<NvmeHealthLogPage, NvmeHealthError>,
+    ) -> DiskHealthReading {
+        DiskHealthReading {
+            location: loc(location),
+            firmware_revision: Some("FW1".to_string()),
+            capacity_bytes: Some(1111),
+            warning_temperature_kelvin: Some(222),
+            critical_temperature_kelvin: Some(333),
+            health,
+        }
+    }
+
+    fn fake_health() -> NvmeHealthLogPage {
+        NvmeHealthLogPage::new_fake(chrono::DateTime::UNIX_EPOCH)
     }
 
     fn unreadable(location: &str) -> PolledBay {
@@ -1168,9 +1228,10 @@ mod tests {
         let first = nvme_bay(vec![namespace()]);
         let mut second = nvme_bay(vec![namespace()]);
         second.location = loc("N4");
-        let first_health = NvmeHealth { read_only: true, ..fake_health() };
+        let first_health =
+            NvmeHealthLogPage { media_errors: 3, ..fake_health() };
         let second_health =
-            NvmeHealth { reliability_degraded: true, ..fake_health() };
+            NvmeHealthLogPage { media_errors: 4, ..fake_health() };
         // The bay that loses the disk is polled first.
         let ((disks, _bays), health) = poll_with_health(
             Ok(vec![
@@ -1191,7 +1252,10 @@ mod tests {
         assert_eq!(disk.location().as_str(), "N3");
         assert_eq!(
             health,
-            DiskHealthMap::from([(disk.identity().clone(), Ok(first_health))])
+            DiskHealthMap::from([(
+                disk.identity().clone(),
+                reading("N3", Ok(first_health)),
+            )])
         );
     }
 
@@ -1212,7 +1276,10 @@ mod tests {
         let disk = disks.values().next().unwrap();
         assert_eq!(
             health,
-            DiskHealthMap::from([(disk.identity().clone(), Err(error))])
+            DiskHealthMap::from([(
+                disk.identity().clone(),
+                reading("N3", Err(error)),
+            )])
         );
     }
 
