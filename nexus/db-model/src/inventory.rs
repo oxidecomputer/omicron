@@ -2750,9 +2750,9 @@ pub struct InvPhysicalDisk {
     pub variant: PhysicalDiskKind,
     /// The location of the disk in the chassis, as identified by libtopo.
     ///
-    /// Always set on insert. NULL in rows written by Nexus versions that
-    /// predate this column.
-    pub location: Option<String>,
+    /// Rows written before sleds reported a location for every disk hold
+    /// "unknown".
+    pub location: String,
 }
 
 impl InvPhysicalDisk {
@@ -2769,7 +2769,7 @@ impl InvPhysicalDisk {
             model: disk.identity.model,
             serial: disk.identity.serial,
             variant: disk.variant.into(),
-            location: Some(disk.location),
+            location: disk.location,
         }
     }
 }

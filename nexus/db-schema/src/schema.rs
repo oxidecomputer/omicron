@@ -2160,7 +2160,7 @@ table! {
 
         variant -> crate::enums::PhysicalDiskKindEnum,
 
-        location -> Nullable<Text>,
+        location -> Text,
     }
 }
 

@@ -1399,10 +1399,7 @@ mod test {
             },
             variant: inv_phys_disk.variant.into(),
             pcie_slot: inv_phys_disk.pcie_slot,
-            location: inv_phys_disk
-                .location
-                .clone()
-                .expect("disk has a location"),
+            location: inv_phys_disk.location.clone(),
             firmware: PhysicalDiskFirmware::Nvme(NvmeFirmware {
                 active_slot: inv_disk.active_firmware_slot,
                 next_active_slot: inv_disk.next_active_firmware_slot,
