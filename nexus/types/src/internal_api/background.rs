@@ -1672,12 +1672,24 @@ pub struct FmRendezvousStatus {
 impl FmRendezvousStatus {
     /// Returns `true` if any operation in this activation observed that the
     /// task's sitrep is older than the current sitrep in the database.
-    ///
-    /// If a new operation that uses `SitrepGuardedInsert` is added to the
-    /// rendezvous task, its stale-sitrep flag should be included here.
     pub fn stale_sitrep_detected(&self) -> bool {
-        self.alerts.details.stale_sitrep
-            || self.support_bundles.details.stale_sitrep
+        // Destructured exhaustively so that adding an op to this struct fails
+        // to compile until it is explicitly handled here.
+        let Self {
+            sitrep_id: _,
+            alerts,
+            support_bundles,
+            ereport_marking,
+            alert_marker_gc,
+            support_bundle_marker_gc,
+            problem_marker_gc,
+        } = self;
+        alerts.is_stale_sitrep()
+            || support_bundles.is_stale_sitrep()
+            || ereport_marking.is_stale_sitrep()
+            || alert_marker_gc.is_stale_sitrep()
+            || support_bundle_marker_gc.is_stale_sitrep()
+            || problem_marker_gc.is_stale_sitrep()
     }
 }
 
@@ -1685,19 +1697,67 @@ pub mod fm_rendezvous {
     use super::*;
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-    pub struct OpStatus<T> {
-        pub result: OpResult,
-        pub details: T,
-    }
-
-    #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-    pub enum OpResult {
+    pub enum OpStatus<T> {
+        /// The operation was not started (typically because no current sitrep
+        /// was loaded).
         #[default]
         Skipped,
-        Executed {
-            start: DateTime<Utc>,
-            end: DateTime<Utc>,
-        },
+        /// The operation was started. See [`ExecutedOpStatus::result`] for
+        /// whether it ran to completion, and [`ExecutedOpStatus::errors`] for
+        /// failures of individual items.
+        Executed(ExecutedOpStatus<T>),
+    }
+
+    impl<T> OpStatus<T> {
+        /// Returns `true` if this operation was aborted due to discovering that
+        /// the sitrep it was executing was out of date.
+        pub fn is_stale_sitrep(&self) -> bool {
+            match self {
+                OpStatus::Skipped => false,
+                OpStatus::Executed(status) => {
+                    status.result == OpResult::StaleSitrep
+                }
+            }
+        }
+    }
+
+    impl<T> From<ExecutedOpStatus<T>> for OpStatus<T> {
+        fn from(status: ExecutedOpStatus<T>) -> Self {
+            OpStatus::Executed(status)
+        }
+    }
+
+    #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+    pub struct ExecutedOpStatus<T> {
+        /// When the operation's task started executing it.
+        pub start: DateTime<Utc>,
+        /// When the operation finished, either by completing or by stopping
+        /// early on a stale sitrep.
+        pub end: DateTime<Utc>,
+        pub result: OpResult,
+        pub details: T,
+
+        /// Errors that occurred during this operation.
+        ///
+        /// An error here does not indicate that the entire operation was
+        /// stopped. These errors may be specific to one or more individual
+        /// resources created by this operation.
+        pub errors: Vec<String>,
+    }
+
+    #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+    pub enum OpResult {
+        /// The operation ran to completion without encountering a stale sitrep.
+        ///
+        /// Some individual tasks within the operation may have failed. Check
+        /// the `errors` field to determine if any errors occurred.
+        Completed,
+        /// The operation stopped early because a `SitrepGuardedInsert`
+        /// determined that the rendezvous task's sitrep is older than the
+        /// current sitrep in the database. Any work remaining at the time this
+        /// was observed was skipped. A subsequent activation with a
+        /// fresher sitrep will perform the remaining work.
+        StaleSitrep,
     }
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1712,14 +1772,6 @@ pub mod fm_rendezvous {
         /// activation (the `SitrepGuardedInsert` short-circuited on the
         /// `rendezvous_alert_created` marker).
         pub alerts_already_existed: usize,
-        /// If `true`, the activation aborted early because the
-        /// `SitrepGuardedInsert` guard detected that the rendezvous task's
-        /// sitrep is older than the current sitrep in the database. The
-        /// remaining alert requests for this activation were skipped; a
-        /// fresher activation will retry them.
-        pub stale_sitrep: bool,
-        /// Errors that occurred during this activation.
-        pub errors: Vec<String>,
     }
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1735,14 +1787,6 @@ pub mod fm_rendezvous {
         /// earlier activation (the `SitrepGuardedInsert` short-circuited on
         /// the `rendezvous_support_bundle_created` marker).
         pub bundles_already_existed: usize,
-        /// If `true`, the activation aborted early because the
-        /// `SitrepGuardedInsert` guard detected that the rendezvous task's
-        /// sitrep is older than the current sitrep in the database. The
-        /// remaining bundle requests for this activation were skipped; a
-        /// fresher activation will retry them.
-        pub stale_sitrep: bool,
-        /// Errors that occurred during this activation.
-        pub errors: Vec<String>,
     }
 
     /// Per-activation statistics for a `rendezvous_*_created` marker-table
@@ -1756,8 +1800,6 @@ pub mod fm_rendezvous {
         pub rows_deleted: usize,
         /// Number of pages the sweep executed.
         pub batches: usize,
-        /// Errors from this activation's sweep.
-        pub errors: Vec<String>,
     }
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1775,8 +1817,6 @@ pub mod fm_rendezvous {
         /// marked as seen by other activations of this task since the ereports were
         /// loaded from the database.
         pub ereports_marked_seen: usize,
-        /// Errors that occurred during this activation.
-        pub errors: Vec<String>,
     }
 }
 
