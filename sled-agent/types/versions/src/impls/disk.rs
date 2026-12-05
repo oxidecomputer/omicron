@@ -38,8 +38,8 @@ impl M2Slot {
         }
     }
 
-    /// Look up the slot of an M.2 socket from its chassis label, returning
-    /// `None` for any other label.
+    /// Convert a chassis location label to an `M2Slot`, returning `None` if
+    /// `location` is not the label of an M.2 socket.
     ///
     /// Gimlet and Cosmo both pair M.2 East with boot storage unit A and
     /// M.2 West with B.
