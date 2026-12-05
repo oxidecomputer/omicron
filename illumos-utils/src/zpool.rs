@@ -255,6 +255,16 @@ impl Zpool {
         Ok(())
     }
 
+    /// `zpool set autotrim=on <name>`
+    pub async fn set_autotrim_on(name: &ZpoolName) -> Result<(), Error> {
+        let mut cmd = Command::new(PFEXEC);
+        cmd.env_clear();
+        cmd.env("LC_ALL", "C.UTF-8");
+        cmd.arg(ZPOOL).arg("set").arg("autotrim=on").arg(&name.to_string());
+        execute_async(&mut cmd).await?;
+        Ok(())
+    }
+
     pub async fn list() -> Result<Vec<ZpoolName>, ListError> {
         let mut command = Command::new(ZPOOL);
         let cmd = command.args(&["list", "-Hpo", "name"]);

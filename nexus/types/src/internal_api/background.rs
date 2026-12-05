@@ -2180,8 +2180,9 @@ impl SledExpungeTaskOperation {
     }
 }
 
-/// The outcome of a single sled expunge request from an activation of the sled
-/// expunge background task.
+/// A description of what (if anything) was done to a particular
+/// sled expunge request in a given activation of the sled expunge
+/// background task.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SledExpungeRequestActivity {

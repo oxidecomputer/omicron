@@ -1044,13 +1044,17 @@ fn operation_failed_activity(
     let operation = progress.operation.description();
     if error.retryable() {
         warn!(
-            log, "sled expunge request operation failed";
-            "operation" => operation, error,
+            log,
+            "sled expunge request operation failed";
+            "operation" => operation,
+            error,
         );
     } else {
         error!(
-            log, "sled expunge request operation failed";
-            "operation" => operation, error,
+            log,
+            "sled expunge request operation failed";
+            "operation" => operation,
+            error,
         );
     }
     SledExpungeRequestActivity::OperationFailed {

@@ -415,7 +415,7 @@ pub struct SpReading {
     pub power_state: PowerState,
 }
 
-/// Why a request to MGS about an SP failed. Only
+/// Why a request to MGS about an SP failed.
 #[derive(Debug, thiserror::Error)]
 pub enum GatewaySpError {
     /// We were able to reach MGS successfully, but the SP didn't answer the
