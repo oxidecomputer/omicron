@@ -117,7 +117,8 @@ pub enum SledTqRemovalStatusOutcome {
 
 /// The result of creation checks that don't need to know the location of the
 /// sled.
-enum SledExpungeValidation {
+#[derive(Clone, Debug)]
+pub enum SledExpungeValidation {
     /// The sled already has an unfinished request.
     Existing(SledExpungeRequest),
     /// The sled passed all validation checks, and its location can now be
@@ -263,6 +264,7 @@ impl DataStore {
         opctx.check_complex_operations_allowed()?;
         let conn = self.pool_connection_authorized(opctx).await?;
         let mut requests = Vec::new();
+        let mut seen = BTreeSet::new();
         let mut paginator =
             Paginator::new(batch_size, dropshot::PaginationOrder::Ascending);
         while let Some(p) = paginator.next() {
@@ -283,7 +285,15 @@ impl DataStore {
                     public_error_from_diesel(error, ErrorHandler::Server)
                 })?;
             for row in batch {
-                requests.push(row.into_sled_expunge_request(&baseboards)?);
+                let request = row.into_sled_expunge_request(&baseboards)?;
+                if !seen.insert(request.id) {
+                    return Err(Error::internal_error(format!(
+                        "listing unfinished sled expunge requests returned \
+                         request {} more than once (UNIQUE constraint violated?!)",
+                        request.id,
+                    )));
+                }
+                requests.push(request);
             }
         }
         // We've paginated by sled ID but returning requests in order of
@@ -304,6 +314,45 @@ impl DataStore {
         )
         .filter(unfinished_state())
         .select(DbSledExpungeRequest::as_select())
+    }
+
+    // TODO-RAINCLAUDE: Runs the creation checks that don't need to know where
+    // the sled is, outside a transaction, so that the caller can run them
+    // before it probes MGS. `sled_expunge_request_create` runs them again.
+    pub async fn sled_expunge_request_validate(
+        &self,
+        opctx: &OpContext,
+        authz_sled: &authz::Sled,
+        authz_tq: &authz::TrustQuorumConfig,
+        acknowledged_serial: &str,
+    ) -> Result<SledExpungeValidation, SledExpungeRequestCreateError> {
+        opctx
+            .authorize(authz::Action::Modify, authz_sled)
+            .await
+            .map_err(SledExpungeRequestCreateError::Other)?;
+        opctx
+            .authorize(authz::Action::Modify, authz_tq)
+            .await
+            .map_err(SledExpungeRequestCreateError::Other)?;
+        let conn = self
+            .pool_connection_authorized(opctx)
+            .await
+            .map_err(SledExpungeRequestCreateError::Other)?;
+
+        let err = OptionalError::new();
+        Self::sled_expunge_request_validate_conn(
+            &conn,
+            authz_sled,
+            acknowledged_serial,
+            &err,
+        )
+        .await
+        .map_err(|error| match err.take() {
+            Some(error) => error,
+            None => SledExpungeRequestCreateError::Other(
+                public_error_from_diesel(error, ErrorHandler::Server),
+            ),
+        })
     }
 
     /// Creates a sled expunge request (RFD 747), or returns the
@@ -1306,6 +1355,7 @@ mod tests {
     use nexus_types::sled_expunge::SledExpungeRequestFinishedState;
     use nexus_types::sled_expunge::SledExpungeRequestState;
     use nexus_types::sled_expunge::SledExpungeSpSlotSource;
+    use nexus_types::trust_quorum::SledTqRemovalPreparing;
     use nexus_types::trust_quorum::TrustQuorumConfigState;
     use omicron_common::api::external::LookupType;
     use omicron_common::api::external::ResourceType;
@@ -3650,15 +3700,25 @@ mod tests {
         // effectively provides a clean slate -- there are no data dependencies
         // between the cases.
 
-        // Case: The removal is proposed but not yet committed.
+        // Case: The removal is proposed but not yet committed. No member has
+        // acknowledged it yet.
         let fixture = RackFixture::new(&db).await;
         fixture.propose_removal(&db).await;
+        let config = fixture.tq(&db).config(2).await;
         assert_tq_removal_status(
             &db,
             &fixture,
             2,
             SledTqRemovalStatusOutcome::Status(
-                SledTqRemovalStatus::RemovalPreparing,
+                SledTqRemovalStatus::RemovalPreparing(SledTqRemovalPreparing {
+                    rack_id: config.rack_id,
+                    epoch: config.epoch,
+                    coordinator: config.coordinator.clone(),
+                    min_acks: usize::from(config.threshold.0)
+                        + usize::from(config.commit_crash_tolerance),
+                    acknowledged: BTreeSet::new(),
+                    unacknowledged: fixture.members_without(&[&fixture.target]),
+                }),
             ),
         )
         .await;

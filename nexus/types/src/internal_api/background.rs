@@ -4,6 +4,12 @@
 
 use crate::deployment::PlanningReport;
 use crate::external_api::alert;
+use crate::sled_expunge::MgsPowerOffFailure;
+use crate::sled_expunge::SledCubbyBaseboard;
+use crate::sled_expunge::SledExpungeRequest;
+use crate::sled_expunge::SledExpungeRequestStateKind;
+use crate::sled_expunge::SledExpungeSpSlotSource;
+use crate::sled_expunge::SledExpungeUnidentifiedCubbies;
 use chrono::DateTime;
 use chrono::Utc;
 use gateway_types::component::SpType;
@@ -19,6 +25,7 @@ use omicron_uuid_kinds::CollectionUuid;
 use omicron_uuid_kinds::PropolisUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SitrepUuid;
+use omicron_uuid_kinds::SledExpungeRequestUuid;
 use omicron_uuid_kinds::SledUuid;
 use omicron_uuid_kinds::SupportBundleUuid;
 use omicron_uuid_kinds::TufRepoUuid;
@@ -27,12 +34,14 @@ use semver::Version;
 use serde::Deserialize;
 use serde::Serialize;
 use sled_agent_types::early_networking::SwitchSlot;
+use sled_hardware_types::BaseboardId;
 use slog::Key;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::net::Ipv6Addr;
+use std::net::SocketAddrV6;
 use std::sync::Arc;
 use swrite::SWrite;
 use swrite::swriteln;
@@ -1966,6 +1975,374 @@ pub struct PhysicalDiskAdoptionStatus {
 
     /// Errors encountered during this activation
     pub errors: Vec<String>,
+}
+
+/// Status of the sled expunge background task.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SledExpungeStatus {
+    /// There was an error listing unfinished expunge requests, so no actions
+    /// were performed.
+    ListError { error: String },
+    /// Expunge requests were successfully listed.
+    Listed {
+        /// Information about the requests.
+        requests: IdOrdMap<SledExpungeRequestStatus>,
+        /// Information about MGS discovery in this activation.
+        mgs_discovery: SledExpungeMgsDiscovery,
+    },
+}
+
+/// Information about MGS discovery in one activation of the sled expunge
+/// background task.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungeMgsDiscovery {
+    /// MGS was not required during this activation, so there was no discovery.
+    NotDone,
+    Failed {
+        error: String,
+    },
+    Discovered {
+        rack_id_unknown: IdOrdMap<SledExpungeMgsFailure>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SledExpungeMgsFailure {
+    pub mgs: SocketAddrV6,
+    pub error: String,
+}
+
+impl IdOrdItem for SledExpungeMgsFailure {
+    type Key<'a> = SocketAddrV6;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.mgs
+    }
+
+    id_upcast!();
+}
+
+/// Status of a single sled expunge request in the sled expunge background task.
+///
+/// Part of [`SledExpungeStatus::Listed`].
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SledExpungeRequestStatus {
+    pub request_id: SledExpungeRequestUuid,
+    pub sled_id: SledUuid,
+    pub baseboard_id: BaseboardId,
+    /// The initial state of the request.
+    pub state_before: SledExpungeRequestStateKind,
+    /// What the activation did with the request.
+    ///
+    /// To obtain the state after the activity, use
+    /// [`SledExpungeRequestActivity::state_after`].
+    pub activity: SledExpungeRequestActivity,
+    /// What the power-off step decided and did in this activation, if it
+    /// ran.
+    // TODO-RAINCLAUDE: If the power-off step powers the sled down, the request
+    // moves on to the expunge step in the same activation, so `activity` says
+    // what the expunge step did.
+    pub power_check: Option<SledExpungePowerCheck>,
+}
+
+impl SledExpungeRequestStatus {
+    /// Builds a [`SledExpungeRequestStatus`] from the given request and
+    /// activity.
+    pub fn new(
+        request: &SledExpungeRequest,
+        activity: SledExpungeRequestActivity,
+    ) -> Self {
+        Self {
+            request_id: request.id,
+            sled_id: request.sled_id,
+            baseboard_id: request.baseboard_id.clone(),
+            state_before: request.state.kind(),
+            activity,
+            power_check: None,
+        }
+    }
+}
+
+impl IdOrdItem for SledExpungeRequestStatus {
+    type Key<'a> = SledExpungeRequestUuid;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.request_id
+    }
+
+    id_upcast!();
+}
+
+/// For the sled expunge background task, what the power-off step decided and
+/// did for one request.
+///
+/// This is internal detail for omdb, so unlike `last_error` it may carry MGS
+/// addresses and MGS error text.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum SledExpungePowerCheck {
+    PoweredDown {
+        slot: u16,
+        located: SledExpungeCubbyLocated,
+        powered_down: SledPoweredDown,
+    },
+    Absent {
+        search: SledExpungeSearch,
+        absence: SledExpungeRackAbsence,
+    },
+    Waiting {
+        wait: SledExpungePowerOffWait,
+    },
+}
+
+/// For the sled expunge background task's power-off step, how the cubby the
+/// sled was powered down in was chosen.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungeCubbyLocated {
+    /// This is the request's recorded cubby.
+    Recorded {
+        source: SledExpungeSpSlotSource,
+    },
+    // TODO-RAINCLAUDE: The sled was absent at creation, and the rack-wide
+    // check then found it in this cubby.
+    FoundAfterAbsent,
+    // TODO-RAINCLAUDE: The sled wasn't in `recorded_slot`, and the rack-wide
+    // check found it in this cubby instead.
+    Relocated {
+        recorded_slot: u16,
+    },
+}
+
+/// For the sled expunge background task's power-off step, how the sled came to
+/// be powered down.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledPoweredDown {
+    /// We instructed this MGS to send an ignition power-off, and it succeeded.
+    PoweredOff { mgs: SocketAddrV6 },
+    /// We found the sled to already be in A2.
+    AlreadyOff { mgs: SocketAddrV6 },
+}
+
+// TODO-RAINCLAUDE: The evidence behind a decision that the sled can't be
+// running in any sled cubby of the rack. The decision needs one MGS's ignition
+// list, and an `sp_get` of every sled cubby that list shows as powered, each of
+// which must have identified another baseboard. `mgs` is the MGS whose ignition
+// list was used.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SledExpungeRackAbsence {
+    pub mgs: SocketAddrV6,
+    pub other_baseboards: IdOrdMap<SledCubbyBaseboard>,
+}
+
+/// For the sled expunge background task's power-off step, the reason it is
+/// still waiting.
+///
+/// These are rendered as an operator-facing `last_error` string.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungePowerOffWait {
+    NoMgs,
+    NotPoweredOff {
+        slot: u16,
+        located: SledExpungeCubbyLocated,
+        failed_attempts: IdOrdMap<SledExpungeMgsPowerOffFailure>,
+    },
+    // TODO-RAINCLAUDE: `IgnitionUnavailable` and `CubbiesUnidentified` both
+    // mean that the rack-wide check couldn't rule the sled out, because the
+    // sled could still be running in a cubby the check couldn't see or
+    // identify.
+    IgnitionUnavailable {
+        search: SledExpungeSearch,
+        failed_attempts: IdOrdMap<SledExpungeMgsFailure>,
+    },
+    CubbiesUnidentified {
+        search: SledExpungeSearch,
+        cubbies: SledExpungeUnidentifiedCubbies,
+    },
+}
+
+// TODO-RAINCLAUDE: Why the rack-wide check ran. `AbsentAtCreation` means the
+// request has no recorded cubby to try first. `NotInRecordedCubby` means no
+// MGS read the sled's baseboard in the recorded cubby, `slot`. `source` says
+// where the recorded cubby came from, and `failed_attempts` holds each MGS that
+// was tried there and why it failed, including an MGS that read another
+// baseboard.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungeSearch {
+    AbsentAtCreation,
+    NotInRecordedCubby {
+        slot: u16,
+        source: SledExpungeSpSlotSource,
+        failed_attempts: IdOrdMap<SledExpungeMgsPowerOffFailure>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SledExpungeMgsPowerOffFailure {
+    pub mgs: SocketAddrV6,
+    pub failure: MgsPowerOffFailure,
+}
+
+impl IdOrdItem for SledExpungeMgsPowerOffFailure {
+    type Key<'a> = SocketAddrV6;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.mgs
+    }
+
+    id_upcast!();
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SledExpungeTaskOperation {
+    DispatchingListedRequest,
+    CheckingTrustQuorum,
+    FindingMgs,
+    ReReadingRequest,
+    SendingPowerOff,
+    SearchingRack,
+    RecordingSpSlot,
+    AdvancingToPoweringOff,
+    AdvancingToExpunging,
+    Completing,
+    SettingLastError,
+    Aborting,
+    RecordingInvariantViolation,
+}
+
+impl SledExpungeTaskOperation {
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::DispatchingListedRequest => {
+                "sorting the listed requests by state"
+            }
+            Self::CheckingTrustQuorum => {
+                "checking the trust quorum removal status"
+            }
+            Self::FindingMgs => "finding the rack's management gateways",
+            Self::ReReadingRequest => {
+                "re-reading the request before powering off"
+            }
+            Self::SendingPowerOff => "sending the power-off",
+            Self::SearchingRack => "checking the whole rack for the sled",
+            Self::RecordingSpSlot => "recording the sled's cubby",
+            Self::AdvancingToPoweringOff => "advancing to powering_off",
+            Self::AdvancingToExpunging => "advancing to expunging",
+            Self::Completing => "completing the request",
+            Self::SettingLastError => "setting last_error",
+            Self::Aborting => "aborting the request",
+            Self::RecordingInvariantViolation => {
+                "recording an invariant violation"
+            }
+        }
+    }
+}
+
+/// A description of what (if anything) was done to a particular
+/// sled expunge request in a given activation of the sled expunge
+/// background task.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungeRequestActivity {
+    /// The Trust Quorum removal is still in the Preparing state.
+    RemovalPreparing,
+    /// The Trust Quorum removal is stuck.
+    RemovalStuck {
+        last_error: String,
+    },
+    /// The request is in `powering_off`, and the sled could not be powered off
+    /// during this activation.
+    PowerOffWaiting,
+    /// The power-off pass took longer than the task's per-request timeout.
+    PowerOffTimedOut {
+        /// The operation the task was in when it timed out.
+        operation: SledExpungeTaskOperation,
+    },
+    // TODO-RAINCLAUDE: The activation expunged the sled and moved the request
+    // to `done`, which is a terminal state.
+    Completed,
+    /// Trust Quorum removal was aborted, and as a result the expunge request
+    /// was aborted.
+    ///
+    /// `Aborted` is a terminal state.
+    Aborted {
+        reason: String,
+    },
+    /// An invariant violation occurred, and as a result the expunge request
+    /// was unsuccessful.
+    ///
+    /// `InvariantViolation` is a terminal state.
+    ///
+    /// This can only happen due to a programming error, a backdoor database
+    /// write, or the sled being expunged outside the request.
+    InvariantViolation {
+        reason: String,
+    },
+    /// The task lost a CAS race, as a result of which it stopped working on
+    /// the request.
+    Stale {
+        /// The state the request is in after the other writer won the CAS
+        /// race.
+        current_state: SledExpungeRequestStateKind,
+    },
+    /// An error (such as a database error) occurred.
+    ///
+    /// This is not a terminal state. The request will be retried on the next
+    /// activation.
+    OperationFailed {
+        error: String,
+    },
+}
+
+impl SledExpungeRequestActivity {
+    /// Returns the state a request ended up in after an activation.
+    pub fn state_after(
+        &self,
+        listed: SledExpungeRequestStateKind,
+    ) -> SledExpungeStateAfter {
+        match self {
+            Self::RemovalPreparing | Self::RemovalStuck { .. } => {
+                SledExpungeStateAfter::Known(listed)
+            }
+            Self::PowerOffWaiting => SledExpungeStateAfter::Known(
+                SledExpungeRequestStateKind::PoweringOff,
+            ),
+            Self::Completed => {
+                SledExpungeStateAfter::Known(SledExpungeRequestStateKind::Done)
+            }
+            Self::Aborted { .. } => SledExpungeStateAfter::Known(
+                SledExpungeRequestStateKind::Aborted,
+            ),
+            Self::InvariantViolation { .. } => SledExpungeStateAfter::Known(
+                SledExpungeRequestStateKind::InvariantViolation,
+            ),
+            Self::Stale { current_state } => {
+                SledExpungeStateAfter::MovedConcurrently(*current_state)
+            }
+            Self::PowerOffTimedOut { .. } | Self::OperationFailed { .. } => {
+                SledExpungeStateAfter::Unknown
+            }
+        }
+    }
+}
+
+/// The state a request ended up in after an activation.
+///
+/// Returned by [`SledExpungeRequestActivity::state_after`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SledExpungeStateAfter {
+    /// The request ended up in a known state.
+    Known(SledExpungeRequestStateKind),
+    /// Another Nexus instance updated the state concurrently.
+    MovedConcurrently(SledExpungeRequestStateKind),
+    /// The state is unknown because of a database error or similar.
+    Unknown,
 }
 
 #[cfg(test)]

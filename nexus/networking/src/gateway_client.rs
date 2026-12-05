@@ -2,15 +2,23 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use gateway_client::types::IgnitionCommand;
+use gateway_types::component::PowerState;
 use gateway_types::component::SpIdentifier;
 use gateway_types::component::SpType;
 use iddqd::IdHashMap;
 use iddqd::IdOrdMap;
+use nexus_types::sled_expunge::CubbyUnidentified;
+use nexus_types::sled_expunge::MgsPowerOffFailure;
+use nexus_types::sled_expunge::SledCubbyIgnition;
 use omicron_common::backoff::{self, BackoffError};
 use omicron_common::http_client::internal_http_client;
 use omicron_uuid_kinds::RackUuid;
 use parallel_task_set::ParallelTaskSet;
 use sled_agent_types::early_networking::SwitchSlot;
+use sled_hardware_types::BaseboardId;
+use slog::info;
+use slog::warn;
 use slog::{Logger, o};
 use slog_error_chain::InlineErrorChain;
 use std::net::SocketAddrV6;
@@ -27,10 +35,11 @@ pub enum RackIdError {
     #[error("this MGS' rack ID has not been set")]
     RackIdNotSet,
     #[error(transparent)]
-    Other(#[from] ClientError),
+    Other(#[from] GatewayClientError),
 }
 
-type ClientError = gateway_client::Error<gateway_client::types::Error>;
+pub type GatewayClientError =
+    gateway_client::Error<gateway_client::types::Error>;
 
 impl GatewayClient {
     pub fn from_addr(log: &Logger, addr: SocketAddrV6) -> Self {
@@ -81,7 +90,7 @@ impl GatewayClient {
                         // If this gateway has indicated affirmatively that it
                         // does not have a rack ID, don't bother retrying any
                         // longer.
-                        ClientError::ErrorResponse(ref rsp)
+                        GatewayClientError::ErrorResponse(rsp)
                             if rsp.error_code.as_deref()
                                 == Some("RackIdNotSet") =>
                         {
@@ -128,6 +137,98 @@ impl GatewayClient {
             },
         )
         .await
+    }
+
+    /// Read the baseboard and power state of the SP of type `sp_type` in
+    /// slot `slot` through this MGS.
+    pub async fn read_sp(
+        &self,
+        sp_type: SpType,
+        slot: u16,
+    ) -> Result<SpReading, GatewaySpError> {
+        let state = self.client.sp_get(&sp_type, slot).await?.into_inner();
+        let baseboard_id = BaseboardId {
+            part_number: state.model,
+            serial_number: state.serial_number,
+        };
+        Ok(SpReading { baseboard_id, power_state: state.power_state })
+    }
+
+    // TODO-RAINCLAUDE: Fetches the sled cubbies' entries in this MGS's
+    // ignition list, in the order MGS returned them. A cubby that MGS lists
+    // more than once is returned more than once, so that the caller can reject
+    // the list.
+    pub async fn fetch_sled_cubby_ignition(
+        &self,
+        log: &Logger,
+    ) -> Result<Vec<SledCubbyIgnition>, String> {
+        match self.client.ignition_list().await {
+            Ok(response) => {
+                info!(
+                    log,
+                    "fetched the rack's ignition state";
+                    "mgs_addr" => %self.addr,
+                );
+                Ok(response
+                    .into_inner()
+                    .into_iter()
+                    .filter_map(|info| match info.id.typ {
+                        SpType::Sled => Some(SledCubbyIgnition {
+                            slot: info.id.slot,
+                            ignition: info.details,
+                        }),
+                        SpType::Switch | SpType::Power => None,
+                    })
+                    .collect())
+            }
+            Err(error) => {
+                let error = InlineErrorChain::new(&error).to_string();
+                warn!(
+                    log,
+                    "failed to fetch the rack's ignition state";
+                    "mgs_addr" => %self.addr,
+                    "error" => &error,
+                );
+                Err(error)
+            }
+        }
+    }
+
+    /// Sends an ignition power-off to the sled in sled cubby `slot` through
+    /// this MGS.
+    ///
+    /// On success, the cubby's power is already cut.
+    pub async fn ignition_power_off_sled(
+        &self,
+        log: &Logger,
+        slot: u16,
+    ) -> Result<(), MgsPowerOffFailure> {
+        match self
+            .client
+            .ignition_command(&SpType::Sled, slot, IgnitionCommand::PowerOff)
+            .await
+        {
+            Ok(_) => {
+                info!(
+                    log,
+                    "powered off sled through ignition";
+                    "mgs_addr" => %self.addr,
+                    "slot" => slot,
+                );
+                Ok(())
+            }
+            Err(error) => {
+                let error = InlineErrorChain::new(&error).to_string();
+                warn!(
+                    log,
+                    "failed to power off sled through ignition";
+                    "mgs_addr" => %self.addr,
+                    "slot" => slot,
+                    "error" => &error,
+                );
+                Err(MgsPowerOffFailure::IgnitionPowerOffFailed { error })
+            }
+        }
     }
 }
 
@@ -344,4 +445,121 @@ impl iddqd::IdOrdItem for UnknownGateway {
     }
 
     iddqd::id_upcast! {}
+}
+
+/// Data read from an SP.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpReading {
+    /// The baseboard ID.
+    pub baseboard_id: BaseboardId,
+    /// Power information.
+    pub power_state: PowerState,
+}
+
+/// Why a request to MGS about an SP failed.
+#[derive(Debug, thiserror::Error)]
+pub enum GatewaySpError {
+    /// We were able to reach MGS successfully, but the SP didn't answer the
+    /// request.
+    #[error("SP unreachable")]
+    SpUnreachable(#[source] GatewayClientError),
+    /// We were unable to reach MGS successfully.
+    #[error("MGS request failed")]
+    MgsRequestFailed(#[source] GatewayClientError),
+    // TODO: detect invalid/non-retryable requests?
+}
+
+impl From<GatewayClientError> for GatewaySpError {
+    fn from(error: GatewayClientError) -> Self {
+        match &error {
+            GatewayClientError::ErrorResponse(response)
+                if response.error_code.as_deref()
+                    == Some("SpCommunicationFailed") =>
+            {
+                GatewaySpError::SpUnreachable(error)
+            }
+            GatewayClientError::ErrorResponse(_)
+            | GatewayClientError::InvalidRequest(_)
+            | GatewayClientError::CommunicationError(_)
+            | GatewayClientError::InvalidUpgrade(_)
+            | GatewayClientError::ResponseBodyError(_)
+            | GatewayClientError::InvalidResponsePayload(_, _)
+            | GatewayClientError::UnexpectedResponse(_)
+            | GatewayClientError::Custom(_) => {
+                GatewaySpError::MgsRequestFailed(error)
+            }
+        }
+    }
+}
+
+impl From<&GatewaySpError> for CubbyUnidentified {
+    fn from(error: &GatewaySpError) -> Self {
+        match error {
+            GatewaySpError::SpUnreachable(source) => {
+                CubbyUnidentified::SpUnreachable {
+                    error: InlineErrorChain::new(source).to_string(),
+                }
+            }
+            GatewaySpError::MgsRequestFailed(source) => {
+                CubbyUnidentified::MgsRequestFailed {
+                    error: InlineErrorChain::new(source).to_string(),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gateway_client::ResponseValue;
+    use reqwest::StatusCode;
+    use reqwest::header::HeaderMap;
+
+    // --- MGS errors ---
+
+    #[test]
+    fn test_gateway_sp_error_from_client_error() {
+        let response = |error_code: Option<&str>| {
+            GatewayClientError::ErrorResponse(ResponseValue::new(
+                gateway_client::types::Error {
+                    error_code: error_code.map(str::to_string),
+                    message: String::new(),
+                    request_id: String::new(),
+                },
+                StatusCode::SERVICE_UNAVAILABLE,
+                HeaderMap::new(),
+            ))
+        };
+        let sp_unreachable = response(Some("SpCommunicationFailed"));
+        let message = InlineErrorChain::new(&sp_unreachable).to_string();
+        match GatewaySpError::from(sp_unreachable) {
+            GatewaySpError::SpUnreachable(error) => {
+                assert_eq!(InlineErrorChain::new(&error).to_string(), message);
+            }
+            other @ GatewaySpError::MgsRequestFailed(_) => {
+                panic!("SpCommunicationFailed is SpUnreachable: {other:?}");
+            }
+        }
+        let mgs_request_failed = [
+            response(Some("DiscoveryNotYetComplete")),
+            response(Some("Timeout")),
+            response(None),
+            GatewayClientError::InvalidRequest(String::new()),
+        ];
+        for error in mgs_request_failed {
+            let message = InlineErrorChain::new(&error).to_string();
+            match GatewaySpError::from(error) {
+                GatewaySpError::MgsRequestFailed(error) => {
+                    assert_eq!(
+                        InlineErrorChain::new(&error).to_string(),
+                        message,
+                    );
+                }
+                other @ GatewaySpError::SpUnreachable(_) => {
+                    panic!("{message} is MgsRequestFailed: {other:?}");
+                }
+            }
+        }
+    }
 }

@@ -151,14 +151,20 @@ impl super::Nexus {
             }
         };
 
-        self.db_datastore
+        let config = self
+            .db_datastore
             .tq_abort_config(
                 opctx,
                 authz_tq,
                 epoch,
                 API_ABORT_REASON.to_string(),
             )
-            .await
+            .await?;
+        // The sled expunge bg task could be waiting on TQ to move out of
+        // Preparing into the next state. (TQ moving into Aborted will abort the
+        // sled expunge.)
+        self.background_tasks.task_sled_expunge.activate();
+        Ok(config)
     }
 
     /// Read the set of all commissioned sleds from an existing deployment and
@@ -265,7 +271,7 @@ impl super::Nexus {
     /// the config crashes before this is called, the coordinator never receives
     /// the config, and the reconfiguration gets stuck in the preparing phase.
     /// We should fix this for real.
-    async fn tq_send_reconfigure(
+    pub(crate) async fn tq_send_reconfigure(
         &self,
         opctx: &OpContext,
         config: &TrustQuorumConfig,

@@ -47,3 +47,15 @@ NotTrustQuorumMember { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), bas
 TooFewTrustQuorumMembers { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), rack_id: 9f3c5e30-2d80-4165-9c5d-3b2f7a8e9ca3 (rack), num_members: 3 }
   status: 409
   message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: the trust quorum for rack 9f3c5e30-2d80-4165-9c5d-3b2f7a8e9ca3 has 3 sleds and must keep at least 3, so this sled can't be removed from it. Contact Oxide support.
+
+SpInOtherRack { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), rack_id: 9f3c5e30-2d80-4165-9c5d-3b2f7a8e9ca3 (rack), collection_id: c26f8163-50b3-4498-8f80-6e5cadbc1fd6 (collection), sp_slot: 3, sp_rack_id: a04d6f41-3e91-4276-8d6e-4c3a8b9fadb4 (rack) }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: the latest inventory collection (c26f8163-50b3-4498-8f80-6e5cadbc1fd6) found its service processor in sled cubby 3 of rack a04d6f41-3e91-4276-8d6e-4c3a8b9fadb4, but the sled is in rack 9f3c5e30-2d80-4165-9c5d-3b2f7a8e9ca3, so Nexus can't tell which cubby to power off. Contact Oxide support.
+
+SpNotInInventory { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), collection_id: c26f8163-50b3-4498-8f80-6e5cadbc1fd6 (collection) }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: the latest inventory collection (c26f8163-50b3-4498-8f80-6e5cadbc1fd6) has a record from its sled agent but none from its service processor, so Nexus doesn't know which cubby to power off. Retry after the next inventory collection; if this persists, check that the sled's service processor is reachable, or contact Oxide support.
+
+CubbiesUnidentified { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), cubbies: SledExpungeUnidentifiedCubbies({UnidentifiedCubby { slot: 2, reason: ReadFailed { reason: SpUnreachable { error: "timed out" } } }, UnidentifiedCubby { slot: 3, reason: ReadFailed { reason: MgsRequestFailed { error: "connection refused" } } }, UnidentifiedCubby { slot: 5, reason: UnexpectedSystemType { system_type: Sidecar } }}) }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: Nexus has no inventory record of its service processor or its sled agent, but the baseboards in some sled cubbies could not be identified, so the sled may still be running in one of them (cubby 2: its service processor did not answer; cubby 3: the request to identify its baseboard through MGS failed; cubby 5: ignition reports a system type that does not belong in a sled cubby). Retry after the next inventory collection; if this persists, contact Oxide support.

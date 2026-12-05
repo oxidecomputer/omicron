@@ -1,0 +1,36 @@
+a removal that some members have not acknowledged:
+  The rack membership change that removes this sled (version 2) has stayed preparing for more than 10 minutes. It needs 3 acknowledgements to commit, and has 1 so far. These members have not acknowledged it: 913-0000019:BRM42220002, 913-0000019:BRM42220003. The change's coordinator is 913-0000019:BRM42220001. To give up on this change, abort version 2 for rack 1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 with rack_membership_abort, and then submit a new expunge request for this sled.
+
+a removal that every member has acknowledged:
+  The rack membership change that removes this sled (version 2) has stayed preparing for more than 10 minutes. It needs 3 acknowledgements to commit, and has 3 so far. The change's coordinator is 913-0000019:BRM42220001. To give up on this change, abort version 2 for rack 1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 with rack_membership_abort, and then submit a new expunge request for this sled.
+
+a power-off with no MGS for the rack:
+  Nexus could not reach any management gateway for the rack this sled is in, so it cannot power the sled off. Nexus will keep retrying.
+
+a power-off that failed in every way, with repeats:
+  Nexus could not power off this sled (a management gateway could not reach the sled's service processor; a management gateway did not confirm the power-off; a management gateway found another baseboard in the cubby; a request to a management gateway for the sled's state failed). Nexus will keep retrying.
+
+a sled absent at creation, with no usable ignition list:
+  This sled was not found when the request was created, and Nexus cannot yet confirm that it is still gone. Confirming this needs the rack's ignition state, but no management gateway could read it. Nexus will keep retrying.
+
+a sled not in its recorded cubby, with no usable ignition list:
+  Nexus did not find this sled in cubby 3, where it was last known to be, and cannot yet confirm that it is gone from the rack. Confirming this needs the rack's ignition state, but no management gateway could read it. Nexus will keep retrying.
+
+a sled absent at creation, with one unidentified cubby:
+  This sled was not found when the request was created, and Nexus cannot yet confirm that it is still gone: the baseboard in sled cubby 2 could not be identified, so the sled may still be running in it. Nexus will keep retrying.
+
+a sled not in its recorded cubby, with an unidentified cubby of each kind:
+  Nexus did not find this sled in cubby 3, where it was last known to be, and cannot yet confirm that it is gone from the rack: the baseboards in sled cubbies 2, 5, 9 could not be identified, so the sled may still be running in one of them. Nexus will keep retrying.
+
+a missing removal configuration:
+  This request's rack membership change (version 2) could not be found, so the sled was not expunged. Contact Oxide support.
+
+a sled expunged elsewhere after Nexus powered it off:
+  The sled was expunged outside this request while the request was in progress (rack membership version 2), so this request did not expunge it. Nexus had powered the sled off. Contact Oxide support.
+
+a sled expunged elsewhere after Nexus found it already off:
+  The sled was expunged outside this request while the request was in progress (rack membership version 2), so this request did not expunge it. Nexus had found the sled already powered off. Contact Oxide support.
+
+a sled expunged elsewhere after Nexus did not find it in any powered cubby across the rack:
+  The sled was expunged outside this request while the request was in progress (rack membership version 2), so this request did not expunge it. Nexus had not found the sled in any powered sled cubby of the rack (it may be in an unpowered one). Contact Oxide support.
+

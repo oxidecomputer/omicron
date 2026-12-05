@@ -454,9 +454,23 @@ pub fn check_trust_quorum_allows_expunge(
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum SledTqRemovalStatus {
-    RemovalPreparing,
+    RemovalPreparing(SledTqRemovalPreparing),
     RemovalAborted { reason: String },
     SledRemoved,
+}
+
+/// Information about a TQ removal in the `Preparing` state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SledTqRemovalPreparing {
+    pub rack_id: RackUuid,
+    pub epoch: Epoch,
+    pub coordinator: BaseboardId,
+    /// How many members must acknowledge the new configuration before TQ can
+    /// move past Preparing (K + Z, i.e., threshold plus commit crash
+    /// tolerance).
+    pub min_acks: usize,
+    pub acknowledged: BTreeSet<BaseboardId>,
+    pub unacknowledged: BTreeSet<BaseboardId>,
 }
 
 impl SledTqRemovalStatus {
@@ -466,7 +480,30 @@ impl SledTqRemovalStatus {
         removal_config: &TrustQuorumConfig,
     ) -> Result<Self, Error> {
         Ok(match removal_config.state {
-            TrustQuorumConfigState::Preparing => Self::RemovalPreparing,
+            TrustQuorumConfigState::Preparing => {
+                let mut acknowledged = BTreeSet::new();
+                let mut unacknowledged = BTreeSet::new();
+                for (member, data) in &removal_config.members {
+                    match data.state {
+                        TrustQuorumMemberState::Unacked => {
+                            unacknowledged.insert(member.clone());
+                        }
+                        TrustQuorumMemberState::Prepared
+                        | TrustQuorumMemberState::Committed => {
+                            acknowledged.insert(member.clone());
+                        }
+                    }
+                }
+                Self::RemovalPreparing(SledTqRemovalPreparing {
+                    rack_id: removal_config.rack_id,
+                    epoch: removal_config.epoch,
+                    coordinator: removal_config.coordinator.clone(),
+                    min_acks: usize::from(removal_config.threshold.0)
+                        + usize::from(removal_config.commit_crash_tolerance),
+                    acknowledged,
+                    unacknowledged,
+                })
+            }
             TrustQuorumConfigState::PreparingLrtqUpgrade => {
                 // It's not possible to remove a sled during an LRTQ upgrade.
                 return Err(Error::internal_error(format!(
