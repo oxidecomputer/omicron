@@ -802,11 +802,11 @@ progenitor-extras = "0.4.0"
 # NOTE: if you change the pinned revision of the `bhyve_api` and propolis
 # dependencies, you must also update the references in package-manifest.toml to
 # match the new revision.
-bhyve_api = { git = "https://github.com/oxidecomputer/propolis", rev = "d37f11bd60afa1abb122792282fa863a52fb4690" }
-propolis-api-types-versions = { git = "https://github.com/oxidecomputer/propolis", rev = "d37f11bd60afa1abb122792282fa863a52fb4690" }
-propolis_api_types = { git = "https://github.com/oxidecomputer/propolis", rev = "d37f11bd60afa1abb122792282fa863a52fb4690" }
-propolis-client = { git = "https://github.com/oxidecomputer/propolis", rev = "d37f11bd60afa1abb122792282fa863a52fb4690" }
-propolis-mock-server = { git = "https://github.com/oxidecomputer/propolis", rev = "d37f11bd60afa1abb122792282fa863a52fb4690" }
+bhyve_api = { git = "https://github.com/oxidecomputer/propolis", rev = "ea6fce1662ce997f8e534acce8badaaa2185e0f3" }
+propolis-api-types-versions = { git = "https://github.com/oxidecomputer/propolis", rev = "ea6fce1662ce997f8e534acce8badaaa2185e0f3" }
+propolis_api_types = { git = "https://github.com/oxidecomputer/propolis", rev = "ea6fce1662ce997f8e534acce8badaaa2185e0f3" }
+propolis-client = { git = "https://github.com/oxidecomputer/propolis", rev = "ea6fce1662ce997f8e534acce8badaaa2185e0f3" }
+propolis-mock-server = { git = "https://github.com/oxidecomputer/propolis", rev = "ea6fce1662ce997f8e534acce8badaaa2185e0f3" }
 # NOTE: see above!
 proptest = "1.11.0"
 qorb = "0.4.1"
