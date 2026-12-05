@@ -1156,6 +1156,9 @@ impl fmt::Display for PlanningMeasurementUpdatesStepReport {
 )]
 #[cfg_attr(test, derive(test_strategy::Arbitrary))]
 pub struct PlanningMgsUpdatesStepReport {
+    /// what's preventing the planner from processing MGS-driven updates, if
+    /// anything
+    pub waiting_on: Option<MgsUpdatesWaitingOn>,
     pub blocked_mgs_updates: Vec<BlockedMgsUpdate>,
     pub pending_mgs_updates: PendingMgsUpdates,
     #[cfg_attr(test, any(((0, 16).into(), Default::default())))]
@@ -1185,22 +1188,60 @@ impl IdOrdItem for SledUpdateDispositionChange {
     id_upcast!();
 }
 
+/// Reasons why the planner may not process MGS-driven updates
+#[derive(
+    Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Diffable, JsonSchema,
+)]
+#[serde(rename_all = "snake_case", tag = "type")]
+#[cfg_attr(test, derive(test_strategy::Arbitrary))]
+pub enum MgsUpdatesWaitingOn {
+    /// Waiting for all sleds to report the expected reference measurements.
+    Measurements,
+}
+
+impl MgsUpdatesWaitingOn {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Measurements => "verification of reference measurements",
+        }
+    }
+}
+
 impl PlanningMgsUpdatesStepReport {
     pub fn new() -> Self {
         Self {
+            waiting_on: None,
             blocked_mgs_updates: Vec::new(),
             pending_mgs_updates: PendingMgsUpdates::new(),
             update_disposition_changes: IdOrdMap::new(),
         }
     }
 
+    /// Returns a report for a planning run that did not process MGS-driven
+    /// updates because sleds do not yet report the expected measurements
+    ///
+    /// In this case, the planner neither checks whether pending updates have
+    /// finished nor plans new ones.  `pending_mgs_updates` are the updates
+    /// that were already in progress.  The blueprint carries these over from
+    /// its parent, so the report should still reflect them.
+    pub fn blocked_on_measurements(
+        pending_mgs_updates: PendingMgsUpdates,
+    ) -> Self {
+        let mut new = Self::new();
+        new.waiting_on = Some(MgsUpdatesWaitingOn::Measurements);
+        new.pending_mgs_updates = pending_mgs_updates;
+        new
+    }
+
     pub fn is_empty(&self) -> bool {
         let Self {
+            waiting_on,
             blocked_mgs_updates,
             pending_mgs_updates,
             update_disposition_changes,
         } = self;
-        pending_mgs_updates.is_empty()
+        waiting_on.is_none()
+            && pending_mgs_updates.is_empty()
             && blocked_mgs_updates.is_empty()
             && update_disposition_changes.is_empty()
     }
@@ -1309,10 +1350,19 @@ impl PlanningMgsUpdatesStepReport {
 impl fmt::Display for PlanningMgsUpdatesStepReport {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let Self {
+            waiting_on,
             blocked_mgs_updates,
             pending_mgs_updates,
             update_disposition_changes,
         } = self;
+        if let Some(waiting_on) = waiting_on {
+            writeln!(
+                f,
+                "* processing of MGS updates is blocked on {}",
+                waiting_on.as_str()
+            )?;
+        }
+
         if !pending_mgs_updates.is_empty() {
             let n = pending_mgs_updates.len();
             let s = plural(n);

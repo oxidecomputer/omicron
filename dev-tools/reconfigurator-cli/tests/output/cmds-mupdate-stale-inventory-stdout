@@ -104,6 +104,7 @@ generated blueprint 8da82a8e-bf97-4fbd-8ddd-9f6462732cf1 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for MUPdate resolution
 planning report:
+* processing of MGS updates is blocked on verification of reference measurements
 * zone adds waiting on blockers
 * zone adds and updates are blocked:
   - current target release generation (2) is lower than minimum required by blueprint (3)
@@ -272,6 +273,7 @@ generated blueprint 58d5e830-0884-47d8-a7cd-b2b3751adeb4 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for MUPdate resolution
 planning report:
+* processing of MGS updates is blocked on verification of reference measurements
 * zone adds waiting on blockers
 * zone adds and updates are blocked:
   - current target release generation (2) is lower than minimum required by blueprint (3)
