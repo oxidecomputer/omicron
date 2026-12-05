@@ -208,11 +208,22 @@ impl Zpool {
         Ok(())
     }
 
-    pub async fn import(name: &ZpoolName) -> Result<(), Error> {
+    /// Import the pool `name`.
+    ///
+    /// Without `search_dir`, `zpool import` only looks for the pool's vdevs
+    /// in `/dev/dsk`. A pool backed by a file (a synthetic disk) is only found
+    /// if `search_dir` names the directory holding that file.
+    pub async fn import(
+        name: &ZpoolName,
+        search_dir: Option<&Utf8Path>,
+    ) -> Result<(), Error> {
         let mut cmd = Command::new(PFEXEC);
         cmd.env_clear();
         cmd.env("LC_ALL", "C.UTF-8");
         cmd.arg(ZPOOL).arg("import").arg("-f");
+        if let Some(dir) = search_dir {
+            cmd.arg("-d").arg(dir);
+        }
         cmd.arg(&name.to_string());
         match execute_async(&mut cmd).await {
             Ok(_) => Ok(()),
