@@ -272,7 +272,18 @@ impl<'a> Planner<'a> {
         let mgs_updates = if measurement_updates.all_sleds_updated() {
             self.do_plan_mgs_updates(&zone_safety_checks)?
         } else {
-            PlanningMgsUpdatesStepReport::new()
+            // We're not planning new MGS-based updates right now.  But the
+            // blueprint still carries over the updates that were pending in
+            // the parent blueprint (except any that earlier steps removed),
+            // and those updates are still being carried out.  This case is
+            // common during an update.  During a host OS update, the sled
+            // disappears from inventory, causing the measurement check to fail
+            // on that sled.  In that case, though, there's still an MGS update
+            // pending and the report should reflect that.
+            let mut report = PlanningMgsUpdatesStepReport::new();
+            report.pending_mgs_updates =
+                self.blueprint.pending_mgs_updates().clone();
+            report
         };
 
         // Likewise for zone additions, unless a target release has never been
