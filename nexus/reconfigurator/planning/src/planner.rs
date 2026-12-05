@@ -2519,9 +2519,8 @@ impl<'a> Planner<'a> {
         // every case.  Returning true could put a new zone on a sled whose
         // host OS hasn't been updated yet.  Returning false could deploy an
         // old zone after its clients have already been updated (e.g., when a
-        // sled goes offline after an update finishes).  A better approach
-        // might base this decision on the images of existing zones of the
-        // same kind, as we already do for Nexus.
+        // sled goes offline after an update finishes).  See omicron#11672 for
+        // an example of deploying an old zone.
         !mgs_updates.has_outstanding_updates()
     }
 
