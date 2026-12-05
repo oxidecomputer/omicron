@@ -473,7 +473,7 @@ assert_cmd = "2.0.17"
 async-bb8-diesel = "0.4.0"
 async-recursion = "1.1.1"
 async-trait = "0.1.89"
-attest-mock = { git = "https://github.com/oxidecomputer/dice-util", rev = "994c3fcdb7e3897283f5082a892b67db397c0738" }
+attest-mock = { git = "https://github.com/oxidecomputer/dice-util", rev = "6cc078d2d084dccba3c71f299ec170df07885347" }
 atomicwrites = "0.4.4"
 authz-macros = { path = "nexus/authz-macros" }
 backoff = { version = "0.4.0", features = [ "tokio" ] }
