@@ -4,6 +4,7 @@
 
 //! Management of and access to Support Bundles
 
+use super::STREAM_READ_BUF_BYTES;
 use crate::sim;
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -1023,14 +1024,20 @@ impl<'a> SupportBundleManager<'a> {
                         Some(range),
                         len,
                         content_type,
-                        ReaderStream::new(file.take(limit)),
+                        ReaderStream::with_capacity(
+                            file.take(limit),
+                            STREAM_READ_BUF_BYTES,
+                        ),
                     )?);
                 } else {
                     return Ok(range_requests::make_get_response(
                         None,
                         len,
                         content_type,
-                        ReaderStream::new(file),
+                        ReaderStream::with_capacity(
+                            file,
+                            STREAM_READ_BUF_BYTES,
+                        ),
                     )?);
                 };
             }

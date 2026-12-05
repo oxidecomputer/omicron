@@ -10305,6 +10305,7 @@ dependencies = [
  "chrono",
  "clap",
  "clickhouse-admin-types",
+ "criterion",
  "crucible-agent-client",
  "crucible-client-types",
  "derive_more 0.99.20",
