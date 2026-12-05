@@ -151,14 +151,20 @@ impl super::Nexus {
             }
         };
 
-        self.db_datastore
+        let config = self
+            .db_datastore
             .tq_abort_config(
                 opctx,
                 authz_tq,
                 epoch,
                 API_ABORT_REASON.to_string(),
             )
-            .await
+            .await?;
+        // The sled expunge bg task could be waiting on TQ to move out of
+        // Preparing into the next state. (TQ moving into Aborted will abort the
+        // sled expunge.)
+        self.background_tasks.task_sled_expunge.activate();
+        Ok(config)
     }
 
     /// Read the set of all commissioned sleds from an existing deployment and

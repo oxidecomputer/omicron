@@ -1,0 +1,20 @@
+[package]
+name = "nexus-sled-expunge"
+version = "0.1.0"
+edition.workspace = true
+license = "MPL-2.0"
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+nexus-types.workspace = true
+omicron-uuid-kinds.workspace = true
+omicron-workspace-hack.workspace = true
+swrite.workspace = true
+trust-quorum-types.workspace = true
+
+[dev-dependencies]
+expectorate.workspace = true
+sled-hardware-types.workspace = true

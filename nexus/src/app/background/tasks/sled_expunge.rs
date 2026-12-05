@@ -1,0 +1,846 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The background task that drives operator-requested sled expunges.
+//!
+//! For more information, see RFD 747.
+
+use crate::app::background::BackgroundTask;
+use chrono::DateTime;
+use chrono::Utc;
+use futures::StreamExt;
+use futures::future::BoxFuture;
+use futures::stream;
+use iddqd::IdOrdMap;
+use nexus_db_queries::context::OpContext;
+use nexus_db_queries::db::DataStore;
+use nexus_db_queries::db::datastore::SledExpungeRequestUpdateOutcome;
+use nexus_db_queries::db::datastore::SledTqRemovalStatusOutcome;
+use nexus_sled_expunge::InvariantViolationReason;
+use nexus_sled_expunge::NeedsAttention;
+use nexus_sled_expunge::TqDecision;
+use nexus_types::internal_api::background::SledExpungeRequestActivity;
+use nexus_types::internal_api::background::SledExpungeRequestStatus;
+use nexus_types::internal_api::background::SledExpungeStatus;
+use nexus_types::sled_expunge::SledExpungeRequest;
+use nexus_types::sled_expunge::SledExpungeRequestStateKind;
+use omicron_common::api::external::Error;
+use omicron_common::now_db_precision;
+use serde_json::json;
+use slog::Logger;
+use slog::debug;
+use slog::error;
+use slog::info;
+use slog::o;
+use slog::warn;
+use slog_error_chain::InlineErrorChain;
+use std::sync::Arc;
+
+/// Maximum concurrency for requests driven at once.
+const MAX_CONCURRENT_REQUESTS: usize = 16;
+
+pub struct SledExpunge {
+    datastore: Arc<DataStore>,
+}
+
+impl SledExpunge {
+    pub fn new(datastore: Arc<DataStore>) -> Self {
+        Self { datastore }
+    }
+
+    /// Runs one activation.
+    ///
+    /// `now` is passed in so that tests can easily move the clock past the
+    /// stuck-preparing threshold.
+    pub(crate) async fn actually_activate(
+        &mut self,
+        opctx: &OpContext,
+        now: DateTime<Utc>,
+    ) -> SledExpungeStatus {
+        let requests = match self
+            .datastore
+            .sled_expunge_request_list_unfinished_batched(opctx)
+            .await
+        {
+            Ok(requests) => requests,
+            Err(error) => {
+                error!(
+                    &opctx.log,
+                    "failed to list unfinished sled expunge requests";
+                    &error,
+                );
+                return SledExpungeStatus::ListError {
+                    error: format!(
+                        "listing unfinished requests: {}",
+                        InlineErrorChain::new(&error),
+                    ),
+                };
+            }
+        };
+
+        let requests = self.run_passes(opctx, requests, now).await;
+        SledExpungeStatus::Listed { requests }
+    }
+
+    /// Runs one activation's passes over the listed requests.
+    ///
+    /// Why is this structured as a set of passes as opposed to a single actor
+    /// per request? For a couple of different reasons:
+    ///
+    /// 1. We have to gather data (e.g., MGS state) between passes. This data
+    ///    is shared by all sleds being expunged in a single rack, and this way
+    ///    we can limit MGS reads to one per activation.
+    ///
+    /// 2. We make it so that an MGS read to double-check the baseboard in a
+    ///    particular cubby always comes after we're past TQ removal for that
+    ///    sled. Doing all TQ removals in one pass, then all MGS reads after
+    ///    that, ensures that we never work on data read before we've
+    ///    finished TQ removal for that sled.
+    async fn run_passes(
+        &self,
+        opctx: &OpContext,
+        // These are unique, but are sorted by (time_created, sled UUID) rather
+        // than by the request UUID.
+        requests: Vec<SledExpungeRequest>,
+        now: DateTime<Utc>,
+    ) -> IdOrdMap<SledExpungeRequestStatus> {
+        let mut statuses = IdOrdMap::new();
+        let mut waiting = Vec::new();
+        for request in requests {
+            let kind = request.state.kind();
+            match kind {
+                SledExpungeRequestStateKind::WaitingForTrustQuorum => {
+                    waiting.push(request);
+                }
+                // TODO: Drive the state machine through the other states.
+                SledExpungeRequestStateKind::PoweringOff
+                | SledExpungeRequestStateKind::Expunging => {
+                    statuses
+                        .insert_unique(SledExpungeRequestStatus::new(
+                            &request,
+                            SledExpungeRequestActivity::Unimplemented,
+                        ))
+                        .expect("requests have unique request IDs");
+                }
+                SledExpungeRequestStateKind::Done
+                | SledExpungeRequestStateKind::Aborted
+                | SledExpungeRequestStateKind::InvariantViolation => {
+                    // These states should not occur because we expect to only
+                    // receive unfinished expunge requests.
+                    statuses
+                        .insert_unique(SledExpungeRequestStatus::new(
+                            &request,
+                            operation_failed_activity(
+                                &request_log(&opctx.log, &request),
+                                "sorting the listed requests by state",
+                                &Error::internal_error(format!(
+                                    "listed as unfinished, but in state {kind}"
+                                )),
+                            ),
+                        ))
+                        .expect("requests have unique request IDs");
+                }
+            }
+        }
+
+        for status in self.trust_quorum_pass(opctx, waiting, now).await {
+            statuses
+                .insert_unique(status)
+                .expect("requests have unique request IDs");
+        }
+        statuses
+    }
+
+    /// Runs the trust quorum pass.
+    async fn trust_quorum_pass(
+        &self,
+        opctx: &OpContext,
+        waiting: Vec<SledExpungeRequest>,
+        now: DateTime<Utc>,
+    ) -> Vec<SledExpungeRequestStatus> {
+        stream::iter(waiting)
+            .map(|request| async move {
+                let log = request_log(&opctx.log, &request);
+                let activity = self
+                    .drive_waiting_for_trust_quorum(opctx, &log, &request, now)
+                    .await;
+                SledExpungeRequestStatus::new(&request, activity)
+            })
+            .buffer_unordered(MAX_CONCURRENT_REQUESTS)
+            .collect()
+            .await
+    }
+
+    async fn drive_waiting_for_trust_quorum(
+        &self,
+        opctx: &OpContext,
+        log: &Logger,
+        request: &SledExpungeRequest,
+        now: DateTime<Utc>,
+    ) -> SledExpungeRequestActivity {
+        let status = match self
+            .datastore
+            .sled_expunge_request_tq_removal_status(opctx, request)
+            .await
+        {
+            Ok(SledTqRemovalStatusOutcome::Status(status)) => status,
+            Ok(SledTqRemovalStatusOutcome::RemovalConfigMissing) => {
+                error!(
+                    log,
+                    "no trust quorum configuration exists at the request's \
+                     removal epoch"
+                );
+                return self
+                    .record_invariant_violation(
+                        opctx,
+                        log,
+                        request,
+                        InvariantViolationReason::TqRemovalConfigMissing {
+                            tq_epoch: request.tq_epoch,
+                        },
+                    )
+                    .await;
+            }
+            Err(error) => {
+                return operation_failed_activity(
+                    log,
+                    "checking the trust quorum removal status",
+                    &error,
+                );
+            }
+        };
+        match TqDecision::for_status(status, now - request.time_created) {
+            TqDecision::AdvanceToPoweringOff => {
+                let result = self
+                    .datastore
+                    .sled_expunge_request_to_powering_off(opctx, request)
+                    .await;
+                let outcome =
+                    WriteOutcome::new(log, "advancing to powering_off", result);
+                match outcome {
+                    WriteOutcome::Updated => {
+                        info!(
+                            log,
+                            "trust quorum removed the sled; advanced the \
+                             request to powering_off"
+                        );
+                        SledExpungeRequestActivity::AdvancedToPoweringOff
+                    }
+                    WriteOutcome::Stopped(activity) => activity,
+                }
+            }
+            TqDecision::Wait => {
+                debug!(log, "waiting for the removal to finish preparing");
+                SledExpungeRequestActivity::RemovalPreparing
+            }
+            TqDecision::Stuck(preparing) => {
+                self.set_last_error(
+                    opctx,
+                    log,
+                    request,
+                    NeedsAttention::TqRemovalStuckPreparing(preparing),
+                )
+                .await
+            }
+            TqDecision::Abort { reason } => {
+                let result = self
+                    .datastore
+                    .sled_expunge_request_abort(opctx, request, reason.clone())
+                    .await;
+                match WriteOutcome::new(log, "aborting the request", result) {
+                    WriteOutcome::Updated => {
+                        info!(
+                            log,
+                            "the rack membership change to remove this sled \
+                             was aborted, aborting the sled expunge request";
+                            "reason" => &reason,
+                        );
+                        SledExpungeRequestActivity::Aborted { reason }
+                    }
+                    WriteOutcome::Stopped(activity) => activity,
+                }
+            }
+        }
+    }
+
+    async fn set_last_error(
+        &self,
+        opctx: &OpContext,
+        log: &Logger,
+        request: &SledExpungeRequest,
+        attention: NeedsAttention,
+    ) -> SledExpungeRequestActivity {
+        let last_error = attention.to_string();
+        // Skip the write when the message hasn't changed, so that
+        // `time_modified` indicates when the request last changed.
+        if request.state.last_error() == Some(last_error.as_str()) {
+            warn!(
+                log,
+                "sled expunge request still needs attention";
+                "last_error" => &last_error,
+                "time_modified" => %request.time_modified,
+            );
+            return SledExpungeRequestActivity::RemovalStuck { last_error };
+        }
+        let result = self
+            .datastore
+            .sled_expunge_request_set_last_error(
+                opctx,
+                request,
+                last_error.clone(),
+            )
+            .await;
+        match WriteOutcome::new(log, "setting last_error", result) {
+            WriteOutcome::Updated => {
+                warn!(
+                    log,
+                    "sled expunge request needs attention";
+                    "last_error" => &last_error,
+                );
+                SledExpungeRequestActivity::RemovalStuck { last_error }
+            }
+            WriteOutcome::Stopped(activity) => activity,
+        }
+    }
+
+    async fn record_invariant_violation(
+        &self,
+        opctx: &OpContext,
+        log: &Logger,
+        request: &SledExpungeRequest,
+        reason: InvariantViolationReason,
+    ) -> SledExpungeRequestActivity {
+        let reason = reason.to_string();
+        let result = self
+            .datastore
+            .sled_expunge_request_record_invariant_violation(
+                opctx,
+                request,
+                reason.clone(),
+            )
+            .await;
+        match WriteOutcome::new(log, "recording an invariant violation", result)
+        {
+            WriteOutcome::Updated => {
+                error!(
+                    log,
+                    "sled expunge request cannot complete due to an invariant \
+                     violation";
+                    "reason" => &reason,
+                );
+                SledExpungeRequestActivity::InvariantViolation { reason }
+            }
+            WriteOutcome::Stopped(activity) => activity,
+        }
+    }
+}
+
+impl BackgroundTask for SledExpunge {
+    fn activate<'a>(
+        &'a mut self,
+        opctx: &'a OpContext,
+    ) -> BoxFuture<'a, serde_json::Value> {
+        Box::pin(async {
+            let status =
+                self.actually_activate(opctx, now_db_precision()).await;
+            match serde_json::to_value(status) {
+                Ok(val) => val,
+                Err(err) => {
+                    json!({ "error": format!("failed to serialize status: {err}") })
+                }
+            }
+        })
+    }
+}
+
+fn request_log(log: &Logger, request: &SledExpungeRequest) -> Logger {
+    log.new(o!(
+        "sled_expunge_request_id" => request.id.to_string(),
+        "sled_id" => request.sled_id.to_string(),
+        "tq_epoch" => request.tq_epoch.0,
+        "state" => request.state.kind().to_string(),
+    ))
+}
+
+/// The result of a compare-and-swap write to the database.
+enum WriteOutcome {
+    /// The row was updated successfully.
+    Updated,
+    /// The row was not updated, either because it was stale or due to a
+    /// miscellaneous error like a database error.
+    Stopped(SledExpungeRequestActivity),
+}
+
+impl WriteOutcome {
+    fn new(
+        log: &Logger,
+        operation: &str,
+        result: Result<SledExpungeRequestUpdateOutcome, Error>,
+    ) -> Self {
+        match result {
+            Ok(SledExpungeRequestUpdateOutcome::Updated { request: _ }) => {
+                Self::Updated
+            }
+            Ok(SledExpungeRequestUpdateOutcome::Stale { current }) => {
+                Self::Stopped(stale_activity(log, operation, &current))
+            }
+            Err(error) => {
+                Self::Stopped(operation_failed_activity(log, operation, &error))
+            }
+        }
+    }
+}
+
+fn stale_activity(
+    log: &Logger,
+    operation: &str,
+    current: &SledExpungeRequest,
+) -> SledExpungeRequestActivity {
+    info!(
+        log,
+        "sled expunge request changed concurrently; leaving it to the next \
+         activation";
+        "operation" => operation,
+        "current_state" => %current.state.kind(),
+    );
+    SledExpungeRequestActivity::Stale { current_state: current.state.kind() }
+}
+
+/// Logs an operation that failed due to a temporary error and reports it in the
+/// task's status.
+///
+/// This is unrelated to the operator-facing `last_error`.
+fn operation_failed_activity(
+    log: &Logger,
+    operation: &str,
+    error: &Error,
+) -> SledExpungeRequestActivity {
+    if error.retryable() {
+        warn!(
+            log,
+            "sled expunge request operation failed";
+            "operation" => operation,
+            error,
+        );
+    } else {
+        error!(
+            log,
+            "sled expunge request operation failed";
+            "operation" => operation,
+            error,
+        );
+    }
+    SledExpungeRequestActivity::OperationFailed {
+        error: format!("{operation}: {}", InlineErrorChain::new(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeDelta;
+    use iddqd::id_ord_map;
+    use itertools::Itertools;
+    use nexus_auth::authz;
+    use nexus_db_queries::db::pub_test_utils::TestDatabase;
+    use nexus_db_queries::db::pub_test_utils::helpers::create_hw_baseboard_ids;
+    use nexus_db_queries::db::pub_test_utils::helpers::insert_sled_for_baseboard;
+    use nexus_db_queries::db::pub_test_utils::sled_expunge_request::TestSledExpungeRequest;
+    use nexus_db_queries::db::pub_test_utils::sled_expunge_request::backdate_sled_expunge_request;
+    use nexus_db_queries::db::pub_test_utils::trust_quorum::TEST_TQ_ABORT_REASON;
+    use nexus_db_queries::db::pub_test_utils::trust_quorum::TrustQuorumConfigDriver;
+    use nexus_sled_expunge::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
+    use nexus_types::sled_expunge::SledExpungeRequestState;
+    use nexus_types::trust_quorum::SledTqRemovalStatus;
+    use omicron_test_utils::dev;
+    use omicron_uuid_kinds::RackUuid;
+    use omicron_uuid_kinds::SledUuid;
+    use sled_hardware_types::BaseboardId;
+    use std::collections::BTreeSet;
+    use trust_quorum_types::membership::TrustQuorumMembers;
+    use trust_quorum_types::types::Epoch;
+
+    // --- Shared helpers ---
+
+    /// Simulation of a rack whose committed epoch 1 trust quorum has five
+    /// members.
+    struct TestRack {
+        rack_id: RackUuid,
+        members: BTreeSet<BaseboardId>,
+        target: BaseboardId,
+        sled_id: SledUuid,
+    }
+
+    impl TestRack {
+        async fn new(db: &TestDatabase) -> Self {
+            let (opctx, datastore) = (db.opctx(), db.datastore());
+            let hw_ids = create_hw_baseboard_ids(db, 5).await;
+            let rack_id = RackUuid::new_v4();
+            let target_hw = hw_ids.last().expect("at least one baseboard");
+            let sled_id =
+                insert_sled_for_baseboard(datastore, rack_id, target_hw).await;
+            insert_sled_for_baseboard(datastore, rack_id, &hw_ids[0]).await;
+
+            let members: BTreeSet<BaseboardId> =
+                hw_ids.iter().cloned().map(BaseboardId::from).collect();
+            let conn = datastore
+                .pool_connection_for_tests()
+                .await
+                .expect("got a database connection");
+            DataStore::tq_insert_rss_config_after_handoff(
+                opctx,
+                &conn,
+                authz::TrustQuorumConfig::for_rack_id(rack_id),
+                TrustQuorumMembers::new(members.clone())
+                    .expect("test membership is within the size bounds"),
+                BaseboardId::from(hw_ids[0].clone()),
+            )
+            .await
+            .expect("inserted the epoch 1 trust quorum config");
+
+            Self {
+                rack_id,
+                members,
+                target: BaseboardId::from(target_hw.clone()),
+                sled_id,
+            }
+        }
+
+        fn members_without(
+            &self,
+            removed: &[&BaseboardId],
+        ) -> BTreeSet<BaseboardId> {
+            self.members
+                .iter()
+                .filter(|member| !removed.contains(member))
+                .cloned()
+                .collect()
+        }
+
+        fn tq<'a>(&self, db: &'a TestDatabase) -> TrustQuorumConfigDriver<'a> {
+            TrustQuorumConfigDriver {
+                opctx: db.opctx(),
+                datastore: db.datastore(),
+                rack_id: self.rack_id,
+            }
+        }
+
+        async fn propose_removal(&self, db: &TestDatabase) {
+            self.tq(db)
+                .propose(2, 1, &self.members_without(&[&self.target]))
+                .await;
+        }
+
+        async fn insert_request(
+            &self,
+            db: &TestDatabase,
+            tq_epoch: u64,
+            state: SledExpungeRequestStateKind,
+        ) -> SledExpungeRequest {
+            TestSledExpungeRequest {
+                rack_id: self.rack_id,
+                sled_id: self.sled_id,
+                ..TestSledExpungeRequest::new(Epoch(tq_epoch), state)
+            }
+            .insert(db.datastore(), &self.target)
+            .await
+        }
+    }
+
+    async fn assert_aborted(db: &TestDatabase, last_read: &SledExpungeRequest) {
+        let aborted = db
+            .datastore()
+            .sled_expunge_request_get(db.opctx(), last_read.id)
+            .await
+            .expect("read the sled expunge request");
+        assert_eq!(
+            aborted,
+            SledExpungeRequest {
+                state: SledExpungeRequestState::Aborted {
+                    cubby: last_read.state.recorded_cubby(),
+                    reason: TEST_TQ_ABORT_REASON.to_string(),
+                },
+                time_modified: aborted.time_modified,
+                time_state_updated: aborted.time_modified,
+                generation: last_read.generation.next(),
+                ..last_read.clone()
+            },
+        );
+    }
+
+    // --- Trust quorum step ---
+
+    #[tokio::test]
+    async fn test_sled_expunge_stuck_preparing_sets_last_error() {
+        let logctx = dev::test_setup_log(
+            "test_sled_expunge_stuck_preparing_sets_last_error",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let mut task = SledExpunge::new(db.datastore().clone());
+        let rack = TestRack::new(&db).await;
+        rack.propose_removal(&db).await;
+        let inserted = rack
+            .insert_request(
+                &db,
+                2,
+                SledExpungeRequestStateKind::WaitingForTrustQuorum,
+            )
+            .await;
+        let request =
+            backdate_sled_expunge_request(db.datastore(), &inserted).await;
+        let threshold_at =
+            request.time_created + REMOVAL_PREPARING_ATTENTION_THRESHOLD;
+
+        assert_eq!(
+            task.actually_activate(
+                db.opctx(),
+                threshold_at - TimeDelta::microseconds(1),
+            )
+            .await,
+            SledExpungeStatus::Listed {
+                requests: id_ord_map! {
+                    SledExpungeRequestStatus::new(
+                        &request,
+                        SledExpungeRequestActivity::RemovalPreparing,
+                    ),
+                },
+            },
+        );
+        assert_eq!(
+            db.datastore()
+                .sled_expunge_request_get(db.opctx(), request.id)
+                .await
+                .expect("read the sled expunge request"),
+            request
+        );
+
+        let SledTqRemovalStatus::RemovalPreparing(preparing) =
+            SledTqRemovalStatus::from_removal_config(
+                &rack.tq(&db).config(2).await,
+            )
+            .expect("the removal configuration is a valid removal")
+        else {
+            panic!("the version 2 removal is preparing");
+        };
+        let stuck_text =
+            NeedsAttention::TqRemovalStuckPreparing(preparing).to_string();
+        assert_eq!(
+            task.actually_activate(db.opctx(), threshold_at).await,
+            SledExpungeStatus::Listed {
+                requests: id_ord_map! {
+                    SledExpungeRequestStatus::new(
+                        &request,
+                        SledExpungeRequestActivity::RemovalStuck {
+                            last_error: stuck_text.clone(),
+                        },
+                    ),
+                },
+            },
+        );
+        let stuck = db
+            .datastore()
+            .sled_expunge_request_get(db.opctx(), request.id)
+            .await
+            .expect("read the sled expunge request");
+        assert_eq!(
+            stuck,
+            SledExpungeRequest {
+                state: SledExpungeRequestState::WaitingForTrustQuorum {
+                    cubby: request.state.recorded_cubby(),
+                    last_error: Some(stuck_text.clone()),
+                },
+                time_modified: stuck.time_modified,
+                generation: request.generation.next(),
+                ..request.clone()
+            },
+        );
+        assert!(stuck.time_modified > request.time_modified);
+
+        // Run the activation again at `threshold_at`. The request is still
+        // stuck, which shows that its age is measured from `time_created`.
+        assert_eq!(
+            task.actually_activate(db.opctx(), threshold_at).await,
+            SledExpungeStatus::Listed {
+                requests: id_ord_map! {
+                    SledExpungeRequestStatus::new(
+                        &stuck,
+                        SledExpungeRequestActivity::RemovalStuck {
+                            last_error: stuck_text,
+                        },
+                    ),
+                },
+            },
+        );
+        assert_eq!(
+            db.datastore()
+                .sled_expunge_request_get(db.opctx(), request.id)
+                .await
+                .expect("read the sled expunge request"),
+            stuck
+        );
+
+        // Now simulate the operator following the `last_error` advice and
+        // aborting the TQ reconfiguration.
+        rack.tq(&db).abort(2).await;
+        assert_eq!(
+            task.actually_activate(db.opctx(), threshold_at).await,
+            SledExpungeStatus::Listed {
+                requests: id_ord_map! {
+                    SledExpungeRequestStatus::new(
+                        &stuck,
+                        SledExpungeRequestActivity::Aborted {
+                            reason: TEST_TQ_ABORT_REASON.to_string(),
+                        },
+                    ),
+                },
+            },
+        );
+        assert_aborted(&db, &stuck).await;
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// Test for a stale row (another Nexus already advanced the request).
+    #[tokio::test]
+    async fn test_sled_expunge_stale_row() {
+        let logctx = dev::test_setup_log("test_sled_expunge_stale_row");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let task = SledExpunge::new(db.datastore().clone());
+
+        let rack = TestRack::new(&db).await;
+        rack.propose_removal(&db).await;
+        rack.tq(&db).ack_all_prepares(2).await;
+        let stale = rack
+            .insert_request(
+                &db,
+                2,
+                SledExpungeRequestStateKind::WaitingForTrustQuorum,
+            )
+            .await;
+        let advanced = db
+            .datastore()
+            .sled_expunge_request_to_powering_off(db.opctx(), &stale)
+            .await
+            .expect("advanced the request as another Nexus");
+        let SledExpungeRequestUpdateOutcome::Updated { request: advanced_row } =
+            advanced
+        else {
+            panic!("another Nexus advanced the request: {advanced:?}");
+        };
+        assert_eq!(
+            task.run_passes(
+                db.opctx(),
+                vec![stale.clone()],
+                now_db_precision()
+            )
+            .await
+            .into_iter()
+            .exactly_one()
+            .expect("one listed request yields one status"),
+            SledExpungeRequestStatus::new(
+                &stale,
+                SledExpungeRequestActivity::Stale {
+                    current_state: SledExpungeRequestStateKind::PoweringOff,
+                },
+            ),
+        );
+        assert_eq!(
+            db.datastore()
+                .sled_expunge_request_get(db.opctx(), stale.id)
+                .await
+                .expect("read the sled expunge request"),
+            advanced_row
+        );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    // --- Whole activations ---
+
+    #[tokio::test]
+    async fn test_sled_expunge_drives_requests_independently() {
+        let logctx = dev::test_setup_log(
+            "test_sled_expunge_drives_requests_independently",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let mut task = SledExpunge::new(db.datastore().clone());
+        let mut expected = IdOrdMap::new();
+
+        let removed = TestRack::new(&db).await;
+        removed.propose_removal(&db).await;
+        removed.tq(&db).ack_all_prepares(2).await;
+        let removed_request = removed
+            .insert_request(
+                &db,
+                2,
+                SledExpungeRequestStateKind::WaitingForTrustQuorum,
+            )
+            .await;
+        expected
+            .insert_unique(SledExpungeRequestStatus::new(
+                &removed_request,
+                SledExpungeRequestActivity::AdvancedToPoweringOff,
+            ))
+            .expect("request IDs are unique");
+
+        let not_driven = TestRack::new(&db).await;
+        let not_driven_request = not_driven
+            .insert_request(&db, 2, SledExpungeRequestStateKind::PoweringOff)
+            .await;
+        expected
+            .insert_unique(SledExpungeRequestStatus::new(
+                &not_driven_request,
+                SledExpungeRequestActivity::Unimplemented,
+            ))
+            .expect("request IDs are unique");
+
+        let missing_config = TestRack::new(&db).await;
+        let missing_config_request = missing_config
+            .insert_request(
+                &db,
+                9,
+                SledExpungeRequestStateKind::WaitingForTrustQuorum,
+            )
+            .await;
+        expected
+            .insert_unique(SledExpungeRequestStatus::new(
+                &missing_config_request,
+                SledExpungeRequestActivity::InvariantViolation {
+                    reason: InvariantViolationReason::TqRemovalConfigMissing {
+                        tq_epoch: Epoch(9),
+                    }
+                    .to_string(),
+                },
+            ))
+            .expect("request IDs are unique");
+
+        assert_eq!(
+            task.actually_activate(db.opctx(), now_db_precision()).await,
+            SledExpungeStatus::Listed { requests: expected },
+        );
+        let advanced = db
+            .datastore()
+            .sled_expunge_request_get(db.opctx(), removed_request.id)
+            .await
+            .expect("read the sled expunge request");
+        assert_eq!(
+            advanced,
+            SledExpungeRequest {
+                state: SledExpungeRequestState::PoweringOff {
+                    cubby: removed_request.state.recorded_cubby(),
+                    last_error: None,
+                },
+                time_modified: advanced.time_modified,
+                time_state_updated: advanced.time_modified,
+                generation: removed_request.generation.next(),
+                ..removed_request.clone()
+            },
+        );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+}
