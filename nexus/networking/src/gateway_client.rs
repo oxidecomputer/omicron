@@ -368,7 +368,7 @@ impl iddqd::IdOrdItem for UnknownGateway {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpReading {
     /// The baseboard ID.
-    pub baseboard_id: BaseboardId.
+    pub baseboard_id: BaseboardId,
     /// Power information.
     pub power_state: PowerState,
 }
