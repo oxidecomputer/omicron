@@ -8626,6 +8626,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-sled-expunge"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "expectorate",
+ "nexus-types",
+ "omicron-uuid-kinds",
+ "omicron-workspace-hack",
+ "sled-hardware-types",
+ "swrite",
+ "trust-quorum-types",
+]
+
+[[package]]
 name = "nexus-switch-config"
 version = "0.1.0"
 dependencies = [
@@ -9842,6 +9856,7 @@ dependencies = [
  "nexus-reconfigurator-preparation",
  "nexus-reconfigurator-rendezvous",
  "nexus-saga-recovery",
+ "nexus-sled-expunge",
  "nexus-switch-config",
  "nexus-switch-config-preparation",
  "nexus-test-interface",
