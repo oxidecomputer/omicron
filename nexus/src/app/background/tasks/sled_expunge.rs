@@ -216,11 +216,8 @@ impl SledExpunge {
                     .datastore
                     .sled_expunge_request_to_powering_off(opctx, request)
                     .await;
-                let outcome = WriteOutcome::new(
-                    log,
-                    "advancing to powering_off",
-                    result,
-                );
+                let outcome =
+                    WriteOutcome::new(log, "advancing to powering_off", result);
                 match outcome {
                     WriteOutcome::Updated => {
                         info!(
