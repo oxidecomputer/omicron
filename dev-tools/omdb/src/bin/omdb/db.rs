@@ -7625,8 +7625,7 @@ async fn cmd_db_inventory_physical_disks(
         inv_collection_id: Uuid,
         sled_id: Uuid,
         pcie_slot: i64,
-        #[tabled(display_with = "display_option_blank")]
-        location: Option<String>,
+        location: String,
         vendor: String,
         model: String,
         serial: String,

@@ -4925,9 +4925,10 @@ CREATE TABLE IF NOT EXISTS omicron.public.inv_physical_disk (
     variant omicron.public.physical_disk_kind NOT NULL,
 
     -- Where the disk sits in the chassis, as labelled by the sled's hardware
-    -- topology (e.g. "N5" for a U.2 bay, "M.2 East" for a boot device). NULL
-    -- if the sled did not report one.
-    location STRING(63),
+    -- topology (e.g. "N5" for a U.2 bay, "M.2 East" for a boot device).
+    -- "unknown" in rows written before sleds reported a location for every
+    -- disk.
+    location STRING(63) NOT NULL,
 
     -- PK consisting of:
     -- - Which collection this was
@@ -10652,7 +10653,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '329.0.0', NULL)
+    (TRUE, NOW(), NOW(), '330.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;

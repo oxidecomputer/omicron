@@ -2749,7 +2749,10 @@ pub struct InvPhysicalDisk {
     pub serial: String,
     pub variant: PhysicalDiskKind,
     /// The location of the disk in the chassis, as identified by libtopo.
-    pub location: Option<String>,
+    ///
+    /// Rows written before sleds reported a location for every disk hold
+    /// "unknown".
+    pub location: String,
 }
 
 impl InvPhysicalDisk {
