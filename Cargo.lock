@@ -10964,6 +10964,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d211803b9b6b570f68772237e415a029d5a50c65d382910b879fb19d3271f94d"
 
 [[package]]
+name = "oxdisk"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "camino",
+ "chrono",
+ "clap",
+ "expectorate",
+ "iddqd",
+ "omicron-workspace-hack",
+ "serde",
+ "serde_json",
+ "sigpipe",
+ "sled-agent-types",
+ "sled-hardware",
+ "slog",
+ "slog-term",
+ "tabled 0.15.0",
+]
+
+[[package]]
 name = "oxide-client"
 version = "0.1.0"
 dependencies = [

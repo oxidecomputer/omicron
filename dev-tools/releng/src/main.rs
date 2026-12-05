@@ -63,10 +63,11 @@ enum InstallMethod {
 }
 
 /// Packages to install or bundle in the host OS image.
-const HOST_IMAGE_PACKAGES: [(&PackageName, InstallMethod); 8] = [
+const HOST_IMAGE_PACKAGES: [(&PackageName, InstallMethod); 9] = [
     (&PackageName::new_const("mg-ddm-gz"), InstallMethod::Install),
     (&PackageName::new_const("omicron-sled-agent"), InstallMethod::Install),
     (&PackageName::new_const("overlay"), InstallMethod::Bundle),
+    (&PackageName::new_const("oxdisk"), InstallMethod::Install),
     (&PackageName::new_const("oxlog"), InstallMethod::Install),
     (&PackageName::new_const("propolis-server"), InstallMethod::Bundle),
     (&PackageName::new_const("pumpkind-gz"), InstallMethod::Install),
@@ -1289,8 +1290,8 @@ async fn host_add_root_profile(host_proto_root: Utf8PathBuf) -> Result<()> {
     fs::create_dir_all(&host_proto_root).await?;
     fs::write(
         host_proto_root.join(".profile"),
-        "# Add opteadm, ddadm, oxlog to PATH\n\
-        export PATH=$PATH:/opt/oxide/opte/bin:/opt/oxide/mg-ddm:/opt/oxide/oxlog\n",
+        "# Add opteadm, ddadm, oxdisk, oxlog to PATH\n\
+        export PATH=$PATH:/opt/oxide/opte/bin:/opt/oxide/mg-ddm:/opt/oxide/oxdisk:/opt/oxide/oxlog\n",
     ).await?;
     Ok(())
 }

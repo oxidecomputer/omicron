@@ -5,6 +5,7 @@
 use crate::DiskFirmware;
 use crate::DiskHealthMap;
 use crate::DiskHealthReading;
+use crate::DiskScan;
 use crate::ExternalDisks;
 use crate::HardwareView;
 use crate::TofinoSnapshot;
@@ -158,26 +159,9 @@ impl HardwareSnapshot {
         let mut device_info =
             DevInfo::new_force_load().map_err(Error::DevInfo)?;
 
-        let mut node_walker = device_info.walk_node();
-
         // First, check the root node. If we aren't running on an Oxide sled,
         // bail.
-        let Some(root) =
-            node_walker.next().transpose().map_err(Error::DevInfo)?
-        else {
-            return Err(Error::DevInfo(anyhow::anyhow!(
-                "No nodes in device tree"
-            )));
-        };
-        let root_node = root.node_name();
-        let Some(sled_type) = OxideSled::try_from_root_node_name(&root_node)
-        else {
-            return Err(Error::NotAnOxideSled(root_node));
-        };
-
-        let properties = find_properties(&root, ["boot-storage-unit"])?;
-        let boot_storage_unit =
-            BootStorageUnit::try_from(i64_from_property(&properties[0])?)?;
+        let (sled_type, boot_storage_unit) = read_root_node(&mut device_info)?;
 
         // Monitor for the Tofino device and driver.
         let tofino = get_tofino_snapshot(log, &mut device_info);
@@ -226,6 +210,51 @@ impl HardwareSnapshot {
 
         Ok(Self { tofino, bays })
     }
+}
+
+/// Reads the sled's type and the boot storage unit it booted from, from the
+/// root node of the device tree.
+///
+/// Returns `Error::NotAnOxideSled` if the root node is not an Oxide sled's.
+fn read_root_node(
+    device_info: &mut DevInfo,
+) -> Result<(OxideSled, BootStorageUnit), Error> {
+    let mut node_walker = device_info.walk_node();
+    let Some(root) = node_walker.next().transpose().map_err(Error::DevInfo)?
+    else {
+        return Err(Error::DevInfo(anyhow::anyhow!("No nodes in device tree")));
+    };
+    let root_node = root.node_name();
+    let Some(sled_type) = OxideSled::try_from_root_node_name(&root_node) else {
+        return Err(Error::NotAnOxideSled(root_node));
+    };
+
+    let properties = find_properties(&root, ["boot-storage-unit"])?;
+    let boot_storage_unit =
+        BootStorageUnit::try_from(i64_from_property(&properties[0])?)?;
+    Ok((sled_type, boot_storage_unit))
+}
+
+/// Reads the sled's disk bays once, from the hardware topology and libnvme.
+///
+/// The result is what a [`HardwareManager`] reports after its first poll of
+/// a sled with physical disks. Nothing here depends on a running sled-agent.
+///
+/// Fails if the host is not an Oxide sled, or if the bays could not be read
+/// at all. A problem with a single bay is reported in that bay's
+/// [`DiskBayOccupant`].
+pub fn scan_disks(log: &Logger) -> anyhow::Result<DiskScan> {
+    let mut device_info = DevInfo::new_force_load().map_err(Error::DevInfo)?;
+    let (sled_type, boot_storage_unit) = read_root_node(&mut device_info)?;
+
+    let topo_hdl = TopoHdl::open().map_err(topo::TopoError::from)?;
+    let topo_snap = topo_hdl.snapshot().map_err(topo::TopoError::from)?;
+    let polled = poll_bays(log, &topo_snap, sled_type, boot_storage_unit)?;
+
+    // There is no previous view to merge with.
+    let (disks, bays, health) =
+        resolve_bays(log, Ok(polled), &IdOrdMap::new(), &HashMap::new());
+    Ok(DiskScan { bays, disks, health })
 }
 
 impl HardwareView {

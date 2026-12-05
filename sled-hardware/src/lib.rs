@@ -45,6 +45,17 @@ pub mod underlay;
 /// other.
 pub type DiskHealthMap = HashMap<DiskIdentity, DiskHealthReading>;
 
+/// What a single read of the sled's disk bays found. See [`scan_disks`].
+#[derive(Clone, Debug)]
+pub struct DiskScan {
+    /// Every bay of the chassis, and what occupies it.
+    pub bays: IdOrdMap<DiskBay>,
+    /// The usable disks among the bays' occupants.
+    pub disks: HashMap<DiskIdentity, UnparsedDisk>,
+    /// What was read from each disk's NVMe controller.
+    pub health: DiskHealthMap,
+}
+
 /// Failure while probing for switch hardware at startup.
 #[derive(Debug, thiserror::Error)]
 pub enum SwitchDetectError {

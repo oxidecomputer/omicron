@@ -987,6 +987,14 @@ source.rust.release = true
 output.type = "zone"
 output.intermediate_only = true
 
+[package.oxdisk]
+service_name = "oxdisk"
+only_for_targets.image = "standard"
+source.type = "local"
+source.rust.binary_names = ["oxdisk"]
+source.rust.release = true
+output.type = "tarball"
+
 [package.oxlog]
 service_name = "oxlog"
 only_for_targets.image = "standard"

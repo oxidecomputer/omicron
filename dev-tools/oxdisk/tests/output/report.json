@@ -1,0 +1,278 @@
+{
+  "bays": [
+    {
+      "location": "M.2 East",
+      "kind": "m2",
+      "state": "disk",
+      "disk": {
+        "vendor": "fake-vendor",
+        "model": "fake-model",
+        "serial": "fake-serial-boot",
+        "is_boot_disk": true,
+        "pcie_slot": 0,
+        "devfs_path": "/devices/fake/fake-serial-boot",
+        "dev_path": "/dev/dsk/fake-fake-serial-boot",
+        "active_firmware_version": "fake-fw-new",
+        "firmware": {
+          "active_slot": 2,
+          "next_active_slot": 1,
+          "slot1_read_only": true,
+          "number_of_slots": 2,
+          "slot_firmware_versions": [
+            "fake-fw-old",
+            "fake-fw-new"
+          ]
+        },
+        "health": {
+          "status": "read",
+          "log_page": {
+            "time_collected": "2000-01-02T03:04:05Z",
+            "critical_warnings": {
+              "available_spare_low": false,
+              "temperature": false,
+              "reliability_degraded": false,
+              "read_only": false,
+              "volatile_memory_backup_failed": null,
+              "persistent_memory_region_read_only": null,
+              "indeterminate_personality_state": null
+            },
+            "endurance_group_warnings": null,
+            "temperature_kelvin": null,
+            "available_spare_percent": 100,
+            "available_spare_threshold_percent": 10,
+            "life_used_percent": 0,
+            "data_read_bytes": 0,
+            "data_written_bytes": 0,
+            "host_read_commands": 0,
+            "host_write_commands": 0,
+            "controller_busy_minutes": 0,
+            "power_cycles": 0,
+            "power_on_hours": 0,
+            "unsafe_shutdowns": 0,
+            "media_errors": 0,
+            "error_log_entries": 0,
+            "warning_temperature_minutes": null,
+            "critical_temperature_minutes": null,
+            "temperature_sensors_kelvin": [
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null
+            ],
+            "thermal_management": null
+          }
+        }
+      }
+    },
+    {
+      "location": "M.2 West",
+      "kind": "m2",
+      "state": "empty"
+    },
+    {
+      "location": "N0",
+      "kind": "u2",
+      "state": "disk",
+      "disk": {
+        "vendor": "fake-vendor",
+        "model": "fake-model",
+        "serial": "fake-serial-unhealthy",
+        "is_boot_disk": false,
+        "pcie_slot": 0,
+        "devfs_path": "/devices/fake/fake-serial-unhealthy",
+        "dev_path": "/dev/dsk/fake-fake-serial-unhealthy",
+        "active_firmware_version": "fake-fw",
+        "firmware": {
+          "active_slot": 1,
+          "next_active_slot": null,
+          "slot1_read_only": false,
+          "number_of_slots": 3,
+          "slot_firmware_versions": [
+            "fake-fw",
+            null,
+            null
+          ]
+        },
+        "health": {
+          "status": "read",
+          "log_page": {
+            "time_collected": "2000-01-02T03:04:05Z",
+            "critical_warnings": {
+              "available_spare_low": true,
+              "temperature": true,
+              "reliability_degraded": true,
+              "read_only": true,
+              "volatile_memory_backup_failed": true,
+              "persistent_memory_region_read_only": true,
+              "indeterminate_personality_state": true
+            },
+            "endurance_group_warnings": {
+              "available_spare_low": true,
+              "reliability_degraded": true,
+              "read_only": true
+            },
+            "temperature_kelvin": 373,
+            "available_spare_percent": 1,
+            "available_spare_threshold_percent": 10,
+            "life_used_percent": 101,
+            "data_read_bytes": 1111,
+            "data_written_bytes": 2222,
+            "host_read_commands": 3333,
+            "host_write_commands": 4444,
+            "controller_busy_minutes": 5555,
+            "power_cycles": 6666,
+            "power_on_hours": 7777,
+            "unsafe_shutdowns": 8888,
+            "media_errors": 9999,
+            "error_log_entries": 18446744073709551615,
+            "warning_temperature_minutes": 11,
+            "critical_temperature_minutes": 22,
+            "temperature_sensors_kelvin": [
+              371,
+              372,
+              null,
+              null,
+              null,
+              null,
+              null,
+              378
+            ],
+            "thermal_management": {
+              "temp1_transitions": 1,
+              "temp2_transitions": 2,
+              "temp1_seconds": 3,
+              "temp2_seconds": 4
+            }
+          }
+        }
+      }
+    },
+    {
+      "location": "N1",
+      "kind": "u2",
+      "state": "disk",
+      "disk": {
+        "vendor": "fake-vendor",
+        "model": "fake-model",
+        "serial": "fake-serial-read-failed",
+        "is_boot_disk": false,
+        "pcie_slot": 0,
+        "devfs_path": "/devices/fake/fake-serial-read-failed",
+        "dev_path": "/dev/dsk/fake-fake-serial-read-failed",
+        "active_firmware_version": null,
+        "firmware": {
+          "active_slot": 1,
+          "next_active_slot": null,
+          "slot1_read_only": true,
+          "number_of_slots": 1,
+          "slot_firmware_versions": [
+            null
+          ]
+        },
+        "health": {
+          "status": "read_failed",
+          "message": "fake log page error"
+        }
+      }
+    },
+    {
+      "location": "N2",
+      "kind": "u2",
+      "state": "disk",
+      "disk": {
+        "vendor": "fake-vendor",
+        "model": "fake-model",
+        "serial": "fake-serial-no-health",
+        "is_boot_disk": false,
+        "pcie_slot": 0,
+        "devfs_path": "/devices/fake/fake-serial-no-health",
+        "dev_path": "/dev/dsk/fake-fake-serial-no-health",
+        "active_firmware_version": null,
+        "firmware": {
+          "active_slot": 1,
+          "next_active_slot": null,
+          "slot1_read_only": true,
+          "number_of_slots": 1,
+          "slot_firmware_versions": [
+            null
+          ]
+        },
+        "health": {
+          "status": "read_failed",
+          "message": "the scan did not read this disk's health"
+        }
+      }
+    },
+    {
+      "location": "N3",
+      "kind": "u2",
+      "state": "empty"
+    },
+    {
+      "location": "N4",
+      "kind": "u2",
+      "state": "unusable",
+      "unusable": {
+        "kind": "no_driver",
+        "devfs_path": "/devices/fake/unusable/N4"
+      }
+    },
+    {
+      "location": "N5",
+      "kind": "u2",
+      "state": "unusable",
+      "unusable": {
+        "kind": "not_nvme",
+        "driver": "fake-driver",
+        "devfs_path": "/devices/fake/unusable/N5"
+      }
+    },
+    {
+      "location": "N6",
+      "kind": "u2",
+      "state": "unusable",
+      "unusable": {
+        "kind": "no_usable_namespace",
+        "devfs_path": "/devices/fake/unusable/N6"
+      }
+    },
+    {
+      "location": "N7",
+      "kind": "u2",
+      "state": "unusable",
+      "unusable": {
+        "kind": "multiple_namespaces",
+        "count": 2,
+        "devfs_path": "/devices/fake/unusable/N7"
+      }
+    },
+    {
+      "location": "N8",
+      "kind": "u2",
+      "state": "unusable",
+      "unusable": {
+        "kind": "duplicate_identity",
+        "identity": {
+          "vendor": "fake-vendor",
+          "model": "fake-model",
+          "serial": "fake-serial-unhealthy"
+        },
+        "kept_in": "N0",
+        "devfs_path": null
+      }
+    },
+    {
+      "location": "N9",
+      "kind": "u2",
+      "state": "unreadable",
+      "unreadable": {
+        "driver": "nvme",
+        "error": "fake bay error"
+      }
+    }
+  ]
+}

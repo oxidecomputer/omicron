@@ -7,12 +7,13 @@
 use crate::DiskLocation;
 use crate::UnparsedDisk;
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 use sled_agent_types::inventory::NvmeHealth;
 use sled_agent_types::inventory::NvmeHealthError;
 
 /// The Critical Warning field of an NVMe SMART / Health Information log
 /// page. Each is `true` if that warning is raised.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct NvmeCriticalWarnings {
     /// Available spare capacity has fallen below the threshold.
     pub available_spare_low: bool,
@@ -36,7 +37,7 @@ pub struct NvmeCriticalWarnings {
 /// The Endurance Group Critical Warning Summary field of an NVMe SMART /
 /// Health Information log page. Each is `true` if that warning is raised for
 /// one or more Endurance Groups.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct NvmeEnduranceGroupWarnings {
     /// Available spare capacity has fallen below the threshold.
     pub available_spare_low: bool,
@@ -48,7 +49,7 @@ pub struct NvmeEnduranceGroupWarnings {
 
 /// The thermal management statistics of an NVMe SMART / Health Information
 /// log page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct NvmeThermalManagement {
     /// Transitions into thermal management temperature 1.
     pub temp1_transitions: u32,
@@ -65,7 +66,7 @@ pub struct NvmeThermalManagement {
 ///
 /// The controller reports its counters as 128-bit values. A count too large
 /// for a `u64` is recorded as `u64::MAX`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NvmeHealthLogPage {
     /// When sled-agent read this log page from the controller.
     pub time_collected: DateTime<Utc>,
