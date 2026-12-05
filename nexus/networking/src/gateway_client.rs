@@ -4,6 +4,8 @@
 
 use gateway_types::component::SpIdentifier;
 use gateway_types::component::SpType;
+use iddqd::IdHashMap;
+use iddqd::IdOrdMap;
 use omicron_common::backoff::{self, BackoffError};
 use omicron_common::http_client::internal_http_client;
 use omicron_uuid_kinds::RackUuid;
@@ -129,6 +131,24 @@ impl GatewayClient {
     }
 }
 
+impl iddqd::IdOrdItem for GatewayClient {
+    type Key<'k> = &'k SocketAddrV6;
+    fn key(&self) -> Self::Key<'_> {
+        &self.addr
+    }
+
+    iddqd::id_upcast!();
+}
+
+impl iddqd::IdHashItem for GatewayClient {
+    type Key<'k> = &'k SocketAddrV6;
+    fn key(&self) -> Self::Key<'_> {
+        &self.addr
+    }
+
+    iddqd::id_upcast!();
+}
+
 pub fn local_switch_slot(
     id: &SpIdentifier,
 ) -> Result<SwitchSlot, LocalSwitchSlotError> {
@@ -161,8 +181,8 @@ pub enum LocalSwitchSlotError {
 /// A map of [`RackUuid`]s to [`GatewayClient`]s.
 #[derive(Debug)]
 pub struct GatewaysByRack {
-    by_rack: iddqd::IdHashMap<RackGateways>,
-    unknown: Vec<(GatewayClient, RackIdError)>,
+    by_rack: IdHashMap<RackGateways>,
+    unknown: IdOrdMap<UnknownGateway>,
 }
 
 impl GatewaysByRack {
@@ -170,15 +190,20 @@ impl GatewaysByRack {
         log: &Logger,
         resolver: &internal_dns_resolver::Resolver,
     ) -> Result<Self, anyhow::Error> {
-        let gateways =
-            GatewayClient::resolve_all_gateways(log, resolver).await?;
+        let gateways = GatewayClient::resolve_all_gateways(log, resolver)
+            .await?
+            // The DNS resolution may have returned the same gateway address
+            // multiple times, so de-duplicate them now.
+            .collect::<IdHashMap<_>>();
 
         // Now that we've resolved all the gateways, ask them what racks they
         // are part of. We'll do this in parallel, with a concurrency limit. The
         // default limit from `ParallelTaskSet` ought to be plenty.
         let mut tasks = ParallelTaskSet::new();
-        let mut this =
-            Self { by_rack: iddqd::IdHashMap::default(), unknown: Vec::new() };
+        let mut this = Self {
+            by_rack: IdHashMap::default(),
+            unknown: IdOrdMap::default(),
+        };
         for gateway in gateways {
             let log = log.clone();
             let joined = tasks
@@ -214,6 +239,10 @@ impl GatewaysByRack {
         Ok(this)
     }
 
+    /// Inserts the result of the attempt to discover the rack ID of a given
+    /// gateway client. Note that this function expects that multiple discovery
+    /// results are not inserted for the same gateway address, which is upheld
+    /// by `GatewaysByRack::resolve_all_gateways`.
     fn insert_discovery_result(
         &mut self,
         rack_id: Result<RackUuid, RackIdError>,
@@ -230,8 +259,11 @@ impl GatewaysByRack {
                     .gateways
                     .push(gateway);
             }
-            Err(e) => {
-                self.unknown.push((gateway, e));
+            Err(error) => {
+                self.unknown.insert_overwrite(UnknownGateway {
+                    client: gateway,
+                    error,
+                });
             }
         }
     }
@@ -273,7 +305,7 @@ impl GatewaysByRack {
     /// Borrows the set of resolved clients for which the rack ID is unknown,
     /// along with the last error encountered while trying to discover the rack
     /// ID.
-    pub fn unknown(&self) -> &[(GatewayClient, RackIdError)] {
+    pub fn unknown(&self) -> &IdOrdMap<UnknownGateway> {
         &self.unknown
     }
 }
@@ -289,6 +321,26 @@ impl iddqd::IdHashItem for RackGateways {
 
     fn key(&self) -> Self::Key<'_> {
         &self.rack_id
+    }
+
+    iddqd::id_upcast! {}
+}
+
+/// A gateway client for which the rack ID could not be determined.
+///
+/// [`UnknownGateway::error`] contains the last error encountered while trying
+/// to discover this gateway's rack ID.
+#[derive(Debug)]
+pub struct UnknownGateway {
+    pub client: GatewayClient,
+    pub error: RackIdError,
+}
+
+impl iddqd::IdOrdItem for UnknownGateway {
+    type Key<'k> = &'k SocketAddrV6;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.client.key()
     }
 
     iddqd::id_upcast! {}
