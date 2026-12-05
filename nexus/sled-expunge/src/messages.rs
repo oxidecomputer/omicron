@@ -4,7 +4,7 @@
 
 use crate::trust_quorum::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
 use nexus_types::internal_api::background::SledExpungePowerOffWait;
-use nexus_types::inventory::CubbyUnidentified;
+use nexus_types::sled_expunge::CubbyUnidentified;
 use nexus_types::sled_expunge::MgsPowerOffFailure;
 use nexus_types::trust_quorum::SledTqRemovalPreparing;
 use std::collections::BTreeSet;
@@ -101,6 +101,14 @@ fn write_power_off_wait(
             located: _,
             failed_attempts,
         } => {
+            // Dedup operator-facing failure text from each MGS. The goal is to
+            // find a balance between being informative to the operator and not
+            // overwhelming them with too much detail (so e.g. we don't provide
+            // MGS addresses). But it means that if both MGSes are down in the
+            // same way, we'd produce the same message twice, which is unhelpful.
+            //
+            // (We should feel free to iterate on this and other operator-facing
+            // messages.)
             let failures: BTreeSet<_> = failed_attempts
                 .iter()
                 .map(|attempt| power_off_failure_text(&attempt.failure))

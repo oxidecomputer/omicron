@@ -12,6 +12,7 @@ use chrono::Utc;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream;
+use gateway_types::component::SpType;
 use iddqd::IdOrdItem;
 use iddqd::IdOrdMap;
 use iddqd::id_upcast;
@@ -20,8 +21,10 @@ use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
 use nexus_db_queries::db::datastore::SledExpungeRequestUpdateOutcome;
 use nexus_db_queries::db::datastore::SledTqRemovalStatusOutcome;
+use nexus_networking::GatewaySpError;
 use nexus_networking::GatewaysByRack;
 use nexus_networking::RackGateways;
+use nexus_networking::UnknownGateway;
 use nexus_sled_expunge::AtRecordedCubby;
 use nexus_sled_expunge::InvariantViolationReason;
 use nexus_sled_expunge::MgsPowerOffAction;
@@ -38,6 +41,7 @@ use nexus_types::internal_api::background::SledExpungeRequestStatus;
 use nexus_types::internal_api::background::SledExpungeStatus;
 use nexus_types::internal_api::background::SledExpungeTaskOperation;
 use nexus_types::internal_api::background::SledPoweredDown;
+use nexus_types::sled_expunge::CubbyUnidentified;
 use nexus_types::sled_expunge::MgsPowerOffFailure;
 use nexus_types::sled_expunge::PowerOffAtSlotOutcome;
 use nexus_types::sled_expunge::SledExpungePowerOffOutcome;
@@ -821,21 +825,23 @@ impl MgsDiscovery {
         match GatewaysByRack::resolve_all_gateways(log, resolver).await {
             Ok(gateways) => {
                 let mut rack_id_unknown = IdOrdMap::new();
-                for (gateway, error) in gateways.unknown() {
+                for UnknownGateway { client, error } in gateways.unknown() {
                     rack_id_unknown
                         .insert_unique(SledExpungeMgsFailure {
-                            mgs: gateway.addr,
+                            mgs: client.addr,
                             error: InlineErrorChain::new(error).to_string(),
                         })
                         .expect(
-                            "resolve_all_gateways returns each MGS address once",
+                            "gateways.unknown() has the same key as \
+                             SledExpungeMgsFailure (the MGS address)",
                         );
                 }
                 let mut racks = IdOrdMap::new();
                 for rack in gateways.into_discovered() {
-                    racks
-                        .insert_unique(RackMgs { rack })
-                        .expect("GatewaysByRack holds each rack once");
+                    racks.insert_unique(RackMgs { rack }).expect(
+                        "gateways.into_discovered() has the same key as \
+                         RackMgs (the rack ID)",
+                    );
                 }
                 MgsDiscovery::Discovered { racks, rack_id_unknown }
             }
@@ -909,7 +915,7 @@ impl RackMgs {
             // because moving a sled inherently involves cutting its power
             // anyway, and at this point the trust quorum reconfiguration that
             // removes the sled is past `Preparing`.
-            let failure = match mgs.read_sled_cubby(log, slot).await {
+            let failure = match mgs.read_sp(SpType::Sled, slot).await {
                 Ok(baseboard) => match MgsPowerOffAction::for_baseboard(
                     target,
                     baseboard.baseboard_id,
@@ -961,22 +967,41 @@ impl RackMgs {
                                     },
                             })
                             .expect(
-                                "resolve_all_gateways returns each MGS address \
-                                 once",
+                                "GatewaysByRack holds each MGS address once",
                             );
                         return PowerOffAtSlotOutcome::NotPoweredOff {
                             failed_attempts,
                         };
                     }
                 },
-                Err(reason) => MgsPowerOffFailure::Unidentified { reason },
+                Err(error) => {
+                    match &error {
+                        GatewaySpError::SpUnreachable(_) => info!(
+                            log,
+                            "MGS could not reach the sled's SP";
+                            "mgs_addr" => %mgs.addr,
+                            "slot" => slot,
+                            "error" => %InlineErrorChain::new(&error),
+                        ),
+                        GatewaySpError::MgsRequestFailed(_) => warn!(
+                            log,
+                            "reading the sled's SP state through MGS failed";
+                            "mgs_addr" => %mgs.addr,
+                            "slot" => slot,
+                            "error" => %InlineErrorChain::new(&error),
+                        ),
+                    }
+                    MgsPowerOffFailure::Unidentified {
+                        reason: CubbyUnidentified::from(&error),
+                    }
+                }
             };
             failed_attempts
                 .insert_unique(SledExpungeMgsPowerOffFailure {
                     mgs: mgs.addr,
                     failure,
                 })
-                .expect("resolve_all_gateways returns each MGS address once");
+                .expect("GatewaysByRack holds each MGS address once");
         }
         PowerOffAtSlotOutcome::NotPoweredOff { failed_attempts }
     }
@@ -1055,7 +1080,6 @@ mod tests {
     use nexus_db_queries::db::pub_test_utils::trust_quorum::TrustQuorumConfigDriver;
     use nexus_networking::GatewayClient;
     use nexus_sled_expunge::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
-    use nexus_types::inventory::CubbyUnidentified;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
     use nexus_types::sled_expunge::SledExpungePowerOff;
     use nexus_types::sled_expunge::SledExpungeRecordedCubby;

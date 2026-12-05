@@ -7,7 +7,6 @@ use crate::external_api::sled::SledPolicy;
 use crate::external_api::sled::SledState;
 use crate::internal_api::background::SledExpungeMgsPowerOffFailure;
 use crate::internal_api::background::SledPoweredDown;
-use crate::inventory::CubbyUnidentified;
 use chrono::DateTime;
 use chrono::Utc;
 use iddqd::IdOrdMap;
@@ -267,6 +266,29 @@ impl fmt::Display for MgsPowerOffFailure {
             }
             Self::IgnitionPowerOffFailed { error } => {
                 write!(f, "ignition power-off failed: {error}")
+            }
+        }
+    }
+}
+
+/// Why the baseboard in a sled cubby could not be identified.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CubbyUnidentified {
+    /// MGS indicated that it couldn't reach the SP.
+    SpUnreachable { error: String },
+    /// Some other failure occurred, such as MGS being unreachable.
+    MgsRequestFailed { error: String },
+}
+
+impl fmt::Display for CubbyUnidentified {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SpUnreachable { error } => {
+                write!(f, "SP unreachable: {error}")
+            }
+            Self::MgsRequestFailed { error } => {
+                write!(f, "MGS request failed: {error}")
             }
         }
     }

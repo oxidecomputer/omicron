@@ -6503,7 +6503,7 @@ mod tests {
     use nexus_types::internal_api::background::SledExpungeRequestStatus;
     use nexus_types::internal_api::background::SledExpungeTaskOperation;
     use nexus_types::internal_api::background::WebhookDeliveryFailure;
-    use nexus_types::inventory::CubbyUnidentified;
+    use nexus_types::sled_expunge::CubbyUnidentified;
     use nexus_types::sled_expunge::MgsPowerOffFailure;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
     use nexus_types::sled_expunge::SledExpungeRequestStateKind;

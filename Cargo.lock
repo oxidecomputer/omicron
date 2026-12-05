@@ -8330,7 +8330,6 @@ dependencies = [
  "nexus-types",
  "omicron-common",
  "omicron-rpaths",
- "omicron-test-utils",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
  "oxnet",
