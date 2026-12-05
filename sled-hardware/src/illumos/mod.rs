@@ -108,11 +108,13 @@ impl TofinoSnapshot {
 
 // Which BSU (i.e., host flash rom) slot did we boot from? The root node's
 // "boot-storage-unit" property holds the ASCII character 'A' or 'B'.
-fn boot_storage_unit_from_property(raw: i64) -> Result<M2Slot, Error> {
-    match raw {
+fn boot_storage_unit_from_property(
+    prop: &Property<'_>,
+) -> Result<M2Slot, Error> {
+    match i64_from_property(prop)? {
         0x41 => Ok(M2Slot::A),
         0x42 => Ok(M2Slot::B),
-        _ => Err(Error::InvalidBootStorageUnitValue(raw)),
+        raw => Err(Error::InvalidBootStorageUnitValue(raw)),
     }
 }
 
@@ -157,9 +159,8 @@ impl HardwareSnapshot {
         }
 
         let properties = find_properties(&root, ["boot-storage-unit"])?;
-        let boot_storage_unit = boot_storage_unit_from_property(
-            i64_from_property(&properties[0])?,
-        )?;
+        let boot_storage_unit =
+            boot_storage_unit_from_property(&properties[0])?;
 
         // Monitor for the Tofino device and driver.
         let tofino = get_tofino_snapshot(log, &mut device_info);
