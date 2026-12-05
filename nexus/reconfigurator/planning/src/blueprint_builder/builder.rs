@@ -2424,6 +2424,13 @@ impl<'a> BlueprintBuilder<'a> {
         });
     }
 
+    /// Returns the pending MGS-managed updates in the blueprint being built
+    pub fn pending_mgs_updates(
+        &self,
+    ) -> &nexus_types::deployment::PendingMgsUpdates {
+        &self.pending_mgs_updates
+    }
+
     pub fn pending_mgs_updates_replace_all(
         &mut self,
         updates: nexus_types::deployment::PendingMgsUpdates,
