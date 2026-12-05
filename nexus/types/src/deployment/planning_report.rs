@@ -1233,17 +1233,33 @@ impl PlanningMgsUpdatesStepReport {
         new
     }
 
+    /// Returns true if there's nothing meaningful to print out about this
+    /// report
     pub fn is_empty(&self) -> bool {
+        // Unlike `has_outstanding_updates()`, this function cares about
+        // `waiting_on`.  If the planner skipped this step, the report should
+        // say so.
+        self.waiting_on.is_none() && !self.has_outstanding_updates()
+    }
+
+    /// Returns whether this report contains any MGS-driven updates that are
+    /// pending or blocked, or any sled update disposition changes
+    ///
+    /// This ignores `waiting_on`.  A report for a skipped step may have no
+    /// outstanding updates, but that does not mean that the planner has
+    /// verified that all MGS-driven updates are finished.
+    pub fn has_outstanding_updates(&self) -> bool {
+        // The exhaustive match catches newly-added fields that require an
+        // update to this function.
         let Self {
-            waiting_on,
+            waiting_on: _,
             blocked_mgs_updates,
             pending_mgs_updates,
             update_disposition_changes,
         } = self;
-        waiting_on.is_none()
-            && pending_mgs_updates.is_empty()
-            && blocked_mgs_updates.is_empty()
-            && update_disposition_changes.is_empty()
+        !pending_mgs_updates.is_empty()
+            || !blocked_mgs_updates.is_empty()
+            || !update_disposition_changes.is_empty()
     }
 
     /// Returns what an automated update is waiting for, if this step is

@@ -2511,7 +2511,18 @@ impl<'a> Planner<'a> {
         // We return false for all zone kinds if there are still
         // pending updates for components earlier in the update ordering
         // than zones: RoT bootloader / RoT / SP / Host OS.
-        mgs_updates.is_empty()
+        //
+        // This deliberately ignores whether the planner skipped the MGS
+        // update step (`mgs_updates.waiting_on`).  In that case, there may
+        // be no outstanding updates even though the planner has not verified
+        // that all MGS-driven updates are finished.  Neither answer is safe in
+        // every case.  Returning true could put a new zone on a sled whose
+        // host OS hasn't been updated yet.  Returning false could deploy an
+        // old zone after its clients have already been updated (e.g., when a
+        // sled goes offline after an update finishes).  A better approach
+        // might base this decision on the images of existing zones of the
+        // same kind, as we already do for Nexus.
+        !mgs_updates.has_outstanding_updates()
     }
 
     fn all_non_nexus_zones_using_new_image(&self) -> Result<bool, Error> {
