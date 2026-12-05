@@ -216,11 +216,12 @@ impl SledExpunge {
                     .datastore
                     .sled_expunge_request_to_powering_off(opctx, request)
                     .await;
-                match WriteOutcome::new(
+                let outcome = WriteOutcome::new(
                     log,
                     "advancing to powering_off",
                     result,
-                ) {
+                );
+                match outcome {
                     WriteOutcome::Updated => {
                         info!(
                             log,
@@ -419,9 +420,19 @@ fn operation_failed_activity(
     error: &Error,
 ) -> SledExpungeRequestActivity {
     if error.retryable() {
-        warn!(log, "sled expunge request operation failed"; "operation" => operation, error);
+        warn!(
+            log,
+            "sled expunge request operation failed";
+            "operation" => operation,
+            error,
+        );
     } else {
-        error!(log, "sled expunge request operation failed"; "operation" => operation, error);
+        error!(
+            log,
+            "sled expunge request operation failed";
+            "operation" => operation,
+            error,
+        );
     }
     SledExpungeRequestActivity::OperationFailed {
         error: format!("{operation}: {}", InlineErrorChain::new(error)),
