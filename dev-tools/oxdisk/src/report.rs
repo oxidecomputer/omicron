@@ -4,12 +4,12 @@
 
 //! The report that `oxdisk` prints.
 //!
-//! With `--json`, a [`Report`] is printed as is. Its types are separate from
-//! those of `sled-hardware`, so the JSON changes only when this file does.
+//! With `--json`, a [`Report`] is printed as is. It joins what the scan
+//! found into one record for each bay. Firmware slots, health log pages, and
+//! the reasons a device is unusable are printed as `sled-hardware` defines
+//! them.
 
 use anyhow::bail;
-use chrono::DateTime;
-use chrono::Utc;
 use serde::Serialize;
 use sled_agent_types::disk::DiskIdentity;
 use sled_agent_types::disk::DiskVariant;
@@ -75,183 +75,29 @@ pub struct Disk {
     pub devfs_path: String,
     /// The disk's path under `/dev/dsk`, if it has one.
     pub dev_path: Option<String>,
-    pub firmware: Firmware,
+    /// The firmware version in the active slot, if the controller reported
+    /// one.
+    pub active_firmware_version: Option<String>,
+    pub firmware: DiskFirmware,
     pub health: Health,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct Firmware {
-    /// The version in the active slot.
-    pub active_version: Option<String>,
-    pub active_slot: u8,
-    /// The slot that becomes active at the next controller reset, if the
-    /// controller reports one. It may be the active slot.
-    pub next_active_slot: Option<u8>,
-    pub slot1_read_only: bool,
-    pub number_of_slots: u8,
-    pub slots: Vec<FirmwareSlot>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct FirmwareSlot {
-    /// The slot number, starting at 1.
-    pub slot: u8,
-    /// `None` if the slot holds no firmware.
-    pub version: Option<String>,
 }
 
 /// The result of reading a disk's SMART / Health Information log page.
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Health {
-    Read { log_page: HealthLogPage },
+    Read { log_page: NvmeHealthLogPage },
     ReadFailed { message: String },
-}
-
-/// An NVMe SMART / Health Information log page. Values are in the units the
-/// controller reports.
-#[derive(Clone, Debug, Serialize)]
-pub struct HealthLogPage {
-    pub time_collected: DateTime<Utc>,
-    pub critical_warnings: CriticalWarnings,
-    /// `None` if the controller does not report these.
-    pub endurance_group_warnings: Option<EnduranceGroupWarnings>,
-    pub temperature_kelvin: Option<u16>,
-    pub available_spare_percent: u8,
-    pub available_spare_threshold_percent: u8,
-    /// May exceed 100.
-    pub life_used_percent: u8,
-    pub data_read_bytes: u64,
-    pub data_written_bytes: u64,
-    pub host_read_commands: u64,
-    pub host_write_commands: u64,
-    pub controller_busy_minutes: u64,
-    pub power_cycles: u64,
-    pub power_on_hours: u64,
-    pub unsafe_shutdowns: u64,
-    pub media_errors: u64,
-    pub error_log_entries: u64,
-    pub warning_temperature_minutes: Option<u32>,
-    pub critical_temperature_minutes: Option<u32>,
-    /// Temperature sensors 1 through 8. `None` for a sensor the controller
-    /// does not implement.
-    pub temperature_sensors_kelvin: [Option<u16>; 8],
-    pub thermal_management: Option<ThermalManagement>,
-}
-
-/// The Critical Warning field. Each is `true` if that warning is raised, and
-/// `None` if the controller cannot report it.
-#[derive(Clone, Copy, Debug, Serialize)]
-pub struct CriticalWarnings {
-    pub available_spare_low: bool,
-    pub temperature: bool,
-    pub reliability_degraded: bool,
-    pub read_only: bool,
-    pub volatile_memory_backup_failed: Option<bool>,
-    pub persistent_memory_region_read_only: Option<bool>,
-    pub indeterminate_personality_state: Option<bool>,
-}
-
-impl CriticalWarnings {
-    /// The names of the warnings that are raised.
-    pub fn raised(&self) -> Vec<&'static str> {
-        let CriticalWarnings {
-            available_spare_low,
-            temperature,
-            reliability_degraded,
-            read_only,
-            volatile_memory_backup_failed,
-            persistent_memory_region_read_only,
-            indeterminate_personality_state,
-        } = *self;
-        [
-            (available_spare_low, "available_spare_low"),
-            (temperature, "temperature"),
-            (reliability_degraded, "reliability_degraded"),
-            (read_only, "read_only"),
-            (
-                volatile_memory_backup_failed == Some(true),
-                "volatile_memory_backup_failed",
-            ),
-            (
-                persistent_memory_region_read_only == Some(true),
-                "persistent_memory_region_read_only",
-            ),
-            (
-                indeterminate_personality_state == Some(true),
-                "indeterminate_personality_state",
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(raised, name)| raised.then_some(name))
-        .collect()
-    }
-}
-
-/// The Endurance Group Critical Warning Summary field. Each is `true` if
-/// that warning is raised for one or more Endurance Groups.
-#[derive(Clone, Copy, Debug, Serialize)]
-pub struct EnduranceGroupWarnings {
-    pub available_spare_low: bool,
-    pub reliability_degraded: bool,
-    pub read_only: bool,
-}
-
-impl EnduranceGroupWarnings {
-    /// The names of the warnings that are raised.
-    pub fn raised(&self) -> Vec<&'static str> {
-        let EnduranceGroupWarnings {
-            available_spare_low,
-            reliability_degraded,
-            read_only,
-        } = *self;
-        [
-            (available_spare_low, "available_spare_low"),
-            (reliability_degraded, "reliability_degraded"),
-            (read_only, "read_only"),
-        ]
-        .into_iter()
-        .filter_map(|(raised, name)| raised.then_some(name))
-        .collect()
-    }
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-pub struct ThermalManagement {
-    pub temp1_transitions: u32,
-    pub temp2_transitions: u32,
-    pub temp1_seconds: u32,
-    pub temp2_seconds: u32,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Unusable {
+    /// `kind` names the reason.
     #[serde(flatten)]
-    pub reason: UnusableKind,
+    pub reason: UnusableReason,
     /// The device's path, starting with `/devices`, if the topology
     /// recorded one.
     pub devfs_path: Option<String>,
-}
-
-/// Why a device cannot be used as a disk. `reason` names the variant.
-#[derive(Clone, Debug, Serialize)]
-#[serde(tag = "reason", rename_all = "snake_case")]
-pub enum UnusableKind {
-    /// No driver is attached to the device.
-    NoDriver,
-    /// A driver other than `nvme` is attached to the device.
-    NotNvme { driver: String },
-    /// An NVMe controller with no namespace the driver can use.
-    NoUsableNamespace,
-    /// An NVMe controller with more than one namespace the driver can use.
-    MultipleNamespaces { count: usize },
-    /// The disk has the same identity as the disk in bay `kept_in`.
-    DuplicateIdentity {
-        vendor: String,
-        model: String,
-        serial: String,
-        kept_in: String,
-    },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -329,10 +175,7 @@ impl Bay {
                 let devfs_path =
                     devfs_path.as_ref().map(|path| format!("/devices{path}"));
                 Occupant::Unusable {
-                    unusable: Unusable {
-                        reason: UnusableKind::from(reason),
-                        devfs_path,
-                    },
+                    unusable: Unusable { reason: reason.clone(), devfs_path },
                 }
             }
             DiskBayOccupant::Unreadable { driver, error } => {
@@ -359,7 +202,7 @@ impl Disk {
     fn new(disk: &UnparsedDisk, reading: Option<&DiskHealthReading>) -> Disk {
         let DiskIdentity { vendor, model, serial } = disk.identity().clone();
         let health = match reading.map(|reading| &reading.health) {
-            Some(Ok(page)) => Health::Read { log_page: page.into() },
+            Some(Ok(page)) => Health::Read { log_page: page.clone() },
             Some(Err(NvmeHealthError { kind: _, message })) => {
                 Health::ReadFailed { message: message.clone() }
             }
@@ -375,129 +218,12 @@ impl Disk {
             pcie_slot: disk.pcie_slot(),
             devfs_path: disk.devfs_path().to_string(),
             dev_path: disk.paths().dev_path.as_ref().map(|p| p.to_string()),
-            firmware: disk.firmware().into(),
+            active_firmware_version: disk
+                .firmware()
+                .active_version()
+                .map(str::to_string),
+            firmware: disk.firmware().clone(),
             health,
-        }
-    }
-}
-
-impl From<&DiskFirmware> for Firmware {
-    fn from(firmware: &DiskFirmware) -> Firmware {
-        let slots = (1..)
-            .zip(firmware.slots())
-            .map(|(slot, version)| FirmwareSlot {
-                slot,
-                version: version.clone(),
-            })
-            .collect();
-        Firmware {
-            active_version: firmware.active_version().map(str::to_string),
-            active_slot: firmware.active_slot(),
-            next_active_slot: firmware.next_active_slot(),
-            slot1_read_only: firmware.slot1_read_only(),
-            number_of_slots: firmware.number_of_slots(),
-            slots,
-        }
-    }
-}
-
-impl From<&NvmeHealthLogPage> for HealthLogPage {
-    fn from(page: &NvmeHealthLogPage) -> HealthLogPage {
-        let NvmeHealthLogPage {
-            time_collected,
-            critical_warnings,
-            endurance_group_warnings,
-            temperature_kelvin,
-            available_spare_percent,
-            available_spare_threshold_percent,
-            life_used_percent,
-            data_read_bytes,
-            data_written_bytes,
-            host_read_commands,
-            host_write_commands,
-            controller_busy_minutes,
-            power_cycles,
-            power_on_hours,
-            unsafe_shutdowns,
-            media_errors,
-            error_log_entries,
-            warning_temperature_minutes,
-            critical_temperature_minutes,
-            temperature_sensors_kelvin,
-            thermal_management,
-        } = *page;
-        HealthLogPage {
-            time_collected,
-            critical_warnings: CriticalWarnings {
-                available_spare_low: critical_warnings.available_spare_low,
-                temperature: critical_warnings.temperature,
-                reliability_degraded: critical_warnings.reliability_degraded,
-                read_only: critical_warnings.read_only,
-                volatile_memory_backup_failed: critical_warnings
-                    .volatile_memory_backup_failed,
-                persistent_memory_region_read_only: critical_warnings
-                    .persistent_memory_region_read_only,
-                indeterminate_personality_state: critical_warnings
-                    .indeterminate_personality_state,
-            },
-            endurance_group_warnings: endurance_group_warnings.map(
-                |warnings| EnduranceGroupWarnings {
-                    available_spare_low: warnings.available_spare_low,
-                    reliability_degraded: warnings.reliability_degraded,
-                    read_only: warnings.read_only,
-                },
-            ),
-            temperature_kelvin,
-            available_spare_percent,
-            available_spare_threshold_percent,
-            life_used_percent,
-            data_read_bytes,
-            data_written_bytes,
-            host_read_commands,
-            host_write_commands,
-            controller_busy_minutes,
-            power_cycles,
-            power_on_hours,
-            unsafe_shutdowns,
-            media_errors,
-            error_log_entries,
-            warning_temperature_minutes,
-            critical_temperature_minutes,
-            temperature_sensors_kelvin,
-            thermal_management: thermal_management.map(|thermal| {
-                ThermalManagement {
-                    temp1_transitions: thermal.temp1_transitions,
-                    temp2_transitions: thermal.temp2_transitions,
-                    temp1_seconds: thermal.temp1_seconds,
-                    temp2_seconds: thermal.temp2_seconds,
-                }
-            }),
-        }
-    }
-}
-
-impl From<&UnusableReason> for UnusableKind {
-    fn from(reason: &UnusableReason) -> UnusableKind {
-        match reason {
-            UnusableReason::NoDriver => UnusableKind::NoDriver,
-            UnusableReason::NotNvme { driver } => {
-                UnusableKind::NotNvme { driver: driver.clone() }
-            }
-            UnusableReason::NoUsableNamespace => {
-                UnusableKind::NoUsableNamespace
-            }
-            UnusableReason::MultipleNamespaces { count } => {
-                UnusableKind::MultipleNamespaces { count: *count }
-            }
-            UnusableReason::DuplicateIdentity { identity, kept_in } => {
-                let DiskIdentity { vendor, model, serial } = identity.clone();
-                UnusableKind::DuplicateIdentity {
-                    vendor,
-                    model,
-                    serial,
-                    kept_in: kept_in.to_string(),
-                }
-            }
         }
     }
 }
@@ -506,7 +232,9 @@ impl From<&UnusableReason> for UnusableKind {
 pub mod test_utils {
     use super::*;
     use camino::Utf8PathBuf;
+    use chrono::DateTime;
     use chrono::TimeZone;
+    use chrono::Utc;
     use iddqd::IdOrdMap;
     use sled_agent_types::inventory::NvmeHealthErrorKind;
     use sled_hardware::DiskHealthMap;

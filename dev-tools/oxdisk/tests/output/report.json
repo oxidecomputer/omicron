@@ -12,21 +12,15 @@
         "pcie_slot": 0,
         "devfs_path": "/devices/fake/fake-serial-boot",
         "dev_path": "/dev/dsk/fake-fake-serial-boot",
+        "active_firmware_version": "fake-fw-new",
         "firmware": {
-          "active_version": "fake-fw-new",
           "active_slot": 2,
           "next_active_slot": 1,
           "slot1_read_only": true,
           "number_of_slots": 2,
-          "slots": [
-            {
-              "slot": 1,
-              "version": "fake-fw-old"
-            },
-            {
-              "slot": 2,
-              "version": "fake-fw-new"
-            }
+          "slot_firmware_versions": [
+            "fake-fw-old",
+            "fake-fw-new"
           ]
         },
         "health": {
@@ -91,25 +85,16 @@
         "pcie_slot": 0,
         "devfs_path": "/devices/fake/fake-serial-unhealthy",
         "dev_path": "/dev/dsk/fake-fake-serial-unhealthy",
+        "active_firmware_version": "fake-fw",
         "firmware": {
-          "active_version": "fake-fw",
           "active_slot": 1,
           "next_active_slot": null,
           "slot1_read_only": false,
           "number_of_slots": 3,
-          "slots": [
-            {
-              "slot": 1,
-              "version": "fake-fw"
-            },
-            {
-              "slot": 2,
-              "version": null
-            },
-            {
-              "slot": 3,
-              "version": null
-            }
+          "slot_firmware_versions": [
+            "fake-fw",
+            null,
+            null
           ]
         },
         "health": {
@@ -178,17 +163,14 @@
         "pcie_slot": 0,
         "devfs_path": "/devices/fake/fake-serial-read-failed",
         "dev_path": "/dev/dsk/fake-fake-serial-read-failed",
+        "active_firmware_version": null,
         "firmware": {
-          "active_version": null,
           "active_slot": 1,
           "next_active_slot": null,
           "slot1_read_only": true,
           "number_of_slots": 1,
-          "slots": [
-            {
-              "slot": 1,
-              "version": null
-            }
+          "slot_firmware_versions": [
+            null
           ]
         },
         "health": {
@@ -209,17 +191,14 @@
         "pcie_slot": 0,
         "devfs_path": "/devices/fake/fake-serial-no-health",
         "dev_path": "/dev/dsk/fake-fake-serial-no-health",
+        "active_firmware_version": null,
         "firmware": {
-          "active_version": null,
           "active_slot": 1,
           "next_active_slot": null,
           "slot1_read_only": true,
           "number_of_slots": 1,
-          "slots": [
-            {
-              "slot": 1,
-              "version": null
-            }
+          "slot_firmware_versions": [
+            null
           ]
         },
         "health": {
@@ -238,7 +217,7 @@
       "kind": "u2",
       "state": "unusable",
       "unusable": {
-        "reason": "no_driver",
+        "kind": "no_driver",
         "devfs_path": "/devices/fake/unusable/N4"
       }
     },
@@ -247,7 +226,7 @@
       "kind": "u2",
       "state": "unusable",
       "unusable": {
-        "reason": "not_nvme",
+        "kind": "not_nvme",
         "driver": "fake-driver",
         "devfs_path": "/devices/fake/unusable/N5"
       }
@@ -257,7 +236,7 @@
       "kind": "u2",
       "state": "unusable",
       "unusable": {
-        "reason": "no_usable_namespace",
+        "kind": "no_usable_namespace",
         "devfs_path": "/devices/fake/unusable/N6"
       }
     },
@@ -266,7 +245,7 @@
       "kind": "u2",
       "state": "unusable",
       "unusable": {
-        "reason": "multiple_namespaces",
+        "kind": "multiple_namespaces",
         "count": 2,
         "devfs_path": "/devices/fake/unusable/N7"
       }
@@ -276,10 +255,12 @@
       "kind": "u2",
       "state": "unusable",
       "unusable": {
-        "reason": "duplicate_identity",
-        "vendor": "fake-vendor",
-        "model": "fake-model",
-        "serial": "fake-serial-unhealthy",
+        "kind": "duplicate_identity",
+        "identity": {
+          "vendor": "fake-vendor",
+          "model": "fake-model",
+          "serial": "fake-serial-unhealthy"
+        },
         "kept_in": "N0",
         "devfs_path": null
       }

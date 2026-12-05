@@ -8,12 +8,15 @@ use crate::report::Bay;
 use crate::report::BayKind;
 use crate::report::Disk;
 use crate::report::Health;
-use crate::report::HealthLogPage;
 use crate::report::Occupant;
 use crate::report::Report;
 use crate::report::Unreadable;
 use crate::report::Unusable;
-use crate::report::UnusableKind;
+use sled_agent_types::disk::DiskIdentity;
+use sled_hardware::NvmeCriticalWarnings;
+use sled_hardware::NvmeEnduranceGroupWarnings;
+use sled_hardware::NvmeHealthLogPage;
+use sled_hardware::UnusableReason;
 use std::fmt::Write;
 use tabled::Tabled;
 
@@ -67,7 +70,7 @@ pub fn list(report: &Report) -> String {
                 {
                     row.device = name.to_string();
                 }
-                if let Some(version) = &disk.firmware.active_version {
+                if let Some(version) = &disk.active_firmware_version {
                     row.firmware = version.clone();
                 }
                 row.boot = if disk.is_boot_disk { "yes" } else { "no" };
@@ -141,15 +144,16 @@ fn state(occupant: &Occupant) -> &'static str {
 
 fn unusable_reason(unusable: &Unusable) -> String {
     match &unusable.reason {
-        UnusableKind::NoDriver => "no driver attached".to_string(),
-        UnusableKind::NotNvme { driver } => {
+        UnusableReason::NoDriver => "no driver attached".to_string(),
+        UnusableReason::NotNvme { driver } => {
             format!("not an NVMe device (driver {driver})")
         }
-        UnusableKind::NoUsableNamespace => "no usable namespace".to_string(),
-        UnusableKind::MultipleNamespaces { count } => {
+        UnusableReason::NoUsableNamespace => "no usable namespace".to_string(),
+        UnusableReason::MultipleNamespaces { count } => {
             format!("{count} usable namespaces")
         }
-        UnusableKind::DuplicateIdentity { vendor, model, serial, kept_in } => {
+        UnusableReason::DuplicateIdentity { identity, kept_in } => {
+            let DiskIdentity { vendor, model, serial } = identity;
             format!(
                 "same identity as the disk in {kept_in} \
              ({vendor} {model} {serial})"
@@ -159,15 +163,69 @@ fn unusable_reason(unusable: &Unusable) -> String {
 }
 
 /// The names of every warning the page raises.
-fn warnings(page: &HealthLogPage) -> Vec<String> {
-    let critical =
-        page.critical_warnings.raised().into_iter().map(str::to_string);
+fn warnings(page: &NvmeHealthLogPage) -> Vec<String> {
+    let critical = raised_critical_warnings(&page.critical_warnings)
+        .into_iter()
+        .map(str::to_string);
     let endurance_group = page
         .endurance_group_warnings
         .iter()
-        .flat_map(|warnings| warnings.raised())
+        .flat_map(raised_endurance_group_warnings)
         .map(|name| format!("endurance_group_{name}"));
     critical.chain(endurance_group).collect()
+}
+
+fn raised_critical_warnings(
+    warnings: &NvmeCriticalWarnings,
+) -> Vec<&'static str> {
+    let NvmeCriticalWarnings {
+        available_spare_low,
+        temperature,
+        reliability_degraded,
+        read_only,
+        volatile_memory_backup_failed,
+        persistent_memory_region_read_only,
+        indeterminate_personality_state,
+    } = *warnings;
+    [
+        (available_spare_low, "available_spare_low"),
+        (temperature, "temperature"),
+        (reliability_degraded, "reliability_degraded"),
+        (read_only, "read_only"),
+        (
+            volatile_memory_backup_failed == Some(true),
+            "volatile_memory_backup_failed",
+        ),
+        (
+            persistent_memory_region_read_only == Some(true),
+            "persistent_memory_region_read_only",
+        ),
+        (
+            indeterminate_personality_state == Some(true),
+            "indeterminate_personality_state",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(raised, name)| raised.then_some(name))
+    .collect()
+}
+
+fn raised_endurance_group_warnings(
+    warnings: &NvmeEnduranceGroupWarnings,
+) -> Vec<&'static str> {
+    let NvmeEnduranceGroupWarnings {
+        available_spare_low,
+        reliability_degraded,
+        read_only,
+    } = *warnings;
+    [
+        (available_spare_low, "available_spare_low"),
+        (reliability_degraded, "reliability_degraded"),
+        (read_only, "read_only"),
+    ]
+    .into_iter()
+    .filter_map(|(raised, name)| raised.then_some(name))
+    .collect()
 }
 
 fn health_fields(health: &Health) -> Vec<(&'static str, String)> {
@@ -177,7 +235,7 @@ fn health_fields(health: &Health) -> Vec<(&'static str, String)> {
             return vec![("health", format!("read failed: {message}"))];
         }
     };
-    let HealthLogPage {
+    let NvmeHealthLogPage {
         time_collected,
         critical_warnings,
         endurance_group_warnings,
@@ -214,11 +272,16 @@ fn health_fields(health: &Health) -> Vec<(&'static str, String)> {
             "collected",
             time_collected.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         ),
-        ("critical warnings", raised(critical_warnings.raised())),
+        (
+            "critical warnings",
+            raised(raised_critical_warnings(critical_warnings)),
+        ),
         (
             "endurance group warnings",
             match endurance_group_warnings {
-                Some(warnings) => raised(warnings.raised()),
+                Some(warnings) => {
+                    raised(raised_endurance_group_warnings(warnings))
+                }
                 None => "not reported".to_string(),
             },
         ),
