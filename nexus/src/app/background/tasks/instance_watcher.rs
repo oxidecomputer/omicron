@@ -10,7 +10,6 @@ use crate::app::instance::SledAgentInstanceError;
 use crate::app::saga::StartSaga;
 use futures::{FutureExt, future::BoxFuture};
 use gateway_types::component::PowerState;
-use gateway_types::component::SpType;
 use nexus_db_model::Instance;
 use nexus_db_model::InstanceStateComputer;
 use nexus_db_model::Project;
@@ -431,18 +430,19 @@ async fn is_computer_on(
     // Ask MGS whether the computer is on. If trying to talk to one of the
     // gateways fails for whatever reason, ask any others we were able to
     // resolve as well.
-    anyhow::ensure!(
-        sp.sp_type == SpType::Sled,
-        "expected the SP for sled {part_number}:{rev}:{serial_number} to be a \
-         sled SP, but inventory reports it as {:?}",
-        sp.sp_type,
-    );
     for gateway in gateways {
-        let Ok(reading) = gateway.read_sled_cubby(&opctx.log, sp.sp_slot).await
-        else {
-            // `read_sled_cubby` logs a failed read, so we don't have to log
-            // here again.
-            continue;
+        let reading = match gateway.read_sp(sp.sp_type, sp.sp_slot).await {
+            Ok(reading) => reading,
+            Err(error) => {
+                let error = InlineErrorChain::new(&error);
+                slog::warn!(
+                    &opctx.log,
+                    "requesting sled SP status from MGS failed";
+                    "gateway_addr" => %gateway.addr,
+                    "error" => &error,
+                );
+                continue;
+            }
         };
 
         if reading.baseboard_id.serial_number != sled.serial_number() {
