@@ -152,7 +152,7 @@ pub fn assemble(
     infra_ip_first: IpAddr,
     infra_ip_last: IpAddr,
     bfd: Vec<BfdPeerConfig>,
-    bootstore_generation: Option<i64>,
+    bootstore_generation: i64,
 ) -> RackNetworkConfigInput {
     // Collapse the per-switch BGP associations into one `SwitchBgpConfig` per
     // switch, flagging conflicting entries.
