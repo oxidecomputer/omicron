@@ -6029,6 +6029,32 @@ async fn test_size_can_be_changed(cptestctx: &ControlPlaneTestContext) {
         )
     );
 
+    // Zero CPUs should be rejected.
+    let err = expect_instance_reconfigure_err(
+        client,
+        &instance.identity.id,
+        instance::InstanceUpdate {
+            ncpus: InstanceCpuCount::try_from(0).unwrap(),
+            memory: instance.memory,
+            multicast_groups: None,
+            ..base_update.clone()
+        },
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_eq!(err.message, ("cannot have fewer than 1 vCPU per instance"));
+
+    // A rejected resize should leave the instance unchanged.
+    let instance_url = format!("/v1/instances/{}", instance.identity.id);
+    let instance_after_rejected_resize =
+        instance_get(client, &instance_url).await;
+    assert_eq!(instance_after_rejected_resize.ncpus, instance.ncpus);
+    assert_eq!(instance_after_rejected_resize.memory, instance.memory);
+    assert_eq!(
+        instance_after_rejected_resize.runtime.run_state,
+        instance.runtime.run_state
+    );
+
     // Too little memory.
     let err = expect_instance_reconfigure_err(
         client,
@@ -6468,6 +6494,51 @@ async fn test_boot_disk_must_be_attached(cptestctx: &ControlPlaneTestContext) {
     )
     .await;
     assert_eq!(instance.boot_disk_id, Some(disks[0].identity.id));
+}
+
+#[nexus_test]
+async fn test_instances_zero_vcpus_rejected_on_create(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    let client = &cptestctx.external_client;
+    create_project_and_pool(client).await;
+
+    let instance = instance::InstanceCreate {
+        identity: IdentityMetadataCreateParams {
+            name: "zero-vcpu-create".parse().unwrap(),
+            description: "zero-vCPU create validation test".into(),
+        },
+        ncpus: InstanceCpuCount::try_from(0).unwrap(),
+        memory: ByteCount::from_gibibytes_u32(4),
+        hostname: "zero-vcpu-create".parse().unwrap(),
+        user_data: vec![],
+        ssh_public_keys: None,
+        network_interfaces:
+            instance::InstanceNetworkInterfaceAttachment::DefaultIpv4,
+        external_ips: vec![],
+        boot_disk: None,
+        cpu_platform: None,
+        disks: vec![],
+        start: true,
+        auto_restart_policy: None,
+        anti_affinity_groups: vec![],
+        multicast_groups: vec![],
+        enable_jumbo_frames: false,
+    };
+
+    let error = NexusRequest::new(
+        RequestBuilder::new(client, Method::POST, &get_instances_url())
+            .body(Some(&instance))
+            .expect_status(Some(StatusCode::BAD_REQUEST)),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute()
+    .await
+    .unwrap()
+    .parsed_body::<dropshot::HttpErrorResponseBody>()
+    .unwrap();
+
+    assert_eq!(error.message, "cannot have fewer than 1 vCPU per instance");
 }
 
 // Tests that an instance is rejected if the memory is less than
