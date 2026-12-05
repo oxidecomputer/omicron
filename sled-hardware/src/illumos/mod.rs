@@ -111,9 +111,12 @@ impl TofinoSnapshot {
 fn boot_storage_unit_from_property(
     prop: &Property<'_>,
 ) -> Result<M2Slot, Error> {
+    const BSU_A: i64 = b'A' as i64;
+    const BSU_B: i64 = b'B' as i64;
+
     match i64_from_property(prop)? {
-        0x41 => Ok(M2Slot::A),
-        0x42 => Ok(M2Slot::B),
+        BSU_A => Ok(M2Slot::A),
+        BSU_B => Ok(M2Slot::B),
         raw => Err(Error::InvalidBootStorageUnitValue(raw)),
     }
 }
