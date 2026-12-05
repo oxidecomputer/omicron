@@ -2651,19 +2651,21 @@ table! {
 }
 
 table! {
-    bootstore_keys (key, generation) {
+    bootstore_keys (rack_id, key) {
         key -> Text,
         generation -> Int8,
+        rack_id -> Uuid,
     }
 }
 
 table! {
-    bootstore_config (key, generation) {
+    bootstore_config (rack_id, key, generation) {
         key -> Text,
         generation -> Int8,
         data -> Jsonb,
         time_created -> Timestamptz,
         time_deleted -> Nullable<Timestamptz>,
+        rack_id -> Uuid,
     }
 }
 
