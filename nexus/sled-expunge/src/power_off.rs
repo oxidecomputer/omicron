@@ -10,13 +10,17 @@ use nexus_types::sled_expunge::PowerOffAtSlotOutcome;
 use nexus_types::sled_expunge::SledExpungeSpSlotSource;
 use sled_hardware_types::BaseboardId;
 
+/// The sled expunge state machine decision after trying to power off the sled
+/// in its recorded cubby.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum AtRecordedCubby {
-    PoweredDown(SledPoweredDown),
+pub enum PowerOffAttemptDecision {
+    /// Advance the state machine to the next state.
+    Advance(SledPoweredDown),
+    /// Wait until the next activation of the background task.
     Wait(SledExpungePowerOffWait),
 }
 
-impl AtRecordedCubby {
+impl PowerOffAttemptDecision {
     /// Decides what to do after trying to power off the sled in its recorded
     /// cubby.
     pub fn for_outcome(
@@ -26,10 +30,10 @@ impl AtRecordedCubby {
     ) -> Self {
         match outcome {
             PowerOffAtSlotOutcome::PoweredDown(powered_down) => {
-                AtRecordedCubby::PoweredDown(powered_down)
+                Self::Advance(powered_down)
             }
             PowerOffAtSlotOutcome::NotPoweredOff { failed_attempts } => {
-                AtRecordedCubby::Wait(SledExpungePowerOffWait::NotPoweredOff {
+                Self::Wait(SledExpungePowerOffWait::NotPoweredOff {
                     slot,
                     located: SledExpungeCubbyLocated::Recorded { source },
                     failed_attempts,
@@ -89,11 +93,11 @@ mod tests {
     struct RecordedCubbyCase {
         description: &'static str,
         outcome: PowerOffAtSlotOutcome,
-        expected: AtRecordedCubby,
+        expected: PowerOffAttemptDecision,
     }
 
     #[test]
-    fn test_at_recorded_cubby_for_outcome() {
+    fn test_power_off_attempt_decision_for_outcome() {
         let other_baseboard = BaseboardId {
             part_number: "913-0000019".to_string(),
             serial_number: "BRM42220004".to_string(),
@@ -130,7 +134,7 @@ mod tests {
                 outcome: PowerOffAtSlotOutcome::PoweredDown(
                     SledPoweredDown::PoweredOff { mgs: MGS0 },
                 ),
-                expected: AtRecordedCubby::PoweredDown(
+                expected: PowerOffAttemptDecision::Advance(
                     SledPoweredDown::PoweredOff { mgs: MGS0 },
                 ),
             },
@@ -139,7 +143,7 @@ mod tests {
                 outcome: PowerOffAtSlotOutcome::PoweredDown(
                     SledPoweredDown::AlreadyOff { mgs: MGS1 },
                 ),
-                expected: AtRecordedCubby::PoweredDown(
+                expected: PowerOffAttemptDecision::Advance(
                     SledPoweredDown::AlreadyOff { mgs: MGS1 },
                 ),
             },
@@ -148,7 +152,7 @@ mod tests {
                 outcome: PowerOffAtSlotOutcome::NotPoweredOff {
                     failed_attempts: unreachable_at_mgs0.clone(),
                 },
-                expected: AtRecordedCubby::Wait(
+                expected: PowerOffAttemptDecision::Wait(
                     SledExpungePowerOffWait::NotPoweredOff {
                         slot: RECORDED_SLOT,
                         located: SledExpungeCubbyLocated::Recorded {
@@ -164,7 +168,7 @@ mod tests {
                 outcome: PowerOffAtSlotOutcome::NotPoweredOff {
                     failed_attempts: unreachable_and_other_baseboard.clone(),
                 },
-                expected: AtRecordedCubby::Wait(
+                expected: PowerOffAttemptDecision::Wait(
                     SledExpungePowerOffWait::NotPoweredOff {
                         slot: RECORDED_SLOT,
                         located: SledExpungeCubbyLocated::Recorded {
@@ -177,11 +181,12 @@ mod tests {
         ];
 
         for RecordedCubbyCase { description, outcome, expected } in cases {
-            assert_eq!(
-                AtRecordedCubby::for_outcome(RECORDED_SLOT, SOURCE, outcome),
-                expected,
-                "{description}",
+            let decision = PowerOffAttemptDecision::for_outcome(
+                RECORDED_SLOT,
+                SOURCE,
+                outcome,
             );
+            assert_eq!(decision, expected, "{description}");
         }
     }
 

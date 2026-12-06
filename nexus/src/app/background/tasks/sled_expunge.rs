@@ -7,43 +7,33 @@
 //! For more information, see RFD 747.
 
 use crate::app::background::BackgroundTask;
+use crate::app::sled_expunge_mgs::RackMgs;
 use chrono::DateTime;
 use chrono::Utc;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream;
-use gateway_types::component::SpType;
-use iddqd::IdOrdItem;
 use iddqd::IdOrdMap;
-use iddqd::id_upcast;
 use internal_dns_resolver::Resolver;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
 use nexus_db_queries::db::datastore::SledExpungeRequestUpdateOutcome;
 use nexus_db_queries::db::datastore::SledTqRemovalStatusOutcome;
-use nexus_networking::GatewaySpError;
 use nexus_networking::GatewaysByRack;
-use nexus_networking::RackGateways;
 use nexus_networking::UnknownGateway;
-use nexus_sled_expunge::AtRecordedCubby;
 use nexus_sled_expunge::InvariantViolationReason;
-use nexus_sled_expunge::MgsPowerOffAction;
 use nexus_sled_expunge::NeedsAttention;
+use nexus_sled_expunge::PowerOffAttemptDecision;
 use nexus_sled_expunge::TqDecision;
 use nexus_types::internal_api::background::SledExpungeCubbyLocated;
 use nexus_types::internal_api::background::SledExpungeMgsDiscovery;
 use nexus_types::internal_api::background::SledExpungeMgsFailure;
-use nexus_types::internal_api::background::SledExpungeMgsPowerOffFailure;
 use nexus_types::internal_api::background::SledExpungePowerCheck;
 use nexus_types::internal_api::background::SledExpungePowerOffWait;
 use nexus_types::internal_api::background::SledExpungeRequestActivity;
 use nexus_types::internal_api::background::SledExpungeRequestStatus;
 use nexus_types::internal_api::background::SledExpungeStatus;
 use nexus_types::internal_api::background::SledExpungeTaskOperation;
-use nexus_types::internal_api::background::SledPoweredDown;
-use nexus_types::sled_expunge::CubbyUnidentified;
-use nexus_types::sled_expunge::MgsPowerOffFailure;
-use nexus_types::sled_expunge::PowerOffAtSlotOutcome;
 use nexus_types::sled_expunge::SledExpungePowerOffOutcome;
 use nexus_types::sled_expunge::SledExpungeRequest;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
@@ -51,7 +41,6 @@ use omicron_common::api::external::Error;
 use omicron_common::now_db_precision;
 use omicron_uuid_kinds::RackUuid;
 use serde_json::json;
-use sled_hardware_types::BaseboardId;
 use slog::Logger;
 use slog::debug;
 use slog::error;
@@ -127,7 +116,8 @@ impl SledExpunge {
     /// Runs one activation's passes over the listed requests.
     ///
     /// The `discover_mgs` callback is called if information about MGS addresses
-    /// is needed.
+    /// is needed. In production it is always [`MgsDiscovery::discover`]; in
+    /// tests it is used to inject fake addresses.
     ///
     /// Why is this structured as a set of passes as opposed to a single actor
     /// per request? For a couple of different reasons:
@@ -221,9 +211,12 @@ impl SledExpunge {
         } else {
             let mgs = discover_mgs(&self.resolver).await;
             let driver = ActivationDriver { task: self, opctx, mgs: &mgs };
-            for status in
-                drive_requests_with_timeout(&opctx.log, to_power_off, &driver)
-                    .await
+            for status in drive_power_off_requests_with_timeout(
+                &opctx.log,
+                to_power_off,
+                &driver,
+            )
+            .await
             {
                 statuses
                     .insert_unique(status)
@@ -465,8 +458,10 @@ impl SledExpunge {
                 progress.operation = SledExpungeTaskOperation::SendingPowerOff;
                 let outcome =
                     rack_mgs.power_off_sled_at_slot(log, target, slot).await;
-                match AtRecordedCubby::for_outcome(slot, source, outcome) {
-                    AtRecordedCubby::PoweredDown(powered_down) => {
+                let decision =
+                    PowerOffAttemptDecision::for_outcome(slot, source, outcome);
+                match decision {
+                    PowerOffAttemptDecision::Advance(powered_down) => {
                         progress.power_check =
                             Some(SledExpungePowerCheck::PoweredDown {
                                 slot,
@@ -484,7 +479,7 @@ impl SledExpunge {
                         )
                         .await
                     }
-                    AtRecordedCubby::Wait(wait) => {
+                    PowerOffAttemptDecision::Wait(wait) => {
                         // TODO: If a power-off successfully occurs but the
                         // advance to `expunging` is lost (another Nexus's
                         // `last_error` write wins the compare-and-swap, or this
@@ -689,37 +684,13 @@ struct PowerOffPassRequest {
     progress: RequestProgress,
 }
 
-impl PowerOffPassRequest {
-    async fn drive_with_timeout<D: PowerOffDriver>(
-        self,
-        log: &Logger,
-        driver: &D,
-    ) -> SledExpungeRequestStatus {
-        let Self { listed, current, mut progress } = self;
-        let activity = match tokio::time::timeout(
-            POWER_OFF_PER_REQUEST_TIMEOUT,
-            driver.drive(&current, &mut progress),
-        )
-        .await
-        {
-            Ok(activity) => activity,
-            Err(_) => {
-                timed_out_activity(&request_log(log, &current), &progress)
-            }
-        };
-        SledExpungeRequestStatus {
-            power_check: progress.power_check,
-            ..SledExpungeRequestStatus::new(&listed, activity)
-        }
-    }
-}
-
 /// Drives one request through the power-off pass.
 ///
-/// This is a trait and not a closure so that:
+/// The only production impl is [`ActivationDriver`]; tests pass in a driver
+/// that stalls, for timeout testing.
 ///
-/// * The future returned by the async fn can borrow `request` and `progress`.
-/// * Stall injection for tests.
+/// This is a trait rather than an async closure (`AsyncFn`) because rustc
+/// can't establish a `Send` bound for it.
 trait PowerOffDriver {
     async fn drive(
         &self,
@@ -756,31 +727,42 @@ fn request_log(log: &Logger, request: &SledExpungeRequest) -> Logger {
     ))
 }
 
-async fn drive_requests_with_timeout<D: PowerOffDriver>(
+async fn drive_power_off_requests_with_timeout<D: PowerOffDriver>(
     log: &Logger,
     requests: Vec<PowerOffPassRequest>,
     driver: &D,
 ) -> Vec<SledExpungeRequestStatus> {
     stream::iter(requests)
-        .map(|request| request.drive_with_timeout(log, driver))
+        .map(|request| async move {
+            let PowerOffPassRequest { listed, current, mut progress } = request;
+            let result = tokio::time::timeout(
+                POWER_OFF_PER_REQUEST_TIMEOUT,
+                driver.drive(&current, &mut progress),
+            )
+            .await;
+            let activity = match result {
+                Ok(activity) => activity,
+                Err(_) => {
+                    let log = request_log(log, &current);
+                    let operation = progress.operation;
+                    error!(
+                        log,
+                        "driving sled expunge request timed out (it will be \
+                         retried on the next activation)";
+                        "timeout" => ?POWER_OFF_PER_REQUEST_TIMEOUT,
+                        "operation" => operation.description(),
+                    );
+                    SledExpungeRequestActivity::PowerOffTimedOut { operation }
+                }
+            };
+            SledExpungeRequestStatus {
+                power_check: progress.power_check,
+                ..SledExpungeRequestStatus::new(&listed, activity)
+            }
+        })
         .buffer_unordered(MAX_CONCURRENT_REQUESTS)
         .collect()
         .await
-}
-
-fn timed_out_activity(
-    log: &Logger,
-    progress: &RequestProgress,
-) -> SledExpungeRequestActivity {
-    let operation = progress.operation;
-    error!(
-        log,
-        "driving sled expunge request timed out (it will be retried \
-         on the next activation)";
-        "timeout" => ?POWER_OFF_PER_REQUEST_TIMEOUT,
-        "operation" => operation.description(),
-    );
-    SledExpungeRequestActivity::PowerOffTimedOut { operation }
 }
 
 /// The result of a compare-and-swap write to the database.
@@ -838,7 +820,7 @@ impl MgsDiscovery {
                 }
                 let mut racks = IdOrdMap::new();
                 for rack in gateways.into_discovered() {
-                    racks.insert_unique(RackMgs { rack }).expect(
+                    racks.insert_unique(RackMgs::new(rack)).expect(
                         "gateways.into_discovered() has the same key as \
                          RackMgs (the rack ID)",
                     );
@@ -880,141 +862,6 @@ impl MgsDiscovery {
             }
         }
     }
-}
-
-#[derive(Debug)]
-struct RackMgs {
-    rack: RackGateways,
-}
-
-impl RackMgs {
-    /// Powers off the sled in one cubby, trying one MGS at a time.
-    ///
-    /// This is a plain loop rather than nexus-mgs-updates'
-    /// `MgsClients::try_all_serially`, because that function moves on to the
-    /// next MGS only after a communication error and returns only the last
-    /// error. Here:
-    ///
-    /// * Any failure from one MGS causes us to try the next one.
-    /// * All errors are reported, not just the last one.
-    async fn power_off_sled_at_slot(
-        &self,
-        log: &Logger,
-        target: &BaseboardId,
-        slot: u16,
-    ) -> PowerOffAtSlotOutcome {
-        let mut failed_attempts = IdOrdMap::new();
-        for mgs in &self.rack.gateways {
-            // We read the cubby's full `BaseboardId` again right before the
-            // power-off, because the sled may have been moved or replaced since
-            // its cubby was recorded or found.
-            //
-            // A sled can still potentially be swapped in the narrow race
-            // between this read and the power-off -- whatever baseboard is in
-            // the cubby by then would be powered off. We accept that race,
-            // because moving a sled inherently involves cutting its power
-            // anyway, and at this point the trust quorum reconfiguration that
-            // removes the sled is past `Preparing`.
-            let failure = match mgs.read_sp(SpType::Sled, slot).await {
-                Ok(baseboard) => match MgsPowerOffAction::for_baseboard(
-                    target,
-                    baseboard.baseboard_id,
-                    baseboard.power_state,
-                ) {
-                    MgsPowerOffAction::SendPowerOff => {
-                        match mgs.ignition_power_off_sled(log, slot).await {
-                            Ok(()) => {
-                                return PowerOffAtSlotOutcome::PoweredDown(
-                                    SledPoweredDown::PoweredOff {
-                                        mgs: mgs.addr,
-                                    },
-                                );
-                            }
-                            Err(failure) => failure,
-                        }
-                    }
-                    MgsPowerOffAction::AlreadyOff => {
-                        info!(
-                            log,
-                            "not powering off sled: it is already in A2";
-                            "mgs_addr" => %mgs.addr,
-                            "slot" => slot,
-                            "target" => %target,
-                        );
-                        return PowerOffAtSlotOutcome::PoweredDown(
-                            SledPoweredDown::AlreadyOff { mgs: mgs.addr },
-                        );
-                    }
-                    MgsPowerOffAction::OtherBaseboardPresent { found } => {
-                        warn!(
-                            log,
-                            "not powering off sled: its cubby holds another \
-                             baseboard";
-                            "mgs_addr" => %mgs.addr,
-                            "slot" => slot,
-                            "target" => %target,
-                            "found" => %found,
-                        );
-                        // Positive evidence of a different baseboard in the
-                        // cubby ends the attempt, because we know for sure that
-                        // our sled is not in that cubby.
-                        failed_attempts
-                            .insert_unique(SledExpungeMgsPowerOffFailure {
-                                mgs: mgs.addr,
-                                failure:
-                                    MgsPowerOffFailure::OtherBaseboardPresent {
-                                        found,
-                                    },
-                            })
-                            .expect(
-                                "GatewaysByRack holds each MGS address once",
-                            );
-                        return PowerOffAtSlotOutcome::NotPoweredOff {
-                            failed_attempts,
-                        };
-                    }
-                },
-                Err(error) => {
-                    match &error {
-                        GatewaySpError::SpUnreachable(_) => info!(
-                            log,
-                            "MGS could not reach the sled's SP";
-                            "mgs_addr" => %mgs.addr,
-                            "slot" => slot,
-                            "error" => %InlineErrorChain::new(&error),
-                        ),
-                        GatewaySpError::MgsRequestFailed(_) => warn!(
-                            log,
-                            "reading the sled's SP state through MGS failed";
-                            "mgs_addr" => %mgs.addr,
-                            "slot" => slot,
-                            "error" => %InlineErrorChain::new(&error),
-                        ),
-                    }
-                    MgsPowerOffFailure::Unidentified {
-                        reason: CubbyUnidentified::from(&error),
-                    }
-                }
-            };
-            failed_attempts
-                .insert_unique(SledExpungeMgsPowerOffFailure {
-                    mgs: mgs.addr,
-                    failure,
-                })
-                .expect("GatewaysByRack holds each MGS address once");
-        }
-        PowerOffAtSlotOutcome::NotPoweredOff { failed_attempts }
-    }
-}
-
-impl IdOrdItem for RackMgs {
-    type Key<'a> = RackUuid;
-
-    fn key(&self) -> Self::Key<'_> {
-        self.rack.rack_id
-    }
-
-    id_upcast!();
 }
 
 fn stale_activity(
@@ -1083,7 +930,14 @@ mod tests {
     use nexus_db_queries::db::pub_test_utils::trust_quorum::TEST_TQ_ABORT_REASON;
     use nexus_db_queries::db::pub_test_utils::trust_quorum::TrustQuorumConfigDriver;
     use nexus_networking::GatewayClient;
+    use nexus_networking::RackGateways;
     use nexus_sled_expunge::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
+    use nexus_types::internal_api::background::SledExpungeMgsPowerOffFailure;
+    use nexus_types::internal_api::background::SledPoweredDown;
+    use nexus_types::sled_expunge::CubbyUnidentified;
+    use nexus_types::sled_expunge::IgnitionCommandFailure;
+    use nexus_types::sled_expunge::MgsPowerOffFailure;
+    use nexus_types::sled_expunge::PowerOffAtSlotOutcome;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
     use nexus_types::sled_expunge::SledExpungePowerOff;
     use nexus_types::sled_expunge::SledExpungeRecordedCubby;
@@ -1097,6 +951,7 @@ mod tests {
     use omicron_uuid_kinds::DbBaseboardUuid;
     use omicron_uuid_kinds::SledExpungeRequestUuid;
     use omicron_uuid_kinds::SledUuid;
+    use sled_hardware_types::BaseboardId;
     use slog::Discard;
     use sp_sim::Responsiveness;
     use sp_sim::SimulatedSp;
@@ -1251,12 +1106,10 @@ mod tests {
         fn mgs_discovery(&self, mgs: Vec<GatewayClient>) -> MgsDiscovery {
             MgsDiscovery::Discovered {
                 racks: id_ord_map! {
-                    RackMgs {
-                        rack: RackGateways {
-                            rack_id: self.rack_id,
-                            gateways: mgs,
-                        },
-                    },
+                    RackMgs::new(RackGateways {
+                        rack_id: self.rack_id,
+                        gateways: mgs,
+                    }),
                 },
                 rack_id_unknown: IdOrdMap::new(),
             }
@@ -1635,11 +1488,11 @@ mod tests {
 
         assert!(
             ignition_power(&first, 0).await,
-            "the task leaves ignition power on for cubby 0",
+            "the task leaves the sled in cubby 0 powered on",
         );
         assert!(
             !ignition_power(&first, 1).await,
-            "the task powers off cubby 1 through ignition",
+            "the task powers off the sled in cubby 1 through ignition",
         );
 
         sim.teardown().await.expect("simulated rack was torn down cleanly");
@@ -1762,12 +1615,10 @@ mod tests {
                 db.opctx(),
                 log,
                 &powering_off,
-                &RackMgs {
-                    rack: RackGateways {
-                        rack_id: rack.rack_id,
-                        gateways: vec![unreachable],
-                    },
-                },
+                &RackMgs::new(RackGateways {
+                    rack_id: rack.rack_id,
+                    gateways: vec![unreachable],
+                }),
                 &mut progress,
             )
             .await,
@@ -1827,10 +1678,17 @@ mod tests {
                             reason:
                                 CubbyUnidentified::MgsRequestFailed { error }
                                 | CubbyUnidentified::SpUnreachable { error },
-                        }
-                        | MgsPowerOffFailure::IgnitionPowerOffFailed {
-                            error,
                         } => *error = NORMALIZED_ERROR.to_owned(),
+                        MgsPowerOffFailure::IgnitionPowerOffFailed {
+                            reason,
+                        } => match reason {
+                            IgnitionCommandFailure::MgsRequestFailed {
+                                error,
+                            }
+                            | IgnitionCommandFailure::SwitchSpRequestFailed {
+                                error,
+                            } => *error = NORMALIZED_ERROR.to_owned(),
+                        },
                         MgsPowerOffFailure::OtherBaseboardPresent {
                             ..
                         } => {}
@@ -1866,12 +1724,10 @@ mod tests {
         let rack_id = RackUuid::new_v4();
 
         // Another baseboard was found in the cubby.
-        let both = RackMgs {
-            rack: RackGateways {
-                rack_id,
-                gateways: vec![up0.clone(), up1.clone()],
-            },
-        };
+        let both = RackMgs::new(RackGateways {
+            rack_id,
+            gateways: vec![up0.clone(), up1.clone()],
+        });
         assert_eq!(
             both.power_off_sled_at_slot(log, &sled1, 0).await,
             PowerOffAtSlotOutcome::NotPoweredOff {
@@ -1885,12 +1741,14 @@ mod tests {
                 },
             },
         );
-        assert!(ignition_power(&up0, 0).await, "cubby 0 stays powered");
+        assert!(
+            ignition_power(&up0, 0).await,
+            "the sled in cubby 0 stays powered on"
+        );
 
         // A sled is already in A2.
-        let only_up0 = RackMgs {
-            rack: RackGateways { rack_id, gateways: vec![up0.clone()] },
-        };
+        let only_up0 =
+            RackMgs::new(RackGateways { rack_id, gateways: vec![up0.clone()] });
         up0.client
             .sp_power_state_set(&SpType::Sled, 0, PowerState::A2)
             .await
@@ -1901,18 +1759,19 @@ mod tests {
                 mgs: up0.addr,
             }),
         );
-        assert!(ignition_power(&up0, 0).await, "cubby 0 stays powered");
+        assert!(
+            ignition_power(&up0, 0).await,
+            "the sled in cubby 0 stays powered on"
+        );
 
         // An SP that neither MGS can reach.
         sim.simrack.gimlets[1]
             .set_responsiveness(Responsiveness::Unresponsive)
             .await;
-        let all = RackMgs {
-            rack: RackGateways {
-                rack_id,
-                gateways: vec![up0.clone(), up1.clone(), down.clone()],
-            },
-        };
+        let all = RackMgs::new(RackGateways {
+            rack_id,
+            gateways: vec![up0.clone(), up1.clone(), down.clone()],
+        });
         let mut outcome = all.power_off_sled_at_slot(log, &sled1, 1).await;
         normalize_errors(&mut outcome);
         assert_eq!(
@@ -1965,23 +1824,27 @@ mod tests {
         )
         .await
         .expect("bound a TCP proxy");
-        let failover = RackMgs {
-            rack: RackGateways {
-                rack_id,
-                gateways: vec![
-                    GatewayClient::from_addr(log, down_proxy.local_addr()),
-                    GatewayClient::from_addr(log, up_proxy.local_addr()),
-                ],
-            },
-        };
+        let failover = RackMgs::new(RackGateways {
+            rack_id,
+            gateways: vec![
+                GatewayClient::from_addr(log, down_proxy.local_addr()),
+                GatewayClient::from_addr(log, up_proxy.local_addr()),
+            ],
+        });
         assert_eq!(
             failover.power_off_sled_at_slot(log, &sled1, 1).await,
             PowerOffAtSlotOutcome::PoweredDown(SledPoweredDown::PoweredOff {
                 mgs: up_proxy.local_addr(),
             }),
         );
-        assert!(!ignition_power(&up0, 1).await, "cubby 1 is unpowered");
-        assert!(ignition_power(&up0, 0).await, "cubby 0 stays powered");
+        assert!(
+            !ignition_power(&up0, 1).await,
+            "the sled in cubby 1 is powered off"
+        );
+        assert!(
+            ignition_power(&up0, 0).await,
+            "the sled in cubby 0 stays powered on"
+        );
         // A sled that's already Ignition powered-off.
         //
         // Once ignition has cut the sled's power, neither MGS can reach its SP,
@@ -2260,7 +2123,7 @@ mod tests {
         // The healthy request finishes at `started`. Then Tokio advances the
         // clock to `started + POWER_OFF_PER_REQUEST_TIMEOUT`, and the stalled
         // request times out.
-        let statuses = drive_requests_with_timeout(
+        let statuses = drive_power_off_requests_with_timeout(
             &log,
             vec![
                 PowerOffPassRequest {

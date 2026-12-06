@@ -5,6 +5,7 @@
 use crate::trust_quorum::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
 use nexus_types::internal_api::background::SledExpungePowerOffWait;
 use nexus_types::sled_expunge::CubbyUnidentified;
+use nexus_types::sled_expunge::IgnitionCommandFailure;
 use nexus_types::sled_expunge::MgsPowerOffFailure;
 use nexus_types::trust_quorum::SledTqRemovalPreparing;
 use std::collections::BTreeSet;
@@ -83,19 +84,22 @@ impl fmt::Display for InvariantViolationReason {
     }
 }
 
-const KEEPS_RETRYING: &str = "Nexus will keep retrying.";
+const KEEPS_RETRYING: &str = "The system will keep retrying.";
 
 fn write_power_off_wait(
     f: &mut fmt::Formatter<'_>,
     wait: &SledExpungePowerOffWait,
 ) -> fmt::Result {
     match wait {
-        SledExpungePowerOffWait::NoMgs => write!(
-            f,
-            "Nexus could not reach any management gateway for the rack \
-             this sled is in, so it cannot power the sled off. \
-             {KEEPS_RETRYING}"
-        ),
+        SledExpungePowerOffWait::NoMgs => {
+            // TODO: better wording?
+            write!(
+                f,
+                "All management gateways for the rack this sled is in were \
+                 unreachable, so it could not be powered off. \
+                 {KEEPS_RETRYING}"
+            )
+        }
         SledExpungePowerOffWait::NotPoweredOff {
             slot: _,
             located: _,
@@ -107,13 +111,15 @@ fn write_power_off_wait(
             // MGS addresses). But it means that if both MGSes are down in the
             // same way, we'd produce the same message twice, which is unhelpful.
             //
+            // omdb still shows each failure individually, though.
+            //
             // (We should feel free to iterate on this and other operator-facing
             // messages.)
             let failures: BTreeSet<_> = failed_attempts
                 .iter()
                 .map(|attempt| power_off_failure_text(&attempt.failure))
                 .collect();
-            write!(f, "Nexus could not power off this sled (")?;
+            write!(f, "The sled could not be powered off (")?;
             let mut sep = "";
             for failure in failures {
                 write!(f, "{sep}{failure}")?;
@@ -122,8 +128,8 @@ fn write_power_off_wait(
             write!(f, "). {KEEPS_RETRYING}")
         }
         SledExpungePowerOffWait::AbsentAtCreation => f.write_str(
-            "This sled was not found when the request was created, so Nexus \
-             does not know which cubby to power off.",
+            "This sled was not found when the request was created, so its \
+             cubby is not known and it cannot be powered off.",
         ),
     }
 }
@@ -139,11 +145,14 @@ fn power_off_failure_text(failure: &MgsPowerOffFailure) -> &'static str {
             "a management gateway could not reach the sled's service processor"
         }
         MgsPowerOffFailure::OtherBaseboardPresent { found: _ } => {
-            "a management gateway found another baseboard in the cubby"
+            "another baseboard was found in the cubby"
         }
-        MgsPowerOffFailure::IgnitionPowerOffFailed { error: _ } => {
-            "a management gateway did not confirm the power-off"
-        }
+        MgsPowerOffFailure::IgnitionPowerOffFailed {
+            reason: IgnitionCommandFailure::MgsRequestFailed { error: _ },
+        } => "a request to a management gateway to power off the sled failed",
+        MgsPowerOffFailure::IgnitionPowerOffFailed {
+            reason: IgnitionCommandFailure::SwitchSpRequestFailed { error: _ },
+        } => "a management gateway did not confirm the power-off",
     }
 }
 
@@ -179,6 +188,18 @@ mod tests {
             part_number: "913-0000019".to_string(),
             serial_number: "BRM42220003".to_string(),
         };
+        let power_off_unconfirmed =
+            MgsPowerOffFailure::IgnitionPowerOffFailed {
+                reason: IgnitionCommandFailure::SwitchSpRequestFailed {
+                    error: "error".to_string(),
+                },
+            };
+        let power_off_request_failed =
+            MgsPowerOffFailure::IgnitionPowerOffFailed {
+                reason: IgnitionCommandFailure::MgsRequestFailed {
+                    error: "error".to_string(),
+                },
+            };
         let attention = [
             (
                 "a removal that some members have not acknowledged",
@@ -230,10 +251,7 @@ mod tests {
                                 mgs: SocketAddrV6::new(
                                     Ipv6Addr::LOCALHOST, 1, 0, 0,
                                 ),
-                                failure:
-                                    MgsPowerOffFailure::IgnitionPowerOffFailed {
-                                        error: "error".to_string(),
-                                    },
+                                failure: power_off_unconfirmed.clone(),
                             },
                             SledExpungeMgsPowerOffFailure {
                                 mgs: SocketAddrV6::new(
@@ -250,10 +268,7 @@ mod tests {
                                 mgs: SocketAddrV6::new(
                                     Ipv6Addr::LOCALHOST, 3, 0, 0,
                                 ),
-                                failure:
-                                    MgsPowerOffFailure::IgnitionPowerOffFailed {
-                                        error: "error".to_string(),
-                                    },
+                                failure: power_off_unconfirmed.clone(),
                             },
                             SledExpungeMgsPowerOffFailure {
                                 mgs: SocketAddrV6::new(
@@ -278,6 +293,12 @@ mod tests {
                                         error: "error".to_string(),
                                     },
                                 },
+                            },
+                            SledExpungeMgsPowerOffFailure {
+                                mgs: SocketAddrV6::new(
+                                    Ipv6Addr::LOCALHOST, 6, 0, 0,
+                                ),
+                                failure: power_off_request_failed,
                             },
                         },
                     },

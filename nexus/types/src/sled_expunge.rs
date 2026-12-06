@@ -249,7 +249,7 @@ pub enum MgsPowerOffFailure {
     ///
     /// This doesn't necessarily mean the sled is still on -- it could just be
     /// that the reply was lost.
-    IgnitionPowerOffFailed { error: String },
+    IgnitionPowerOffFailed { reason: IgnitionCommandFailure },
 }
 
 impl fmt::Display for MgsPowerOffFailure {
@@ -264,8 +264,8 @@ impl fmt::Display for MgsPowerOffFailure {
                     "found another baseboard ({found}), so did not power off"
                 )
             }
-            Self::IgnitionPowerOffFailed { error } => {
-                write!(f, "ignition power-off failed: {error}")
+            Self::IgnitionPowerOffFailed { reason } => {
+                write!(f, "ignition power-off failed: {reason}")
             }
         }
     }
@@ -286,6 +286,29 @@ impl fmt::Display for CubbyUnidentified {
         match self {
             Self::SpUnreachable { error } => {
                 write!(f, "SP unreachable: {error}")
+            }
+            Self::MgsRequestFailed { error } => {
+                write!(f, "MGS request failed: {error}")
+            }
+        }
+    }
+}
+
+/// Why an Ignition request through MGS failed.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum IgnitionCommandFailure {
+    /// MGS indicated that its request to its switch's SP failed.
+    SwitchSpRequestFailed { error: String },
+    /// Some other failure occurred, such as MGS being unreachable.
+    MgsRequestFailed { error: String },
+}
+
+impl fmt::Display for IgnitionCommandFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SwitchSpRequestFailed { error } => {
+                write!(f, "request to the switch's SP failed: {error}")
             }
             Self::MgsRequestFailed { error } => {
                 write!(f, "MGS request failed: {error}")

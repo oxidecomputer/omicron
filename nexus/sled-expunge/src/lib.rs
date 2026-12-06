@@ -11,7 +11,7 @@ mod trust_quorum;
 
 pub use messages::InvariantViolationReason;
 pub use messages::NeedsAttention;
-pub use power_off::AtRecordedCubby;
 pub use power_off::MgsPowerOffAction;
+pub use power_off::PowerOffAttemptDecision;
 pub use trust_quorum::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
 pub use trust_quorum::TqDecision;

@@ -9,15 +9,13 @@ use gateway_types::component::SpType;
 use iddqd::IdHashMap;
 use iddqd::IdOrdMap;
 use nexus_types::sled_expunge::CubbyUnidentified;
-use nexus_types::sled_expunge::MgsPowerOffFailure;
+use nexus_types::sled_expunge::IgnitionCommandFailure;
 use omicron_common::backoff::{self, BackoffError};
 use omicron_common::http_client::internal_http_client;
 use omicron_uuid_kinds::RackUuid;
 use parallel_task_set::ParallelTaskSet;
 use sled_agent_types::early_networking::SwitchSlot;
 use sled_hardware_types::BaseboardId;
-use slog::info;
-use slog::warn;
 use slog::{Logger, o};
 use slog_error_chain::InlineErrorChain;
 use std::net::SocketAddrV6;
@@ -153,41 +151,17 @@ impl GatewayClient {
         Ok(SpReading { baseboard_id, power_state: state.power_state })
     }
 
-    /// Sends an ignition power-off to the sled in sled cubby `slot` through
-    /// this MGS.
-    ///
-    /// On success, the cubby's power is already cut.
-    pub async fn ignition_power_off_sled(
+    /// Sends an Ignition power-off to the SP of type `sp_type` in slot `slot`
+    /// through this MGS.
+    pub async fn ignition_power_off(
         &self,
-        log: &Logger,
+        sp_type: SpType,
         slot: u16,
-    ) -> Result<(), MgsPowerOffFailure> {
-        match self
-            .client
-            .ignition_command(&SpType::Sled, slot, IgnitionCommand::PowerOff)
-            .await
-        {
-            Ok(_) => {
-                info!(
-                    log,
-                    "powered off sled through ignition";
-                    "mgs_addr" => %self.addr,
-                    "slot" => slot,
-                );
-                Ok(())
-            }
-            Err(error) => {
-                let error = InlineErrorChain::new(&error).to_string();
-                warn!(
-                    log,
-                    "failed to power off sled through ignition";
-                    "mgs_addr" => %self.addr,
-                    "slot" => slot,
-                    "error" => &error,
-                );
-                Err(MgsPowerOffFailure::IgnitionPowerOffFailed { error })
-            }
-        }
+    ) -> Result<(), GatewayIgnitionError> {
+        self.client
+            .ignition_command(&sp_type, slot, IgnitionCommand::PowerOff)
+            .await?;
+        Ok(())
     }
 }
 
@@ -461,6 +435,61 @@ impl From<&GatewaySpError> for CubbyUnidentified {
             }
             GatewaySpError::MgsRequestFailed(source) => {
                 CubbyUnidentified::MgsRequestFailed {
+                    error: InlineErrorChain::new(source).to_string(),
+                }
+            }
+        }
+    }
+}
+
+/// Why an Ignition request through MGS failed.
+///
+/// This has slightly different semantics from [`GatewaySpError`], because MGS
+/// sends Ignition requests to the SP on its own switch (which runs the Ignition
+/// controller), not to the target's SP.
+#[derive(Debug, thiserror::Error)]
+pub enum GatewayIgnitionError {
+    /// We reached MGS, but its request to its switch's SP failed.
+    #[error("request to the switch's SP failed")]
+    SwitchSpRequestFailed(#[source] GatewayClientError),
+    /// We were unable to reach MGS successfully.
+    #[error("MGS request failed")]
+    MgsRequestFailed(#[source] GatewayClientError),
+}
+
+impl From<GatewayClientError> for GatewayIgnitionError {
+    fn from(error: GatewayClientError) -> Self {
+        match &error {
+            GatewayClientError::ErrorResponse(response)
+                if response.error_code.as_deref()
+                    == Some("SpCommunicationFailed") =>
+            {
+                GatewayIgnitionError::SwitchSpRequestFailed(error)
+            }
+            GatewayClientError::ErrorResponse(_)
+            | GatewayClientError::InvalidRequest(_)
+            | GatewayClientError::CommunicationError(_)
+            | GatewayClientError::InvalidUpgrade(_)
+            | GatewayClientError::ResponseBodyError(_)
+            | GatewayClientError::InvalidResponsePayload(_, _)
+            | GatewayClientError::UnexpectedResponse(_)
+            | GatewayClientError::Custom(_) => {
+                GatewayIgnitionError::MgsRequestFailed(error)
+            }
+        }
+    }
+}
+
+impl From<&GatewayIgnitionError> for IgnitionCommandFailure {
+    fn from(error: &GatewayIgnitionError) -> Self {
+        match error {
+            GatewayIgnitionError::SwitchSpRequestFailed(source) => {
+                IgnitionCommandFailure::SwitchSpRequestFailed {
+                    error: InlineErrorChain::new(source).to_string(),
+                }
+            }
+            GatewayIgnitionError::MgsRequestFailed(source) => {
+                IgnitionCommandFailure::MgsRequestFailed {
                     error: InlineErrorChain::new(source).to_string(),
                 }
             }

@@ -3257,7 +3257,7 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                     match powered_down {
                         SledPoweredDown::PoweredOff { mgs } => writeln!(
                             f,
-                            "        {POWER_CHECK:<WIDTH$}powered off \
+                            "        {POWER_CHECK:<WIDTH$}powered off in \
                              recorded {cubby} via {mgs}"
                         )?,
                         SledPoweredDown::AlreadyOff { mgs } => writeln!(
@@ -3322,14 +3322,23 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                 SledExpungeRequestActivity::PowerOffWaiting => {
                     writeln!(
                         f,
-                        "        {ACTIVITY:<WIDTH$}waiting to power off the sled"
+                        "        {ACTIVITY:<WIDTH$}waiting to power off \
+                         the sled"
+                    )?;
+                }
+                SledExpungeRequestActivity::PowerOffTimedOut { operation } => {
+                    writeln!(
+                        f,
+                        "        {ACTIVITY:<WIDTH$}timed out while {}; \
+                         retried next activation",
+                        operation.description(),
                     )?;
                 }
                 SledExpungeRequestActivity::AdvancedToExpunging => {
                     writeln!(
                         f,
-                        "        {ACTIVITY:<WIDTH$}advanced (the sled is powered \
-                         down)"
+                        "        {ACTIVITY:<WIDTH$}advanced (the sled is \
+                         powered down)"
                     )?;
                 }
                 SledExpungeRequestActivity::Unimplemented => {
@@ -3359,14 +3368,6 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                         f,
                         "        {ACTIVITY:<WIDTH$}changed concurrently, left \
                          for the next activation"
-                    )?;
-                }
-                SledExpungeRequestActivity::PowerOffTimedOut { operation } => {
-                    writeln!(
-                        f,
-                        "        {ACTIVITY:<WIDTH$}timed out while {}; \
-                         retried next activation",
-                        operation.description(),
                     )?;
                 }
                 SledExpungeRequestActivity::OperationFailed { error } => {
@@ -6504,6 +6505,7 @@ mod tests {
     use nexus_types::internal_api::background::SledExpungeTaskOperation;
     use nexus_types::internal_api::background::WebhookDeliveryFailure;
     use nexus_types::sled_expunge::CubbyUnidentified;
+    use nexus_types::sled_expunge::IgnitionCommandFailure;
     use nexus_types::sled_expunge::MgsPowerOffFailure;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
     use nexus_types::sled_expunge::SledExpungeRequestStateKind;
@@ -6630,6 +6632,13 @@ mod tests {
             "[fd00:1122:3344:102::2]:12225".parse().expect("parsed address");
         let mgs2: SocketAddrV6 =
             "[fd00:1122:3344:103::2]:12225".parse().expect("parsed address");
+        let power_off_unconfirmed =
+            MgsPowerOffFailure::IgnitionPowerOffFailed {
+                reason: IgnitionCommandFailure::SwitchSpRequestFailed {
+                    error: "Error Response: status: 503 Service Unavailable"
+                        .to_string(),
+                },
+            };
         let status = |state_before, activity| SledExpungeRequestStatus {
             request_id: SledExpungeRequestUuid::nil(),
             sled_id: sled,
@@ -6688,12 +6697,7 @@ mod tests {
                         failed_attempts: id_ord_map! {
                             SledExpungeMgsPowerOffFailure {
                                 mgs: mgs0,
-                                failure:
-                                    MgsPowerOffFailure::IgnitionPowerOffFailed {
-                                        error: "Error Response: status: 503 \
-                                                Service Unavailable"
-                                            .to_string(),
-                                    },
+                                failure: power_off_unconfirmed,
                             },
                             SledExpungeMgsPowerOffFailure {
                                 mgs: mgs1,
