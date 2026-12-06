@@ -272,7 +272,18 @@ impl<'a> Planner<'a> {
         let mgs_updates = if measurement_updates.all_sleds_updated() {
             self.do_plan_mgs_updates(&zone_safety_checks)?
         } else {
-            PlanningMgsUpdatesStepReport::new()
+            // We're not processing MGS-based updates right now.  We don't
+            // check whether pending updates have finished, and we don't plan
+            // new ones.  But the blueprint still carries over the updates that
+            // were pending in the parent blueprint (except any that earlier
+            // steps removed), and those updates are still being carried out.
+            // This case is common during an update.  During a host OS update,
+            // the sled disappears from inventory, causing the measurement
+            // check to fail on that sled.  In that case, though, there's still
+            // an MGS update pending and the report should reflect that.
+            PlanningMgsUpdatesStepReport::blocked_on_measurements(
+                self.blueprint.pending_mgs_updates().clone(),
+            )
         };
 
         // Likewise for zone additions, unless a target release has never been
@@ -2500,7 +2511,17 @@ impl<'a> Planner<'a> {
         // We return false for all zone kinds if there are still
         // pending updates for components earlier in the update ordering
         // than zones: RoT bootloader / RoT / SP / Host OS.
-        mgs_updates.is_empty()
+        //
+        // This deliberately ignores whether the planner skipped the MGS
+        // update step (`mgs_updates.waiting_on`).  In that case, there may
+        // be no outstanding updates even though the planner has not verified
+        // that all MGS-driven updates are finished.  Neither answer is safe in
+        // every case.  Returning true could put a new zone on a sled whose
+        // host OS hasn't been updated yet.  Returning false could deploy an
+        // old zone after its clients have already been updated (e.g., when a
+        // sled goes offline after an update finishes).  See omicron#11672 for
+        // an example of deploying an old zone.
+        !mgs_updates.has_outstanding_updates()
     }
 
     fn all_non_nexus_zones_using_new_image(&self) -> Result<bool, Error> {
