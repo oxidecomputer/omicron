@@ -1301,6 +1301,7 @@ impl BackgroundTasksInitializer {
             period: config.sled_expunge.period_secs,
             task_impl: Box::new(sled_expunge::SledExpunge::new(
                 datastore.clone(),
+                resolver.clone(),
             )),
             opctx: opctx.child(BTreeMap::new()),
             watchers: vec![],
