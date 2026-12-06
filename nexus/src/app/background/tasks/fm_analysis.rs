@@ -624,36 +624,38 @@ mod tests {
         let logctx = dev::test_setup_log("test_inventory_staleness_check");
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
+        let now = Utc::now();
 
-        // Build three inventory collections. We will manually set the
-        // timestamps on these collections after building them, as
-        // `CollectionBuilder` produces timestamps using `Utc::now()`.
+        // Build three inventory collections, giving each the times it started
+        // and finished.
         //
         // This is the oldest one:
-        let older = {
-            let mut older = CollectionBuilder::new("test (oldest)").build();
-            older.time_done += chrono::Duration::seconds(1);
-            Arc::new(older)
-        };
+        let older = Arc::new(
+            CollectionBuilder::new_with_timestamp("test (oldest)", now)
+                .build_with_timestamp(now + chrono::Duration::seconds(1)),
+        );
 
         // This one started after `older` finished:
-        let newer = {
-            let mut newer = CollectionBuilder::new("test (new)").build();
-            newer.time_started = older.time_done + chrono::Duration::seconds(1);
-            newer.time_done = newer.time_started + chrono::Duration::seconds(1);
-            Arc::new(newer)
-        };
+        let newer = Arc::new(
+            CollectionBuilder::new_with_timestamp(
+                "test (new)",
+                older.time_done + chrono::Duration::seconds(1),
+            )
+            .build_with_timestamp(
+                older.time_done + chrono::Duration::seconds(2),
+            ),
+        );
 
         // This one started after `older` started, but before `older` finished:
-        let overlapping = {
-            let mut overlapping =
-                CollectionBuilder::new("test (overlapping)").build();
-            overlapping.time_started =
-                older.time_started + chrono::Duration::milliseconds(500);
-            overlapping.time_done =
-                older.time_done + chrono::Duration::seconds(1);
-            Arc::new(overlapping)
-        };
+        let overlapping = Arc::new(
+            CollectionBuilder::new_with_timestamp(
+                "test (overlapping)",
+                older.time_started + chrono::Duration::milliseconds(500),
+            )
+            .build_with_timestamp(
+                older.time_done + chrono::Duration::seconds(1),
+            ),
+        );
 
         // If our "currently loaded" inventory started before the parent
         // sitrep's `next_inv_min_time_started`, we should refuse to run
