@@ -139,7 +139,7 @@ where
 }
 
 /// Sentinel string emitted by the `stale_guard` CTE on generation mismatch.
-/// Decoded back to [`SitrepGuardedInsertError::StaleSitrep`].
+/// Decoded back to [`SitrepGuardedInsertOutcome::StaleSitrep`].
 const STALE_GENERATION_SENTINEL: &str = "stale generation";
 
 /// Sentinel string emitted by the `prior_marker_guard` CTE when a creation
@@ -170,7 +170,7 @@ where
     /// 2. `stale_guard`: compare `expected_generation` against the generation
     ///    on the latest sitrep. If it doesn't match, it aborts with a
     ///    non-retryable DB error that maps to
-    ///    [`SitrepGuardedInsertError::StaleSitrep`].
+    ///    [`SitrepGuardedInsertOutcome::StaleSitrep`].
     /// 3. `prior_marker_guard`: checks whether a creation marker already exists
     ///    for this resource id. If it does, aborts with a non-retryable DB
     ///    error that maps to [`SitrepGuardedInsertOutcome::AlreadyCreated`].
@@ -294,6 +294,7 @@ impl<R, ISR> diesel::RunQueryDsl<DbConnection> for SitrepGuardedInsert<R, ISR> w
 
 /// Outcome of a [`SitrepGuardedInsert`] attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
 pub enum SitrepGuardedInsertOutcome<R> {
     /// Both guards passed and the resource `INSERT` produced a row; the inner
     /// statement's `RETURNING` clause is projected through and surfaced here.
@@ -302,45 +303,16 @@ pub enum SitrepGuardedInsertOutcome<R> {
     /// The resource was already created. Either `prior_marker_guard` found a
     /// creation marker for this resource id, or both guards passed but the
     /// inner INSERT's `ON CONFLICT DO NOTHING` matched a pre-existing row. This
-    /// does *not* imply that the resource still exists: it may have been
-    /// deleted since it was created.
+    /// does *not* mean the resource still exists: it may have been deleted
+    /// since it was created.
     ///
-    /// Note that if this is returned within a transaction that goes on to
-    /// create additional resources, the transaction should abort rather than
-    /// continuing, as this indicates that a previous such transaction has
-    /// already run.
+    /// If we get this inside a transaction, we must abort the transaction
+    /// rather than continuing it. When `prior_marker_guard` finds a marker,
+    /// the statement fails, which leaves the transaction unusable.
     AlreadyCreated,
-}
-
-/// Errors returned by [`SitrepGuardedInsert::execute_async`], and by datastore
-/// methods that wrap it.
-#[derive(Debug, PartialEq, thiserror::Error)]
-pub enum SitrepGuardedInsertError {
-    /// The sitrep being executed is stale; nothing was inserted.
-    #[error(transparent)]
-    StaleSitrep(#[from] StaleSitrep),
-    /// The guarded insert statement failed in the database.
-    ///
-    /// Note that this is the raw [`DieselError`] rather than a public error (as
-    /// in [`Self::Other`]), so that callers performing the insertion inside a
-    /// transaction can propagate database errors to the transaction wrapper.
-    ///
-    /// [`SitrepGuardedInsert::execute_async`] returns this variant for all
-    /// database failures other than the guard sentinels.
-    #[error(transparent)]
-    Database(#[from] DieselError),
-    /// Any other error, such as a failure to check out a database connection,
-    /// which datastore methods may produce before running the insertion query.
-    #[error(transparent)]
-    Other(#[from] omicron_common::api::external::Error),
-}
-
-/// The rendezvous task's expected generation does not match the current
-/// generation on the latest sitrep; nothing was inserted.
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
-#[error("no resource was created, as the sitrep is out of date")]
-pub struct StaleSitrep {
-    _p: (),
+    /// The rendezvous task's expected generation does not match the current
+    /// generation on the latest sitrep; nothing was inserted.
+    StaleSitrep,
 }
 
 impl<R, ISR> SitrepGuardedInsert<R, ISR>
@@ -353,7 +325,7 @@ where
     pub async fn execute_async(
         self,
         conn: &async_bb8_diesel::Connection<DbConnection>,
-    ) -> Result<SitrepGuardedInsertOutcome<R>, SitrepGuardedInsertError> {
+    ) -> Result<SitrepGuardedInsertOutcome<R>, DieselError> {
         match self.get_result_async::<R>(conn).await {
             Ok(row) => Ok(SitrepGuardedInsertOutcome::Created(row)),
             // Both guards passed, but the outer SELECT returned zero rows. This
@@ -368,9 +340,7 @@ where
                 if matches_sentinel(&e, &[STALE_GENERATION_SENTINEL])
                     .is_some() =>
             {
-                Err(SitrepGuardedInsertError::StaleSitrep(StaleSitrep {
-                    _p: (),
-                }))
+                Ok(SitrepGuardedInsertOutcome::StaleSitrep)
             }
             Err(e)
                 if matches_sentinel(&e, &[ALREADY_EXISTS_SENTINEL])
@@ -378,7 +348,7 @@ where
             {
                 Ok(SitrepGuardedInsertOutcome::AlreadyCreated)
             }
-            Err(e) => Err(SitrepGuardedInsertError::Database(e)),
+            Err(e) => Err(e),
         }
     }
 }
@@ -435,10 +405,7 @@ mod tests {
         conn: &async_bb8_diesel::Connection<DbConnection>,
         resource_id: Uuid,
         expected_generation: i64,
-    ) -> Result<
-        SitrepGuardedInsertOutcome<DummyResource>,
-        SitrepGuardedInsertError,
-    > {
+    ) -> SitrepGuardedInsertOutcome<DummyResource> {
         let insert = diesel::insert_into(dummy_resource::table)
             .values((
                 dummy_resource::dsl::id.eq(resource_id),
@@ -457,6 +424,7 @@ mod tests {
         )
         .execute_async(conn)
         .await
+        .unwrap()
     }
 
     // Whether a dummy resource row exists for `id`.
@@ -493,7 +461,7 @@ mod tests {
         insert_current_sitrep(datastore, opctx, &conn, Some(parent), 2).await;
 
         let resource_id = uuid!("22222222-2222-2222-2222-222222222222");
-        let outcome = run_guarded_insert(&conn, resource_id, 2).await.unwrap();
+        let outcome = run_guarded_insert(&conn, resource_id, 2).await;
 
         assert_matches!(
             outcome,
@@ -508,7 +476,7 @@ mod tests {
     }
 
     // A pre-existing marker short-circuits `prior_marker_guard`: the insert
-    // reports `AlreadyExists` and the resource row is not written.
+    // reports `AlreadyCreated` and the resource row is not written.
     #[tokio::test]
     async fn sitrep_guarded_insert_already_exists_via_marker() {
         let logctx = dev::test_setup_log(
@@ -527,7 +495,7 @@ mod tests {
         // generation".
         insert_dummy_marker(&conn, resource_id, 1).await;
 
-        let outcome = run_guarded_insert(&conn, resource_id, 2).await.unwrap();
+        let outcome = run_guarded_insert(&conn, resource_id, 2).await;
 
         assert_matches!(outcome, SitrepGuardedInsertOutcome::AlreadyCreated);
         // The resource row was not inserted; the seeded marker is unchanged.
@@ -545,7 +513,7 @@ mod tests {
 
     // Both guards pass, but the inner `ON CONFLICT DO NOTHING` matches a
     // pre-existing resource row, so no row is returned and no marker is
-    // written. This is also surfaced as `AlreadyExists`.
+    // written. This is also surfaced as `AlreadyCreated`.
     #[tokio::test]
     async fn sitrep_guarded_insert_already_exists_via_conflict() {
         let logctx = dev::test_setup_log(
@@ -568,7 +536,7 @@ mod tests {
             .await
             .unwrap();
 
-        let outcome = run_guarded_insert(&conn, resource_id, 2).await.unwrap();
+        let outcome = run_guarded_insert(&conn, resource_id, 2).await;
 
         assert_matches!(outcome, SitrepGuardedInsertOutcome::AlreadyCreated);
         // The pre-existing resource row is still there, and no marker was
@@ -603,9 +571,9 @@ mod tests {
 
         let resource_id = uuid!("55555555-5555-5555-5555-555555555555");
         // ... and we execute expecting generation 1.
-        let result = run_guarded_insert(&conn, resource_id, 1).await;
+        let outcome = run_guarded_insert(&conn, resource_id, 1).await;
 
-        assert_matches!(result, Err(SitrepGuardedInsertError::StaleSitrep(_)));
+        assert_matches!(outcome, SitrepGuardedInsertOutcome::StaleSitrep);
         assert!(!resource_exists(&conn, resource_id).await);
         assert_eq!(marker_generation(&conn, resource_id).await, None);
 

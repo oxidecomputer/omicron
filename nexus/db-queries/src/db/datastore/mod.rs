@@ -222,7 +222,6 @@ pub use sled_expunge_request::SledExpungeRequestUpdateOutcome;
 pub use sled_expunge_request::SledTqRemovalStatusOutcome;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use sled_expunge_request::update_at_generation_read;
-pub use support_bundle::FmSupportBundleCreateError;
 pub use support_bundle::SupportBundleCreateParams;
 pub use support_bundle::SupportBundleExpungementReport;
 pub use switch_port::SwitchConfigData;

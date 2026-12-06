@@ -19,7 +19,7 @@ use crate::db::model::ProblemRevision;
 use crate::db::model::ProblemView;
 use crate::db::pagination::paginated_multicolumn;
 use crate::db::sitrep_guard::SitrepGuardedInsert;
-use crate::db::sitrep_guard::SitrepGuardedInsertError;
+
 use crate::db::sitrep_guard::SitrepGuardedInsertOutcome;
 use crate::db::update_and_check::UpdateAndCheck;
 use async_bb8_diesel::AsyncRunQueryDsl;
@@ -190,25 +190,19 @@ impl DataStore {
     /// already created, the existing record is left unchanged and this returns
     /// [`SitrepGuardedInsertOutcome::AlreadyCreated`]. A rendezvous task should
     /// treat that as permission to proceed to inserting revisions, bearing in
-    /// mind that `AlreadyExists` does *not* imply that the problem still
+    /// mind that `AlreadyCreated` does *not* imply that the problem still
     /// exists: it may since have been deleted, in which case those operations
     /// fail with a not-found error.
     ///
-    /// # Errors
-    ///
-    /// - [`SitrepGuardedInsertError::StaleSitrep`] if the latest sitrep's
-    ///   `problem_generation` is not `expected_generation`.
-    /// - [`SitrepGuardedInsertError::Database`] if the guarded insert fails in
-    ///   the database.
-    /// - [`SitrepGuardedInsertError::Other`] if authorization fails or a
-    ///   database connection cannot be acquired.
+    /// If the latest sitrep's `problem_generation` is not
+    /// `expected_generation`, this returns
+    /// [`SitrepGuardedInsertOutcome::StaleSitrep`].
     pub async fn problem_create(
         &self,
         opctx: &OpContext,
         identity: ProblemIdentity,
         expected_generation: SitrepProblemGeneration,
-    ) -> Result<SitrepGuardedInsertOutcome<Problem>, SitrepGuardedInsertError>
-    {
+    ) -> CreateResult<SitrepGuardedInsertOutcome<Problem>> {
         opctx.authorize(authz::Action::CreateChild, &authz::FLEET).await?;
         let conn = self.pool_connection_authorized(opctx).await?;
         // Taking the guard's resource ID from the inserted record ensures that
@@ -228,7 +222,10 @@ impl DataStore {
             expected_generation,
             insert,
         );
-        let outcome = guarded.execute_async(&conn).await?;
+        let outcome = guarded
+            .execute_async(&conn)
+            .await
+            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
         if let SitrepGuardedInsertOutcome::Created(ref problem) = outcome {
             slog::debug!(
                 &opctx.log,
@@ -611,15 +608,15 @@ mod test {
         insert_current_sitrep(opctx, datastore, current_generation).await;
 
         let id = ProblemUuid::new_v4();
-        let err = datastore
+        let outcome = datastore
             .problem_create(
                 opctx,
                 ProblemIdentity::new(id),
                 SitrepProblemGeneration::new(),
             )
             .await
-            .expect_err("creating a problem from a stale sitrep fails");
-        assert_matches!(err, SitrepGuardedInsertError::StaleSitrep(_));
+            .expect("creating a problem from a stale sitrep should not fail");
+        assert_matches!(outcome, SitrepGuardedInsertOutcome::StaleSitrep);
 
         let conn = datastore.pool_connection_for_tests().await.unwrap();
         let problems: i64 = problem_dsl::problem

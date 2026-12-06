@@ -14,7 +14,6 @@ use crate::db::model::DbTypedUuid;
 use crate::db::model::fm;
 use crate::db::pagination::paginated_multicolumn;
 use crate::db::sitrep_guard::SitrepGuardedInsert;
-use crate::db::sitrep_guard::SitrepGuardedInsertError;
 use crate::db::sitrep_guard::SitrepGuardedInsertOutcome;
 use async_bb8_diesel::AsyncRunQueryDsl;
 use chrono::DateTime;
@@ -327,7 +326,7 @@ impl DataStore {
     /// it is gated on the executing sitrep still being current. If the latest
     /// sitrep's `alert_generation` has advanced past `expected_alert_generation`,
     /// the sitrep being executed is stale and this returns
-    /// [`SitrepGuardedInsertError::StaleSitrep`]. If the alert was already
+    /// [`SitrepGuardedInsertOutcome::StaleSitrep`]. If the alert was already
     /// created, this returns [`SitrepGuardedInsertOutcome::AlreadyCreated`].
     pub async fn fm_rendezvous_alert_create(
         &self,
@@ -335,8 +334,7 @@ impl DataStore {
         request: &AlertRequest,
         case_id: CaseUuid,
         expected_alert_generation: SitrepAlertGeneration,
-    ) -> Result<SitrepGuardedInsertOutcome<Alert>, SitrepGuardedInsertError>
-    {
+    ) -> CreateResult<SitrepGuardedInsertOutcome<Alert>> {
         let conn = self.pool_connection_authorized(opctx).await?;
         let alert = Alert::for_fm_alert_request(request, case_id);
 
@@ -346,7 +344,10 @@ impl DataStore {
             Self::alert_insert_query(alert),
         );
 
-        let outcome = guarded.execute_async(&conn).await?;
+        let outcome = guarded
+            .execute_async(&conn)
+            .await
+            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
         if let SitrepGuardedInsertOutcome::Created(ref alert) = outcome {
             slog::debug!(
                 &opctx.log,
@@ -1063,7 +1064,7 @@ mod tests {
             .await
             .unwrap();
 
-        let err = datastore
+        let outcome = datastore
             .fm_rendezvous_alert_create(
                 opctx,
                 &make_alert_request(AlertUuid::new_v4()),
@@ -1071,8 +1072,8 @@ mod tests {
                 SitrepAlertGeneration::new(),
             )
             .await
-            .unwrap_err();
-        assert_matches!(err, SitrepGuardedInsertError::StaleSitrep(_));
+            .unwrap();
+        assert_matches!(outcome, SitrepGuardedInsertOutcome::StaleSitrep);
 
         db.terminate().await;
         logctx.cleanup_successful();

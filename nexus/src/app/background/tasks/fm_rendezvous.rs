@@ -10,12 +10,10 @@ use futures::future::BoxFuture;
 use nexus_background_task_interface::Activator;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
-use nexus_db_queries::db::datastore::FmSupportBundleCreateError;
+
 use nexus_db_queries::db::datastore::MarkerGcResult;
 use nexus_db_queries::db::datastore::SupportBundleCreateParams;
-use nexus_db_queries::db::sitrep_guard::SitrepGuardedInsertError;
 use nexus_db_queries::db::sitrep_guard::SitrepGuardedInsertOutcome;
-use nexus_db_queries::db::sitrep_guard::StaleSitrep;
 use nexus_types::fm;
 use nexus_types::fm::CurrentSitrep;
 use nexus_types::fm::case::AlertRequest;
@@ -196,10 +194,6 @@ impl FmRendezvous {
             let start = chrono::Utc::now();
             let OpOutput { details, errors, result } = op.await;
             let end = chrono::Utc::now();
-            let result = match result {
-                Ok(()) => OpResult::Completed,
-                Err(StaleSitrep { .. }) => OpResult::StaleSitrep,
-            };
             ExecutedOpStatus { start, end, result, details, errors }
         })
     }
@@ -223,7 +217,7 @@ impl FmRendezvous {
             .filter(|(_, req)| req.requested_sitrep_id == sitrep.id())
             .count();
 
-        let mut result = Ok(());
+        let mut result = OpResult::Completed;
         // XXX(eliza): is it better to allocate all of these into a big array
         // and do a single `INSERT INTO` query, or iterate over them one by one
         // (not allocating) but insert one at a time? Note that a batched insert
@@ -246,7 +240,7 @@ impl FmRendezvous {
                 Ok(SitrepGuardedInsertOutcome::AlreadyCreated) => {
                     status.alerts_already_existed += 1;
                 }
-                Err(SitrepGuardedInsertError::StaleSitrep(stale)) => {
+                Ok(SitrepGuardedInsertOutcome::StaleSitrep) => {
                     // The current sitrep in the database has moved past ours.
                     // Abort the rest of this activation; a fresher one will
                     // pick up where we left off.
@@ -258,13 +252,10 @@ impl FmRendezvous {
                         "alert_class" => %class,
                         "expected_alert_generation" => expected_alert_generation,
                     );
-                    result = Err(stale);
+                    result = OpResult::StaleSitrep;
                     break;
                 }
-                Err(
-                    e @ (SitrepGuardedInsertError::Database(_)
-                    | SitrepGuardedInsertError::Other(_)),
-                ) => {
+                Err(e) => {
                     slog::warn!(
                         opctx.log,
                         "failed to create requested alert";
@@ -279,7 +270,7 @@ impl FmRendezvous {
         }
 
         let n_errors = errors.len();
-        if result.is_err() {
+        if result == OpResult::StaleSitrep {
             slog::info!(
                 opctx.log,
                 "alert rendezvous aborted: sitrep stale relative to current";
@@ -411,7 +402,7 @@ impl FmRendezvous {
             status.ereports_not_marked_in_sitrep += n_unmarked;
         }
 
-        OpOutput { details: status, errors, result: Ok(()) }
+        OpOutput { details: status, errors, result: OpResult::Completed }
     }
 
     async fn create_requested_support_bundles(
@@ -436,7 +427,7 @@ impl FmRendezvous {
             .filter(|(_, req)| req.requested_sitrep_id == sitrep.id())
             .count();
 
-        let mut result = Ok(());
+        let mut result = OpResult::Completed;
         // Like alert creation (see `create_requested_alerts`), we iterate all
         // bundle requests in the sitrep, not just new ones.
         // `SitrepGuardedInsert` makes each insert idempotent and short-circuits
@@ -493,7 +484,7 @@ impl FmRendezvous {
                     // prevents resurrection.
                     status.bundles_already_existed += 1;
                 }
-                Err(FmSupportBundleCreateError::StaleSitrep(stale)) => {
+                Ok(SitrepGuardedInsertOutcome::StaleSitrep) => {
                     // The current sitrep in the database has moved past ours.
                     // Abort the rest of this activation; a fresher one will
                     // pick up where we left off.
@@ -505,13 +496,10 @@ impl FmRendezvous {
                         "expected_support_bundle_generation" =>
                             expected_support_bundle_generation,
                     );
-                    result = Err(stale);
+                    result = OpResult::StaleSitrep;
                     break;
                 }
-                Err(
-                    e @ (FmSupportBundleCreateError::TooManyBundles
-                    | FmSupportBundleCreateError::Other(_)),
-                ) => {
+                Err(e) => {
                     slog::warn!(
                         opctx.log,
                         "failed to create requested support bundle";
@@ -527,7 +515,7 @@ impl FmRendezvous {
         }
 
         let n_errors = errors.len();
-        if result.is_err() {
+        if result == OpResult::StaleSitrep {
             slog::warn!(
                 opctx.log,
                 "support bundle rendezvous aborted: sitrep stale relative to \
@@ -660,7 +648,7 @@ impl FmRendezvous {
                 OpOutput {
                     details: MarkerGcStatus { rows_deleted, batches },
                     errors: Vec::new(),
-                    result: Ok(()),
+                    result: OpResult::Completed,
                 }
             }
             Err(e) => {
@@ -672,7 +660,7 @@ impl FmRendezvous {
                 OpOutput {
                     details: MarkerGcStatus::default(),
                     errors: vec![InlineErrorChain::new(&e).to_string()],
-                    result: Ok(()),
+                    result: OpResult::Completed,
                 }
             }
         }
@@ -686,11 +674,10 @@ struct OpOutput<T> {
     /// Failures of individual items, reported as [`OpStatus::errors`]. These do
     /// not stop the op.
     errors: Vec<String>,
-    /// `Err` if the op stopped early because a `SitrepGuardedInsert` found the
-    /// sitrep to be stale. `details` and `errors` still describe the work done
-    /// before it stopped. Ops that perform no guarded inserts always return
-    /// `Ok`.
-    result: Result<(), StaleSitrep>,
+    /// Whether the op ran to completion, or stopped early because a
+    /// `SitrepGuardedInsert` found its sitrep to be stale. If it stopped,
+    /// `details` and `errors` still describe the work it did before stopping.
+    result: OpResult,
 }
 
 #[cfg(test)]

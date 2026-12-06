@@ -15,9 +15,7 @@ use crate::db::model::SupportBundleState;
 use crate::db::pagination::paginated;
 use crate::db::pagination::paginated_multicolumn;
 use crate::db::sitrep_guard::SitrepGuardedInsert;
-use crate::db::sitrep_guard::SitrepGuardedInsertError;
 use crate::db::sitrep_guard::SitrepGuardedInsertOutcome;
-use crate::db::sitrep_guard::StaleSitrep;
 use crate::db::update_and_check::{UpdateAndCheck, UpdateStatus};
 use async_bb8_diesel::AsyncRunQueryDsl;
 use diesel::prelude::*;
@@ -35,7 +33,6 @@ use nexus_types::deployment::BlueprintExpungedZoneAccessReason;
 use nexus_types::fm::problem::SupportBundleLink;
 use nexus_types::support_bundle::BundleData;
 use nexus_types::support_bundle::BundleDataSelection;
-use omicron_common::api::external;
 use omicron_common::api::external::CreateResult;
 use omicron_common::api::external::DataPageParams;
 use omicron_common::api::external::Error;
@@ -92,25 +89,25 @@ pub struct SupportBundleCreateParams<'a> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum FmSupportBundleCreateError {
-    /// No free debug dataset was available to hold the bundle.
-    #[error("insufficient capacity to allocate a support bundle")]
-    TooManyBundles,
-    /// The sitrep being executed is stale: its `support_bundle_generation` is
-    /// behind the current sitrep in the database, so no bundle was created.
-    #[error("cannot create support bundle for a stale sitrep")]
-    StaleSitrep(StaleSitrep),
-    /// An error occurred while accessing the database.
-    #[error(transparent)]
-    Other(#[from] Error),
-}
-
-#[derive(Debug, thiserror::Error)]
 enum CreateError {
     #[error("insufficient capacity to allocate a support bundle")]
     TooManyBundles,
     #[error(transparent)]
     Database(#[from] diesel::result::Error),
+}
+
+impl From<CreateError> for Error {
+    fn from(e: CreateError) -> Self {
+        match e {
+            CreateError::TooManyBundles => Error::insufficient_capacity(
+                CANNOT_ALLOCATE_ERR_MSG,
+                "Support Bundle storage exhausted",
+            ),
+            CreateError::Database(e) => {
+                public_error_from_diesel(e, ErrorHandler::Server)
+            }
+        }
+    }
 }
 
 impl DataStore {
@@ -165,17 +162,7 @@ impl DataStore {
             },
         )
         .await
-        .map_err(|e| match e {
-            CreateError::TooManyBundles => {
-                external::Error::insufficient_capacity(
-                    CANNOT_ALLOCATE_ERR_MSG,
-                    "Support Bundle storage exhausted",
-                )
-            }
-            CreateError::Database(e) => {
-                public_error_from_diesel(e, ErrorHandler::Server)
-            }
-        })
+        .map_err(Error::from)
     }
 
     /// Creates a new support bundle (fault management rendezvous version)
@@ -200,20 +187,19 @@ impl DataStore {
     ///
     /// Finds a free debug dataset, creates a `SupportBundle` in `Collecting`
     /// state, and inserts it. If no free dataset is available, returns
-    /// [`FmSupportBundleCreateError::TooManyBundles`].
+    /// [`Error::insufficient_capacity`].
     ///
     /// # Arguments
     ///
     /// - `id`: The ID of the requested support bundle. If a support bundle with
     ///   this ID was already created, this function returns
-    ///   [`SitrepGuardedInsertOutcome::AlreadyCreated`]. This does not imply
-    ///   that the bundle still exists; it may since have been deleted.
+    ///   [`SitrepGuardedInsertOutcome::AlreadyCreated`].
     /// - `case_id`: FM case that requested this bundle.
     /// - `expected_generation`: Generation counter the FM rendezvous task
     ///   expects to see in the latest sitrep's `support_bundle_generation`
     ///   column. If the generation of the current sitrep in the database has
     ///   advanced past this generation, this function returns
-    ///   [`FmSupportBundleCreateError::StaleSitrep`], and the support bundle
+    ///   [`SitrepGuardedInsertOutcome::StaleSitrep`], and the support bundle
     ///   is not created.
     pub async fn fm_rendezvous_support_bundle_create(
         &self,
@@ -222,26 +208,15 @@ impl DataStore {
         case_id: CaseUuid,
         expected_generation: SitrepSupportBundleGeneration,
         params: SupportBundleCreateParams<'_>,
-    ) -> Result<
-        SitrepGuardedInsertOutcome<SupportBundle>,
-        FmSupportBundleCreateError,
-    > {
-        #[derive(Debug, thiserror::Error)]
-        enum TxnError {
-            // This is necessary so that we can return an error in order to abort
-            // the transaction if the sitrep-guarded insert returns
-            // `AlreadyCreated`. It will be turned back into an `Ok` result after
-            // the transaction is aborted. Yeah this is not my favorite thing
-            // either.
-            #[error("support bundle already created")]
-            AlreadyCreated,
-            #[error(transparent)]
-            Error(#[from] SitrepGuardedInsertError),
-        }
-
+    ) -> CreateResult<SitrepGuardedInsertOutcome<SupportBundle>> {
         opctx.authorize(authz::Action::Modify, &authz::FLEET).await?;
         let conn = self.pool_connection_authorized(opctx).await?;
-        let err = OptionalError::new();
+        // If the guarded insert doesn't create the bundle, we roll back the
+        // transaction, so that we don't create data selection rows if the
+        // bundle was created already or the sitrep was stale. In order to abort
+        // the transaction, we stuff the `SitrepGuardedInsertOutcome` in here,
+        // and return it once the transaction has been rolled back.
+        let not_created = OptionalError::new();
         let SupportBundleCreateParams {
             reason,
             nexus_id,
@@ -249,7 +224,7 @@ impl DataStore {
             data_selection,
         } = params;
         self.support_bundle_create_impl(&conn, data_selection, {
-            let err = err.clone();
+            let not_created = not_created.clone();
             let user_comment = user_comment.clone();
             let reason = reason.to_string();
             move |dataset, conn| {
@@ -274,63 +249,23 @@ impl DataStore {
                         expected_generation,
                         insert,
                     );
-                    match guarded.execute_async(&conn).await {
-                        Ok(SitrepGuardedInsertOutcome::Created(row)) => Ok(row),
-                        // If the bundle already exists, abort the transaction,
-                        // so that no data selection rows are created.
-                        Ok(SitrepGuardedInsertOutcome::AlreadyCreated) => {
-                            Err(err.bail(TxnError::AlreadyCreated))
-                        }
-                        // Propagate the raw `DbError` so the retry wrapper
-                        // can retry on retryable CRDB errors.
-                        Err(SitrepGuardedInsertError::Database(e)) => Err(e),
-                        // Otherwise, bail out with the actual error.
-                        Err(e) => Err(err.bail(e.into())),
+                    match guarded.execute_async(&conn).await? {
+                        SitrepGuardedInsertOutcome::Created(row) => Ok(row),
+                        outcome => Err(not_created.bail(outcome)),
                     }
                 })
             }
         })
         .await
         .map(SitrepGuardedInsertOutcome::Created)
-        // Okay, so this is kind of a lot, but bear with me: this is an
-        // `or_else` closure, because we may have bailed out of the transaction
-        // (resulting in it returning an error) because the bundle already
-        // exists, which should ultimately be turned into an `Ok(AlreadyExists)`
-        // result.
-        .or_else(|e| match err.take() {
-            // The transaction was aborted because a bundle with the provided ID
-            // already exists. That's fine.
-            Some(TxnError::AlreadyCreated) => {
-                Ok(SitrepGuardedInsertOutcome::AlreadyCreated)
+        .or_else(|e| {
+            // If we aborted the transaction because the bundle was already
+            // created or the sitrep was stale, turn that into an `Ok` outcome.
+            // Otherwise, the bundle creation failed.
+            match not_created.take() {
+                Some(outcome) => Ok(outcome),
+                None => Err(e.into()),
             }
-            // Turn other transaction errors into their
-            // `FmSupportBundleCreateError` equivalents.
-            Some(TxnError::Error(SitrepGuardedInsertError::Other(e))) => {
-                Err(FmSupportBundleCreateError::Other(e))
-            }
-            Some(TxnError::Error(SitrepGuardedInsertError::StaleSitrep(e))) => {
-                Err(FmSupportBundleCreateError::StaleSitrep(e))
-            }
-            // Note that in practice, this branch is never taken, since the
-            // `SitrepGuardedInsertError::Database` case is unwrapped back into
-            // the DB error so that the transaction can retry, above. But, we
-            // must nonetheless handle it properly because of exhaustive
-            // matching.
-            Some(TxnError::Error(SitrepGuardedInsertError::Database(e))) => {
-                let e = public_error_from_diesel(e, ErrorHandler::Server);
-                Err(FmSupportBundleCreateError::Other(e))
-            }
-            // Errors returned by `support_bundle_create_impl` rather than this
-            // function bailing out.
-            None => match e {
-                CreateError::TooManyBundles => {
-                    Err(FmSupportBundleCreateError::TooManyBundles)
-                }
-                CreateError::Database(e) => {
-                    let e = public_error_from_diesel(e, ErrorHandler::Server);
-                    Err(FmSupportBundleCreateError::Other(e))
-                }
-            },
         })
     }
 
@@ -2690,7 +2625,7 @@ mod test {
             .await;
         assert!(
             matches!(result, Ok(SitrepGuardedInsertOutcome::AlreadyCreated)),
-            "expected Ok(AlreadyExists), got {result:?}"
+            "expected Ok(AlreadyCreated), got {result:?}"
         );
 
         // No marker may have been written: the `new_marker` CTE is gated by
@@ -2743,8 +2678,8 @@ mod test {
             )
             .await;
         assert!(
-            matches!(result, Err(FmSupportBundleCreateError::StaleSitrep(_))),
-            "expected Err(StaleSitrep), got {result:?}"
+            matches!(result, Ok(SitrepGuardedInsertOutcome::StaleSitrep)),
+            "expected Ok(StaleSitrep), got {result:?}"
         );
 
         db.terminate().await;
