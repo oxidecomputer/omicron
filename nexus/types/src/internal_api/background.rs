@@ -1829,24 +1829,13 @@ pub mod fm_rendezvous {
         pub problems: IdOrdMap<ProblemStatus>,
     }
 
-    impl ProblemRendezvousStatus {
-        /// Returns the IDs of problems that have a current revision, or had one
-        /// before they were deleted.
-        pub fn published_problem_ids(&self) -> BTreeSet<ProblemUuid> {
-            self.problems
-                .iter()
-                .filter(|problem| problem.published)
-                .map(|problem| problem.problem_id)
-                .collect()
-        }
-    }
-
     /// What one activation of FM rendezvous did for one problem.
     #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
     pub struct ProblemStatus {
         pub problem_id: ProblemUuid,
-        /// What we found when we tried to create the problem record, or `None`
-        /// if we failed to create it.
+        /// What we found when we tried to create the problem record. This is
+        /// `None` if we couldn't find out, because creating or looking up the
+        /// problem failed.
         pub record: Option<ProblemRecord>,
         /// The number of revisions this activation created.
         pub revisions_created: usize,
