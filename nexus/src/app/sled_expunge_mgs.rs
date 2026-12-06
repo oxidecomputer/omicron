@@ -9,8 +9,9 @@ use iddqd::id_upcast;
 use nexus_networking::GatewaySpError;
 use nexus_networking::RackGateways;
 use nexus_sled_expunge::MgsPowerOffAction;
+use nexus_types::internal_api::background::MgsPowerOffSuccess;
+use nexus_types::internal_api::background::MgsPowerOffSuccessKind;
 use nexus_types::internal_api::background::SledExpungeMgsPowerOffFailure;
-use nexus_types::internal_api::background::SledPoweredDown;
 use nexus_types::sled_expunge::CubbyUnidentified;
 use nexus_types::sled_expunge::IgnitionCommandFailure;
 use nexus_types::sled_expunge::MgsPowerOffFailure;
@@ -48,9 +49,6 @@ impl RackMgs {
         target: &BaseboardId,
         slot: u16,
     ) -> PowerOffAtSlotOutcome {
-        // TODO: If we fail to send a request via one MGS and were successful
-        // via the second one, report the failure in
-        // `SledExpungePowerCheck::PoweredDown` too and surface it in omdb.
         let mut failed_attempts = IdOrdMap::new();
         for mgs in &self.rack.gateways {
             // We read the cubby's full `BaseboardId` again right before the
@@ -81,8 +79,11 @@ impl RackMgs {
                                     "slot" => slot,
                                 );
                                 return PowerOffAtSlotOutcome::PoweredDown(
-                                    SledPoweredDown::PoweredOff {
+                                    MgsPowerOffSuccess {
                                         mgs: mgs.addr,
+                                        kind:
+                                            MgsPowerOffSuccessKind::PoweredOff,
+                                        prior_failures: failed_attempts,
                                     },
                                 );
                             }
@@ -111,7 +112,11 @@ impl RackMgs {
                             "target" => %target,
                         );
                         return PowerOffAtSlotOutcome::PoweredDown(
-                            SledPoweredDown::AlreadyOff { mgs: mgs.addr },
+                            MgsPowerOffSuccess {
+                                mgs: mgs.addr,
+                                kind: MgsPowerOffSuccessKind::AlreadyOff,
+                                prior_failures: failed_attempts,
+                            },
                         );
                     }
                     MgsPowerOffAction::OtherBaseboardPresent { found } => {

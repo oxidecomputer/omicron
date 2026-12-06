@@ -2,9 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use nexus_types::internal_api::background::MgsPowerOffSuccess;
 use nexus_types::internal_api::background::SledExpungeCubbyLocated;
 use nexus_types::internal_api::background::SledExpungePowerOffWait;
-use nexus_types::internal_api::background::SledPoweredDown;
 use nexus_types::inventory::PowerState;
 use nexus_types::sled_expunge::PowerOffAtSlotOutcome;
 use nexus_types::sled_expunge::SledExpungeSpSlotSource;
@@ -15,7 +15,7 @@ use sled_hardware_types::BaseboardId;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PowerOffAttemptDecision {
     /// Advance the state machine to the next state.
-    Advance(SledPoweredDown),
+    Advance(MgsPowerOffSuccess),
     /// Wait until the next activation of the background task.
     Wait(SledExpungePowerOffWait),
 }
@@ -29,8 +29,8 @@ impl PowerOffAttemptDecision {
         outcome: PowerOffAtSlotOutcome,
     ) -> Self {
         match outcome {
-            PowerOffAtSlotOutcome::PoweredDown(powered_down) => {
-                Self::Advance(powered_down)
+            PowerOffAtSlotOutcome::PoweredDown(success) => {
+                Self::Advance(success)
             }
             PowerOffAtSlotOutcome::NotPoweredOff { failed_attempts } => {
                 Self::Wait(SledExpungePowerOffWait::NotPoweredOff {
@@ -73,7 +73,9 @@ impl MgsPowerOffAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iddqd::IdOrdMap;
     use iddqd::id_ord_map;
+    use nexus_types::internal_api::background::MgsPowerOffSuccessKind;
     use nexus_types::internal_api::background::SledExpungeMgsPowerOffFailure;
     use nexus_types::sled_expunge::CubbyUnidentified;
     use nexus_types::sled_expunge::MgsPowerOffFailure;
@@ -132,19 +134,35 @@ mod tests {
             PowerOffAttemptCase {
                 description: "a sled powered off settles",
                 outcome: PowerOffAtSlotOutcome::PoweredDown(
-                    SledPoweredDown::PoweredOff { mgs: MGS0 },
+                    MgsPowerOffSuccess {
+                        mgs: MGS0,
+                        kind: MgsPowerOffSuccessKind::PoweredOff,
+                        prior_failures: IdOrdMap::new(),
+                    },
                 ),
                 expected: PowerOffAttemptDecision::Advance(
-                    SledPoweredDown::PoweredOff { mgs: MGS0 },
+                    MgsPowerOffSuccess {
+                        mgs: MGS0,
+                        kind: MgsPowerOffSuccessKind::PoweredOff,
+                        prior_failures: IdOrdMap::new(),
+                    },
                 ),
             },
             PowerOffAttemptCase {
                 description: "a sled found already off settles",
                 outcome: PowerOffAtSlotOutcome::PoweredDown(
-                    SledPoweredDown::AlreadyOff { mgs: MGS1 },
+                    MgsPowerOffSuccess {
+                        mgs: MGS1,
+                        kind: MgsPowerOffSuccessKind::AlreadyOff,
+                        prior_failures: IdOrdMap::new(),
+                    },
                 ),
                 expected: PowerOffAttemptDecision::Advance(
-                    SledPoweredDown::AlreadyOff { mgs: MGS1 },
+                    MgsPowerOffSuccess {
+                        mgs: MGS1,
+                        kind: MgsPowerOffSuccessKind::AlreadyOff,
+                        prior_failures: IdOrdMap::new(),
+                    },
                 ),
             },
             PowerOffAttemptCase {

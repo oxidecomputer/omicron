@@ -211,12 +211,8 @@ impl SledExpunge {
         } else {
             let mgs = discover_mgs(&self.resolver).await;
             let driver = ActivationDriver { task: self, opctx, mgs: &mgs };
-            for status in drive_power_off_requests_with_timeout(
-                &opctx.log,
-                to_power_off,
-                &driver,
-            )
-            .await
+            for status in
+                Self::power_off_pass(&opctx.log, to_power_off, &driver).await
             {
                 statuses
                     .insert_unique(status)
@@ -226,6 +222,8 @@ impl SledExpunge {
         };
         SledExpungeStatus::Listed { requests: statuses, mgs_discovery }
     }
+
+    // --- Trust quorum pass ---
 
     /// Runs the trust quorum pass.
     async fn trust_quorum_pass(
@@ -383,6 +381,47 @@ impl SledExpunge {
         WaitingForTrustQuorumOutcome::Stopped(activity)
     }
 
+    // --- Power-off pass ---
+
+    /// Runs the power-off pass.
+    async fn power_off_pass<D: PowerOffDriver>(
+        log: &Logger,
+        requests: Vec<PowerOffPassRequest>,
+        driver: &D,
+    ) -> Vec<SledExpungeRequestStatus> {
+        stream::iter(requests)
+            .map(|request| async move {
+                let PowerOffPassRequest { listed, current, mut progress } = request;
+                let result = tokio::time::timeout(
+                    POWER_OFF_PER_REQUEST_TIMEOUT,
+                    driver.drive(&current, &mut progress),
+                )
+                .await;
+                let activity = match result {
+                    Ok(activity) => activity,
+                    Err(_) => {
+                        let log = request_log(log, &current);
+                        let operation = progress.operation;
+                        error!(
+                            log,
+                            "driving sled expunge request timed out (it will be \
+                             retried on the next activation)";
+                            "timeout" => ?POWER_OFF_PER_REQUEST_TIMEOUT,
+                            "operation" => operation.description(),
+                        );
+                        SledExpungeRequestActivity::PowerOffTimedOut { operation }
+                    }
+                };
+                SledExpungeRequestStatus {
+                    power_check: progress.power_check,
+                    ..SledExpungeRequestStatus::new(&listed, activity)
+                }
+            })
+            .buffer_unordered(MAX_CONCURRENT_REQUESTS)
+            .collect()
+            .await
+    }
+
     async fn drive_powering_off(
         &self,
         opctx: &OpContext,
@@ -461,21 +500,19 @@ impl SledExpunge {
                 let decision =
                     PowerOffAttemptDecision::for_outcome(slot, source, outcome);
                 match decision {
-                    PowerOffAttemptDecision::Advance(powered_down) => {
+                    PowerOffAttemptDecision::Advance(success) => {
+                        let outcome =
+                            SledExpungePowerOffOutcome::from(success.kind);
                         progress.power_check =
                             Some(SledExpungePowerCheck::PoweredDown {
                                 slot,
                                 located: SledExpungeCubbyLocated::Recorded {
                                     source,
                                 },
-                                powered_down,
+                                success,
                             });
                         self.advance_to_expunging(
-                            opctx,
-                            log,
-                            &current,
-                            SledExpungePowerOffOutcome::from(powered_down),
-                            progress,
+                            opctx, log, &current, outcome, progress,
                         )
                         .await
                     }
@@ -553,6 +590,8 @@ impl SledExpunge {
             WriteOutcome::Stopped(activity) => activity,
         }
     }
+
+    // --- Helpers ---
 
     async fn set_last_error(
         &self,
@@ -660,7 +699,7 @@ impl BackgroundTask for SledExpunge {
 
 /// The result of [`SledExpunge::drive_waiting_for_trust_quorum`].
 enum WaitingForTrustQuorumOutcome {
-    /// The request stopped in this activation.
+    /// The state machine stopped here for now.
     Stopped(SledExpungeRequestActivity),
     /// The request advanced to the power-off step.
     AdvancedToPoweringOff(SledExpungeRequest),
@@ -725,44 +764,6 @@ fn request_log(log: &Logger, request: &SledExpungeRequest) -> Logger {
         "tq_epoch" => request.tq_epoch.0,
         "state" => request.state.kind().to_string(),
     ))
-}
-
-async fn drive_power_off_requests_with_timeout<D: PowerOffDriver>(
-    log: &Logger,
-    requests: Vec<PowerOffPassRequest>,
-    driver: &D,
-) -> Vec<SledExpungeRequestStatus> {
-    stream::iter(requests)
-        .map(|request| async move {
-            let PowerOffPassRequest { listed, current, mut progress } = request;
-            let result = tokio::time::timeout(
-                POWER_OFF_PER_REQUEST_TIMEOUT,
-                driver.drive(&current, &mut progress),
-            )
-            .await;
-            let activity = match result {
-                Ok(activity) => activity,
-                Err(_) => {
-                    let log = request_log(log, &current);
-                    let operation = progress.operation;
-                    error!(
-                        log,
-                        "driving sled expunge request timed out (it will be \
-                         retried on the next activation)";
-                        "timeout" => ?POWER_OFF_PER_REQUEST_TIMEOUT,
-                        "operation" => operation.description(),
-                    );
-                    SledExpungeRequestActivity::PowerOffTimedOut { operation }
-                }
-            };
-            SledExpungeRequestStatus {
-                power_check: progress.power_check,
-                ..SledExpungeRequestStatus::new(&listed, activity)
-            }
-        })
-        .buffer_unordered(MAX_CONCURRENT_REQUESTS)
-        .collect()
-        .await
 }
 
 /// The result of a compare-and-swap write to the database.
@@ -932,8 +933,9 @@ mod tests {
     use nexus_networking::GatewayClient;
     use nexus_networking::RackGateways;
     use nexus_sled_expunge::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
+    use nexus_types::internal_api::background::MgsPowerOffSuccess;
+    use nexus_types::internal_api::background::MgsPowerOffSuccessKind;
     use nexus_types::internal_api::background::SledExpungeMgsPowerOffFailure;
-    use nexus_types::internal_api::background::SledPoweredDown;
     use nexus_types::sled_expunge::CubbyUnidentified;
     use nexus_types::sled_expunge::IgnitionCommandFailure;
     use nexus_types::sled_expunge::MgsPowerOffFailure;
@@ -1397,9 +1399,7 @@ mod tests {
                                     SledExpungeCreationSpSlotSource::Inventory,
                                 ),
                             },
-                            powered_down: SledPoweredDown::AlreadyOff {
-                                mgs: first.addr,
-                            },
+                            success: MgsPowerOffSuccess { mgs: first.addr, kind: MgsPowerOffSuccessKind::AlreadyOff, prior_failures: IdOrdMap::new() },
                         }),
                         ..SledExpungeRequestStatus::new(
                             &already_off_request,
@@ -1452,9 +1452,7 @@ mod tests {
                                     SledExpungeCreationSpSlotSource::Inventory,
                                 ),
                             },
-                            powered_down: SledPoweredDown::PoweredOff {
-                                mgs: first.addr,
-                            },
+                            success: MgsPowerOffSuccess { mgs: first.addr, kind: MgsPowerOffSuccessKind::PoweredOff, prior_failures: IdOrdMap::new() },
                         }),
                         ..SledExpungeRequestStatus::new(
                             &powered_off_request,
@@ -1669,31 +1667,30 @@ mod tests {
     /// Avoids having to try and compare error texts -- we're only interested in
     /// the failure kinds/baseboards etc.
     fn normalize_errors(outcome: &mut PowerOffAtSlotOutcome) {
-        match outcome {
-            PowerOffAtSlotOutcome::PoweredDown(_) => {}
+        let attempts = match outcome {
+            PowerOffAtSlotOutcome::PoweredDown(success) => {
+                &mut success.prior_failures
+            }
             PowerOffAtSlotOutcome::NotPoweredOff { failed_attempts } => {
-                for mut attempt in failed_attempts.iter_mut() {
-                    match &mut attempt.failure {
-                        MgsPowerOffFailure::Unidentified {
-                            reason:
-                                CubbyUnidentified::MgsRequestFailed { error }
-                                | CubbyUnidentified::SpUnreachable { error },
+                failed_attempts
+            }
+        };
+        for mut attempt in attempts.iter_mut() {
+            match &mut attempt.failure {
+                MgsPowerOffFailure::Unidentified {
+                    reason:
+                        CubbyUnidentified::MgsRequestFailed { error }
+                        | CubbyUnidentified::SpUnreachable { error },
+                } => *error = NORMALIZED_ERROR.to_owned(),
+                MgsPowerOffFailure::IgnitionPowerOffFailed { reason } => {
+                    match reason {
+                        IgnitionCommandFailure::MgsRequestFailed { error }
+                        | IgnitionCommandFailure::SwitchSpRequestFailed {
+                            error,
                         } => *error = NORMALIZED_ERROR.to_owned(),
-                        MgsPowerOffFailure::IgnitionPowerOffFailed {
-                            reason,
-                        } => match reason {
-                            IgnitionCommandFailure::MgsRequestFailed {
-                                error,
-                            }
-                            | IgnitionCommandFailure::SwitchSpRequestFailed {
-                                error,
-                            } => *error = NORMALIZED_ERROR.to_owned(),
-                        },
-                        MgsPowerOffFailure::OtherBaseboardPresent {
-                            ..
-                        } => {}
                     }
                 }
+                MgsPowerOffFailure::OtherBaseboardPresent { .. } => {}
             }
         }
     }
@@ -1755,8 +1752,10 @@ mod tests {
             .expect("put sim gimlet 0 in A2");
         assert_eq!(
             only_up0.power_off_sled_at_slot(log, &sled0, 0).await,
-            PowerOffAtSlotOutcome::PoweredDown(SledPoweredDown::AlreadyOff {
+            PowerOffAtSlotOutcome::PoweredDown(MgsPowerOffSuccess {
                 mgs: up0.addr,
+                kind: MgsPowerOffSuccessKind::AlreadyOff,
+                prior_failures: IdOrdMap::new()
             }),
         );
         assert!(
@@ -1831,10 +1830,23 @@ mod tests {
                 GatewayClient::from_addr(log, up_proxy.local_addr()),
             ],
         });
+        let mut outcome = failover.power_off_sled_at_slot(log, &sled1, 1).await;
+        normalize_errors(&mut outcome);
         assert_eq!(
-            failover.power_off_sled_at_slot(log, &sled1, 1).await,
-            PowerOffAtSlotOutcome::PoweredDown(SledPoweredDown::PoweredOff {
+            outcome,
+            PowerOffAtSlotOutcome::PoweredDown(MgsPowerOffSuccess {
                 mgs: up_proxy.local_addr(),
+                kind: MgsPowerOffSuccessKind::PoweredOff,
+                prior_failures: id_ord_map! {
+                    SledExpungeMgsPowerOffFailure {
+                        mgs: down_proxy.local_addr(),
+                        failure: MgsPowerOffFailure::Unidentified {
+                            reason: CubbyUnidentified::MgsRequestFailed {
+                                error: NORMALIZED_ERROR.to_owned(),
+                            },
+                        },
+                    },
+                },
             }),
         );
         assert!(
@@ -2032,8 +2044,10 @@ mod tests {
                     SledExpungeCreationSpSlotSource::Inventory,
                 ),
             },
-            powered_down: SledPoweredDown::PoweredOff {
+            success: MgsPowerOffSuccess {
                 mgs: SocketAddrV6::new(Ipv6Addr::LOCALHOST, 12225, 0, 0),
+                kind: MgsPowerOffSuccessKind::PoweredOff,
+                prior_failures: IdOrdMap::new(),
             },
         };
 
@@ -2123,7 +2137,7 @@ mod tests {
         // The healthy request finishes at `started`. Then Tokio advances the
         // clock to `started + POWER_OFF_PER_REQUEST_TIMEOUT`, and the stalled
         // request times out.
-        let statuses = drive_power_off_requests_with_timeout(
+        let statuses = SledExpunge::power_off_pass(
             &log,
             vec![
                 PowerOffPassRequest {

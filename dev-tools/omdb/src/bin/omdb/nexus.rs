@@ -76,6 +76,8 @@ use nexus_types::internal_api::background::InstanceReincarnationStatus;
 use nexus_types::internal_api::background::InstanceUpdaterStatus;
 use nexus_types::internal_api::background::InventoryLoadStatus;
 use nexus_types::internal_api::background::LookupRegionPortStatus;
+use nexus_types::internal_api::background::MgsPowerOffSuccess;
+use nexus_types::internal_api::background::MgsPowerOffSuccessKind;
 use nexus_types::internal_api::background::PhysicalDiskAdoptionStatus;
 use nexus_types::internal_api::background::ProbeDistributorStatus;
 use nexus_types::internal_api::background::ReadOnlyRegionReplacementStartStatus;
@@ -98,7 +100,6 @@ use nexus_types::internal_api::background::SledExpungePowerOffWait;
 use nexus_types::internal_api::background::SledExpungeRequestActivity;
 use nexus_types::internal_api::background::SledExpungeStateAfter;
 use nexus_types::internal_api::background::SledExpungeStatus;
-use nexus_types::internal_api::background::SledPoweredDown;
 use nexus_types::internal_api::background::SledSubnetDetails;
 use nexus_types::internal_api::background::SupportBundleActivationReport;
 use nexus_types::internal_api::background::SupportBundleCleanupReport;
@@ -3247,24 +3248,33 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                 Some(SledExpungePowerCheck::PoweredDown {
                     slot,
                     located,
-                    powered_down,
+                    success,
                 }) => {
                     let cubby = match located {
                         SledExpungeCubbyLocated::Recorded { source } => {
                             SledCubbyDisplay { slot: *slot, source: *source }
                         }
                     };
-                    match powered_down {
-                        SledPoweredDown::PoweredOff { mgs } => writeln!(
+                    let MgsPowerOffSuccess { mgs, kind, prior_failures } =
+                        success;
+                    match kind {
+                        MgsPowerOffSuccessKind::PoweredOff => writeln!(
                             f,
                             "        {POWER_CHECK:<WIDTH$}powered off in \
                              recorded {cubby} via {mgs}"
                         )?,
-                        SledPoweredDown::AlreadyOff { mgs } => writeln!(
+                        MgsPowerOffSuccessKind::AlreadyOff => writeln!(
                             f,
                             "        {POWER_CHECK:<WIDTH$}already in A2 in \
                              recorded {cubby} per {mgs}"
                         )?,
+                    }
+                    for attempt in prior_failures {
+                        writeln!(
+                            f,
+                            "            earlier via {}: {}",
+                            attempt.mgs, attempt.failure
+                        )?;
                     }
                 }
                 Some(SledExpungePowerCheck::Waiting { wait }) => match wait {
@@ -6657,7 +6667,16 @@ mod tests {
                     SledExpungeCreationSpSlotSource::Inventory,
                 ),
             },
-            powered_down: SledPoweredDown::PoweredOff { mgs: mgs1 },
+            success: MgsPowerOffSuccess {
+                mgs: mgs1,
+                kind: MgsPowerOffSuccessKind::PoweredOff,
+                prior_failures: id_ord_map! {
+                    SledExpungeMgsPowerOffFailure {
+                        mgs: mgs0,
+                        failure: power_off_unconfirmed.clone(),
+                    },
+                },
+            },
         };
         let entries = [
             status(

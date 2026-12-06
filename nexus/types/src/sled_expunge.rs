@@ -5,8 +5,9 @@
 use crate::deployment::SledFilter;
 use crate::external_api::sled::SledPolicy;
 use crate::external_api::sled::SledState;
+use crate::internal_api::background::MgsPowerOffSuccess;
+use crate::internal_api::background::MgsPowerOffSuccessKind;
 use crate::internal_api::background::SledExpungeMgsPowerOffFailure;
-use crate::internal_api::background::SledPoweredDown;
 use chrono::DateTime;
 use chrono::Utc;
 use iddqd::IdOrdMap;
@@ -322,7 +323,7 @@ impl fmt::Display for IgnitionCommandFailure {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PowerOffAtSlotOutcome {
     /// The sled was powered off successfully.
-    PoweredDown(SledPoweredDown),
+    PoweredDown(MgsPowerOffSuccess),
     /// We could not confirm that the sled was powered off.
     ///
     /// In most cases it means that the sled could not be powered off, but it's
@@ -616,8 +617,8 @@ impl fmt::Display for SledExpungeSpSlotSource {
 #[strum_discriminants(strum(serialize_all = "snake_case"))]
 #[strum_discriminants(doc = "[`SledExpungePowerOff`] without associated data.")]
 pub enum SledExpungePowerOff {
-    /// The sled was found powered on in the cubby, and the cubby's Ignition
-    /// power was cut.
+    /// The sled was found powered on in the cubby, and was powered off
+    /// through Ignition.
     PoweredOff { cubby: SledExpungeRecordedCubby },
     /// The sled was found in the cubby already powered off, in A2, so nothing
     /// was done. (Notably, this sled was _not_ Ignition powered off because in
@@ -734,11 +735,11 @@ impl SledExpungePowerOffOutcome {
     }
 }
 
-impl From<SledPoweredDown> for SledExpungePowerOffOutcome {
-    fn from(powered_down: SledPoweredDown) -> Self {
-        match powered_down {
-            SledPoweredDown::PoweredOff { mgs: _ } => Self::PoweredOff,
-            SledPoweredDown::AlreadyOff { mgs: _ } => Self::AlreadyOff,
+impl From<MgsPowerOffSuccessKind> for SledExpungePowerOffOutcome {
+    fn from(kind: MgsPowerOffSuccessKind) -> Self {
+        match kind {
+            MgsPowerOffSuccessKind::PoweredOff => Self::PoweredOff,
+            MgsPowerOffSuccessKind::AlreadyOff => Self::AlreadyOff,
         }
     }
 }

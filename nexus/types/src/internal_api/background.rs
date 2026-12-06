@@ -2081,7 +2081,7 @@ pub enum SledExpungePowerCheck {
     PoweredDown {
         slot: u16,
         located: SledExpungeCubbyLocated,
-        powered_down: SledPoweredDown,
+        success: MgsPowerOffSuccess,
     },
     Waiting {
         wait: SledExpungePowerOffWait,
@@ -2097,15 +2097,26 @@ pub enum SledExpungeCubbyLocated {
     Recorded { source: SledExpungeSpSlotSource },
 }
 
-/// For the sled expunge background task's power-off step, how the sled came to
-/// be powered down.
+/// For the sled expunge background task's power-off step, how one MGS's
+/// attempt to power off the sled succeeded.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct MgsPowerOffSuccess {
+    pub mgs: SocketAddrV6,
+    pub kind: MgsPowerOffSuccessKind,
+    /// Prior failed attempts from other MGSes.
+    pub prior_failures: IdOrdMap<SledExpungeMgsPowerOffFailure>,
+}
+
+/// For the sled expunge background task's power-off step, whether the sled was
+/// already off or was explicitly powered off.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum SledPoweredDown {
-    /// We instructed this MGS to send an ignition power-off, and it succeeded.
-    PoweredOff { mgs: SocketAddrV6 },
-    /// We found the sled to already be in A2.
-    AlreadyOff { mgs: SocketAddrV6 },
+#[serde(rename_all = "snake_case")]
+pub enum MgsPowerOffSuccessKind {
+    /// The sled was found powered on, so it was successfully powered off via
+    /// Ignition.
+    PoweredOff,
+    /// The sled was already in A2, so it wasn't explicitly powered off.
+    AlreadyOff,
 }
 
 /// For the sled expunge background task's power-off step, the reason it is
