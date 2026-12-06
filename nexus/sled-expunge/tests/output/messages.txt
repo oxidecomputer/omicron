@@ -17,11 +17,11 @@ a missing removal configuration:
   This request's rack membership change (version 2) could not be found, so the sled was not expunged. Contact Oxide support.
 
 a sled expunged elsewhere after Nexus powered it off:
-  The sled was expunged outside this request while the request was in progress (rack membership version 2), so this request did not expunge it. The sled had been powered off. Contact Oxide support.
+  The sled was expunged outside this request while the request was in progress (rack membership version 2), so it was not expunged by this request. The sled had been powered off. Contact Oxide support.
 
 a sled expunged elsewhere after Nexus found it already off:
-  The sled was expunged outside this request while the request was in progress (rack membership version 2), so this request did not expunge it. The sled had been found already powered off. Contact Oxide support.
+  The sled was expunged outside this request while the request was in progress (rack membership version 2), so it was not expunged by this request. The sled had been found already powered off. Contact Oxide support.
 
 a sled expunged elsewhere after Nexus did not find it powered on across the rack:
-  The sled was expunged outside this request while the request was in progress (rack membership version 2), so this request did not expunge it. The sled had not been found powered on anywhere in the rack (it may already be powered off). Contact Oxide support.
+  The sled was expunged outside this request while the request was in progress (rack membership version 2), so it was not expunged by this request. The sled had not been found powered on anywhere in the rack (it may already be powered off). Contact Oxide support.
 

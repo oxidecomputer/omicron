@@ -116,7 +116,7 @@ impl fmt::Display for InvariantViolationReason {
                     f,
                     "The sled was expunged outside this request while the \
                      request was in progress (rack membership version \
-                     {tq_epoch}), so this request did not expunge it. \
+                     {tq_epoch}), so it was not expunged by this request. \
                      {power_off_text} Contact Oxide support."
                 )
             }

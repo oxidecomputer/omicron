@@ -417,7 +417,7 @@ impl SledExpunge {
         requests: Vec<PowerOffPassRequest>,
         driver: &D,
     ) -> (Vec<SledExpungeRequestStatus>, Vec<ExpungePassRequest>) {
-        let driven = stream::iter(requests)
+        let mut driven = stream::iter(requests)
             .map(|request| async move {
                 let PowerOffPassRequest { listed, current, mut progress } =
                     request;
@@ -447,13 +447,11 @@ impl SledExpunge {
                 };
                 (listed, progress, outcome)
             })
-            .buffer_unordered(MAX_CONCURRENT_REQUESTS)
-            .collect::<Vec<_>>()
-            .await;
+            .buffer_unordered(MAX_CONCURRENT_REQUESTS);
 
         let mut stopped = Vec::new();
         let mut advanced = Vec::new();
-        for (listed, progress, outcome) in driven {
+        while let Some((listed, progress, outcome)) = driven.next().await {
             match outcome {
                 PoweringOffOutcome::Stopped(activity) => {
                     stopped.push(SledExpungeRequestStatus {
@@ -689,7 +687,7 @@ impl SledExpunge {
             self.datastore.sled_expunge_request_complete(opctx, request).await;
         match outcome {
             Ok(SledExpungeRequestCompleteOutcome::Completed) => {
-                info!(log, "sled expunged, the request is done");
+                info!(log, "sled expunged, request completed");
                 self.activators.activate_after_expunge();
                 SledExpungeRequestActivity::Completed
             }
