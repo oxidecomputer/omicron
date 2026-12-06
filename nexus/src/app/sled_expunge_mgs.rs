@@ -6,6 +6,7 @@ use gateway_types::component::SpType;
 use iddqd::IdOrdItem;
 use iddqd::IdOrdMap;
 use iddqd::id_upcast;
+use nexus_networking::GatewayClient;
 use nexus_networking::GatewaySpError;
 use nexus_networking::RackGateways;
 use nexus_sled_expunge::MgsPowerOffAction;
@@ -41,7 +42,8 @@ impl RackMgs {
     /// next MGS only after a communication error and returns only the last
     /// error. Here:
     ///
-    /// * Any failure from one MGS causes us to try the next one.
+    /// * Any failure from one MGS causes us to try the next one, unless that
+    ///   MGS found a different baseboard in the cubby.
     /// * All errors are reported, not just the last one.
     pub(crate) async fn power_off_sled_at_slot(
         &self,
@@ -51,131 +53,40 @@ impl RackMgs {
     ) -> PowerOffAtSlotOutcome {
         let mut failed_attempts = IdOrdMap::new();
         for mgs in &self.rack.gateways {
-            // We read the cubby's full `BaseboardId` again right before the
-            // power-off, because the sled may have been moved or replaced since
-            // its cubby was recorded or found.
-            //
-            // A sled can still potentially be swapped in the narrow race
-            // between this read and the power-off -- whatever baseboard is in
-            // the cubby by then would be powered off. We accept that race,
-            // because moving a sled inherently involves cutting its power
-            // anyway, and at this point the trust quorum reconfiguration that
-            // removes the sled is past `Preparing`.
-            let failure = match mgs.read_sp(SpType::Sled, slot).await {
-                Ok(baseboard) => match MgsPowerOffAction::for_baseboard(
-                    target,
-                    baseboard.baseboard_id,
-                    baseboard.power_state,
-                ) {
-                    MgsPowerOffAction::SendPowerOff => {
-                        let result =
-                            mgs.ignition_power_off(SpType::Sled, slot).await;
-                        match result {
-                            Ok(()) => {
-                                info!(
-                                    log,
-                                    "powered off sled through ignition";
-                                    "mgs_addr" => %mgs.addr,
-                                    "slot" => slot,
-                                );
-                                return PowerOffAtSlotOutcome::PoweredDown(
-                                    MgsPowerOffSuccess {
-                                        mgs: mgs.addr,
-                                        kind:
-                                            MgsPowerOffSuccessKind::PoweredOff,
-                                        prior_failures: failed_attempts,
-                                    },
-                                );
-                            }
-                            Err(error) => {
-                                warn!(
-                                    log,
-                                    "failed to power off sled through ignition";
-                                    "mgs_addr" => %mgs.addr,
-                                    "slot" => slot,
-                                    "error" => %InlineErrorChain::new(&error),
-                                );
-                                MgsPowerOffFailure::IgnitionPowerOffFailed {
-                                    reason: IgnitionCommandFailure::from(
-                                        &error,
-                                    ),
-                                }
-                            }
-                        }
-                    }
-                    MgsPowerOffAction::AlreadyOff => {
-                        info!(
-                            log,
-                            "not powering off sled: it is already in A2";
-                            "mgs_addr" => %mgs.addr,
-                            "slot" => slot,
-                            "target" => %target,
-                        );
-                        return PowerOffAtSlotOutcome::PoweredDown(
-                            MgsPowerOffSuccess {
-                                mgs: mgs.addr,
-                                kind: MgsPowerOffSuccessKind::AlreadyOff,
-                                prior_failures: failed_attempts,
-                            },
-                        );
-                    }
-                    MgsPowerOffAction::OtherBaseboardPresent { found } => {
-                        warn!(
-                            log,
-                            "not powering off sled: its cubby holds another \
-                             baseboard";
-                            "mgs_addr" => %mgs.addr,
-                            "slot" => slot,
-                            "target" => %target,
-                            "found" => %found,
-                        );
-                        // Positive evidence of a different baseboard in the
-                        // cubby ends the attempt, because we know for sure that
-                        // our sled is not in that cubby.
-                        failed_attempts
-                            .insert_unique(SledExpungeMgsPowerOffFailure {
-                                mgs: mgs.addr,
-                                failure:
-                                    MgsPowerOffFailure::OtherBaseboardPresent {
-                                        found,
-                                    },
-                            })
-                            .expect(
-                                "GatewaysByRack holds each MGS address once",
-                            );
-                        return PowerOffAtSlotOutcome::NotPoweredOff {
-                            failed_attempts,
-                        };
-                    }
-                },
-                Err(error) => {
-                    match &error {
-                        GatewaySpError::SpUnreachable(_) => info!(
-                            log,
-                            "MGS could not reach the sled's SP";
-                            "mgs_addr" => %mgs.addr,
-                            "slot" => slot,
-                            "error" => %InlineErrorChain::new(&error),
-                        ),
-                        GatewaySpError::MgsRequestFailed(_) => warn!(
-                            log,
-                            "reading the sled's SP state through MGS failed";
-                            "mgs_addr" => %mgs.addr,
-                            "slot" => slot,
-                            "error" => %InlineErrorChain::new(&error),
-                        ),
-                    }
-                    MgsPowerOffFailure::Unidentified {
-                        reason: CubbyUnidentified::from(&error),
-                    }
+            let result = try_one_mgs(log, mgs, target, slot).await;
+            let failure = match result {
+                // Successfully powered off the sled, we're done here!
+                Ok(kind) => {
+                    return PowerOffAtSlotOutcome::PoweredDown(
+                        MgsPowerOffSuccess {
+                            mgs: mgs.addr,
+                            kind,
+                            prior_failures: failed_attempts,
+                        },
+                    );
                 }
+                Err(failure) => failure,
             };
+
+            // Positive evidence of a different baseboard in the cubby means
+            // we don't try any more MGSes, because we know for sure that our
+            // sled is not in that cubby.
+            let found_other_baseboard = matches!(
+                failure,
+                MgsPowerOffFailure::OtherBaseboardPresent { .. }
+            );
             failed_attempts
                 .insert_unique(SledExpungeMgsPowerOffFailure {
                     mgs: mgs.addr,
                     failure,
                 })
-                .expect("GatewaysByRack holds each MGS address once");
+                .expect(
+                    "iterating over GatewaysByRack should not return duplicate \
+                     MGS addresses",
+                );
+            if found_other_baseboard {
+                break;
+            }
         }
         PowerOffAtSlotOutcome::NotPoweredOff { failed_attempts }
     }
@@ -189,4 +100,101 @@ impl IdOrdItem for RackMgs {
     }
 
     id_upcast!();
+}
+
+/// Attempt to power off a sled through a single gateway client.
+///
+/// Returns `Ok` if the sled is now off, either because we sent it an Ignition
+/// power-off or because it was already in A2, or a `MgsPowerOffFailure` if
+/// the sled was not successfully determined to be powered off.
+async fn try_one_mgs(
+    log: &Logger,
+    mgs: &GatewayClient,
+    target: &BaseboardId,
+    slot: u16,
+) -> Result<MgsPowerOffSuccessKind, MgsPowerOffFailure> {
+    // We read the cubby's full `BaseboardId` again right before the
+    // power-off, because the sled may have been moved or replaced since
+    // its cubby was recorded or found.
+    //
+    // A sled can still potentially be swapped in the narrow race
+    // between this read and the power-off -- whatever baseboard is in
+    // the cubby by then would be powered off. We accept that race,
+    // because moving a sled inherently involves cutting its power
+    // anyway, and at this point the trust quorum reconfiguration that
+    // removes the sled is past `Preparing`.
+    let reading = mgs.read_sp(SpType::Sled, slot).await.map_err(|error| {
+        match &error {
+            GatewaySpError::SpUnreachable(_) => info!(
+                log,
+                "MGS could not reach the sled's SP";
+                "mgs_addr" => %mgs.addr,
+                "slot" => slot,
+                "error" => %InlineErrorChain::new(&error),
+            ),
+            GatewaySpError::MgsRequestFailed(_) => warn!(
+                log,
+                "reading the sled's SP state through MGS failed";
+                "mgs_addr" => %mgs.addr,
+                "slot" => slot,
+                "error" => %InlineErrorChain::new(&error),
+            ),
+        }
+        MgsPowerOffFailure::Unidentified {
+            reason: CubbyUnidentified::from(&error),
+        }
+    })?;
+
+    let action = MgsPowerOffAction::for_baseboard(
+        target,
+        reading.baseboard_id,
+        reading.power_state,
+    );
+    match action {
+        MgsPowerOffAction::SendPowerOff => {
+            mgs.ignition_power_off(SpType::Sled, slot).await.map_err(
+                |error| {
+                    warn!(
+                        log,
+                        "failed to power off sled through ignition";
+                        "mgs_addr" => %mgs.addr,
+                        "slot" => slot,
+                        "error" => %InlineErrorChain::new(&error),
+                    );
+                    MgsPowerOffFailure::IgnitionPowerOffFailed {
+                        reason: IgnitionCommandFailure::from(&error),
+                    }
+                },
+            )?;
+            info!(
+                log,
+                "powered off sled through ignition";
+                "mgs_addr" => %mgs.addr,
+                "slot" => slot,
+            );
+            Ok(MgsPowerOffSuccessKind::PoweredOff)
+        }
+        MgsPowerOffAction::AlreadyOff => {
+            info!(
+                log,
+                "not powering off sled: it is already in A2";
+                "mgs_addr" => %mgs.addr,
+                "slot" => slot,
+                "target" => %target,
+            );
+            Ok(MgsPowerOffSuccessKind::AlreadyOff)
+        }
+        MgsPowerOffAction::OtherBaseboardPresent { found } => {
+            warn!(
+                log,
+                "not powering off sled: found a sled with a different \
+                 baseboard in this cubby";
+                "mgs_addr" => %mgs.addr,
+                "slot" => slot,
+                "target" => %target,
+                "found" => %found,
+            );
+            Err(MgsPowerOffFailure::OtherBaseboardPresent { found })
+        }
+    }
 }
