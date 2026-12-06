@@ -259,27 +259,6 @@ impl SystemDescription {
         }
     }
 
-    /// Returns a complete system deployed on a single Sled
-    pub fn single_sled() -> anyhow::Result<Self> {
-        let mut builder = SystemDescription::new();
-        let sled = SledBuilder::new();
-        builder.sled(sled)?;
-        Ok(builder)
-    }
-
-    /// Returns a complete system resembling a full rack
-    pub fn full_rack() -> anyhow::Result<Self> {
-        let mut builder = SystemDescription::new();
-        for slot_number in 1..32 {
-            let mut sled = SledBuilder::new();
-            if slot_number == 14 || slot_number == 16 {
-                sled = sled.sled_role(SledRole::Scrimlet);
-            }
-            builder.sled(sled)?;
-        }
-        Ok(builder)
-    }
-
     pub fn collector_label<S>(&mut self, collector_label: S) -> &mut Self
     where
         String: From<S>,
