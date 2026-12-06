@@ -2161,6 +2161,7 @@ pub enum SledExpungeTaskOperation {
     SendingPowerOff,
     AdvancingToPoweringOff,
     AdvancingToExpunging,
+    Completing,
     SettingLastError,
     Aborting,
     RecordingInvariantViolation,
@@ -2182,6 +2183,7 @@ impl SledExpungeTaskOperation {
             Self::SendingPowerOff => "sending the power-off",
             Self::AdvancingToPoweringOff => "advancing to powering_off",
             Self::AdvancingToExpunging => "advancing to expunging",
+            Self::Completing => "completing the request",
             Self::SettingLastError => "setting last_error",
             Self::Aborting => "aborting the request",
             Self::RecordingInvariantViolation => {
@@ -2209,8 +2211,10 @@ pub enum SledExpungeRequestActivity {
         /// The operation the task was in when it timed out.
         operation: SledExpungeTaskOperation,
     },
-    /// The activation advanced the request to `expunging`.
-    AdvancedToExpunging,
+    /// The activation expunged the sled and completed the expunge request.
+    ///
+    /// This moves the state machine to `Done`, a terminal state.
+    Completed,
     /// Trust Quorum removal was aborted, and as a result the expunge request
     /// was aborted.
     ///
@@ -2221,8 +2225,8 @@ pub enum SledExpungeRequestActivity {
     ///
     /// `InvariantViolation` is a terminal state.
     ///
-    /// This can only happen due to either a programming error or a backdoor
-    /// database write.
+    /// This can only happen due to a programming error, a backdoor database
+    /// write, or the sled being expunged outside the request.
     InvariantViolation { reason: String },
     /// The task lost a CAS race, as a result of which it stopped working on
     /// the request.
@@ -2236,10 +2240,6 @@ pub enum SledExpungeRequestActivity {
     /// This is not a terminal state. The request will be retried on the next
     /// activation.
     OperationFailed { error: String },
-    /// The request was listed in the `expunging` state, which the task
-    /// doesn't drive yet. This is a temporary status that will go away once
-    /// the expunge step is implemented.
-    Unimplemented,
 }
 
 impl SledExpungeRequestActivity {
@@ -2249,15 +2249,15 @@ impl SledExpungeRequestActivity {
         listed: SledExpungeRequestStateKind,
     ) -> SledExpungeStateAfter {
         match self {
-            Self::RemovalPreparing
-            | Self::RemovalStuck { .. }
-            | Self::Unimplemented => SledExpungeStateAfter::Known(listed),
+            Self::RemovalPreparing | Self::RemovalStuck { .. } => {
+                SledExpungeStateAfter::Known(listed)
+            }
             Self::PowerOffWaiting => SledExpungeStateAfter::Known(
                 SledExpungeRequestStateKind::PoweringOff,
             ),
-            Self::AdvancedToExpunging => SledExpungeStateAfter::Known(
-                SledExpungeRequestStateKind::Expunging,
-            ),
+            Self::Completed => {
+                SledExpungeStateAfter::Known(SledExpungeRequestStateKind::Done)
+            }
             Self::Aborted { .. } => SledExpungeStateAfter::Known(
                 SledExpungeRequestStateKind::Aborted,
             ),
