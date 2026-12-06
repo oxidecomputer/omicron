@@ -81,7 +81,7 @@ mod tests {
     use std::net::Ipv6Addr;
     use std::net::SocketAddrV6;
 
-    // --- Recorded cubby ---
+    // --- Power-off attempt ---
 
     const RECORDED_SLOT: u16 = 3;
     const MGS0: SocketAddrV6 = SocketAddrV6::new(Ipv6Addr::LOCALHOST, 1, 0, 0);
@@ -90,7 +90,7 @@ mod tests {
         SledExpungeCreationSpSlotSource::Inventory,
     );
 
-    struct RecordedCubbyCase {
+    struct PowerOffAttemptCase {
         description: &'static str,
         outcome: PowerOffAtSlotOutcome,
         expected: PowerOffAttemptDecision,
@@ -129,7 +129,7 @@ mod tests {
             },
         };
         let cases = [
-            RecordedCubbyCase {
+            PowerOffAttemptCase {
                 description: "a sled powered off settles",
                 outcome: PowerOffAtSlotOutcome::PoweredDown(
                     SledPoweredDown::PoweredOff { mgs: MGS0 },
@@ -138,7 +138,7 @@ mod tests {
                     SledPoweredDown::PoweredOff { mgs: MGS0 },
                 ),
             },
-            RecordedCubbyCase {
+            PowerOffAttemptCase {
                 description: "a sled found already off settles",
                 outcome: PowerOffAtSlotOutcome::PoweredDown(
                     SledPoweredDown::AlreadyOff { mgs: MGS1 },
@@ -147,7 +147,7 @@ mod tests {
                     SledPoweredDown::AlreadyOff { mgs: MGS1 },
                 ),
             },
-            RecordedCubbyCase {
+            PowerOffAttemptCase {
                 description: "a sled not powered off waits",
                 outcome: PowerOffAtSlotOutcome::NotPoweredOff {
                     failed_attempts: unreachable_at_mgs0.clone(),
@@ -162,7 +162,7 @@ mod tests {
                     },
                 ),
             },
-            RecordedCubbyCase {
+            PowerOffAttemptCase {
                 description: "another baseboard in the recorded cubby means \
                               that the request stays in the power-off state",
                 outcome: PowerOffAtSlotOutcome::NotPoweredOff {
@@ -180,7 +180,7 @@ mod tests {
             },
         ];
 
-        for RecordedCubbyCase { description, outcome, expected } in cases {
+        for PowerOffAttemptCase { description, outcome, expected } in cases {
             let decision = PowerOffAttemptDecision::for_outcome(
                 RECORDED_SLOT,
                 SOURCE,
