@@ -27,7 +27,7 @@ use nexus_sled_expunge::InvariantViolationReason;
 use nexus_sled_expunge::NeedsAttention;
 use nexus_sled_expunge::PowerOffAttemptDecision;
 use nexus_sled_expunge::TqDecision;
-use nexus_types::internal_api::background::SledExpungeCubbyLocated;
+use nexus_types::internal_api::background::SledExpungeCubbyProvenance;
 use nexus_types::internal_api::background::SledExpungeMgsDiscovery;
 use nexus_types::internal_api::background::SledExpungeMgsFailure;
 use nexus_types::internal_api::background::SledExpungePowerCheck;
@@ -574,7 +574,9 @@ impl SledExpunge {
                 progress.power_check =
                     Some(SledExpungePowerCheck::PoweredDown {
                         slot,
-                        located: SledExpungeCubbyLocated::Recorded { source },
+                        provenance: SledExpungeCubbyProvenance::Recorded {
+                            source,
+                        },
                         success,
                     });
                 self.advance_to_expunging(
@@ -1599,7 +1601,7 @@ mod tests {
                     SledExpungeRequestStatus {
                         power_check: Some(SledExpungePowerCheck::PoweredDown {
                             slot: 0,
-                            located: SledExpungeCubbyLocated::Recorded {
+                            provenance: SledExpungeCubbyProvenance::Recorded {
                                 source: SledExpungeSpSlotSource::AtCreation(
                                     SledExpungeCreationSpSlotSource::Inventory,
                                 ),
@@ -1655,7 +1657,7 @@ mod tests {
                     SledExpungeRequestStatus {
                         power_check: Some(SledExpungePowerCheck::PoweredDown {
                             slot: 1,
-                            located: SledExpungeCubbyLocated::Recorded {
+                            provenance: SledExpungeCubbyProvenance::Recorded {
                                 source: SledExpungeSpSlotSource::AtCreation(
                                     SledExpungeCreationSpSlotSource::Inventory,
                                 ),
@@ -2442,7 +2444,7 @@ mod tests {
     const STALLED_POWER_CHECK: SledExpungePowerCheck =
         SledExpungePowerCheck::PoweredDown {
             slot: 3,
-            located: SledExpungeCubbyLocated::Recorded {
+            provenance: SledExpungeCubbyProvenance::Recorded {
                 source: SledExpungeSpSlotSource::AtCreation(
                     SledExpungeCreationSpSlotSource::Inventory,
                 ),

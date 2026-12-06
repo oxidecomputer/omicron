@@ -93,7 +93,7 @@ use nexus_types::internal_api::background::SitrepGcStatus;
 use nexus_types::internal_api::background::SitrepLoadStatus;
 use nexus_types::internal_api::background::SledBlueprintAvailabilityRendezvousOutcome;
 use nexus_types::internal_api::background::SledBlueprintAvailabilityRendezvousStats;
-use nexus_types::internal_api::background::SledExpungeCubbyLocated;
+use nexus_types::internal_api::background::SledExpungeCubbyProvenance;
 use nexus_types::internal_api::background::SledExpungeMgsDiscovery;
 use nexus_types::internal_api::background::SledExpungePowerCheck;
 use nexus_types::internal_api::background::SledExpungePowerOffWait;
@@ -3247,11 +3247,11 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                 None => {}
                 Some(SledExpungePowerCheck::PoweredDown {
                     slot,
-                    located,
+                    provenance,
                     success,
                 }) => {
-                    let cubby = match located {
-                        SledExpungeCubbyLocated::Recorded { source } => {
+                    let cubby = match provenance {
+                        SledExpungeCubbyProvenance::Recorded { source } => {
                             SledCubbyDisplay { slot: *slot, source: *source }
                         }
                     };
@@ -3288,11 +3288,11 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                     )?,
                     SledExpungePowerOffWait::NotPoweredOff {
                         slot,
-                        located,
+                        provenance,
                         failed_attempts,
                     } => {
-                        let cubby = match located {
-                            SledExpungeCubbyLocated::Recorded { source } => {
+                        let cubby = match provenance {
+                            SledExpungeCubbyProvenance::Recorded { source } => {
                                 SledCubbyDisplay {
                                     slot: *slot,
                                     source: *source,
@@ -6655,7 +6655,7 @@ mod tests {
         let expunging = SledExpungeRequestStateKind::Expunging;
         let powered_off_in_cubby_3 = SledExpungePowerCheck::PoweredDown {
             slot: 3,
-            located: SledExpungeCubbyLocated::Recorded {
+            provenance: SledExpungeCubbyProvenance::Recorded {
                 source: SledExpungeSpSlotSource::AtCreation(
                     SledExpungeCreationSpSlotSource::Inventory,
                 ),
@@ -6698,7 +6698,7 @@ mod tests {
                 power_check: Some(SledExpungePowerCheck::Waiting {
                     wait: SledExpungePowerOffWait::NotPoweredOff {
                         slot: 3,
-                        located: SledExpungeCubbyLocated::Recorded {
+                        provenance: SledExpungeCubbyProvenance::Recorded {
                             source: SledExpungeSpSlotSource::AtCreation(
                                 SledExpungeCreationSpSlotSource::LiveScan,
                             ),

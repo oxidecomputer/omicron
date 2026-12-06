@@ -142,7 +142,7 @@ fn write_power_off_wait(
         }
         SledExpungePowerOffWait::NotPoweredOff {
             slot: _,
-            located: _,
+            provenance: _,
             failed_attempts,
         } => {
             // Dedup operator-facing failure text from each MGS. The goal is to
@@ -201,7 +201,7 @@ fn power_off_failure_text(failure: &MgsPowerOffFailure) -> &'static str {
 mod tests {
     use super::*;
     use iddqd::id_ord_map;
-    use nexus_types::internal_api::background::SledExpungeCubbyLocated;
+    use nexus_types::internal_api::background::SledExpungeCubbyProvenance;
     use nexus_types::internal_api::background::SledExpungeMgsPowerOffFailure;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
     use nexus_types::sled_expunge::SledExpungeRecordedCubby;
@@ -283,7 +283,7 @@ mod tests {
                 NeedsAttention::PowerOff(
                     SledExpungePowerOffWait::NotPoweredOff {
                         slot: 3,
-                        located: SledExpungeCubbyLocated::Recorded {
+                        provenance: SledExpungeCubbyProvenance::Recorded {
                             source: SledExpungeSpSlotSource::AtCreation(
                                 SledExpungeCreationSpSlotSource::Inventory,
                             ),

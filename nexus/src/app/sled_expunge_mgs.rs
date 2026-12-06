@@ -128,6 +128,10 @@ async fn power_off_through_mgs(
     // removes the sled is past `Preparing`.
     let reading = mgs.read_sp(SpType::Sled, slot).await.map_err(|error| {
         match &error {
+            // An unreachable SP is logged at `info`, not `warn`, because it is
+            // expected while expunging. Once ignition powers a sled off, its SP
+            // stops answering, so in a later attempt we'd see it as
+            // unreachable.
             GatewaySpError::SpUnreachable(_) => info!(
                 log,
                 "MGS could not reach the sled's SP";
