@@ -19,10 +19,10 @@
     request 00000000-0000-0000-0000-00005ab00003
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          powering_off
-        state after:           expunging
+        state after:           done
         power check:           powered off in recorded cubby 3 (source: inventory) via [fd00:1122:3344:102::2]:12225
             earlier via [fd00:1122:3344:101::2]:12225: ignition power-off failed: request to the switch's SP failed: Error Response: status: 503 Service Unavailable
-        activity:              advanced (the sled is powered down)
+        activity:              expunged the sled; done
     request 00000000-0000-0000-0000-00005ab00004
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          powering_off
@@ -44,7 +44,9 @@
     request 00000000-0000-0000-0000-00005ab00007
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          expunging
-        activity:              left alone (unimplemented)
+        state after:           unknown
+        activity:              operation failed
+        error:                 completing the request: Internal Error: sled id 1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 has current policy "in service" and state "decommissioned" and the transition to policy "expunged" is not permitted
     request 00000000-0000-0000-0000-00005ab00008
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          waiting_for_trust_quorum

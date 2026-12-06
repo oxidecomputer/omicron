@@ -1302,6 +1302,10 @@ impl BackgroundTasksInitializer {
             task_impl: Box::new(sled_expunge::SledExpunge::new(
                 datastore.clone(),
                 resolver.clone(),
+                sled_expunge::SledExpungeActivators {
+                    instance_watcher: task_instance_watcher.clone(),
+                    blueprint_planner: task_blueprint_planner.clone(),
+                },
             )),
             opctx: opctx.child(BTreeMap::new()),
             watchers: vec![],

@@ -7,6 +7,7 @@ use nexus_types::internal_api::background::SledExpungePowerOffWait;
 use nexus_types::sled_expunge::CubbyUnidentified;
 use nexus_types::sled_expunge::IgnitionCommandFailure;
 use nexus_types::sled_expunge::MgsPowerOffFailure;
+use nexus_types::sled_expunge::SledExpungePowerOff;
 use nexus_types::trust_quorum::SledTqRemovalPreparing;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -65,7 +66,22 @@ impl fmt::Display for NeedsAttention {
 /// Why a request was moved to the `invariant_violation` state.
 #[derive(Clone, Copy, Debug)]
 pub enum InvariantViolationReason {
-    TqRemovalConfigMissing { tq_epoch: Epoch },
+    TqRemovalConfigMissing {
+        tq_epoch: Epoch,
+    },
+    /// The sled had already been expunged outside this request.
+    ///
+    /// We expunge the sled and progress past this state in the same
+    /// transaction, so it's not possible for the sled expunge state machine
+    /// itself to cause this. This necessarily indicates, say, a backdoor sled
+    /// expunge via omdb.
+    SledAlreadyExpunged {
+        tq_epoch: Epoch,
+        /// The result of the request's power-off step.
+        ///
+        /// This message is reported to the operator.
+        power_off: SledExpungePowerOff,
+    },
 }
 
 /// Displays the operator-facing `stop_reason` text for this reason.
@@ -78,6 +94,30 @@ impl fmt::Display for InvariantViolationReason {
                     "This request's rack membership change (version {tq_epoch}) \
                      could not be found, so the sled was not expunged. \
                      Contact Oxide support."
+                )
+            }
+            InvariantViolationReason::SledAlreadyExpunged {
+                tq_epoch,
+                power_off,
+            } => {
+                let power_off_text = match power_off {
+                    SledExpungePowerOff::PoweredOff { cubby: _ } => {
+                        "The sled had been powered off."
+                    }
+                    SledExpungePowerOff::AlreadyOff { cubby: _ } => {
+                        "The sled had been found already powered off."
+                    }
+                    SledExpungePowerOff::NotFound { last_known_cubby: _ } => {
+                        "The sled had not been found powered on anywhere in \
+                         the rack (it may already be powered off)."
+                    }
+                };
+                write!(
+                    f,
+                    "The sled was expunged outside this request while the \
+                     request was in progress (rack membership version \
+                     {tq_epoch}), so this request did not expunge it. \
+                     {power_off_text} Contact Oxide support."
                 )
             }
         }
@@ -163,6 +203,7 @@ mod tests {
     use nexus_types::internal_api::background::SledExpungeCubbyLocated;
     use nexus_types::internal_api::background::SledExpungeMgsPowerOffFailure;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
+    use nexus_types::sled_expunge::SledExpungeRecordedCubby;
     use nexus_types::sled_expunge::SledExpungeSpSlotSource;
     use omicron_uuid_kinds::RackUuid;
     use sled_hardware_types::BaseboardId;
@@ -311,6 +352,42 @@ mod tests {
                 ),
             ),
         ];
+        let cubby = SledExpungeRecordedCubby {
+            slot: 3,
+            source: SledExpungeSpSlotSource::AtCreation(
+                SledExpungeCreationSpSlotSource::Inventory,
+            ),
+        };
+        let invariant_violations = [
+            (
+                "a missing removal configuration",
+                InvariantViolationReason::TqRemovalConfigMissing { tq_epoch },
+            ),
+            (
+                "a sled expunged elsewhere after Nexus powered it off",
+                InvariantViolationReason::SledAlreadyExpunged {
+                    tq_epoch,
+                    power_off: SledExpungePowerOff::PoweredOff { cubby },
+                },
+            ),
+            (
+                "a sled expunged elsewhere after Nexus found it already off",
+                InvariantViolationReason::SledAlreadyExpunged {
+                    tq_epoch,
+                    power_off: SledExpungePowerOff::AlreadyOff { cubby },
+                },
+            ),
+            (
+                "a sled expunged elsewhere after Nexus did not find it powered \
+                 on across the rack",
+                InvariantViolationReason::SledAlreadyExpunged {
+                    tq_epoch,
+                    power_off: SledExpungePowerOff::NotFound {
+                        last_known_cubby: Some(cubby),
+                    },
+                },
+            ),
+        ];
 
         let mut out = String::new();
         for (description, attention) in attention {
@@ -318,12 +395,11 @@ mod tests {
             swriteln!(out, "  {attention}");
             swriteln!(out);
         }
-        swriteln!(out, "a missing removal configuration:");
-        swriteln!(
-            out,
-            "  {}",
-            InvariantViolationReason::TqRemovalConfigMissing { tq_epoch },
-        );
+        for (description, reason) in invariant_violations {
+            swriteln!(out, "{description}:");
+            swriteln!(out, "  {reason}");
+            swriteln!(out);
+        }
 
         expectorate::assert_contents("tests/output/messages.txt", &out);
     }
