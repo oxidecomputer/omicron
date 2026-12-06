@@ -4,5 +4,30 @@ a removal that some members have not acknowledged:
 a removal that every member has acknowledged:
   The rack membership change that removes this sled (version 2) has stayed preparing for more than 10 minutes. It needs 3 acknowledgements to commit, and has 3 so far. The change's coordinator is 913-0000019:BRM42220001. To give up on this change, abort version 2 for rack 1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 with rack_membership_abort, and then submit a new expunge request for this sled.
 
+a power-off with no MGS for the rack:
+  All management gateways for the rack this sled is in were unreachable, so it could not be powered off. The system will keep retrying.
+
+a power-off that failed in every way, with repeats:
+  The sled could not be powered off (a management gateway could not reach the sled's service processor; a management gateway did not confirm the power-off; a request to a management gateway for the sled's state failed; a request to a management gateway to power off the sled failed; another baseboard was found in the cubby). The system will keep retrying.
+
+a sled absent at creation, with no usable ignition list:
+  This sled was not found when the request was created, and it cannot yet be confirmed that it is still gone. Confirming this needs the rack's ignition state, but no management gateway could read it. The system will keep retrying.
+
+a sled absent at creation, with one unidentified cubby:
+  This sled was not found when the request was created, and it cannot yet be confirmed that it is still gone: the baseboard in sled cubby 2 could not be identified, so the sled may still be running in it. The system will keep retrying.
+
+a sled not in its recorded cubby, with an unidentified cubby of each kind:
+  This sled was not found in cubby 3, where it was last known to be, and it cannot yet be confirmed that it is gone from the rack: the baseboards in sled cubbies 2, 5, 9 could not be identified, so the sled may still be running in one of them. The system will keep retrying.
+
 a missing removal configuration:
   This request's rack membership change (version 2) could not be found, so the sled was not expunged. Contact Oxide support.
+
+a sled expunged elsewhere after Nexus powered it off:
+  The sled was expunged outside this request while the request was in progress (rack membership version 2), so this request did not expunge it. The sled had been powered off. Contact Oxide support.
+
+a sled expunged elsewhere after Nexus found it already off:
+  The sled was expunged outside this request while the request was in progress (rack membership version 2), so this request did not expunge it. The sled had been found already powered off. Contact Oxide support.
+
+a sled expunged elsewhere after Nexus did not find it powered on across the rack:
+  The sled was expunged outside this request while the request was in progress (rack membership version 2), so this request did not expunge it. The sled had not been found powered on anywhere in the rack (it may already be powered off). Contact Oxide support.
+
