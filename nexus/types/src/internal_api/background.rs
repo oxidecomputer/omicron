@@ -2088,8 +2088,8 @@ pub enum SledExpungePowerCheck {
     },
 }
 
-/// For the sled expunge background task's power-off step, how the cubby the
-/// sled was powered down in was chosen.
+/// For the sled expunge background task's power-off step, how the cubby that
+/// the power-off request was sent to was chosen.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SledExpungeCubbyLocated {

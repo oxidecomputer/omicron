@@ -43,9 +43,9 @@ impl PowerOffAttemptDecision {
     }
 }
 
-/// Which power-off action to perform via MGS.
+/// What to do after reading the SP in the target sled's cubby through MGS.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum MgsPowerOffAction {
+pub enum SpReadingDecision {
     /// Send an ignition power-off.
     SendPowerOff,
     /// The baseboard is already in A2, so don't send anything.
@@ -54,18 +54,18 @@ pub enum MgsPowerOffAction {
     OtherBaseboardPresent { found: BaseboardId },
 }
 
-impl MgsPowerOffAction {
-    pub fn for_baseboard(
+impl SpReadingDecision {
+    pub fn for_reading(
         target: &BaseboardId,
         found: BaseboardId,
         power_state: PowerState,
     ) -> Self {
         if &found != target {
-            return MgsPowerOffAction::OtherBaseboardPresent { found };
+            return SpReadingDecision::OtherBaseboardPresent { found };
         }
         match power_state {
-            PowerState::A2 => MgsPowerOffAction::AlreadyOff,
-            PowerState::A0 | PowerState::A1 => MgsPowerOffAction::SendPowerOff,
+            PowerState::A2 => SpReadingDecision::AlreadyOff,
+            PowerState::A0 | PowerState::A1 => SpReadingDecision::SendPowerOff,
         }
     }
 }
@@ -214,11 +214,11 @@ mod tests {
         description: &'static str,
         found: BaseboardId,
         power_state: PowerState,
-        expected: MgsPowerOffAction,
+        expected: SpReadingDecision,
     }
 
     #[test]
-    fn test_mgs_power_off_action_for_baseboard() {
+    fn test_sp_reading_decision_for_reading() {
         let target = BaseboardId {
             part_number: "913-0000019".to_string(),
             serial_number: "BRM42220001".to_string(),
@@ -232,25 +232,25 @@ mod tests {
                 description: "our baseboard in A0 is powered off",
                 found: target.clone(),
                 power_state: PowerState::A0,
-                expected: MgsPowerOffAction::SendPowerOff,
+                expected: SpReadingDecision::SendPowerOff,
             },
             BaseboardCase {
                 description: "our baseboard in A1 is powered off",
                 found: target.clone(),
                 power_state: PowerState::A1,
-                expected: MgsPowerOffAction::SendPowerOff,
+                expected: SpReadingDecision::SendPowerOff,
             },
             BaseboardCase {
                 description: "our baseboard in A2 is already off",
                 found: target.clone(),
                 power_state: PowerState::A2,
-                expected: MgsPowerOffAction::AlreadyOff,
+                expected: SpReadingDecision::AlreadyOff,
             },
             BaseboardCase {
                 description: "another baseboard in A0 is left alone",
                 found: other_baseboard.clone(),
                 power_state: PowerState::A0,
-                expected: MgsPowerOffAction::OtherBaseboardPresent {
+                expected: SpReadingDecision::OtherBaseboardPresent {
                     found: other_baseboard.clone(),
                 },
             },
@@ -259,7 +259,7 @@ mod tests {
                               not our sled already off",
                 found: other_baseboard.clone(),
                 power_state: PowerState::A2,
-                expected: MgsPowerOffAction::OtherBaseboardPresent {
+                expected: SpReadingDecision::OtherBaseboardPresent {
                     found: other_baseboard,
                 },
             },
@@ -268,7 +268,7 @@ mod tests {
         for BaseboardCase { description, found, power_state, expected } in cases
         {
             assert_eq!(
-                MgsPowerOffAction::for_baseboard(&target, found, power_state),
+                SpReadingDecision::for_reading(&target, found, power_state),
                 expected,
                 "{description}",
             );
