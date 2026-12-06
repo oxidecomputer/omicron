@@ -2080,7 +2080,7 @@ impl IdOrdItem for SledExpungeRequestStatus {
 pub enum SledExpungePowerCheck {
     PoweredDown {
         slot: u16,
-        located: SledExpungeCubbyLocated,
+        provenance: SledExpungeCubbyProvenance,
         success: MgsPowerOffSuccess,
     },
     Waiting {
@@ -2092,7 +2092,7 @@ pub enum SledExpungePowerCheck {
 /// the power-off request was sent to was chosen.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum SledExpungeCubbyLocated {
+pub enum SledExpungeCubbyProvenance {
     /// This is the request's recorded cubby.
     Recorded { source: SledExpungeSpSlotSource },
 }
@@ -2129,7 +2129,7 @@ pub enum SledExpungePowerOffWait {
     NoMgs,
     NotPoweredOff {
         slot: u16,
-        located: SledExpungeCubbyLocated,
+        provenance: SledExpungeCubbyProvenance,
         failed_attempts: IdOrdMap<SledExpungeMgsPowerOffFailure>,
     },
     AbsentAtCreation,

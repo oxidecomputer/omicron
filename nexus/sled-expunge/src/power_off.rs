@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nexus_types::internal_api::background::MgsPowerOffSuccess;
-use nexus_types::internal_api::background::SledExpungeCubbyLocated;
+use nexus_types::internal_api::background::SledExpungeCubbyProvenance;
 use nexus_types::internal_api::background::SledExpungePowerOffWait;
 use nexus_types::inventory::PowerState;
 use nexus_types::sled_expunge::PowerOffAtSlotOutcome;
@@ -35,7 +35,7 @@ impl PowerOffAttemptDecision {
             PowerOffAtSlotOutcome::NotPoweredOff { failed_attempts } => {
                 Self::Wait(SledExpungePowerOffWait::NotPoweredOff {
                     slot,
-                    located: SledExpungeCubbyLocated::Recorded { source },
+                    provenance: SledExpungeCubbyProvenance::Recorded { source },
                     failed_attempts,
                 })
             }
@@ -173,7 +173,7 @@ mod tests {
                 expected: PowerOffAttemptDecision::Wait(
                     SledExpungePowerOffWait::NotPoweredOff {
                         slot: RECORDED_SLOT,
-                        located: SledExpungeCubbyLocated::Recorded {
+                        provenance: SledExpungeCubbyProvenance::Recorded {
                             source: SOURCE,
                         },
                         failed_attempts: unreachable_at_mgs0.clone(),
@@ -189,7 +189,7 @@ mod tests {
                 expected: PowerOffAttemptDecision::Wait(
                     SledExpungePowerOffWait::NotPoweredOff {
                         slot: RECORDED_SLOT,
-                        located: SledExpungeCubbyLocated::Recorded {
+                        provenance: SledExpungeCubbyProvenance::Recorded {
                             source: SOURCE,
                         },
                         failed_attempts: unreachable_and_other_baseboard,
