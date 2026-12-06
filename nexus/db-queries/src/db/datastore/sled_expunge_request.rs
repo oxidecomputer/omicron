@@ -48,7 +48,6 @@ use nexus_types::sled_expunge::SledExpungeRequest;
 use nexus_types::sled_expunge::SledExpungeRequestCreateError;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
 use nexus_types::sled_expunge::SledExpungeRequestTransition;
-use nexus_types::sled_expunge::SledExpungeSpSlotSource;
 use nexus_types::sled_expunge::check_sled_expunge_serial_acknowledged;
 use nexus_types::sled_expunge::is_sled_expungeable;
 use nexus_types::trust_quorum::ProposedTrustQuorumConfig;
@@ -884,11 +883,8 @@ impl DataStore {
         update_at_generation_read(conn, request, now, changes).await
     }
 
-    /// For a sled expunge request, updates the cubby at which the sled was found.
-    ///
-    /// * If we were previously unable to determine the request's cubby, the source
-    ///   is `found_after_absent`.
-    /// * If the cubby is now different, the source is `relocated`.
+    /// For a sled expunge request, records `cubby` as the cubby at which the
+    /// sled was found.
     ///
     /// Returns an error if:
     ///
@@ -898,7 +894,7 @@ impl DataStore {
         &self,
         opctx: &OpContext,
         request: &SledExpungeRequest,
-        found: u16,
+        cubby: SledExpungeRecordedCubby,
     ) -> Result<SledExpungeRequestUpdateOutcome, Error> {
         let authz_request = authz::SledExpungeRequest::new(
             authz::FLEET,
@@ -906,18 +902,17 @@ impl DataStore {
             LookupType::by_id(request.id),
         );
         opctx.authorize(authz::Action::Modify, &authz_request).await?;
-        let source = match request.state.kind() {
+        let found = cubby.slot;
+        match request.state.kind() {
             SledExpungeRequestStateKind::PoweringOff => {
-                match request.state.recorded_cubby().map(|cubby| cubby.slot) {
-                    None => SledExpungeSpSlotSource::FoundAfterAbsent,
-                    Some(previous) if previous == found => {
-                        return Err(Error::internal_error(format!(
-                            "recording cubby {found} for {}: the request \
-                             already records that cubby",
-                            sled_expunge_request_context(request),
-                        )));
-                    }
-                    Some(_) => SledExpungeSpSlotSource::Relocated,
+                let previous =
+                    request.state.recorded_cubby().map(|cubby| cubby.slot);
+                if previous == Some(found) {
+                    return Err(Error::internal_error(format!(
+                        "cannot record new cubby {found} for {}: it is the \
+                         same cubby that was previously recorded",
+                        sled_expunge_request_context(request),
+                    )));
                 }
             }
             kind @ (SledExpungeRequestStateKind::WaitingForTrustQuorum
@@ -931,15 +926,13 @@ impl DataStore {
                     sled_expunge_request_context(request),
                 )));
             }
-        };
+        }
         let conn = self.pool_connection_authorized(opctx).await?;
         let updated = update_at_generation_read(
             &conn,
             request,
             now_db_precision(),
-            SledExpungeRequestChanges::for_recorded_cubby(
-                SledExpungeRecordedCubby { slot: found, source },
-            ),
+            SledExpungeRequestChanges::for_recorded_cubby(cubby),
         )
         .await;
         Self::sled_expunge_request_update_outcome(
@@ -2011,7 +2004,10 @@ mod tests {
                 .sled_expunge_request_record_sp_slot(
                     &opctx,
                     &request,
-                    OTHER_SP_SLOT,
+                    SledExpungeRecordedCubby {
+                        slot: OTHER_SP_SLOT,
+                        source: SledExpungeSpSlotSource::Relocated,
+                    },
                 )
                 .await
                 .expect_err("a fleet viewer is denied record_sp_slot"),
@@ -3408,7 +3404,10 @@ mod tests {
                 .sled_expunge_request_record_sp_slot(
                     opctx,
                     &missing,
-                    OTHER_SP_SLOT
+                    SledExpungeRecordedCubby {
+                        slot: OTHER_SP_SLOT,
+                        source: SledExpungeSpSlotSource::Relocated,
+                    },
                 )
                 .await
                 .expect_err("recording a cubby on a missing request fails"),
@@ -3452,8 +3451,13 @@ mod tests {
                 None => SledExpungeSpSlotSource::FoundAfterAbsent,
                 Some(_) => SledExpungeSpSlotSource::Relocated,
             };
+            let cubby = SledExpungeRecordedCubby {
+                slot: recorded,
+                source: expected_source,
+            };
+
             let result = datastore
-                .sled_expunge_request_record_sp_slot(opctx, &before, recorded)
+                .sled_expunge_request_record_sp_slot(opctx, &before, cubby)
                 .await;
             let records = match state {
                 SledExpungeRequestStateKind::PoweringOff => true,
@@ -3483,6 +3487,7 @@ mod tests {
             }
             let outcome =
                 result.unwrap_or_else(|error| panic!("{context}: {error}"));
+
             let after_row = fetch_row(datastore, &before).await;
             let after = decode_with_baseboard_of(after_row.clone(), &before);
             assert_eq!(
@@ -3526,14 +3531,12 @@ mod tests {
             // want the caller to check before doing a generation bump).
             assert_eq!(
                 datastore
-                    .sled_expunge_request_record_sp_slot(
-                        opctx, &after, recorded,
-                    )
+                    .sled_expunge_request_record_sp_slot(opctx, &after, cubby)
                     .await
                     .expect_err("recording the same slot again fails"),
                 Error::internal_error(format!(
-                    "recording cubby {recorded} for {}: the request already \
-                     records that cubby",
+                    "cannot record new cubby {recorded} for {}: it is the \
+                     same cubby that was previously recorded",
                     sled_expunge_request_context(&after),
                 )),
                 "{context}",
