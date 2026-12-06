@@ -125,7 +125,7 @@ impl SledExpunge {
     /// Runs one activation's passes over the listed requests.
     ///
     /// The `discover_mgs` callback is called if information about MGS addresses
-    /// is needed. In production it is always [`MgsDiscovery::discover`]; in
+    /// is needed. In production, it is always [`MgsDiscovery::discover`]; in
     /// tests it is used to inject fake addresses.
     ///
     /// Why is this structured as a set of passes as opposed to a single actor
@@ -153,8 +153,9 @@ impl SledExpunge {
         D: AsyncFnOnce(&Resolver) -> MgsDiscovery,
     {
         // TODO: Trying to handle multiple passes in one activation is probably
-        // too complicated. We should look at simplifying this down to a single
-        // pass per activation as recommended in RFD 704.
+        // too complicated. As part of building the abstraction recommended by
+        // RFD 704, we should look at simplifying this down to a single pass per
+        // activation.
         let mut statuses = IdOrdMap::new();
         let mut waiting = Vec::new();
         let mut to_power_off = Vec::new();
@@ -261,7 +262,7 @@ impl SledExpunge {
         waiting: Vec<SledExpungeRequest>,
         now: DateTime<Utc>,
     ) -> (Vec<SledExpungeRequestStatus>, Vec<PowerOffPassRequest>) {
-        let driven = stream::iter(waiting)
+        let mut driven = stream::iter(waiting)
             .map(|request| async move {
                 let log = request_log(&opctx.log, &request);
                 let mut progress = RequestProgress::new(
@@ -278,13 +279,11 @@ impl SledExpunge {
                     .await;
                 (request, progress, outcome)
             })
-            .buffer_unordered(MAX_CONCURRENT_REQUESTS)
-            .collect::<Vec<_>>()
-            .await;
+            .buffer_unordered(MAX_CONCURRENT_REQUESTS);
 
         let mut stopped = Vec::new();
         let mut advanced = Vec::new();
-        for (request, progress, outcome) in driven {
+        while let Some((request, progress, outcome)) = driven.next().await {
             match outcome {
                 WaitingForTrustQuorumOutcome::Stopped(activity) => {
                     stopped.push(SledExpungeRequestStatus::new(
@@ -305,6 +304,7 @@ impl SledExpunge {
         (stopped, advanced)
     }
 
+    /// Runs the trust quorum step for a sled expunge request.
     async fn drive_waiting_for_trust_quorum(
         &self,
         opctx: &OpContext,
@@ -344,10 +344,9 @@ impl SledExpunge {
                 );
             }
         };
-        let activity = match TqDecision::for_status(
-            status,
-            now - request.time_created,
-        ) {
+        let decision =
+            TqDecision::for_status(status, now - request.time_created);
+        let activity = match decision {
             TqDecision::AdvanceToPoweringOff => {
                 progress.operation =
                     SledExpungeTaskOperation::AdvancingToPoweringOff;
@@ -366,8 +365,8 @@ impl SledExpunge {
                     };
                 info!(
                     log,
-                    "trust quorum removed the sled; powering it off in this \
-                     activation's power-off pass"
+                    "sled removed from trust quorum, and will be powered off \
+                     in this activation's power-off pass"
                 );
                 return WaitingForTrustQuorumOutcome::AdvancedToPoweringOff(
                     powering_off,
@@ -420,7 +419,8 @@ impl SledExpunge {
     ) -> (Vec<SledExpungeRequestStatus>, Vec<ExpungePassRequest>) {
         let driven = stream::iter(requests)
             .map(|request| async move {
-                let PowerOffPassRequest { listed, current, mut progress } = request;
+                let PowerOffPassRequest { listed, current, mut progress } =
+                    request;
                 let result = tokio::time::timeout(
                     POWER_OFF_PER_REQUEST_TIMEOUT,
                     driver.drive(&current, &mut progress),
@@ -433,8 +433,8 @@ impl SledExpunge {
                         let operation = progress.operation;
                         error!(
                             log,
-                            "driving sled expunge request timed out (it will be \
-                             retried on the next activation)";
+                            "sled could not be powered off within the timeout \
+                             (it will be retried on the next activation)";
                             "timeout" => ?POWER_OFF_PER_REQUEST_TIMEOUT,
                             "operation" => operation.description(),
                         );
@@ -473,6 +473,7 @@ impl SledExpunge {
         (stopped, advanced)
     }
 
+    /// Runs the power-off step for a sled expunge request.
     async fn drive_powering_off(
         &self,
         opctx: &OpContext,
@@ -489,7 +490,7 @@ impl SledExpunge {
             // operator-facing text.
             debug!(
                 log,
-                "cannot power off the sled: found no MGS for the request's \
+                "cannot power off the sled: no MGS found for the request's \
                  rack";
                 "rack_id" => %rack_id,
             );
@@ -506,7 +507,10 @@ impl SledExpunge {
         self.power_off(opctx, log, request, rack_mgs, progress).await
     }
 
-    /// Runs the power-off step.
+    /// Powers off a request's sled through `rack_mgs`.
+    ///
+    /// This re-reads the request first, and stops if another Nexus has moved
+    /// the request out of `powering_off`.
     async fn power_off(
         &self,
         opctx: &OpContext,
@@ -518,6 +522,10 @@ impl SledExpunge {
         // Re-read the request before a power-off because another Nexus may
         // already have done this in the interim. (There's still a race here,
         // but the goal is to make it as narrow as possible.)
+        //
+        // If a duelling Nexus advances the request after this re-read, we send
+        // a power-off for a sled that is already off, which does nothing. Then,
+        // we lose the CAS and report `Stale`.
         progress.operation = SledExpungeTaskOperation::ReReadingRequest;
         let current = match self
             .datastore
@@ -531,74 +539,58 @@ impl SledExpunge {
                 ));
             }
         };
-        match current.state.kind() {
-            SledExpungeRequestStateKind::PoweringOff => {}
-            SledExpungeRequestStateKind::WaitingForTrustQuorum
-            | SledExpungeRequestStateKind::Expunging
-            | SledExpungeRequestStateKind::Done
-            | SledExpungeRequestStateKind::Aborted
-            | SledExpungeRequestStateKind::InvariantViolation => {
-                return PoweringOffOutcome::Stopped(stale_activity(
-                    log,
-                    progress.operation,
-                    &current,
-                ));
-            }
+        if current.state.kind() != SledExpungeRequestStateKind::PoweringOff {
+            return PoweringOffOutcome::Stopped(stale_activity(
+                log,
+                progress.operation,
+                &current,
+            ));
         }
         let target = &current.baseboard_id;
 
-        match current.state.recorded_cubby() {
-            Some(cubby) => {
-                let slot = cubby.slot;
-                let source = cubby.source;
-                progress.operation = SledExpungeTaskOperation::SendingPowerOff;
-                let outcome =
-                    rack_mgs.power_off_sled_at_slot(log, target, slot).await;
-                let decision =
-                    PowerOffAttemptDecision::for_outcome(slot, source, outcome);
-                match decision {
-                    PowerOffAttemptDecision::Advance(success) => {
-                        let power_off = SledExpungePowerOff::for_success(
-                            success.kind,
-                            cubby,
-                        );
-                        progress.power_check =
-                            Some(SledExpungePowerCheck::PoweredDown {
-                                slot,
-                                located: SledExpungeCubbyLocated::Recorded {
-                                    source,
-                                },
-                                success,
-                            });
-                        self.advance_to_expunging(
-                            opctx, log, &current, power_off, progress,
-                        )
-                        .await
-                    }
-                    PowerOffAttemptDecision::Wait(wait) => {
-                        // TODO: If a power-off successfully occurs but the
-                        // advance to `expunging` is lost (another Nexus's
-                        // `last_error` write wins the compare-and-swap, or this
-                        // Nexus crashes first), every later activation finds
-                        // the sled's SP unreachable, so the request gets stuck
-                        // here. In upcoming work we'll do a rack-wide check to
-                        // settle such a request.
-                        self.record_power_off_wait(
-                            opctx, log, &current, wait, progress,
-                        )
-                        .await
-                    }
-                }
-            }
-            None => {
-                self.record_power_off_wait(
+        // Without a recorded cubby, we don't know which slot to send the
+        // power-off to, so we have to wait.
+        let Some(cubby) = current.state.recorded_cubby() else {
+            return self
+                .record_power_off_wait(
                     opctx,
                     log,
                     &current,
                     SledExpungePowerOffWait::AbsentAtCreation,
                     progress,
                 )
+                .await;
+        };
+        let slot = cubby.slot;
+        let source = cubby.source;
+        progress.operation = SledExpungeTaskOperation::SendingPowerOff;
+        let outcome = rack_mgs.power_off_sled_at_slot(log, target, slot).await;
+        let decision =
+            PowerOffAttemptDecision::for_outcome(slot, source, outcome);
+        match decision {
+            PowerOffAttemptDecision::Advance(success) => {
+                let power_off =
+                    SledExpungePowerOff::for_success(success.kind, cubby);
+                progress.power_check =
+                    Some(SledExpungePowerCheck::PoweredDown {
+                        slot,
+                        located: SledExpungeCubbyLocated::Recorded { source },
+                        success,
+                    });
+                self.advance_to_expunging(
+                    opctx, log, &current, power_off, progress,
+                )
                 .await
+            }
+            PowerOffAttemptDecision::Wait(wait) => {
+                // TODO: If a power-off successfully occurs but the advance to
+                // `expunging` is lost (another Nexus's `last_error` write wins
+                // the compare-and-swap, or this Nexus crashes first), every
+                // later activation finds the sled's SP unreachable, so the
+                // request gets stuck here. In upcoming work we'll do a
+                // rack-wide check to settle such a request.
+                self.record_power_off_wait(opctx, log, &current, wait, progress)
+                    .await
             }
         }
     }
@@ -650,8 +642,7 @@ impl SledExpunge {
         };
         info!(
             log,
-            "the sled is powered down in its recorded cubby; expunging it in \
-             this activation's expunge pass";
+            "sled powered off, expunging it in this activation's expunge pass";
             "power_off_outcome" => power_off.label(),
         );
         PoweringOffOutcome::AdvancedToExpunging(expunging)
@@ -683,6 +674,7 @@ impl SledExpunge {
             .await
     }
 
+    /// Runs the expunge step for a sled expunge request.
     async fn drive_expunging(
         &self,
         opctx: &OpContext,
@@ -695,7 +687,7 @@ impl SledExpunge {
             self.datastore.sled_expunge_request_complete(opctx, request).await;
         match outcome {
             Ok(SledExpungeRequestCompleteOutcome::Completed) => {
-                info!(log, "expunged the sled; sled expunge request is done");
+                info!(log, "sled expunged, the request is done");
                 self.activators.activate_after_expunge();
                 SledExpungeRequestActivity::Completed
             }
@@ -707,8 +699,8 @@ impl SledExpunge {
                 // other system modification.
                 error!(
                     log,
-                    "the sled was expunged outside this request; \
-                     recording an invariant violation"
+                    "sled was expunged outside this request, recording an \
+                     invariant violation"
                 );
                 self.record_invariant_violation(
                     opctx,
@@ -1074,7 +1066,7 @@ fn stale_activity(
 ) -> SledExpungeRequestActivity {
     info!(
         log,
-        "sled expunge request changed concurrently; leaving it to the next \
+        "sled expunge request changed concurrently, leaving it to the next \
          activation";
         "operation" => operation.description(),
         "current_state" => %current.state.kind(),
@@ -1612,7 +1604,11 @@ mod tests {
                                     SledExpungeCreationSpSlotSource::Inventory,
                                 ),
                             },
-                            success: MgsPowerOffSuccess { mgs: first.addr, kind: MgsPowerOffSuccessKind::AlreadyOff, prior_failures: IdOrdMap::new() },
+                            success: MgsPowerOffSuccess {
+                                mgs: first.addr,
+                                kind: MgsPowerOffSuccessKind::AlreadyOff,
+                                prior_failures: IdOrdMap::new(),
+                            },
                         }),
                         ..SledExpungeRequestStatus::new(
                             &already_off_request,
@@ -1664,7 +1660,11 @@ mod tests {
                                     SledExpungeCreationSpSlotSource::Inventory,
                                 ),
                             },
-                            success: MgsPowerOffSuccess { mgs: first.addr, kind: MgsPowerOffSuccessKind::PoweredOff, prior_failures: IdOrdMap::new() },
+                            success: MgsPowerOffSuccess {
+                                mgs: first.addr,
+                                kind: MgsPowerOffSuccessKind::PoweredOff,
+                                prior_failures: IdOrdMap::new(),
+                            },
                         }),
                         ..SledExpungeRequestStatus::new(
                             &powered_off_request,
@@ -2096,7 +2096,7 @@ mod tests {
         logctx.cleanup_successful();
     }
 
-    // --- Expunging step ---
+    // --- Expunge step ---
 
     /// Test that if expunge completion fails with an error, the tasks that
     /// depend on it are still activated.

@@ -262,7 +262,8 @@ impl fmt::Display for MgsPowerOffFailure {
             Self::OtherBaseboardPresent { found } => {
                 write!(
                     f,
-                    "found another baseboard ({found}), so did not power off"
+                    "another sled ({found}) was in this cubby, so did not \
+                     power it off"
                 )
             }
             Self::IgnitionPowerOffFailed { reason } => {
@@ -319,7 +320,7 @@ impl fmt::Display for IgnitionCommandFailure {
 }
 
 /// How an attempt to power off the sled in one cubby, trying
-// each of the rack's MGSes in turn, ended.
+/// each of the rack's MGSes in turn, ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PowerOffAtSlotOutcome {
     /// The sled was powered off successfully.

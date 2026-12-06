@@ -149,7 +149,8 @@ fn write_power_off_wait(
             // find a balance between being informative to the operator and not
             // overwhelming them with too much detail (so e.g. we don't provide
             // MGS addresses). But it means that if both MGSes are down in the
-            // same way, we'd produce the same message twice, which is unhelpful.
+            // same way, we'd produce the same message twice, which is
+            // unhelpful.
             //
             // omdb still shows each failure individually, though.
             //

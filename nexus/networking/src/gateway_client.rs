@@ -160,7 +160,8 @@ impl GatewayClient {
     ) -> Result<(), GatewayIgnitionError> {
         self.client
             .ignition_command(&sp_type, slot, IgnitionCommand::PowerOff)
-            .await?;
+            .await
+            .map_err(GatewayIgnitionError::from_ignition_request)?;
         Ok(())
     }
 }
@@ -396,7 +397,8 @@ pub enum GatewaySpError {
     /// request.
     #[error("SP unreachable")]
     SpUnreachable(#[source] GatewayClientError),
-    /// We were unable to reach MGS successfully.
+    /// The HTTP request to MGS failed. MGS may have been unreachable, it may
+    /// have returned an HTTP error, or another client error may have occurred.
     #[error("MGS request failed")]
     MgsRequestFailed(#[source] GatewayClientError),
     // TODO: detect invalid/non-retryable requests?
@@ -452,13 +454,19 @@ pub enum GatewayIgnitionError {
     /// We reached MGS, but its request to its switch's SP failed.
     #[error("request to the switch's SP failed")]
     SwitchSpRequestFailed(#[source] GatewayClientError),
-    /// We were unable to reach MGS successfully.
+    /// The HTTP request to MGS failed. MGS may have been unreachable, it may
+    /// have returned an HTTP error, or another client error may have occurred.
     #[error("MGS request failed")]
     MgsRequestFailed(#[source] GatewayClientError),
 }
 
-impl From<GatewayClientError> for GatewayIgnitionError {
-    fn from(error: GatewayClientError) -> Self {
+impl GatewayIgnitionError {
+    /// Classifies an error from an Ignition request.
+    ///
+    /// This is private rather than a `From` impl because only Ignition requests
+    /// have these semantics. A `?` on any other MGS request should not produce
+    /// this type.
+    fn from_ignition_request(error: GatewayClientError) -> Self {
         match &error {
             GatewayClientError::ErrorResponse(response)
                 if response.error_code.as_deref()
