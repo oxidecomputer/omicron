@@ -6,6 +6,7 @@
 //! management blueprint.
 
 use crate::app::background::BackgroundTask;
+use anyhow::Context;
 use futures::future::BoxFuture;
 use nexus_background_task_interface::Activator;
 use nexus_db_lookup::LookupPath;
@@ -225,9 +226,9 @@ impl FmRendezvous {
         })
     }
 
-    /// If an alert is linked to any problems that aren't in
-    /// `problems_published`, we don't create it yet. We'll try again on a
-    /// later activation, once those problems have been published.
+    /// If an alert is linked to any problems that `ensured_problems` doesn't
+    /// list as published, we don't create it yet. We'll try again on a later
+    /// activation, once those problems have been published.
     async fn create_requested_alerts(
         self,
         sitrep: CurrentSitrep,
@@ -271,12 +272,17 @@ impl FmRendezvous {
             if let Some(problems) = alert_problems.get(&id) {
                 let mut linked_problems_exist = true;
                 for problem in problems {
-                    if !ensured_problems.contains_key(problem) {
+                    // A problem can be in `ensured_problems` without being
+                    // published, if one of the steps to publish it failed.
+                    let published = ensured_problems
+                        .get(problem)
+                        .is_some_and(|problem| problem.published);
+                    if !published {
                         linked_problems_exist = false;
                         slog::debug!(
                             opctx.log,
-                            "alert {id} is linked to active problem {problem}, \
-                             which has not yet been created";
+                            "alert {id} is linked to problem {problem}, which \
+                             has not been published yet";
                             "case_id" => %case_id,
                             "alert_id" => %id,
                             "alert_class" => %class,
@@ -3031,7 +3037,7 @@ mod tests {
         assert_matches!(problems.result, OpResult::Completed);
         assert!(problems.errors.is_empty());
         assert_eq!(
-            problems.details.as_ref(),
+            *problems.details,
             ProblemRendezvousStatus {
                 total_problems_requested: 1,
                 current_sitrep_problems_requested: 1,
@@ -3081,7 +3087,7 @@ mod tests {
         assert_matches!(problems.result, OpResult::Completed);
         assert!(problems.errors.is_empty());
         assert_eq!(
-            problems.details.as_ref(),
+            *problems.details,
             ProblemRendezvousStatus {
                 total_problems_requested: 1,
                 current_sitrep_problems_requested: 0,
@@ -3221,6 +3227,139 @@ mod tests {
         logctx.cleanup_successful();
     }
 
+    /// Tests that if we create a problem but then fail to publish it, we don't
+    /// create alerts that are linked to it.
+    #[tokio::test]
+    async fn test_alerts_wait_for_problems_that_failed() {
+        let logctx =
+            dev::test_setup_log("test_alerts_wait_for_problems_that_failed");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        let (sitrep_tx, sitrep_rx) = watch::channel(None);
+        let TestActivators {
+            alert_dispatcher_activator,
+            support_bundle_collector_activator,
+            sitrep_loader_activator,
+        } = make_activators();
+        let mut task = FmRendezvous::new(
+            datastore.clone(),
+            sitrep_rx,
+            alert_dispatcher_activator.clone(),
+            support_bundle_collector_activator.clone(),
+            sitrep_loader_activator.clone(),
+            OmicronZoneUuid::new_v4(),
+        );
+
+        // The problem has an alert link at revision 0. The `problem_alert`
+        // table has a CHECK constraint requiring a revision greater than zero,
+        // so attaching the alert will fail after we've created the problem
+        // record, and we won't publish the problem.
+        let sitrep_id = SitrepUuid::new_v4();
+        let problem_id = ProblemUuid::new_v4();
+        let linked_alert_id = AlertUuid::new_v4();
+        let unlinked_alert_id = AlertUuid::new_v4();
+        let problem = fm::problem::SitrepProblem {
+            id: problem_id,
+            requested_sitrep_id: sitrep_id,
+            comment: "a problem we can't publish".to_string(),
+            revisions: [problem_revision(1, sitrep_id, false)]
+                .into_iter()
+                .collect(),
+            alerts: [fm::problem::AlertLink {
+                alert_id: linked_alert_id,
+                revision: ProblemRevNum::ZERO,
+                linked_sitrep_id: sitrep_id,
+                comment: String::new(),
+            }]
+            .into_iter()
+            .collect(),
+            support_bundles: iddqd::IdOrdMap::new(),
+        };
+        let sitrep = sitrep_with_problems(
+            sitrep_id,
+            None,
+            SitrepProblemGeneration::new(),
+            [case_requesting_alerts(
+                sitrep_id,
+                [linked_alert_id, unlinked_alert_id],
+            )],
+            [problem],
+        );
+
+        // The sitrep table might reject the bad link too, so we store a sitrep
+        // with the same generations but no problems in the database, and only
+        // give the task the sitrep with the bad link. The guarded inserts only
+        // compare generations, so the task won't think its sitrep is stale.
+        datastore
+            .fm_sitrep_insert(
+                opctx,
+                sitrep_with_problems(
+                    sitrep_id,
+                    None,
+                    SitrepProblemGeneration::new(),
+                    [],
+                    [],
+                ),
+                None,
+            )
+            .await
+            .expect("inserted sitrep");
+        sitrep_tx
+            .send(Some(Arc::new((
+                fm::SitrepVersion {
+                    id: sitrep_id,
+                    version: 1,
+                    time_made_current: Utc::now(),
+                },
+                sitrep,
+            ))))
+            .unwrap();
+        let status = dbg!(task.actually_activate(opctx).await);
+
+        let problems = executed(&status.problems);
+        assert_matches!(problems.result, OpResult::Completed);
+        assert_eq!(problems.errors.len(), 1, "{:?}", problems.errors);
+        assert_eq!(
+            *problems.details,
+            ProblemRendezvousStatus {
+                total_problems_requested: 1,
+                current_sitrep_problems_requested: 1,
+                problems: [ProblemStatus {
+                    problem_id,
+                    record: Some(ProblemRecord::Created),
+                    revisions_created: 1,
+                    alert_links_created: 0,
+                    support_bundle_links_created: 0,
+                    revision_made_current: false,
+                    published: false,
+                }]
+                .into_iter()
+                .collect(),
+            }
+        );
+        assert_eq!(
+            load_problem(&datastore, problem_id).await.current_revision(),
+            ProblemRevNum::ZERO,
+        );
+
+        let alerts = executed(&status.alerts);
+        assert_matches!(alerts.result, OpResult::Completed);
+        assert!(alerts.errors.is_empty());
+        assert_eq!(alerts.details.alerts_created, 1);
+        assert_eq!(alerts.details.waiting_for_missing_problems, 1);
+        assert_matches!(
+            fetch_alert(&datastore, linked_alert_id).await,
+            Err(diesel::result::Error::NotFound),
+            "an alert linked to an unpublished problem must not be created"
+        );
+        fetch_alert(&datastore, unlinked_alert_id)
+            .await
+            .expect("an alert with no linked problems should be created");
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
     /// Tests that rendezvous doesn't create new records for a deleted problem,
     /// but still creates alerts that are linked to it.
     #[tokio::test]
@@ -3265,9 +3404,9 @@ mod tests {
         let status =
             activate_with(&mut task, opctx, datastore, &sitrep_tx, sitrep1, 1)
                 .await;
-        assert_eq!(
-            executed(&status.problems).details.published_problem_ids(),
-            [problem_id].into_iter().collect(),
+        assert_matches!(
+            executed(&status.problems).details.problems.get(&problem_id),
+            Some(ProblemStatus { published: true, .. })
         );
 
         // The (resolved) problem is deleted.
@@ -3309,7 +3448,7 @@ mod tests {
         assert_matches!(problems.result, OpResult::Completed);
         assert!(problems.errors.is_empty());
         assert_eq!(
-            problems.details,
+            *problems.details,
             ProblemRendezvousStatus {
                 total_problems_requested: 1,
                 current_sitrep_problems_requested: 0,
