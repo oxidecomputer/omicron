@@ -37,6 +37,7 @@ mod ereport_trim_serial_trailing_nulls;
 mod ereporter_restart_latest_ereport;
 mod ereporter_restart_order_v2;
 mod ereporter_restart_rack_id;
+mod inv_physical_disk_location_not_null;
 mod inv_service_processor_rack_id;
 mod inventory_zone_multiple_external_ips;
 mod normalize_service_external_ips;
@@ -100,6 +101,7 @@ pub(crate) fn get_migration_checks() -> BTreeMap<Version, DataMigrationFns> {
     register!(widen_lldp_system_description);
     register!(remove_cross_project_affinity_memberships);
     register!(wicket_ssh_auth);
+    register!(inv_physical_disk_location_not_null);
 
     map
 }
