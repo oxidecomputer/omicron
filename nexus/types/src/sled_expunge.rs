@@ -237,8 +237,7 @@ pub fn check_sled_expunge_serial_acknowledged(
     })
 }
 
-/// How one MGS's attempt to power off the sled in a cubby ended without doing
-/// so.
+/// Why one MGS failed to power off the sled in a cubby.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MgsPowerOffFailure {

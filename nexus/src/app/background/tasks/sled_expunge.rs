@@ -404,8 +404,9 @@ impl SledExpunge {
                         let operation = progress.operation;
                         error!(
                             log,
-                            "sled could not be powered off within the timeout \
-                             (it will be retried on the next activation)";
+                            "sled could not be powered off within the \
+                             timeout (will attempt to power off again on \
+                             the next activation)";
                             "timeout" => ?POWER_OFF_PER_REQUEST_TIMEOUT,
                             "operation" => operation.description(),
                         );
@@ -441,8 +442,7 @@ impl SledExpunge {
             // operator-facing text.
             debug!(
                 log,
-                "cannot power off the sled: no MGS found for the request's \
-                 rack";
+                "cannot power off the sled: no MGS found for the sled's rack";
                 "rack_id" => %rack_id,
             );
             return self
@@ -1668,8 +1668,10 @@ mod tests {
     /// Replaces the error text in each failed attempt with
     /// `NORMALIZED_ERROR`.
     ///
-    /// Avoids having to try and compare error texts -- we're only interested in
-    /// the failure kinds/baseboards etc.
+    /// Avoids having to try and compare error texts. We can't compare them
+    /// directly for equality because they contain ephemeral details like MGS
+    /// addresses. Besides, we're mostly interested in the failure
+    /// kinds/baseboards etc.
     fn normalize_errors(outcome: &mut PowerOffAtSlotOutcome) {
         let attempts = match outcome {
             PowerOffAtSlotOutcome::PoweredDown(success) => {
