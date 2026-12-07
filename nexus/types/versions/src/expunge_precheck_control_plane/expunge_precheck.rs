@@ -40,6 +40,10 @@ pub struct ExpungePrecheck {
 /// This check passes when the system has accounted for all expunged sleds and
 /// physical disks, has finished deploying replacements for any control plane
 /// components that were lost, and those replacements are working.
+///
+/// This check may report risks while the system deploys control plane
+/// components for reasons other than repair, such as to a newly added sled or
+/// physical disk or as part of a self-service update.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ControlPlanePrecheck {
     /// Human-readable descriptions of risks found by this check

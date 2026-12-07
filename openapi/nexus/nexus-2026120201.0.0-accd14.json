@@ -20098,7 +20098,7 @@
         ]
       },
       "ControlPlanePrecheck": {
-        "description": "Result of the check that the control plane has finished recovering from previous expungements\n\nThis check passes when the system has accounted for all expunged sleds and physical disks, has finished deploying replacements for any control plane components that were lost, and those replacements are working.",
+        "description": "Result of the check that the control plane has finished recovering from previous expungements\n\nThis check passes when the system has accounted for all expunged sleds and physical disks, has finished deploying replacements for any control plane components that were lost, and those replacements are working.\n\nThis check may report risks while the system deploys control plane components for reasons other than repair, such as to a newly added sled or physical disk or as part of a self-service update.",
         "type": "object",
         "properties": {
           "risks": {
