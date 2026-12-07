@@ -6,10 +6,10 @@
 //! management blueprint.
 
 use crate::app::background::BackgroundTask;
-use anyhow::Context;
+
 use futures::future::BoxFuture;
 use nexus_background_task_interface::Activator;
-use nexus_db_lookup::LookupPath;
+
 use nexus_db_queries::authz;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
@@ -808,7 +808,7 @@ impl FmRendezvous {
     ) -> Result<(), EnsureProblemError> {
         let problem_id = problem.id;
 
-        let created = match self
+        match self
             .datastore
             .problem_create(
                 opctx,
@@ -819,9 +819,10 @@ impl FmRendezvous {
         {
             Ok(SitrepGuardedInsertOutcome::Created(_)) => {
                 status.record = Some(ProblemRecord::Created);
-                true
             }
-            Ok(SitrepGuardedInsertOutcome::AlreadyCreated) => false,
+            Ok(SitrepGuardedInsertOutcome::AlreadyCreated) => {
+                status.record = Some(ProblemRecord::AlreadyExisted);
+            }
             Ok(SitrepGuardedInsertOutcome::StaleSitrep) => {
                 return Err(EnsureProblemError::StaleSitrep);
             }
@@ -832,110 +833,94 @@ impl FmRendezvous {
             }
         };
 
-        let authz_problem = if created {
-            authz::Problem::new(
-                authz::FLEET,
-                problem_id,
-                LookupType::by_id(problem_id),
-            )
-        } else {
-            // An earlier activation already created this problem, but someone
-            // may have deleted it since then. If they did, we must not create
-            // any more records for it.
-            match LookupPath::new(opctx, &self.datastore)
-                .problem_id(problem_id)
-                .lookup_for(authz::Action::Modify)
-                .await
-            {
-                Ok((authz_problem,)) => {
-                    status.record = Some(ProblemRecord::AlreadyExisted);
-                    authz_problem
-                }
-                Err(Error::ObjectNotFound { .. }) => {
-                    // We can treat a deleted problem as published. A problem
-                    // can't be deleted until it has been resolved, and we only
-                    // resolve a problem by giving it a current revision.
-                    slog::debug!(
-                        opctx.log,
-                        "problem has been deleted";
-                        "problem_id" => %problem_id,
-                    );
-                    status.record = Some(ProblemRecord::Deleted);
-                    status.published = true;
-                    return Ok(());
-                }
-                Err(e) => {
-                    return Err(anyhow::Error::new(e)
-                        .context("failed to look up problem")
-                        .into());
+        let authz_problem = authz::Problem::new(
+            authz::FLEET,
+            problem_id,
+            LookupType::by_id(problem_id),
+        );
+        // Okay, the problem itself is either newly-created or already existed.
+        // We shall now create all requested child records, including revisions
+        // and links, and then update the current revision.
+        // 
+        // Note that all the operations we're going to perform here are
+        // idempotent, and will fail with `ObjectNotFound` if the problem has
+        // been soft-deleted or does not exist.
+        let result = async {
+            for revision in &problem.revisions {
+                let record = ProblemRevision::from_sitrep(
+                    problem_id,
+                    revision,
+                    omicron_common::now_db_precision(),
+                );
+                let inserted = self
+                    .datastore
+                    .problem_revision_insert(opctx, record)
+                    .await
+                    .map_err(|e| {
+                        e.internal_context(format!(
+                            "inserting revision {}",
+                            revision.number
+                        ))
+                    })?;
+                if inserted {
+                    status.revisions_created += 1;
                 }
             }
-        };
 
-        for revision in &problem.revisions {
-            let record = ProblemRevision::from_sitrep(
-                problem_id,
-                revision,
-                omicron_common::now_db_precision(),
-            );
-            let inserted = self
+            status.alert_links_created += self
                 .datastore
-                .problem_revision_insert(opctx, &authz_problem, record)
+                .problem_attach_alerts(opctx, &authz_problem, &problem.alerts)
                 .await
-                .with_context(|| {
-                    format!("failed to insert revision {}", revision.number)
+                .map_err(|e| e.internal_context("attaching alerts"))?;
+            status.support_bundle_links_created += self
+                .datastore
+                .problem_attach_support_bundles(
+                    opctx,
+                    &authz_problem,
+                    &problem.support_bundles,
+                )
+                .await
+                .map_err(|e| e.internal_context("attaching support bundles"))?;
+
+            let current_revision = problem.current_revision().number;
+            let outcome = self
+                .datastore
+                .problem_set_current_revision(
+                    opctx,
+                    &authz_problem,
+                    current_revision,
+                )
+                .await
+                .map_err(|e| {
+                    e.internal_context(format!(
+                        "making revision {current_revision} current"
+                    ))
                 })?;
-            if inserted {
-                status.revisions_created += 1;
-            }
-        }
-
-        status.alert_links_created += self
-            .datastore
-            .problem_attach_alerts(opctx, &authz_problem, &problem.alerts)
-            .await
-            .context("failed to attach alerts")?;
-        status.support_bundle_links_created += self
-            .datastore
-            .problem_attach_support_bundles(
-                opctx,
-                &authz_problem,
-                &problem.support_bundles,
-            )
-            .await
-            .context("failed to attach support bundles")?;
-
-        let current_revision = problem.current_revision().number;
-        match self
-            .datastore
-            .problem_set_current_revision(
-                opctx,
-                &authz_problem,
-                current_revision,
-            )
-            .await
-        {
-            Ok(SetCurrentRevisionOutcome::Updated) => {
+            if outcome == SetCurrentRevisionOutcome::Updated {
                 status.revision_made_current = true;
             }
-            Ok(
-                SetCurrentRevisionOutcome::AlreadyCurrent
-                | SetCurrentRevisionOutcome::Superseded { .. },
-            ) => {}
+            Ok(())
+        }
+        .await;
+
+        match result {
+            Ok(()) => {}
             Err(Error::ObjectNotFound { .. }) => {
-                // Someone deleted the problem while we were working on it. As
-                // above, this means it must have been published.
+                // We can treat a deleted problem as published. A problem
+                // can't be deleted until it has been resolved, and we only
+                // resolve a problem by publishing its final revision. Thus, if
+                // it's been deleted, any records we would have needed to create
+                // for it have, by construction, already been created.
                 slog::debug!(
                     opctx.log,
-                    "problem was deleted while ensuring its records";
+                    "problem has been deleted";
                     "problem_id" => %problem_id,
                 );
+                status.record = Some(ProblemRecord::Deleted);
             }
             Err(e) => {
                 return Err(anyhow::Error::new(e)
-                    .context(format!(
-                        "failed to make revision {current_revision} current"
-                    ))
+                    .context("failed to publish problem")
                     .into());
             }
         }
