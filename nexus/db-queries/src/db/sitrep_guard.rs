@@ -312,7 +312,7 @@ pub enum SitrepGuardedInsertOutcome<R> {
     AlreadyCreated,
     /// The rendezvous task's expected generation does not match the current
     /// generation on the latest sitrep; nothing was inserted.
-    /// 
+    ///
     /// If this is returned inside a transaction, the transaction must be
     /// aborted. Otherwise, it may have created records that are no longer
     /// requested and have been dropped from more recent sitreps.
