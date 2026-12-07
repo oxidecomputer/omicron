@@ -4,6 +4,7 @@
 
 //! Expunge precheck types for version `EXPUNGE_PRECHECK_CONTROL_PLANE`.
 
+use crate::Unrepresentable;
 use crate::v2026_11_24_00;
 use crate::v2026_11_24_00::expunge_precheck::DistributedStoragePrecheck;
 use schemars::JsonSchema;
@@ -48,17 +49,28 @@ pub struct ControlPlanePrecheck {
 }
 
 // Response-only type: convert from new to old.
-impl From<ExpungePrecheck>
+impl TryFrom<ExpungePrecheck>
     for v2026_11_24_00::expunge_precheck::ExpungePrecheck
 {
-    fn from(new: ExpungePrecheck) -> Self {
+    type Error = Unrepresentable;
+
+    fn try_from(new: ExpungePrecheck) -> Result<Self, Unrepresentable> {
         // Destructure the whole struct so that adding a field causes a compile
-        // error here.  The older version has no place for the control plane
-        // check.  Older clients get the result they would have gotten before
-        // this check existed, so `ok` reflects only the checks that they can
-        // see.
-        let ExpungePrecheck { ok: _, distributed_storage, control_plane: _ } =
-            new;
-        Self { ok: distributed_storage.risks.is_empty(), distributed_storage }
+        // error here.
+        let ExpungePrecheck { ok, distributed_storage, control_plane } = new;
+
+        // The older version has no place for the control plane check.  If that
+        // check found risks, then an older client would see an incomplete
+        // result, and possibly `ok: true` when it may not be safe to expunge
+        // anything.  Fail instead so that the client is told to upgrade.
+        if !control_plane.risks.is_empty() {
+            return Err(Unrepresentable {
+                what: "risks found by the control plane check",
+            });
+        }
+
+        // With no control plane risks, `ok` reflects only the distributed
+        // storage check, which the older version does include.
+        Ok(Self { ok, distributed_storage })
     }
 }

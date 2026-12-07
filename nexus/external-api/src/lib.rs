@@ -8412,9 +8412,10 @@ pub trait NexusExternalApi {
         HttpResponseOk<v2026_11_24_00::expunge_precheck::ExpungePrecheck>,
         HttpError,
     > {
-        Ok(Self::expunge_precheck_view(rqctx)
-            .await?
-            .map(v2026_11_24_00::expunge_precheck::ExpungePrecheck::from))
+        let requested = requested_version(&rqctx);
+        Self::expunge_precheck_view(rqctx)
+            .await
+            .and_then(|resp| resp.try_map(|body| to_older(&requested, body)))
     }
 
     /// List physical disks that have not yet been adopted for use

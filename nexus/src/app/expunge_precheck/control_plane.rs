@@ -68,11 +68,9 @@ use nexus_types::internal_api::background::BlueprintPlannerLatest;
 use nexus_types::internal_api::background::PlannerFailure;
 use nexus_types::inventory::Collection;
 use omicron_common::api::external::Error;
-use omicron_common::api::external::LookupType;
 use omicron_common::policy::BOUNDARY_NTP_REDUNDANCY;
 use omicron_common::policy::COCKROACHDB_REDUNDANCY;
 use omicron_common::policy::INTERNAL_DNS_REDUNDANCY;
-use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::PhysicalDiskUuid;
 use omicron_uuid_kinds::SledUuid;
 use sled_agent_types::inventory::ZoneKind;
@@ -122,17 +120,41 @@ pub(super) async fn check(
 
 /// Everything that the control plane check looks at
 struct ExpungePrecheckInput {
-    /// blueprint that this Nexus's planner most recently planned from or
-    /// produced (always a current or former target blueprint)
-    blueprint: Arc<Blueprint>,
-    /// report from the most recent planning run
+    /// proxy for the system's current target blueprint
     ///
-    /// Intuitively, this goes with `blueprint`.  Technically, it could be from
-    /// a different planner run.  If `blueprint` was produced by this Nexus,
-    /// then this will be the report from the planning run that produced it.  If
-    /// `blueprint` was produced by a different Nexus, then it must be the case
-    /// that this Nexus's planner produced an equivalent blueprint, and this
-    /// report is from that planning run.
+    /// The `blueprint` and `report` fields logically go together: you can
+    /// intuitively think of them like the latest target blueprint and the
+    /// associated planning report.  Technically, it's more complicated than
+    /// that.
+    ///
+    /// 1. If this Nexus process's planner produced a blueprint with changes
+    ///    from the system's current target, and it successfully made the new
+    ///    blueprint the target, then `blueprint` is the new blueprint and
+    ///    `report` is the report that went with that blueprint.
+    ///
+    /// 2. If this Nexus process's planner produced a blueprint with no changes
+    ///    from the system's current target, then `blueprint` is the system's
+    ///    current target and `report` is the report generated from the
+    ///    locally-generated (and equivalent) blueprint.  Thus, it doesn't
+    ///    strictly speaking go with `blueprint`, but it came from a planning
+    ///    run that generated an equivalent blueprint.
+    ///
+    /// 3. When the planner generates a blueprint with changes from the system's
+    ///    current target but is unable to make the new blueprint the target
+    ///    (i.e., because another Nexus got there first), these fields are
+    ///    unchanged from their previous values.  In that case, they'll reflect
+    ///    the last blueprint and report that fell into case 1 or 2 above.
+    ///
+    /// If the planner's most recent run failed or if the planner hasn't run
+    /// yet, then we won't get far enough to construct an
+    /// `ExpungePrecheckInput`.  In all other cases, this is a proxy for the
+    /// most recent target blueprint.  (The reason we don't use the actual
+    /// target is that we need a planning report that goes with it and we only
+    /// have that for planning runs that happened in this Nexus process.)
+    blueprint: Arc<Blueprint>,
+    /// report that goes with `blueprint`
+    ///
+    /// See the comment on `blueprint`.
     report: Arc<PlanningReport>,
     /// sleds and disks that are in service (not expunged), according to the
     /// database
@@ -169,11 +191,7 @@ impl ExpungePrecheckInput {
             return Err(PrecheckError::InventoryMissing);
         };
 
-        let authz_blueprint = authz::Blueprint::new(
-            authz::FLEET,
-            blueprint_id.into_untyped_uuid(),
-            LookupType::ById(blueprint_id.into_untyped_uuid()),
-        );
+        let authz_blueprint = authz::Blueprint::new_for_id(blueprint_id);
         let blueprint =
             Arc::new(datastore.blueprint_read(opctx, &authz_blueprint).await?);
 
