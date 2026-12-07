@@ -226,9 +226,20 @@ impl FmRendezvous {
         })
     }
 
-    /// If an alert is linked to any problems that `ensured_problems` doesn't
-    /// list as published, we don't create it yet. We'll try again on a later
-    /// activation, once those problems have been published.
+    /// Creates alerts requested by the sitrep.
+    ///
+    /// This step runs after `ensure_problems`, and takes the
+    /// [`ProblemRendezvousStatus`] as an input. If an alert is linked to any
+    /// problems that aren't in the set of ensured problems, this function skips
+    /// creating it. This is necessary because an alert payload generated for a
+    /// newly-created problem may include the problem's UUID, and clients may
+    /// then attempt to look up that problem by ID. We want to ensure the
+    /// referenced problem is visible in the API before publishing any alerts
+    /// that reference it.
+    ///
+    /// If this operation does not create an alert because a problem it depends
+    /// on has not yet been published, the alert will be retried in subsequent
+    /// activations.
     async fn create_requested_alerts(
         self,
         sitrep: CurrentSitrep,
