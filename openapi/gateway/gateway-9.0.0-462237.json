@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "8.0.0"
+    "version": "9.0.0"
   },
   "paths": {
     "/ignition": {
@@ -21,11 +21,22 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Array_of_SpIgnitionInfo",
+                  "title": "IdOrdMap_of_SpIgnitionInfo",
+                  "x-rust-type": {
+                    "crate": "iddqd",
+                    "parameters": [
+                      {
+                        "$ref": "#/components/schemas/SpIgnitionInfo"
+                      }
+                    ],
+                    "path": "iddqd::IdOrdMap",
+                    "version": "*"
+                  },
                   "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/SpIgnitionInfo"
-                  }
+                  },
+                  "uniqueItems": true
                 }
               }
             }

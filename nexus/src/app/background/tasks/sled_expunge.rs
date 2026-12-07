@@ -1113,6 +1113,7 @@ mod tests {
     use gateway_client::types::PowerState;
     use gateway_test_utils::setup::TwoSwitchSimRack;
     use gateway_test_utils::setup::sim_gimlet_baseboard_id;
+    use gateway_types::component::SpIdentifier;
     use gateway_types::component::SpType;
     use gateway_types::ignition::SpIgnition;
     use iddqd::id_ord_map;
@@ -1859,8 +1860,7 @@ mod tests {
             .expect("listed ignition state")
             .into_inner();
         let info = ignition
-            .iter()
-            .find(|info| info.id.typ == SpType::Sled && info.id.slot == slot)
+            .get(&SpIdentifier { typ: SpType::Sled, slot })
             .expect("ignition reports the sled cubby");
         match info.details {
             SpIgnition::Present { power, .. } => power,

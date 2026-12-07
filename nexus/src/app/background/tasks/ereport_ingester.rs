@@ -179,9 +179,9 @@ impl SpEreportIngester {
         totals: &mut Totals,
         tasks: &mut ParallelTaskSet<SpEreporterStatus>,
     ) {
-        use gateway_client::types::SpIgnitionInfo;
         use gateway_types::component::SpIdentifier;
         use gateway_types::ignition::SpIgnition;
+        use gateway_types::ignition::SpIgnitionInfo;
 
         // Ask MGS for the list of all present SP identifiers. If a request to
         // the first gateway fails, we'll try again for every resolved MGS
