@@ -901,12 +901,12 @@ pub fn turin_v2(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
 
     // Set up leaf 8000_0006h EAX
     //
-    // The "smaller" sizes are because between Milan and Turin these values are
-    // encoded as a multiple of 32. As of AMD APM 3.39 (2026-10-28), the
-    // "multiply-by-32" behavior is documented as required when L2TlbSizeX32 is
-    // set, but that bit was omitted in the Turin V2 CPU platform. The L2 TLB is
-    // described as having 2048 entries, so (with apologies to guests), Turin V2
-    // VMs would have to "simply know" to scale by 32.
+    // The "smaller" sizes are because between Milan and Turin these values were
+    // changed to be encoded as a multiple of 32. As of AMD APM 3.39
+    // (2026-10-28), the "multiply-by-32" behavior is indicated by the
+    // L2TlbSizeX32 bit but that bit was omitted in the Turin V2 CPU platform.
+    // The L2 TLB is described as having 2048 entries, so (with apologies to
+    // guests), Turin V2 VMs would have to "simply know" to scale by 32.
     //
     // L2TlbSizeX32 is set in TurinV3.
     leaf.set_itlb_2m_4m_size(0x040);
@@ -998,14 +998,14 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     // non-temporal threshold which (due to a short-lived bug) resulted in Turin
     // V2 then looks at the guest's reported huge L3, and picks a fairly high
     // threshold to switch to non-temporal instructions. The consequence of this
-    // was a guest may move much more data through an L3 cache than hardware can
-    // hold, thinking the L3 cache was up to 512 MiB.  This would fully churn L3
-    // (multiple times!), with generally subpar throughput for that core and any
-    // cores sharing the L3.
+    // was that a guest may move much more data through an L3 cache than
+    // hardware can hold, thinking the L3 cache was up to 512 MiB.  This would
+    // fully churn L3 (multiple times!), with generally subpar throughput for
+    // that core and any cores sharing the L3.
     //
     // Turin V3 tries to find a better resting point by indicating L3 caches as
     // 32 MiB, shared across up to 16 vCPUs. Because vcpu_count may not divide
-    // evenly into a number of "CCDs", in VMs with more than 16 vCPUs, the
+    // evenly into a number of "CCDs" in VMs with more than 16 vCPUs, the
     // vcpu_count % 16 "remainder" vCPUs end up sharing another 32 MiB L3 of
     // their own. This strictly-speaking overstates cache, compared to Turin V2,
     // and admits the possibility that the total of guests on a sled could see
@@ -1033,7 +1033,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     let mut cpuid = CpuId::with_cpuid_reader(turin_v2(vcpu_count)?);
 
     // In addition to the cache sadness above, Turin V3 excitingly enables
-    // x2APIC! This is actaully the top-line point for most guest uses.
+    // x2APIC! This is actually the top-line point for most guest uses.
     let mut feature_info = cpuid.get_feature_info().expect("can get leaf 1");
     feature_info.set_x2apic(true);
     cpuid.set_feature_info(Some(feature_info)).expect("can set leaf 1");
@@ -1299,10 +1299,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         .set_l2_l3_cache_and_tlb_info(Some(l2_l3_info))
         .expect("can set leaf 8000_0006h");
 
-    levels.push(l1d_desc);
-    levels.push(l1i_desc);
-    levels.push(l2_desc);
-    levels.push(l3_desc);
+    let levels = [l1d_desc, l1i_desc, l2_desc, l3_desc];
     cpuid
         .set_extended_cache_parameters(Some(levels.as_slice()))
         .expect("can set leaf 8000_001Dh");
