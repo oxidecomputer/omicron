@@ -878,8 +878,9 @@ mod tests {
             .expect("created the satisfied case's alert");
         assert!(
             matches!(outcome, SitrepGuardedInsertOutcome::Created(_)),
-            "alert should be created"
+            "alert should have been created, but got: {outcome:?}"
         );
+
         let parent: CurrentSitrep = Arc::new((
             SitrepVersion {
                 id: sitrep_id,
