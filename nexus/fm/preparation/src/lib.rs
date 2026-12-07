@@ -866,7 +866,7 @@ mod tests {
             .fm_sitrep_insert(opctx, sitrep.clone(), None)
             .await
             .expect("inserted parent sitrep");
-        datastore
+        let outcome = datastore
             .fm_rendezvous_alert_create(
                 opctx,
                 &alert_request(satisfied_alert_id),
@@ -875,7 +875,10 @@ mod tests {
             )
             .await
             .expect("created the satisfied case's alert");
-
+        assert!(
+            matches!(outcome, SitrepGuardedInsertOutcome::Created(_)),
+            "alert should be created"
+        );
         let parent: CurrentSitrep = Arc::new((
             SitrepVersion {
                 id: sitrep_id,
