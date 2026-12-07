@@ -841,7 +841,7 @@ impl FmRendezvous {
         // Okay, the problem itself is either newly-created or already existed.
         // We shall now create all requested child records, including revisions
         // and links, and then update the current revision.
-        // 
+        //
         // Note that all the operations we're going to perform here are
         // idempotent, and will fail with `ObjectNotFound` if the problem has
         // been soft-deleted or does not exist.
