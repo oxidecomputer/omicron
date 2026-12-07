@@ -6,9 +6,12 @@
 //! `sled_expunge` background task (RFD 747).
 
 mod messages;
+mod power_off;
 mod trust_quorum;
 
 pub use messages::InvariantViolationReason;
 pub use messages::NeedsAttention;
+pub use power_off::PowerOffAttemptDecision;
+pub use power_off::SpReadingDecision;
 pub use trust_quorum::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
 pub use trust_quorum::TqDecision;
