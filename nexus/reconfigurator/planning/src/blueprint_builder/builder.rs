@@ -2227,7 +2227,7 @@ impl<'a> BlueprintBuilder<'a> {
     ) -> Result<(), Error> {
         let editor = self.sled_editors.get_mut(&sled_id).ok_or_else(|| {
             Error::Planner(anyhow!(
-                "tried to change image of zone on unknown sled {sled_id}"
+                "tried to change host phase 2 on unknown sled {sled_id}"
             ))
         })?;
         editor.set_host_phase_2(host_phase_2);
@@ -2268,7 +2268,7 @@ impl<'a> BlueprintBuilder<'a> {
     ) -> Result<(), Error> {
         let editor = self.sled_editors.get_mut(&sled_id).ok_or_else(|| {
             Error::Planner(anyhow!(
-                "tried to change image of zone on unknown sled {sled_id}"
+                "tried to change host phase 2 on unknown sled {sled_id}"
             ))
         })?;
         editor.set_host_phase_2_slot(slot, host_phase_2);

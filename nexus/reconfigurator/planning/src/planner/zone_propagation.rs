@@ -60,6 +60,11 @@ pub fn zones_not_yet_propagated_to_inventory<'a>(
         .map(|(z, sa_result)| (z.id, (&z.image_source, sa_result)))
         .collect::<BTreeMap<_, _>>();
 
+    // Build a list of zones currently in the blueprint but where inventory has
+    // a mismatch or does not know about the zone.
+    //
+    // What about the case where a zone is in inventory but not in the
+    // blueprint? See https://github.com/oxidecomputer/omicron/issues/8589.
     blueprint_zones
         .into_iter()
         .filter_map(|zone| {

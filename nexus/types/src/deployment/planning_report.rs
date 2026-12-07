@@ -118,10 +118,10 @@ impl PlanningReport {
     /// Returns whether the report reflects that the planner either has made
     /// changes to the system or wants to make changes to the system but can't
     ///
-    /// Changes to the CockroachDB setting are ignored here for two reasons:
-    /// they never happen in practice (we don't update CockroachDB) and we can't
-    /// tell from the report alone whether the setting is actually causing a
-    /// change.
+    /// Changes to the CockroachDB setting are explicitly ignored here because
+    /// we can't tell from the report alone whether the setting is actually
+    /// causing a change.  This isn't a big deal since this setting is only used
+    /// for CockroachDB major version updates, which we do not currently do.
     pub fn has_changes(&self) -> bool {
         // The exhaustive match catches newly-added fields that require an
         // update to this function.

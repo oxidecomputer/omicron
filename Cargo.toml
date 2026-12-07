@@ -131,6 +131,7 @@ members = [
     "nexus/reconfigurator/rendezvous",
     "nexus/reconfigurator/simulation",
     "nexus/saga-recovery",
+    "nexus/sled-expunge",
     "nexus/test-interface",
     "nexus/test-utils-macros",
     "nexus/test-utils",
@@ -341,6 +342,7 @@ default-members = [
     "nexus/reconfigurator/rendezvous",
     "nexus/reconfigurator/simulation",
     "nexus/saga-recovery",
+    "nexus/sled-expunge",
     "nexus/test-interface",
     "nexus/test-utils-macros",
     "nexus/test-utils",
@@ -706,6 +708,7 @@ nexus-reconfigurator-preparation = { path = "nexus/reconfigurator/preparation" }
 nexus-reconfigurator-rendezvous = { path = "nexus/reconfigurator/rendezvous" }
 nexus-reconfigurator-simulation = { path = "nexus/reconfigurator/simulation" }
 nexus-saga-recovery = { path = "nexus/saga-recovery" }
+nexus-sled-expunge = { path = "nexus/sled-expunge" }
 nexus-test-interface = { path = "nexus/test-interface" }
 nexus-test-utils-macros = { path = "nexus/test-utils-macros" }
 nexus-test-utils = { path = "nexus/test-utils" }
@@ -896,6 +899,7 @@ sprockets-tls = { git = "https://github.com/oxidecomputer/sprockets.git", rev = 
 sprockets-tls-test-utils = { git = "https://github.com/oxidecomputer/sprockets.git", rev = "02c7e5414d97c0c85d629cb76d1f6beab73d960e" }
 sqlformat = "0.3.5"
 sqlparser = { version = "0.61.0", features = [ "visitor" ] }
+ssh-key = "0.7.0-rc.11"
 static_assertions = "1.1.0"
 # Please do not change the Steno version to a Git dependency.  It makes it
 # harder than expected to make breaking changes (even if you specify a specific

@@ -19,7 +19,9 @@ use omicron_uuid_kinds::RackUuid;
 use qorb::resolver::AllBackends;
 use qorb::resolver::Resolver;
 use qorb::resolvers::fixed::FixedResolver;
+use sled_hardware_types::BaseboardId;
 use slog_error_chain::InlineErrorChain;
+use sp_sim::FAKE_GIMLET_MODEL;
 use sp_sim::NUM_IGNITION_TARGETS;
 use sp_sim::SimRack;
 use sp_sim::SimulatedSp;
@@ -136,6 +138,18 @@ pub fn load_sp_sim_config(sp_sim_config_file: &Utf8Path) -> sp_sim::Config {
 /// Returns the serial number of the simulated gimlet SP in sled slot `slot`.
 pub fn sim_gimlet_serial(slot: u16) -> String {
     format!("SimGimlet{slot:02}")
+}
+
+/// Returns the baseboard ID that the simulated gimlet SP in
+/// sled slot `slot`.
+///
+/// The test config doesn't set a part number, so sp-sim uses
+/// `FAKE_GIMLET_MODEL`.
+pub fn sim_gimlet_baseboard_id(slot: u16) -> BaseboardId {
+    BaseboardId {
+        part_number: FAKE_GIMLET_MODEL.to_string(),
+        serial_number: sim_gimlet_serial(slot),
+    }
 }
 
 /// Records the gimlet SPs [`add_simulated_gimlet_sps`] appended to an sp-sim

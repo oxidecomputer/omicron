@@ -104,6 +104,7 @@ mod session;
 mod silo;
 pub(crate) mod sled;
 mod sled_add_checks;
+mod sled_expunge_mgs;
 mod sled_instance;
 mod snapshot;
 mod ssh_key;
@@ -123,6 +124,7 @@ mod vpc;
 mod vpc_router;
 mod vpc_subnet;
 mod webhook;
+mod wicket_ssh_auth;
 
 // Sagas are not part of the "Nexus" implementation, but they are
 // application logic.

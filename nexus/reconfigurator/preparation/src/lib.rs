@@ -310,7 +310,7 @@ impl PlanningInputFromDb<'_> {
             oximeter_read_policy,
             tuf_repo,
             old_repo,
-            wicket_ssh_auth,
+            wicket_ssh_auth: wicket_ssh_auth.into(),
             planner_config,
             active_nexus_zones,
             not_yet_nexus_zones,

@@ -117,7 +117,7 @@ pub const FAKE_ROT_RKTH: &str =
 ///    same code to do this.
 ///
 /// This is cheaply cloneable, and uses copy-on-write semantics for data inside.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemDescription {
     collector: Option<String>,
     // Arc<Sled> to make cloning cheap. Mutating sleds is uncommon but
@@ -257,27 +257,6 @@ impl SystemDescription {
             active_nexus_zones: BTreeSet::new(),
             not_yet_nexus_zones: BTreeSet::new(),
         }
-    }
-
-    /// Returns a complete system deployed on a single Sled
-    pub fn single_sled() -> anyhow::Result<Self> {
-        let mut builder = SystemDescription::new();
-        let sled = SledBuilder::new();
-        builder.sled(sled)?;
-        Ok(builder)
-    }
-
-    /// Returns a complete system resembling a full rack
-    pub fn full_rack() -> anyhow::Result<Self> {
-        let mut builder = SystemDescription::new();
-        for slot_number in 1..32 {
-            let mut sled = SledBuilder::new();
-            if slot_number == 14 || slot_number == 16 {
-                sled = sled.sled_role(SledRole::Scrimlet);
-            }
-            builder.sled(sled)?;
-        }
-        Ok(builder)
     }
 
     pub fn collector_label<S>(&mut self, collector_label: S) -> &mut Self
@@ -1458,7 +1437,7 @@ pub struct SledHwInventory<'a> {
 ///
 /// This needs to be rich enough to generate a PlanningInput and inventory
 /// Collection.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sled {
     sled_id: SledUuid,
     inventory_sp: Option<(u16, SpState)>,
@@ -2250,7 +2229,7 @@ impl fmt::Display for SledInventoryVisibility {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SubnetIterator {
     subnets: Ipv6Subnets,
 }

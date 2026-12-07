@@ -338,7 +338,7 @@ impl From<ConfigReconcilerInventoryStatus>
 }
 
 /// Identity and basic status information about this sled agent
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema, Serialize)]
 pub struct Inventory {
     pub sled_id: SledUuid,
     pub sled_agent_address: SocketAddrV6,

@@ -1397,7 +1397,7 @@ impl ExternalIpPolicyBuilder {
             if existing_range.overlaps(&new_range) {
                 return Err(ExternalIpPolicyError::OverlappingRanges {
                     new_range: new_range.into(),
-                    existing_range: new_range.into(),
+                    existing_range: existing_range.into(),
                 });
             }
         }
@@ -1420,7 +1420,7 @@ impl ExternalIpPolicyBuilder {
             if existing_range.overlaps(&new_range) {
                 return Err(ExternalIpPolicyError::OverlappingRanges {
                     new_range: new_range.into(),
-                    existing_range: new_range.into(),
+                    existing_range: existing_range.into(),
                 });
             }
         }

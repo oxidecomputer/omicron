@@ -5,14 +5,20 @@
 use crate::deployment::SledFilter;
 use crate::external_api::sled::SledPolicy;
 use crate::external_api::sled::SledState;
+use crate::internal_api::background::MgsPowerOffSuccess;
+use crate::internal_api::background::MgsPowerOffSuccessKind;
+use crate::internal_api::background::SledExpungeMgsPowerOffFailure;
 use chrono::DateTime;
 use chrono::Utc;
+use iddqd::IdOrdMap;
 use omicron_common::api::external::Error;
 use omicron_generation_kinds::SledExpungeRequestGeneration;
 use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SledExpungeRequestUuid;
 use omicron_uuid_kinds::SledUuid;
+use serde::Deserialize;
+use serde::Serialize;
 use sled_hardware_types::BaseboardId;
 use std::fmt;
 use trust_quorum_types::membership::TRUST_QUORUM_MIN_MEMBERS;
@@ -231,6 +237,104 @@ pub fn check_sled_expunge_serial_acknowledged(
     })
 }
 
+/// Why one MGS failed to power off the sled in a cubby.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MgsPowerOffFailure {
+    /// The baseboard could not be identified.
+    Unidentified { reason: CubbyUnidentified },
+    /// A different baseboard was present in the cubby.
+    OtherBaseboardPresent { found: BaseboardId },
+    /// Sending the power-off request to Ignition failed.
+    ///
+    /// This doesn't necessarily mean the sled is still on -- it could just be
+    /// that the reply was lost.
+    IgnitionPowerOffFailed { reason: IgnitionCommandFailure },
+}
+
+impl fmt::Display for MgsPowerOffFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unidentified { reason } => {
+                write!(f, "could not identify the baseboard: {reason}")
+            }
+            Self::OtherBaseboardPresent { found } => {
+                write!(
+                    f,
+                    "another sled ({found}) was in this cubby, so did not \
+                     power it off"
+                )
+            }
+            Self::IgnitionPowerOffFailed { reason } => {
+                write!(f, "ignition power-off failed: {reason}")
+            }
+        }
+    }
+}
+
+/// Why the baseboard in a sled cubby could not be identified.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CubbyUnidentified {
+    /// MGS indicated that it couldn't reach the SP.
+    SpUnreachable { error: String },
+    /// Some other failure occurred, such as MGS being unreachable.
+    MgsRequestFailed { error: String },
+}
+
+impl fmt::Display for CubbyUnidentified {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SpUnreachable { error } => {
+                write!(f, "SP unreachable: {error}")
+            }
+            Self::MgsRequestFailed { error } => {
+                write!(f, "MGS request failed: {error}")
+            }
+        }
+    }
+}
+
+/// Why an Ignition request through MGS failed.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum IgnitionCommandFailure {
+    /// MGS indicated that its request to its switch's SP failed.
+    SwitchSpRequestFailed { error: String },
+    /// Some other failure occurred, such as MGS being unreachable.
+    MgsRequestFailed { error: String },
+}
+
+impl fmt::Display for IgnitionCommandFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SwitchSpRequestFailed { error } => {
+                write!(f, "request to the switch's SP failed: {error}")
+            }
+            Self::MgsRequestFailed { error } => {
+                write!(f, "MGS request failed: {error}")
+            }
+        }
+    }
+}
+
+/// How an attempt to power off the sled in one cubby, trying
+/// each of the rack's MGSes in turn, ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PowerOffAtSlotOutcome {
+    /// The sled was powered off successfully.
+    PoweredDown(MgsPowerOffSuccess),
+    /// We could not confirm that the sled was powered off.
+    ///
+    /// In most cases it means that the sled could not be powered off, but it's
+    /// possible that the power-off occurred anyway and we failed to receive a
+    /// confirmation.
+    NotPoweredOff {
+        /// What happened when we tried to reach out to each MGS.
+        failed_attempts: IdOrdMap<SledExpungeMgsPowerOffFailure>,
+    },
+}
+
 /// A request to power off and expunge a sled (RFD 747).
 ///
 /// Decoded from a row of the `sled_expunge_request` table.
@@ -283,7 +387,13 @@ pub struct SledExpungeRequest {
 /// shown to operators as is, so they must not contain raw MGS or SQL errors.
 #[derive(Clone, Debug, PartialEq, Eq, strum::EnumDiscriminants)]
 #[strum_discriminants(name(SledExpungeRequestStateKind))]
-#[strum_discriminants(derive(strum::VariantArray, strum::IntoStaticStr))]
+#[strum_discriminants(derive(
+    Deserialize,
+    Serialize,
+    strum::VariantArray,
+    strum::IntoStaticStr,
+))]
+#[strum_discriminants(serde(rename_all = "snake_case"))]
 #[strum_discriminants(strum(serialize_all = "snake_case"))]
 #[strum_discriminants(doc = "The state of a sled expunge request without the \
                              data. This is what the `state` column stores.")]
@@ -318,6 +428,7 @@ pub enum SledExpungeRequestState {
     ///
     /// * A programming error in Nexus.
     /// * Poking at state with omdb.
+    /// * The sled being expunged outside the request.
     ///
     /// Sled expungement does not have a "failed" state representing
     /// operational errors; instead, the background task retries requests
@@ -343,6 +454,19 @@ impl SledExpungeRequestState {
             Self::InvariantViolation { power_off, reason: _ } => {
                 power_off.cubby()
             }
+        }
+    }
+
+    pub fn last_error(&self) -> Option<&str> {
+        match self {
+            Self::WaitingForTrustQuorum { cubby: _, last_error }
+            | Self::PoweringOff { cubby: _, last_error }
+            | Self::Expunging { power_off: _, last_error } => {
+                last_error.as_deref()
+            }
+            Self::Done { power_off: _ }
+            | Self::Aborted { cubby: _, reason: _ }
+            | Self::InvariantViolation { power_off: _, reason: _ } => None,
         }
     }
 
@@ -445,7 +569,8 @@ pub struct SledExpungeRecordedCubby {
 /// Only the most recent source is kept. For example, if a sled is found in a
 /// different cubby after it was found in inventory, the source becomes
 /// `Relocated`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SledExpungeSpSlotSource {
     /// The sled's cubby was found at expunge request creation.
     AtCreation(SledExpungeCreationSpSlotSource),
@@ -461,7 +586,8 @@ pub enum SledExpungeSpSlotSource {
 ///
 /// Part of [`SledExpungeCreationPresence::Present`] and
 /// [`SledExpungeSpSlotSource::AtCreation`].
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SledExpungeCreationSpSlotSource {
     /// The sled was in the latest inventory collection.
     Inventory,
@@ -492,8 +618,8 @@ impl fmt::Display for SledExpungeSpSlotSource {
 #[strum_discriminants(strum(serialize_all = "snake_case"))]
 #[strum_discriminants(doc = "[`SledExpungePowerOff`] without associated data.")]
 pub enum SledExpungePowerOff {
-    /// The sled was found powered on in the cubby, and the cubby's Ignition
-    /// power was cut.
+    /// The sled was found powered on in the cubby, and was powered off
+    /// through Ignition.
     PoweredOff { cubby: SledExpungeRecordedCubby },
     /// The sled was found in the cubby already powered off, in A2, so nothing
     /// was done. (Notably, this sled was _not_ Ignition powered off because in
@@ -509,6 +635,18 @@ pub enum SledExpungePowerOff {
 }
 
 impl SledExpungePowerOff {
+    /// Constructs a new instance of `SledExpungePowerOff` for a successful
+    /// power-off.
+    pub fn for_success(
+        kind: MgsPowerOffSuccessKind,
+        cubby: SledExpungeRecordedCubby,
+    ) -> Self {
+        match kind {
+            MgsPowerOffSuccessKind::PoweredOff => Self::PoweredOff { cubby },
+            MgsPowerOffSuccessKind::AlreadyOff => Self::AlreadyOff { cubby },
+        }
+    }
+
     pub fn cubby(&self) -> Option<SledExpungeRecordedCubby> {
         match self {
             Self::PoweredOff { cubby } | Self::AlreadyOff { cubby } => {
