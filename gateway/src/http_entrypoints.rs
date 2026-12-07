@@ -901,8 +901,8 @@ impl GatewayApi for GatewayImpl {
                     SpIgnitionInfo { id: id.into(), details: state.into() };
                 if let Err(error) = out.insert_unique(info) {
                     return Err(HttpError::for_internal_error(format!(
-                        "the location map assigns SP {:?} to more than one \
-                         switch port",
+                        "MGS's configuration maps more than one switch port \
+                         to SP {}",
                         error.new_item().id,
                     )));
                 }
