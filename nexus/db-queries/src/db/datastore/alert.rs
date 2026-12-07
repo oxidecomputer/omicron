@@ -284,7 +284,7 @@ impl DataStore {
     /// [`Error::ObjectAlreadyExists`]. This is expected: multiple Nexus
     /// instances may race to insert the same alert, so the operation must be
     /// idempotent. We surface this as distinct from a successful
-    /// [`CreateResult`] so the caller can increment the "already existed"
+    /// [`CreateResult`] so the caller can increment the "already created"
     /// counter rather than the "created" counter.
     pub async fn alert_create(
         &self,

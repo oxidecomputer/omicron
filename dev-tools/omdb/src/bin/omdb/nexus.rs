@@ -4657,7 +4657,7 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
             const REQUESTED: &str = "alerts requested:";
             const REQUESTED_THIS_SITREP: &str = "  requested in this sitrep:";
             const CREATED: &str = "  created in this activation:";
-            const ALREADY_EXISTED: &str = "  already existed:";
+            const ALREADY_EXISTED: &str = "  already created:";
             const ERRORS: &str = "  errors:";
             const WIDTH: usize = const_max_len(&[
                 REQUESTED,
@@ -4701,7 +4701,7 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
             const REQUESTED: &str = "support bundles requested:";
             const REQUESTED_THIS_SITREP: &str = "  requested in this sitrep:";
             const CREATED: &str = "  created in this activation:";
-            const ALREADY_EXISTED: &str = "  already existed:";
+            const ALREADY_EXISTED: &str = "  already created:";
             const ERRORS: &str = "  errors:";
             const WIDTH: usize = const_max_len(&[
                 REQUESTED,
