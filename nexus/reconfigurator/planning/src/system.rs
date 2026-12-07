@@ -76,6 +76,7 @@ use sled_agent_types::inventory::OmicronSledConfig;
 use sled_agent_types::inventory::SledCpuFamily;
 use sled_agent_types::inventory::SledRole;
 use sled_agent_types::inventory::SvcsEnabledNotOnlineResult;
+use sled_agent_types::inventory::WicketSshAuth;
 use sled_agent_types::inventory::WicketSshAuthStatus;
 use sled_agent_types::inventory::ZoneKind;
 use sled_agent_types::inventory::ZpoolHealth;
@@ -116,7 +117,7 @@ pub const FAKE_ROT_RKTH: &str =
 ///    same code to do this.
 ///
 /// This is cheaply cloneable, and uses copy-on-write semantics for data inside.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemDescription {
     collector: Option<String>,
     // Arc<Sled> to make cloning cheap. Mutating sleds is uncommon but
@@ -142,6 +143,7 @@ pub struct SystemDescription {
     cockroachdb_settings: CockroachDbSettings,
     tuf_repo: TufRepoPolicy,
     old_repo: TufRepoPolicy,
+    wicket_ssh_auth: WicketSshAuth,
     planner_config: PlannerConfig,
     ignore_impossible_mgs_updates_since: DateTime<Utc>,
     active_nexus_zones: BTreeSet<OmicronZoneUuid>,
@@ -249,32 +251,12 @@ impl SystemDescription {
             cockroachdb_settings: CockroachDbSettings::empty(),
             tuf_repo: TufRepoPolicy::initial(),
             old_repo: TufRepoPolicy::initial(),
+            wicket_ssh_auth: WicketSshAuth::initial(),
             planner_config: PlannerConfig::default(),
             ignore_impossible_mgs_updates_since: Utc::now(),
             active_nexus_zones: BTreeSet::new(),
             not_yet_nexus_zones: BTreeSet::new(),
         }
-    }
-
-    /// Returns a complete system deployed on a single Sled
-    pub fn single_sled() -> anyhow::Result<Self> {
-        let mut builder = SystemDescription::new();
-        let sled = SledBuilder::new();
-        builder.sled(sled)?;
-        Ok(builder)
-    }
-
-    /// Returns a complete system resembling a full rack
-    pub fn full_rack() -> anyhow::Result<Self> {
-        let mut builder = SystemDescription::new();
-        for slot_number in 1..32 {
-            let mut sled = SledBuilder::new();
-            if slot_number == 14 || slot_number == 16 {
-                sled = sled.sled_role(SledRole::Scrimlet);
-            }
-            builder.sled(sled)?;
-        }
-        Ok(builder)
     }
 
     pub fn collector_label<S>(&mut self, collector_label: S) -> &mut Self
@@ -377,6 +359,14 @@ impl SystemDescription {
         policy: ExternalIpPolicy,
     ) -> &mut Self {
         self.external_service_networking.external_ips = policy;
+        self
+    }
+
+    pub fn set_wicket_ssh_auth(
+        &mut self,
+        wicket_ssh_auth: WicketSshAuth,
+    ) -> &mut Self {
+        self.wicket_ssh_auth = wicket_ssh_auth;
         self
     }
 
@@ -1259,6 +1249,7 @@ impl SystemDescription {
             oximeter_read_policy: self.oximeter_read_policy.clone(),
             tuf_repo: self.tuf_repo.clone(),
             old_repo: self.old_repo.clone(),
+            wicket_ssh_auth: self.wicket_ssh_auth.clone(),
             planner_config: self.planner_config,
         };
         let mut builder = PlanningInputBuilder::new(
@@ -1446,7 +1437,7 @@ pub struct SledHwInventory<'a> {
 ///
 /// This needs to be rich enough to generate a PlanningInput and inventory
 /// Collection.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sled {
     sled_id: SledUuid,
     inventory_sp: Option<(u16, SpState)>,
@@ -1797,7 +1788,9 @@ impl Sled {
                 .reference_measurements
                 .clone(),
             fmd: Ok(FmdInventory::default()),
-            wicket_ssh_auth_status: WicketSshAuthStatus::NoSwitchZone,
+            wicket_ssh_auth_status: inv_sled_agent
+                .wicket_ssh_auth_status
+                .clone(),
         };
 
         Sled {
@@ -2236,7 +2229,7 @@ impl fmt::Display for SledInventoryVisibility {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SubnetIterator {
     subnets: Ipv6Subnets,
 }

@@ -1404,6 +1404,7 @@ mod tests {
     use crate::db::pub_test_utils::TestDatabase;
     use crate::db::pub_test_utils::helpers::{
         create_project, create_service_ip_pool, create_stopped_instance_record,
+        expect_constraint_violation,
     };
     use nexus_db_model::IpPoolResourceType;
     use nexus_db_model::IpVersion;
@@ -2091,7 +2092,6 @@ mod tests {
         use crate::db::model::IpAttachState::*;
         use crate::db::model::IpKind::*;
         use diesel::result::DatabaseErrorKind::CheckViolation;
-        use diesel::result::Error::DatabaseError;
         use nexus_db_schema::schema::external_ip::dsl;
 
         let logctx = dev::test_setup_log("all_external_ip_check_constraints");
@@ -2285,13 +2285,11 @@ mod tests {
                     }
                 }
                 Expect::CheckViolation => {
-                    let Err(DatabaseError(CheckViolation, _)) = &result else {
-                        panic!(
-                            "Expected a CHECK violation inserting IP row, but \
-                            got something else.\nrow: {to_insert:#?}\n\
-                            result: {result:#?}",
-                        );
-                    };
+                    expect_constraint_violation(
+                        &result,
+                        CheckViolation,
+                        &format!("inserting IP row {to_insert:#?}"),
+                    );
                 }
             }
         }
@@ -2303,7 +2301,6 @@ mod tests {
     #[tokio::test]
     async fn at_most_one_ephemeral_ip_per_instance_per_version() {
         use diesel::result::DatabaseErrorKind::UniqueViolation;
-        use diesel::result::Error::DatabaseError;
         use nexus_db_model::IpKind;
         use nexus_db_schema::schema::external_ip::dsl;
 
@@ -2350,14 +2347,15 @@ mod tests {
             .values(eip.clone())
             .execute_async(&*conn)
             .await;
-        let Err(DatabaseError(UniqueViolation, info)) = &result else {
-            panic!(
-                "Expected a UNIQUE violation inserting a second Ephemeral \
-                IP for the same instance.\nrow: {eip:#?}\nresult: {result:#?}",
-            );
-        };
         assert_eq!(
-            info.constraint_name().unwrap(),
+            expect_constraint_violation(
+                &result,
+                UniqueViolation,
+                &format!(
+                    "inserting a second Ephemeral IP for the same instance \
+                     {eip:#?}"
+                ),
+            ),
             "one_ephemeral_ip_per_instance_per_version",
         );
 
@@ -2386,7 +2384,6 @@ mod tests {
     #[tokio::test]
     async fn ensure_unique_service_floating_ip_names() {
         use diesel::result::DatabaseErrorKind::UniqueViolation;
-        use diesel::result::Error::DatabaseError;
         use nexus_db_model::IpKind;
         use nexus_db_schema::schema::external_ip::dsl;
 
@@ -2432,14 +2429,15 @@ mod tests {
             .values(eip.clone())
             .execute_async(&*conn)
             .await;
-        let Err(DatabaseError(UniqueViolation, info)) = &result else {
-            panic!(
-                "Expected a UNIQUE violation inserting a second service Floating \
-                IP with the same name.\nrow: {eip:#?}\nresult: {result:#?}",
-            );
-        };
         assert_eq!(
-            info.constraint_name().unwrap(),
+            expect_constraint_violation(
+                &result,
+                UniqueViolation,
+                &format!(
+                    "inserting a second service Floating IP with the same \
+                     name {eip:#?}"
+                ),
+            ),
             "lookup_floating_ip_by_name",
         );
 
@@ -2450,7 +2448,6 @@ mod tests {
     #[tokio::test]
     async fn ensure_unique_instance_floating_ip_names_within_a_project() {
         use diesel::result::DatabaseErrorKind::UniqueViolation;
-        use diesel::result::Error::DatabaseError;
         use nexus_db_model::IpKind;
         use nexus_db_schema::schema::external_ip::dsl;
 
@@ -2498,14 +2495,15 @@ mod tests {
             .values(eip.clone())
             .execute_async(&*conn)
             .await;
-        let Err(DatabaseError(UniqueViolation, info)) = &result else {
-            panic!(
-                "Expected a UNIQUE violation inserting a second service Floating \
-                IP with the same name.\nrow: {eip:#?}\nresult: {result:#?}",
-            );
-        };
         assert_eq!(
-            info.constraint_name().unwrap(),
+            expect_constraint_violation(
+                &result,
+                UniqueViolation,
+                &format!(
+                    "inserting a second service Floating IP with the same \
+                     name {eip:#?}"
+                ),
+            ),
             "lookup_floating_ip_by_name_and_project",
         );
 

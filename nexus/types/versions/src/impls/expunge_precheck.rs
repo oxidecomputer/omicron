@@ -15,4 +15,14 @@ impl ExpungePrecheck {
         let ok = distributed_storage.risks.is_empty();
         ExpungePrecheck { ok, distributed_storage }
     }
+
+    /// Returns whether all checks passed (none found any risks)
+    pub fn ok(&self) -> bool {
+        self.ok
+    }
+
+    /// Returns the result of the distributed storage check
+    pub fn distributed_storage(&self) -> &DistributedStoragePrecheck {
+        &self.distributed_storage
+    }
 }

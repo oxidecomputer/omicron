@@ -20,6 +20,7 @@ use nexus_db_queries::db::DataStore;
 use nexus_networking::GatewayClient;
 use nexus_networking::GatewaysByRack;
 use nexus_networking::RackGateways;
+use nexus_networking::UnknownGateway;
 use nexus_types::fm::ereport::EreportData;
 use nexus_types::internal_api::background::EreporterStatus;
 use nexus_types::internal_api::background::SpEreportIngesterStatus;
@@ -103,9 +104,10 @@ impl SpEreportIngester {
             }
             Ok(clients) => clients,
         };
-        for (GatewayClient { addr, .. }, error) in mgs_clients.unknown() {
+        for UnknownGateway { client, error } in mgs_clients.unknown() {
             status.errors.push(format!(
-                "failed to discover rack ID for MGS {addr}: {}",
+                "failed to discover rack ID for MGS {}: {}",
+                client.addr,
                 InlineErrorChain::new(&error)
             ));
         }
