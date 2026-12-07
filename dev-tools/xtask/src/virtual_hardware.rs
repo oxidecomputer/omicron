@@ -117,8 +117,8 @@ const ZPOOL: &'static str = "/usr/sbin/zpool";
 const ZONEADM: &'static str = "/usr/sbin/zoneadm";
 
 const SIDECAR_LITE_COMMIT: &'static str =
-    "50525b3f83b8fbe5152b94912769741920ed6cff";
-const SOFTNPU_COMMIT: &'static str = "eb439c957a24f10f839f9cfa8a940a542c604b96";
+    "7d4fd8c29270a25cf1fdc055a1467a5afb3304f0";
+const SOFTNPU_COMMIT: &'static str = "763460515670b009505f2bee0d57c4b9b6178b78";
 const PXA_MAC_DEFAULT: &'static str = "a8:e1:de:01:70:1d";
 
 const PXA_WARNING: &'static str = r#"  You have not set up the proxy-ARP environment variables
