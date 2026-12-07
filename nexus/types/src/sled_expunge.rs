@@ -428,6 +428,7 @@ pub enum SledExpungeRequestState {
     ///
     /// * A programming error in Nexus.
     /// * Poking at state with omdb.
+    /// * The sled being expunged outside the request.
     ///
     /// Sled expungement does not have a "failed" state representing
     /// operational errors; instead, the background task retries requests
@@ -634,6 +635,18 @@ pub enum SledExpungePowerOff {
 }
 
 impl SledExpungePowerOff {
+    /// Constructs a new instance of `SledExpungePowerOff` for a successful
+    /// power-off.
+    pub fn for_success(
+        kind: MgsPowerOffSuccessKind,
+        cubby: SledExpungeRecordedCubby,
+    ) -> Self {
+        match kind {
+            MgsPowerOffSuccessKind::PoweredOff => Self::PoweredOff { cubby },
+            MgsPowerOffSuccessKind::AlreadyOff => Self::AlreadyOff { cubby },
+        }
+    }
+
     pub fn cubby(&self) -> Option<SledExpungeRecordedCubby> {
         match self {
             Self::PoweredOff { cubby } | Self::AlreadyOff { cubby } => {
@@ -732,15 +745,6 @@ impl SledExpungeCreationPresence {
 impl SledExpungePowerOffOutcome {
     pub fn label(&self) -> &'static str {
         self.into()
-    }
-}
-
-impl From<MgsPowerOffSuccessKind> for SledExpungePowerOffOutcome {
-    fn from(kind: MgsPowerOffSuccessKind) -> Self {
-        match kind {
-            MgsPowerOffSuccessKind::PoweredOff => Self::PoweredOff,
-            MgsPowerOffSuccessKind::AlreadyOff => Self::AlreadyOff,
-        }
     }
 }
 

@@ -1051,6 +1051,13 @@ impl DataStore {
         context: &str,
         request: &SledExpungeRequest,
     ) -> Result<SledExpungeRequestCompleteOutcome, DieselError> {
+        // Even though both operations occur in the same transaction, we make it
+        // a point to call sled_expunge_request_transition_conn before
+        // sled_set_policy_conn. If we did things the the way round, a duelling
+        // Nexus could think there was an invariant violation, and log it, but
+        // then the CAS would fail and we'd bail with Stale anyway. So the only
+        // difference in order is with the extra log message, but why incur that
+        // cost when this order doesn't have that issue?
         let updated = Self::sled_expunge_request_transition_conn(
             conn,
             request,
