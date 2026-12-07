@@ -743,6 +743,7 @@ impl InputStep {
 mod tests {
     use super::*;
     use nexus_db_queries::db::pub_test_utils::TestDatabase;
+    use nexus_db_queries::db::sitrep_guard::SitrepGuardedInsertOutcome;
     use nexus_inventory::CollectionBuilder;
     use nexus_types::alert::AlertClass;
     use nexus_types::fm::Case;
