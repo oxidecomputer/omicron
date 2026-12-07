@@ -1880,8 +1880,8 @@ pub mod fm_rendezvous {
         Created,
         /// An earlier activation created the problem record.
         AlreadyExisted,
-        /// An earlier activation created the problem, and it has since been
-        /// deleted. We don't create any more records for deleted problems.
+        /// The problem has been deleted, so we stopped creating records for
+        /// it.
         Deleted,
     }
 
