@@ -956,7 +956,7 @@ pub fn turin_v2(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     // effectively a limit of 4096 vCPUs.
     if leaf_edx_l3_size_scaled >= (1 << 14) {
         return Err(CpuPlatformError::OutOfRange {
-            leaf: 8000_0006,
+            leaf: 0x8000_0006,
             field: "L3 cache size",
             param: "ncpu",
         });
@@ -1075,9 +1075,8 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         L3 = 0b011,
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "included for completeness")]
     enum CacheType {
-        // Unused (see `dead_code` above), included for completeness.
         Null = 0x00,
         Data = 0x01,
         Instruction = 0x02,
@@ -1147,17 +1146,20 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         }
         .encode(),
         ebx: CachePropertiesEbx {
-            // In accordance with L1d associativity above.
-            cache_num_ways: 12,
+            // Must be consistent with `set_dcache_associativity` (inherited
+            // from `turin_v2`)
+            cache_num_ways: 0x0c,
             cache_phys_partitions: 1,
-            // In accordance with `set_dcache_line_size` above.
-            cache_line_size: 64,
+            // Must be consistent with `set_dcache_line_size` (inherited from
+            // `turin_v2`)
+            cache_line_size: 0x40,
         }
         .encode(),
         ecx: CachePropertiesEcx {
-            // In accordance with the cache size above:
-            // 64 * 12 * 64 == 48KiB of L1d.
-            cache_num_sets: 64,
+            // The product of this value, `cache_num_ways`, and
+            // `cache_line_size` must match `set_dcache_size` in `turin_v2`:
+            // 0x40 * 0x0c * 0x40 == 0xc000 == 48KiB (aka 0x30 KiB) of L1d.
+            cache_num_sets: 0x40,
         }
         .encode(),
         edx: CachePropertiesEdx { wbinvd: false, cache_inclusive: false }
@@ -1174,16 +1176,19 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         }
         .encode(),
         ebx: CachePropertiesEbx {
-            // In accordance with L1i associativity above.
-            cache_num_ways: 8,
+            // Must be consistent with `set_icache_associativity` (inherited
+            // from `turin_v2`)
+            cache_num_ways: 0x08,
             cache_phys_partitions: 1,
-            // In accordance with `set_icache_line_size` above.
-            cache_line_size: 64,
+            // Must be consistent with `set_icache_line_size` (inherited from
+            // `turin_v2`)
+            cache_line_size: 0x40,
         }
         .encode(),
         ecx: CachePropertiesEcx {
-            // In accordance with the cache size above:
-            // 64 * 8 * 64 == 32KiB of L1i.
+            // The product of this value, `cache_num_ways`, and
+            // `cache_line_size` must match `set_icache_size` in `turin_v2`:
+            // 0x40 * 0x08 * 0x40 == 0x8000 == 32KiB (aka 0x20 KiB) of L1i.
             cache_num_sets: 64,
         }
         .encode(),
@@ -1229,6 +1234,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     }
 
     const L3_KB_PER_CCD: u32 = 32 * 1024;
+    // Not accurate for Dense Turin; see theory comment above.
     const VCPU_PER_CCD: u16 = 16;
     // Did you know const From is not stable? (as of Rust 1.99.1)
     const L3_KB_PER_VCPU: u32 = L3_KB_PER_CCD / VCPU_PER_CCD as u32;
@@ -1294,6 +1300,8 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     // L3 is recorded in units of 512KiB. L3_PER_VCPU is 2MiB, so this will
     // divide evenly (i.e. not round down!) for all vCPU counts.
     let leaf_edx_l3_size_scaled = vm_l3_share_bytes / (512 * 1024);
+    // Update leaf 8000_0006-reported L3 size to match the total size from leaf
+    // 8000_001D above. This overrides the `set_l3cache_size` from `turin_v2`.
     l2_l3_info.set_l3cache_size(leaf_edx_l3_size_scaled);
     cpuid
         .set_l2_l3_cache_and_tlb_info(Some(l2_l3_info))
@@ -1779,9 +1787,9 @@ mod test {
     // (e.g. that the collection of builders behind `turin_v3` produce this
     // profile as used for testing and elsewhere).
     //
-    // This platform is Turin V2, but with the addition of leaf 8000_001D for
-    // *more* cache information. See the theory comment in `turin_v3()` for much
-    // more.
+    // This platform is Turin V2, with the addition of x2APIC, correction of a
+    // L2 associativity error, and the addition of leaf 8000_001D for more cache
+    // information. See the theory comment in `turin_v3()` for much more.
     #[test]
     fn turin_v3_is_as_described() {
         let computed = dump_to_cpuid_entries(turin_v3(4).expect("valid cpus"));
