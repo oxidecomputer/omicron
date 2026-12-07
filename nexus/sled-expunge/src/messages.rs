@@ -4,7 +4,8 @@
 
 use crate::trust_quorum::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
 use nexus_types::internal_api::background::SledExpungePowerOffWait;
-use nexus_types::sled_expunge::CubbyUnidentified;
+use nexus_types::internal_api::background::SledExpungeRackCheckReason;
+use nexus_types::sled_expunge::CubbyUnidentifiedReason;
 use nexus_types::sled_expunge::IgnitionCommandFailure;
 use nexus_types::sled_expunge::MgsPowerOffFailure;
 use nexus_types::sled_expunge::SledExpungePowerOff;
@@ -168,20 +169,55 @@ fn write_power_off_wait(
             }
             write!(f, "). {KEEPS_RETRYING}")
         }
-        SledExpungePowerOffWait::AbsentAtCreation => f.write_str(
-            "This sled was not found when the request was created, so its \
-             cubby is not known and it cannot be powered off.",
-        ),
+        SledExpungePowerOffWait::IgnitionUnavailable {
+            check_reason,
+            failed_attempts: _,
+        } => {
+            write_rack_check_reason(f, check_reason)?;
+            write!(
+                f,
+                ": neither management gateway could read the rack's Ignition \
+                 state. {KEEPS_RETRYING}"
+            )
+        }
+        SledExpungePowerOffWait::CubbiesUnidentified {
+            check_reason,
+            cubbies,
+        } => {
+            write_rack_check_reason(f, check_reason)?;
+            if cubbies.len() == 1 {
+                f.write_str(": the baseboard in sled cubby ")?;
+            } else {
+                f.write_str(": the baseboards in sled cubbies ")?;
+            }
+            let mut sep = "";
+            for cubby in cubbies.iter() {
+                write!(f, "{sep}{}", cubby.slot)?;
+                sep = ", ";
+            }
+            if cubbies.len() == 1 {
+                f.write_str(
+                    " could not be identified, so the sled may still be \
+                     running in it.",
+                )?;
+            } else {
+                f.write_str(
+                    " could not be identified, so the sled may still be \
+                     running in one of them.",
+                )?;
+            }
+            write!(f, " {KEEPS_RETRYING}")
+        }
     }
 }
 
 fn power_off_failure_text(failure: &MgsPowerOffFailure) -> &'static str {
     match failure {
         MgsPowerOffFailure::Unidentified {
-            reason: CubbyUnidentified::MgsRequestFailed { error: _ },
+            reason: CubbyUnidentifiedReason::MgsRequestFailed { error: _ },
         } => "a request to a management gateway for the sled's state failed",
         MgsPowerOffFailure::Unidentified {
-            reason: CubbyUnidentified::SpUnreachable { error: _ },
+            reason: CubbyUnidentifiedReason::SpUnreachable { error: _ },
         } => {
             "a management gateway could not reach the sled's service processor"
         }
@@ -197,15 +233,33 @@ fn power_off_failure_text(failure: &MgsPowerOffFailure) -> &'static str {
     }
 }
 
+fn write_rack_check_reason(
+    f: &mut fmt::Formatter<'_>,
+    check_reason: &SledExpungeRackCheckReason,
+) -> fmt::Result {
+    match check_reason {
+        SledExpungeRackCheckReason::AbsentAtCreation => f.write_str(
+            "This sled was not found when the request was created, and the \
+             system cannot yet confirm that it is gone",
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gateway_types::ignition::SpIgnitionSystemType;
     use iddqd::id_ord_map;
     use nexus_types::internal_api::background::SledExpungeCubbyProvenance;
+    use nexus_types::internal_api::background::SledExpungeMgsFailure;
     use nexus_types::internal_api::background::SledExpungeMgsPowerOffFailure;
+    use nexus_types::sled_expunge::RackScanCubbyUnidentifiedReason;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
+    use nexus_types::sled_expunge::SledExpungeMgsReadFailure;
     use nexus_types::sled_expunge::SledExpungeRecordedCubby;
     use nexus_types::sled_expunge::SledExpungeSpSlotSource;
+    use nexus_types::sled_expunge::SledExpungeUnidentifiedCubbies;
+    use nexus_types::sled_expunge::UnidentifiedCubby;
     use omicron_uuid_kinds::RackUuid;
     use sled_hardware_types::BaseboardId;
     use std::net::Ipv6Addr;
@@ -242,6 +296,7 @@ mod tests {
                     error: "error".to_string(),
                 },
             };
+        let mgs = SocketAddrV6::new(Ipv6Addr::LOCALHOST, 1, 0, 0);
         let attention = [
             (
                 "a removal that some members have not acknowledged",
@@ -290,9 +345,7 @@ mod tests {
                         },
                         failed_attempts: id_ord_map! {
                             SledExpungeMgsPowerOffFailure {
-                                mgs: SocketAddrV6::new(
-                                    Ipv6Addr::LOCALHOST, 1, 0, 0,
-                                ),
+                                mgs,
                                 failure: power_off_unconfirmed.clone(),
                             },
                             SledExpungeMgsPowerOffFailure {
@@ -301,7 +354,7 @@ mod tests {
                                 ),
                                 failure: MgsPowerOffFailure::Unidentified {
                                     reason:
-                                        CubbyUnidentified::MgsRequestFailed {
+                                        CubbyUnidentifiedReason::MgsRequestFailed {
                                             error: "error".to_string(),
                                         },
                                 },
@@ -331,7 +384,7 @@ mod tests {
                                     Ipv6Addr::LOCALHOST, 5, 0, 0,
                                 ),
                                 failure: MgsPowerOffFailure::Unidentified {
-                                    reason: CubbyUnidentified::SpUnreachable {
+                                    reason: CubbyUnidentifiedReason::SpUnreachable {
                                         error: "error".to_string(),
                                     },
                                 },
@@ -347,9 +400,92 @@ mod tests {
                 ),
             ),
             (
-                "a power-off with no recorded cubby",
+                "a sled absent at creation, with no ignition list",
                 NeedsAttention::PowerOff(
-                    SledExpungePowerOffWait::AbsentAtCreation,
+                    SledExpungePowerOffWait::IgnitionUnavailable {
+                        check_reason:
+                            SledExpungeRackCheckReason::AbsentAtCreation,
+                        failed_attempts: id_ord_map! {
+                            SledExpungeMgsFailure {
+                                mgs,
+                                error: "error".to_string(),
+                            },
+                        },
+                    },
+                ),
+            ),
+            (
+                "a sled absent at creation, with one unidentified cubby",
+                NeedsAttention::PowerOff(
+                    SledExpungePowerOffWait::CubbiesUnidentified {
+                        check_reason:
+                            SledExpungeRackCheckReason::AbsentAtCreation,
+                        cubbies: SledExpungeUnidentifiedCubbies::new(
+                            id_ord_map! {
+                                UnidentifiedCubby {
+                                    slot: 2,
+                                    reason: RackScanCubbyUnidentifiedReason::ReadFailed {
+                                        failed_attempts: id_ord_map! {
+                                            SledExpungeMgsReadFailure {
+                                                mgs,
+                                                reason: CubbyUnidentifiedReason::SpUnreachable {
+                                                    error: "error".to_string(),
+                                                },
+                                            },
+                                        },
+                                    },
+                                },
+                            },
+                        )
+                        .expect("passed in a non-empty set"),
+                    },
+                ),
+            ),
+            (
+                "a sled absent at creation, with an unidentified cubby of each \
+                 kind",
+                NeedsAttention::PowerOff(
+                    SledExpungePowerOffWait::CubbiesUnidentified {
+                        check_reason:
+                            SledExpungeRackCheckReason::AbsentAtCreation,
+                        cubbies: SledExpungeUnidentifiedCubbies::new(
+                            id_ord_map! {
+                                UnidentifiedCubby {
+                                    slot: 2,
+                                    reason: RackScanCubbyUnidentifiedReason::ReadFailed {
+                                        failed_attempts: id_ord_map! {
+                                            SledExpungeMgsReadFailure {
+                                                mgs,
+                                                reason: CubbyUnidentifiedReason::SpUnreachable {
+                                                    error: "error".to_string(),
+                                                },
+                                            },
+                                        },
+                                    },
+                                },
+                                UnidentifiedCubby {
+                                    slot: 5,
+                                    reason: RackScanCubbyUnidentifiedReason::ReadFailed {
+                                        failed_attempts: id_ord_map! {
+                                            SledExpungeMgsReadFailure {
+                                                mgs,
+                                                reason: CubbyUnidentifiedReason::MgsRequestFailed {
+                                                    error: "error".to_string(),
+                                                },
+                                            },
+                                        },
+                                    },
+                                },
+                                UnidentifiedCubby {
+                                    slot: 9,
+                                    reason: RackScanCubbyUnidentifiedReason::UnexpectedSystemType {
+                                        system_type: SpIgnitionSystemType::Sidecar,
+                                    },
+                                },
+                            },
+                        )
+                        .expect("passed in a non-empty set"),
+                    },
                 ),
             ),
         ];

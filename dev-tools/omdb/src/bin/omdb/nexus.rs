@@ -97,6 +97,7 @@ use nexus_types::internal_api::background::SledExpungeCubbyProvenance;
 use nexus_types::internal_api::background::SledExpungeMgsDiscovery;
 use nexus_types::internal_api::background::SledExpungePowerCheck;
 use nexus_types::internal_api::background::SledExpungePowerOffWait;
+use nexus_types::internal_api::background::SledExpungeRackCheckReason;
 use nexus_types::internal_api::background::SledExpungeRequestActivity;
 use nexus_types::internal_api::background::SledExpungeStateAfter;
 use nexus_types::internal_api::background::SledExpungeStatus;
@@ -116,6 +117,7 @@ use nexus_types::internal_api::background::VmmMarkStopForUpdateDetails;
 use nexus_types::internal_api::background::VmmMarkStopForUpdateStatus;
 use nexus_types::internal_api::background::WebhookRxDeliveryStatus;
 use nexus_types::internal_api::background::fm_rendezvous;
+use nexus_types::sled_expunge::RackScanCubbyUnidentifiedReason;
 use omicron_uuid_kinds::BlueprintUuid;
 use omicron_uuid_kinds::CollectionUuid;
 use omicron_uuid_kinds::DemoSagaUuid;
@@ -3250,25 +3252,23 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                     provenance,
                     success,
                 }) => {
-                    let cubby = match provenance {
-                        SledExpungeCubbyProvenance::Recorded { source } => {
-                            SledCubbyDisplay { slot: *slot, source: *source }
-                        }
-                    };
+                    let cubby =
+                        CubbyProvenanceDisplay { slot: *slot, provenance };
                     let MgsPowerOffSuccess { mgs, kind, prior_failures } =
                         success;
                     match kind {
                         MgsPowerOffSuccessKind::PoweredOff => writeln!(
                             f,
                             "        {POWER_CHECK:<WIDTH$}powered off in \
-                             recorded {cubby} via {mgs}"
+                             {cubby} via {mgs}"
                         )?,
                         MgsPowerOffSuccessKind::AlreadyOff => writeln!(
                             f,
                             "        {POWER_CHECK:<WIDTH$}already in A2 in \
-                             recorded {cubby} per {mgs}"
+                             {cubby} per {mgs}"
                         )?,
                     }
+                    write_scan_read_failures(f, provenance)?;
                     for attempt in prior_failures {
                         writeln!(
                             f,
@@ -3277,39 +3277,128 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                         )?;
                     }
                 }
+                Some(SledExpungePowerCheck::Absent {
+                    check_reason,
+                    absence,
+                }) => {
+                    write!(
+                        f,
+                        "        {POWER_CHECK:<WIDTH$}{}: not found via {}: ",
+                        RackCheckReasonDisplay { check_reason },
+                        absence.mgs,
+                    )?;
+                    if absence.other_baseboards.is_empty() {
+                        writeln!(f, "ignition shows no sled powered on")?;
+                    } else {
+                        write!(
+                            f,
+                            "ignition shows only other sleds powered on ("
+                        )?;
+                        let mut sep = "";
+                        for baseboard in &absence.other_baseboards {
+                            write!(
+                                f,
+                                "{sep}cubby {}: {}",
+                                baseboard.slot, baseboard.baseboard_id,
+                            )?;
+                            sep = ", ";
+                        }
+                        writeln!(f, ")")?;
+                    }
+                    for failure in &absence.prior_failures {
+                        writeln!(
+                            f,
+                            "            earlier ignition via {}: {}",
+                            failure.mgs, failure.error,
+                        )?;
+                    }
+                    for baseboard in &absence.other_baseboards {
+                        for failure in &baseboard.prior_failures {
+                            writeln!(
+                                f,
+                                "            cubby {}: earlier read via {}: {}",
+                                baseboard.slot, failure.mgs, failure.reason,
+                            )?;
+                        }
+                    }
+                }
                 Some(SledExpungePowerCheck::Waiting { wait }) => match wait {
                     SledExpungePowerOffWait::NoMgs => writeln!(
                         f,
                         "        {POWER_CHECK:<WIDTH$}no MGS for the rack"
-                    )?,
-                    SledExpungePowerOffWait::AbsentAtCreation => writeln!(
-                        f,
-                        "        {POWER_CHECK:<WIDTH$}absent at creation"
                     )?,
                     SledExpungePowerOffWait::NotPoweredOff {
                         slot,
                         provenance,
                         failed_attempts,
                     } => {
-                        let cubby = match provenance {
-                            SledExpungeCubbyProvenance::Recorded { source } => {
-                                SledCubbyDisplay {
-                                    slot: *slot,
-                                    source: *source,
-                                }
-                            }
-                        };
                         writeln!(
                             f,
                             "        {POWER_CHECK:<WIDTH$}not powered off in \
-                             recorded {cubby}"
+                             {}",
+                            CubbyProvenanceDisplay { slot: *slot, provenance },
                         )?;
+                        write_scan_read_failures(f, provenance)?;
                         for attempt in failed_attempts {
                             writeln!(
                                 f,
                                 "            via {}: {}",
                                 attempt.mgs, attempt.failure
                             )?;
+                        }
+                    }
+                    SledExpungePowerOffWait::IgnitionUnavailable {
+                        check_reason,
+                        failed_attempts,
+                    } => {
+                        writeln!(
+                            f,
+                            "        {POWER_CHECK:<WIDTH$}{}: no MGS returned \
+                             its ignition list",
+                            RackCheckReasonDisplay { check_reason },
+                        )?;
+                        for attempt in failed_attempts {
+                            writeln!(
+                                f,
+                                "            ignition via {}: {}",
+                                attempt.mgs, attempt.error,
+                            )?;
+                        }
+                    }
+                    SledExpungePowerOffWait::CubbiesUnidentified {
+                        check_reason,
+                        cubbies,
+                    } => {
+                        writeln!(
+                            f,
+                            "        {POWER_CHECK:<WIDTH$}{}: sled cubbies \
+                             not identified",
+                            RackCheckReasonDisplay { check_reason },
+                        )?;
+                        for cubby in cubbies.iter() {
+                            match &cubby.reason {
+                                RackScanCubbyUnidentifiedReason::ReadFailed {
+                                    failed_attempts,
+                                } => {
+                                    for failure in failed_attempts {
+                                        writeln!(
+                                            f,
+                                            "            cubby {}: read via \
+                                             {}: {}",
+                                            cubby.slot,
+                                            failure.mgs,
+                                            failure.reason,
+                                        )?;
+                                    }
+                                }
+                                RackScanCubbyUnidentifiedReason::UnexpectedSystemType {
+                                    system_type: _,
+                                } => writeln!(
+                                    f,
+                                    "            cubby {}: {}",
+                                    cubby.slot, cubby.reason,
+                                )?,
+                            }
                         }
                     }
                 },
@@ -3380,6 +3469,62 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
             }
         }
         Ok(())
+    }
+}
+
+struct CubbyProvenanceDisplay<'a> {
+    slot: u16,
+    provenance: &'a SledExpungeCubbyProvenance,
+}
+
+impl fmt::Display for CubbyProvenanceDisplay<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { slot, provenance } = self;
+        match provenance {
+            SledExpungeCubbyProvenance::Recorded { source } => write!(
+                f,
+                "recorded {}",
+                SledCubbyDisplay { slot: *slot, source: *source },
+            ),
+            SledExpungeCubbyProvenance::FoundAfterAbsent {
+                scan_read_failures: _,
+            } => {
+                write!(f, "cubby {slot} (found after being absent at creation)")
+            }
+        }
+    }
+}
+
+fn write_scan_read_failures(
+    f: &mut fmt::Formatter<'_>,
+    provenance: &SledExpungeCubbyProvenance,
+) -> fmt::Result {
+    match provenance {
+        SledExpungeCubbyProvenance::Recorded { source: _ } => Ok(()),
+        SledExpungeCubbyProvenance::FoundAfterAbsent { scan_read_failures } => {
+            for failure in scan_read_failures {
+                writeln!(
+                    f,
+                    "            scan read via {}: {}",
+                    failure.mgs, failure.reason
+                )?;
+            }
+            Ok(())
+        }
+    }
+}
+
+struct RackCheckReasonDisplay<'a> {
+    check_reason: &'a SledExpungeRackCheckReason,
+}
+
+impl fmt::Display for RackCheckReasonDisplay<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.check_reason {
+            SledExpungeRackCheckReason::AbsentAtCreation => {
+                write!(f, "absent at creation")
+            }
+        }
     }
 }
 
@@ -6499,20 +6644,26 @@ async fn cmd_nexus_support_bundles_inspect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gateway_types::ignition::SpIgnitionSystemType;
     use iddqd::IdOrdMap;
     use iddqd::id_ord_map;
     use nexus_types::external_api::alert::WebhookDeliveryAttemptResult;
     use nexus_types::internal_api::background::SledExpungeMgsFailure;
     use nexus_types::internal_api::background::SledExpungeMgsPowerOffFailure;
+    use nexus_types::internal_api::background::SledExpungeRackAbsence;
     use nexus_types::internal_api::background::SledExpungeRequestStatus;
     use nexus_types::internal_api::background::SledExpungeTaskOperation;
     use nexus_types::internal_api::background::WebhookDeliveryFailure;
-    use nexus_types::sled_expunge::CubbyUnidentified;
+    use nexus_types::sled_expunge::CubbyUnidentifiedReason;
     use nexus_types::sled_expunge::IgnitionCommandFailure;
     use nexus_types::sled_expunge::MgsPowerOffFailure;
+    use nexus_types::sled_expunge::SledCubbyBaseboard;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
+    use nexus_types::sled_expunge::SledExpungeMgsReadFailure;
     use nexus_types::sled_expunge::SledExpungeRequestStateKind;
     use nexus_types::sled_expunge::SledExpungeSpSlotSource;
+    use nexus_types::sled_expunge::SledExpungeUnidentifiedCubbies;
+    use nexus_types::sled_expunge::UnidentifiedCubby;
     use omicron_uuid_kinds::AlertUuid;
     use omicron_uuid_kinds::RackUuid;
     use omicron_uuid_kinds::SledExpungeRequestUuid;
@@ -6671,6 +6822,77 @@ mod tests {
                 },
             },
         };
+        let sp_unreachable_via = |mgs| SledExpungeMgsReadFailure {
+            mgs,
+            reason: CubbyUnidentifiedReason::SpUnreachable {
+                error: "Error Response: status: 503 Service Unavailable"
+                    .to_string(),
+            },
+        };
+        let absence = SledExpungeRackAbsence {
+            mgs: mgs0,
+            prior_failures: id_ord_map! {
+                SledExpungeMgsFailure {
+                    mgs: mgs1,
+                    error: "Communication Error: timed out".to_string(),
+                },
+            },
+            other_baseboards: id_ord_map! {
+                SledCubbyBaseboard {
+                    slot: 0,
+                    baseboard_id: BaseboardId {
+                        part_number: "913-0000019".to_string(),
+                        serial_number: "BRM42220002".to_string(),
+                    },
+                    prior_failures: IdOrdMap::new(),
+                },
+                SledCubbyBaseboard {
+                    slot: 1,
+                    baseboard_id: BaseboardId {
+                        part_number: "913-0000019".to_string(),
+                        serial_number: "BRM42220003".to_string(),
+                    },
+                    prior_failures: id_ord_map! { sp_unreachable_via(mgs0) },
+                },
+            },
+        };
+        let unidentified_cubbies =
+            SledExpungeUnidentifiedCubbies::new(id_ord_map! {
+                UnidentifiedCubby {
+                    slot: 2,
+                    reason: RackScanCubbyUnidentifiedReason::ReadFailed {
+                        failed_attempts: id_ord_map! {
+                            sp_unreachable_via(mgs0),
+                            sp_unreachable_via(mgs1),
+                        },
+                    },
+                },
+                UnidentifiedCubby {
+                    slot: 8,
+                    reason: RackScanCubbyUnidentifiedReason::ReadFailed {
+                        failed_attempts: id_ord_map! {
+                            SledExpungeMgsReadFailure {
+                                mgs: mgs0,
+                                reason:
+                                    CubbyUnidentifiedReason::MgsRequestFailed {
+                                        error: "Communication Error: error \
+                                                sending request"
+                                            .to_string(),
+                                    },
+                            },
+                        },
+                    },
+                },
+                UnidentifiedCubby {
+                    slot: 9,
+                    reason:
+                        RackScanCubbyUnidentifiedReason::UnexpectedSystemType {
+                            system_type:
+                                SpIgnitionSystemType::Sidecar,
+                        },
+                },
+            })
+            .expect("passed in a non-empty set");
         let entries = [
             status(
                 waiting,
@@ -6712,7 +6934,7 @@ mod tests {
                                 mgs: mgs1,
                                 failure: MgsPowerOffFailure::Unidentified {
                                     reason:
-                                        CubbyUnidentified::MgsRequestFailed {
+                                        CubbyUnidentifiedReason::MgsRequestFailed {
                                             error: "Communication Error: \
                                                     error sending request"
                                                 .to_string(),
@@ -6728,8 +6950,60 @@ mod tests {
                 )
             },
             SledExpungeRequestStatus {
+                power_check: Some(SledExpungePowerCheck::Absent {
+                    check_reason: SledExpungeRackCheckReason::AbsentAtCreation,
+                    absence,
+                }),
+                ..status(powering_off, SledExpungeRequestActivity::Completed)
+            },
+            SledExpungeRequestStatus {
+                power_check: Some(SledExpungePowerCheck::PoweredDown {
+                    slot: 6,
+                    provenance: SledExpungeCubbyProvenance::FoundAfterAbsent {
+                        scan_read_failures: id_ord_map! {
+                            sp_unreachable_via(mgs1),
+                        },
+                    },
+                    success: MgsPowerOffSuccess {
+                        mgs: mgs0,
+                        kind: MgsPowerOffSuccessKind::PoweredOff,
+                        prior_failures: IdOrdMap::new(),
+                    },
+                }),
+                ..status(powering_off, SledExpungeRequestActivity::Completed)
+            },
+            SledExpungeRequestStatus {
                 power_check: Some(SledExpungePowerCheck::Waiting {
-                    wait: SledExpungePowerOffWait::AbsentAtCreation,
+                    wait: SledExpungePowerOffWait::IgnitionUnavailable {
+                        check_reason:
+                            SledExpungeRackCheckReason::AbsentAtCreation,
+                        failed_attempts: id_ord_map! {
+                            SledExpungeMgsFailure {
+                                mgs: mgs0,
+                                error: "Communication Error: timed out"
+                                    .to_string(),
+                            },
+                            SledExpungeMgsFailure {
+                                mgs: mgs1,
+                                error: "Error Response: status: 503 Service \
+                                        Unavailable"
+                                    .to_string(),
+                            },
+                        },
+                    },
+                }),
+                ..status(
+                    powering_off,
+                    SledExpungeRequestActivity::PowerOffWaiting,
+                )
+            },
+            SledExpungeRequestStatus {
+                power_check: Some(SledExpungePowerCheck::Waiting {
+                    wait: SledExpungePowerOffWait::CubbiesUnidentified {
+                        check_reason:
+                            SledExpungeRackCheckReason::AbsentAtCreation,
+                        cubbies: unidentified_cubbies,
+                    },
                 }),
                 ..status(
                     powering_off,

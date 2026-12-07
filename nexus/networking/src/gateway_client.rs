@@ -6,9 +6,10 @@ use gateway_client::types::IgnitionCommand;
 use gateway_types::component::PowerState;
 use gateway_types::component::SpIdentifier;
 use gateway_types::component::SpType;
+use gateway_types::ignition::SpIgnitionInfo;
 use iddqd::IdHashMap;
 use iddqd::IdOrdMap;
-use nexus_types::sled_expunge::CubbyUnidentified;
+use nexus_types::sled_expunge::CubbyUnidentifiedReason;
 use nexus_types::sled_expunge::IgnitionCommandFailure;
 use omicron_common::backoff::{self, BackoffError};
 use omicron_common::http_client::internal_http_client;
@@ -149,6 +150,19 @@ impl GatewayClient {
             serial_number: state.serial_number,
         };
         Ok(SpReading { baseboard_id, power_state: state.power_state })
+    }
+
+    /// Fetches this MGS's ignition list.
+    pub async fn ignition_list(
+        &self,
+    ) -> Result<IdOrdMap<SpIgnitionInfo>, GatewayIgnitionError> {
+        let ignition = self
+            .client
+            .ignition_list()
+            .await
+            .map_err(GatewayIgnitionError::from_ignition_request)?
+            .into_inner();
+        Ok(ignition)
     }
 
     /// Sends an Ignition power-off to the SP of type `sp_type` in slot `slot`
@@ -427,16 +441,16 @@ impl From<GatewayClientError> for GatewaySpError {
     }
 }
 
-impl From<&GatewaySpError> for CubbyUnidentified {
+impl From<&GatewaySpError> for CubbyUnidentifiedReason {
     fn from(error: &GatewaySpError) -> Self {
         match error {
             GatewaySpError::SpUnreachable(source) => {
-                CubbyUnidentified::SpUnreachable {
+                CubbyUnidentifiedReason::SpUnreachable {
                     error: InlineErrorChain::new(source).to_string(),
                 }
             }
             GatewaySpError::MgsRequestFailed(source) => {
-                CubbyUnidentified::MgsRequestFailed {
+                CubbyUnidentifiedReason::MgsRequestFailed {
                     error: InlineErrorChain::new(source).to_string(),
                 }
             }
