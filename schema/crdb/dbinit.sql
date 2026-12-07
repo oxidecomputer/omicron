@@ -1243,7 +1243,7 @@ CREATE TABLE IF NOT EXISTS omicron.public.silo_auth_settings (
 
     -- null means no max: users can tokens that never expire
     device_token_max_ttl_seconds INT8 CHECK (device_token_max_ttl_seconds > 0),
-    agreement_text TEXT
+    agreement_text STRING(8192)
 );
 
 /*

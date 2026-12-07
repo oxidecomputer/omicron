@@ -5,6 +5,7 @@
 use crate::integration_tests::saml::SAML_IDP_DESCRIPTOR;
 use dropshot::ResultsPage;
 use nexus_db_lookup::LookupPath;
+use nexus_db_model::MAX_AGREEMENT_TEXT_CHARS;
 use nexus_db_queries::authn::silos::AuthenticatedSubject;
 use nexus_db_queries::authn::{USER_TEST_PRIVILEGED, USER_TEST_UNPRIVILEGED};
 use nexus_db_queries::authz::{self};
@@ -3254,4 +3255,55 @@ async fn test_unauthed_users_see_agreement_text(
     .execute_and_parse_unwrap()
     .await;
     assert_eq!(no_agreement_silo_settings.agreement_text, None);
+}
+
+#[nexus_test]
+async fn test_silo_auth_settings_agreement_text_length_bounds(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    let client = &cptestctx.external_client;
+    let url = "/v1/auth-settings";
+
+    // A two-byte character helps assert that the limit is character-based
+    // rather than byte-based
+    let at_limit = "é".repeat(MAX_AGREEMENT_TEXT_CHARS);
+    let settings: SiloAuthSettings = NexusRequest::object_put(
+        client,
+        url,
+        Some(&SiloAuthSettingsUpdate {
+            agreement_text: Some(at_limit.clone()).into(),
+            device_token_max_ttl_seconds: None.into(),
+        }),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute_and_parse_unwrap()
+    .await;
+    assert_eq!(settings.agreement_text, Some(at_limit));
+
+    let over_limit = "é".repeat(MAX_AGREEMENT_TEXT_CHARS + 1);
+    NexusRequest::new(
+        RequestBuilder::new(client, Method::PUT, url)
+            .body(Some(&SiloAuthSettingsUpdate {
+                agreement_text: Some(over_limit).into(),
+                device_token_max_ttl_seconds: None.into(),
+            }))
+            .expect_status(Some(StatusCode::BAD_REQUEST)),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute()
+    .await
+    .expect("over-limit agreement text should be rejected with a 400");
+
+    NexusRequest::new(
+        RequestBuilder::new(client, Method::PUT, url)
+            .body(Some(&SiloAuthSettingsUpdate {
+                agreement_text: Some("    ".to_string()).into(),
+                device_token_max_ttl_seconds: None.into(),
+            }))
+            .expect_status(Some(StatusCode::BAD_REQUEST)),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute()
+    .await
+    .expect("pure-whitespace agreement text should be rejected with a 400");
 }

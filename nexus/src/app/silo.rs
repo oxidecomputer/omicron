@@ -9,6 +9,7 @@ use anyhow::Context;
 use chrono::TimeDelta;
 use nexus_db_lookup::LookupPath;
 use nexus_db_lookup::lookup;
+use nexus_db_model::MAX_AGREEMENT_TEXT_CHARS;
 use nexus_db_model::SiloAuthSettings;
 use nexus_db_model::{DnsGroup, UserProvisionType};
 use nexus_db_queries::authz::ApiResource;
@@ -268,6 +269,30 @@ impl super::Nexus {
         // separate permission
         let (.., authz_silo) =
             silo_lookup.lookup_for(authz::Action::Modify).await?;
+
+        if let Some(text) = &settings.agreement_text.0 {
+            let len = text.chars().count();
+            if len > MAX_AGREEMENT_TEXT_CHARS {
+                return Err(Error::invalid_value(
+                    "agreement_text",
+                    format!(
+                        "must be at most {MAX_AGREEMENT_TEXT_CHARS} characters \
+                         (got {len})"
+                    ),
+                ));
+            }
+
+            if text.trim().is_empty() {
+                return Err(Error::invalid_value(
+                    "agreement_text",
+                    format!(
+                        "must not be empty (pass `null` to have no login \
+                        agreement)"
+                    ),
+                ));
+            }
+        }
+
         let result = self
             .db_datastore
             .silo_auth_settings_update(

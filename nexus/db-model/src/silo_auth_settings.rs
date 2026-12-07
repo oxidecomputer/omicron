@@ -12,6 +12,10 @@ use omicron_uuid_kinds::SiloKind;
 use omicron_uuid_kinds::SiloUuid;
 use serde::{Deserialize, Serialize};
 
+/// Maximum length of an agreement text, in characters. Should match column
+/// limit in schema.
+pub const MAX_AGREEMENT_TEXT_CHARS: usize = 8192;
+
 #[derive(
     Queryable,
     Insertable,
