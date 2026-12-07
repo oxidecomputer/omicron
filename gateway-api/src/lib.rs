@@ -11,7 +11,6 @@ use dropshot::{
 };
 use dropshot_api_manager_types::api_versions;
 use gateway_types_versions::{latest, v1, v2};
-use iddqd::IdOrdMap;
 
 api_versions!([
     // WHEN CHANGING THE API (part 1 of 2):
@@ -442,10 +441,7 @@ pub trait GatewayApi {
     }]
     async fn ignition_list(
         rqctx: RequestContext<Self::Context>,
-    ) -> Result<
-        HttpResponseOk<IdOrdMap<latest::ignition::SpIgnitionInfo>>,
-        HttpError,
-    >;
+    ) -> Result<HttpResponseOk<latest::ignition::IgnitionList>, HttpError>;
 
     /// List SPs via Ignition
     ///
@@ -464,7 +460,7 @@ pub trait GatewayApi {
     {
         Ok(Self::ignition_list(rqctx)
             .await?
-            .map(|ignition| ignition.into_iter().collect()))
+            .map(|ignition| ignition.0.into_iter().collect()))
     }
 
     /// List SPs via Ignition

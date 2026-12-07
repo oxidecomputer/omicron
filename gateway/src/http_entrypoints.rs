@@ -44,6 +44,7 @@ use gateway_types::component_details::SpComponentDetails;
 use gateway_types::component_vpd::ComponentVpd;
 use gateway_types::host::ComponentFirmwareHashStatus;
 use gateway_types::host::HostStartupOptions;
+use gateway_types::ignition::IgnitionList;
 use gateway_types::ignition::PathSpIgnitionCommand;
 use gateway_types::ignition::SpIgnitionInfo;
 use gateway_types::local::RackId;
@@ -891,15 +892,15 @@ impl GatewayApi for GatewayImpl {
 
     async fn ignition_list(
         rqctx: RequestContext<Self::Context>,
-    ) -> Result<HttpResponseOk<IdOrdMap<SpIgnitionInfo>>, HttpError> {
+    ) -> Result<HttpResponseOk<IgnitionList>, HttpError> {
         let apictx = rqctx.context();
         let mgmt_switch = &apictx.mgmt_switch;
         let handler = async {
-            let mut out = IdOrdMap::new();
+            let mut sps = IdOrdMap::new();
             for (id, state) in mgmt_switch.bulk_ignition_state().await? {
                 let info =
                     SpIgnitionInfo { id: id.into(), details: state.into() };
-                if let Err(error) = out.insert_unique(info) {
+                if let Err(error) = sps.insert_unique(info) {
                     return Err(HttpError::for_internal_error(format!(
                         "MGS's configuration maps more than one switch port \
                          to SP {}",
@@ -908,7 +909,7 @@ impl GatewayApi for GatewayImpl {
                 }
             }
 
-            Ok(HttpResponseOk(out))
+            Ok(HttpResponseOk(IgnitionList(sps)))
         };
         apictx.latencies.instrument_dropshot_handler(&rqctx, handler).await
     }
