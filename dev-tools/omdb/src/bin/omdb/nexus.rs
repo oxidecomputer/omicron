@@ -4849,21 +4849,17 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
         let mut support_bundle_links_created = 0;
         for problem in problems {
             match problem.record {
-                Some(fm_rendezvous::ProblemRecord::Created) => {
-                    problems_created += 1
-                }
-                Some(fm_rendezvous::ProblemRecord::AlreadyExisted) => {
+                fm_rendezvous::ProblemRecord::Created => problems_created += 1,
+                fm_rendezvous::ProblemRecord::AlreadyCreated => {
                     problems_already_created += 1
                 }
-                Some(fm_rendezvous::ProblemRecord::Deleted) => {
-                    problems_deleted += 1
-                }
-                None => {}
+                fm_rendezvous::ProblemRecord::Deleted => problems_deleted += 1,
+                fm_rendezvous::ProblemRecord::Unknown => {}
             }
             if problem.published {
                 problems_published += 1;
             }
-            if problem.revision_made_current {
+            if problem.revision_made_current.is_some() {
                 revisions_made_current += 1;
             }
             revisions_created += problem.revisions_created;
@@ -5134,24 +5130,21 @@ fn print_problem_rendezvous_status(status: &fm_rendezvous::ProblemStatus) {
         BUNDLE_LINKS,
     ]) + 1;
     const NUM_WIDTH: usize = 4;
-    fn yes_no(b: bool) -> &'static str {
-        if b { "yes" } else { "no" }
-    }
-
     let record = match record {
-        Some(fm_rendezvous::ProblemRecord::Created) => "created",
-        Some(fm_rendezvous::ProblemRecord::AlreadyExisted) => "already existed",
-        Some(fm_rendezvous::ProblemRecord::Deleted) => "deleted",
-        None => "unknown (see errors)",
+        fm_rendezvous::ProblemRecord::Created => "created",
+        fm_rendezvous::ProblemRecord::AlreadyCreated => "already created",
+        fm_rendezvous::ProblemRecord::Deleted => "deleted",
+        fm_rendezvous::ProblemRecord::Unknown => "unknown (see errors)",
+    };
+    let revision_made_current = match revision_made_current {
+        Some(revision) => revision.to_string(),
+        None => String::from("none"),
     };
     let published_icon = if *published { "   " } else { ERRICON };
     println!("      problem {problem_id}:");
     println!("        {RECORD:<WIDTH$}{record}");
-    println!("{published_icon}     {PUBLISHED:<WIDTH$}{}", yes_no(*published));
-    println!(
-        "        {MADE_CURRENT:<WIDTH$}{}",
-        yes_no(*revision_made_current)
-    );
+    println!("{published_icon}     {PUBLISHED:<WIDTH$}{published}");
+    println!("        {MADE_CURRENT:<WIDTH$}{revision_made_current}",);
     println!("        {REVISIONS:<WIDTH$}{revisions_created:>NUM_WIDTH$}");
     println!("        {ALERT_LINKS:<WIDTH$}{alert_links_created:>NUM_WIDTH$}");
     println!(
