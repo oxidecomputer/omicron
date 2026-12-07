@@ -255,14 +255,24 @@ impl BuilderClickhousePolicy {
     /// Returns the policy, with `time_created` set to `now` unless the caller
     /// provided the policy in [`ExampleSystemBuilder::clickhouse_policy`].
     fn to_policy(&self, now: DateTime<Utc>) -> ClickhousePolicy {
+        // A policy's version only matters to the datastore, which uses it as
+        // a generation number (i.e. for optimistic concurrency). Nothing that
+        // consumes an example system, neither tests nor simulators, ever reads
+        // it, so we just use a dummy version here.
+        //
+        // We use 0 specifically because the datastore requires positive values
+        // for `version`; if this ever inadvertently gets to the datastore in a
+        // real system, it will be rejected.
+        const DUMMY_VERSION: u32 = 0;
+
         match self {
             Self::SingleNodeOnly => ClickhousePolicy {
-                version: 1,
+                version: DUMMY_VERSION,
                 mode: ClickhouseMode::SingleNodeOnly,
                 time_created: now,
             },
             Self::Both => ClickhousePolicy {
-                version: 0,
+                version: DUMMY_VERSION,
                 mode: ClickhouseMode::Both {
                     target_servers: 2,
                     target_keepers: 3,
