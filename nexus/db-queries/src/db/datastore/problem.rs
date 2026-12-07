@@ -19,13 +19,13 @@ use crate::db::model::ProblemRevision;
 use crate::db::model::ProblemView;
 use crate::db::pagination::paginated_multicolumn;
 use crate::db::sitrep_guard::SitrepGuardedInsert;
-
 use crate::db::sitrep_guard::SitrepGuardedInsertOutcome;
 use crate::db::update_and_check::UpdateAndCheck;
 use async_bb8_diesel::AsyncRunQueryDsl;
 use chrono::DateTime;
 use chrono::Utc;
 use diesel::prelude::*;
+use diesel::sql_types;
 use nexus_db_errors::ErrorHandler;
 use nexus_db_errors::public_error_from_diesel;
 use nexus_db_schema::schema::problem::dsl as problem_dsl;
@@ -37,6 +37,7 @@ use omicron_common::api::external::DataPageParams;
 use omicron_common::api::external::Error;
 use omicron_common::api::external::ListResultVec;
 use omicron_common::api::external::LookupResult;
+use omicron_common::api::external::LookupType;
 use omicron_common::api::external::UpdateResult;
 use omicron_generation_kinds::ProblemRevNum;
 use omicron_generation_kinds::SitrepProblemGeneration;
@@ -256,39 +257,108 @@ impl DataStore {
     /// number, the existing revision is left unchanged, and this returns
     /// `Ok(false)`. Otherwise, this returns `Ok(true)`.
     ///
-    /// This does not check that the problem exists. Callers must create it
-    /// with [`Self::problem_create`] first.
+    /// The revision is only inserted if its problem exists and has not been
+    /// deleted. Callers must create the problem with [`Self::problem_create`]
+    /// before inserting its revisions.
     ///
     /// # Errors
     ///
-    /// Returns an internal error if `revision` is a revision of a different
-    /// problem than `authz_problem`.
+    /// This function returns `ObjectNotFound` if the problem that the inserted
+    /// revision is for does not exist or has been soft-deleted.
     pub async fn problem_revision_insert(
         &self,
         opctx: &OpContext,
-        authz_problem: &authz::Problem,
         revision: ProblemRevision,
     ) -> CreateResult<bool> {
-        opctx.authorize(authz::Action::Modify, authz_problem).await?;
-        let problem_id = ProblemUuid::from(revision.problem_id);
-        if problem_id != authz_problem.id() {
-            return Err(Error::InternalError {
-                internal_message: format!(
-                    "attempted to insert a revision of problem {problem_id} \
-                    as a revision of problem {}",
-                    authz_problem.id(),
-                ),
-            });
-        }
+        // Note that we exhaustively destructure the revision here to ensure
+        // that any newly-added fields are also added to the `select` below that
+        // constructs the actual values to insert.
+        let ProblemRevision {
+            problem_id,
+            revision,
+            time_created,
+            time_resolved,
+            code,
+            summary,
+            description,
+            action_required,
+        } = revision;
+
+        let problem_id = ProblemUuid::from(problem_id);
+        let authz_problem = authz::Problem::new(
+            authz::FLEET,
+            problem_id,
+            LookupType::by_id(problem_id),
+        );
+        opctx.authorize(authz::Action::Modify, &authz_problem).await?;
         let conn = self.pool_connection_authorized(opctx).await?;
+
+        // A query fragment that ensures that the problem record exists and has
+        // not been soft-deleted.
+        let problem_exists = problem_dsl::problem
+            .filter(problem_dsl::id.eq(problem_id.into_untyped_uuid()))
+            .filter(problem_dsl::time_deleted.is_null());
+
         let inserted = diesel::insert_into(rev_dsl::problem_revision)
-            .values(revision)
+
+            // Construct the values to insert in an SELECT statement that is
+            // filtered by the `problem_exists` query fragment above.
+            .values(problem_exists.select((
+                // IMPORTANT WARNING: this is the part where, if the
+                // `ProblemRevision` destructuring above doesn't compile because
+                // new fields were added, you will need to update the values
+                // here!
+                problem_dsl::id,
+                revision.into_sql::<sql_types::BigInt>(),
+                time_created.into_sql::<sql_types::Timestamptz>(),
+                time_resolved
+                    .into_sql::<sql_types::Nullable<sql_types::Timestamptz>>(),
+                code.into_sql::<sql_types::BigInt>(),
+                summary.into_sql::<sql_types::Text>(),
+                description.into_sql::<sql_types::Text>(),
+                action_required.into_sql::<sql_types::Text>(),
+            )))
+            .into_columns((
+                // (and you will also have to update this part)
+                rev_dsl::problem_id,
+                rev_dsl::revision,
+                rev_dsl::time_created,
+                rev_dsl::time_resolved,
+                rev_dsl::code,
+                rev_dsl::summary,
+                rev_dsl::description,
+                rev_dsl::action_required,
+            ))
             .on_conflict((rev_dsl::problem_id, rev_dsl::revision))
             .do_nothing()
             .execute_async(&*conn)
             .await
             .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
-        Ok(inserted > 0)
+
+        // New revision inserted successfully. This implies that the problem
+        // still exists.
+        if inserted > 0 {
+            return Ok(true);
+        }
+
+        // Otherwise, if nothing was inserted, we must check if this was because
+        // the problem doesn't exist, or if the revision *already* exists.
+        //
+        // This check is not atomic with the INSERT, but that's fine as long as
+        // the caller created the problem before inserting revisions: from then
+        // on, the problem can only go from existing to deleted The creation
+        // marker prevents a hard-deleted problem from being re-created. If the
+        // problem exists now, it existed during the INSERT, so the revision
+        // must already have existed. If the problem was deleted after the
+        // INSERT, we report it as not found, which is still true.
+        let problem_exists =
+            diesel::select(diesel::dsl::exists(problem_exists))
+                .get_result_async::<bool>(&*conn)
+                .await
+                .map_err(|e| {
+                    public_error_from_diesel(e, ErrorHandler::Server)
+                })?;
+        if problem_exists { Ok(false) } else { Err(authz_problem.not_found()) }
     }
 
     /// Makes an existing revision the current revision of a problem.
@@ -873,8 +943,7 @@ mod test {
     }
 
     /// Inserting a revision that already exists leaves the existing revision
-    /// unchanged, and a revision of one problem cannot be inserted as a
-    /// revision of another.
+    /// unchanged.
     #[tokio::test]
     async fn test_problem_revision_insert_is_idempotent() {
         let logctx =
@@ -890,24 +959,114 @@ mod test {
         let mut different = revisions[0].clone();
         different.summary = "a different revision 1".to_string();
         let inserted = datastore
-            .problem_revision_insert(opctx, &authz_problem, different)
+            .problem_revision_insert(opctx, different)
             .await
             .expect("inserting an existing revision should succeed");
         assert!(!inserted);
         assert_eq!(load_revisions(datastore, &authz_problem).await, revisions);
 
-        let other = make_revision(
-            ProblemUuid::new_v4(),
-            2,
-            omicron_common::now_db_precision(),
-            ProblemCode::UnhealthyZpool,
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// A revision cannot be inserted for a problem that was never created,
+    /// has been soft-deleted, or has been hard-deleted.
+    #[tokio::test]
+    async fn test_problem_revision_insert_deleted_or_missing() {
+        let logctx = dev::test_setup_log(
+            "test_problem_revision_insert_deleted_or_missing",
         );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        insert_current_sitrep(opctx, datastore, SitrepProblemGeneration::new())
+            .await;
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        let now = omicron_common::now_db_precision();
+
+        // A problem that was never created.
+        let missing = ProblemUuid::new_v4();
         let err = datastore
-            .problem_revision_insert(opctx, &authz_problem, other)
+            .problem_revision_insert(
+                opctx,
+                make_revision(missing, 1, now, ProblemCode::UnhealthyZpool),
+            )
             .await
-            .expect_err("inserting another problem's revision should fail");
-        assert_matches!(err, Error::InternalError { .. });
-        assert_eq!(load_revisions(datastore, &authz_problem).await, revisions);
+            .expect_err(
+                "inserting a revision of a nonexistent problem should fail",
+            );
+        assert_matches!(err, Error::ObjectNotFound { .. });
+        let revisions: i64 = rev_dsl::problem_revision
+            .filter(rev_dsl::problem_id.eq(missing.into_untyped_uuid()))
+            .count()
+            .get_result_async(&*conn)
+            .await
+            .unwrap();
+        assert_eq!(
+            revisions, 0,
+            "no revision of a non-existent problem may be created"
+        );
+
+        // A soft-deleted problem. The existing revision is left alone, but no
+        // new revision may be inserted.
+        let (soft_deleted, revisions) =
+            create_with_revisions(opctx, datastore, 1).await;
+        diesel::update(problem_dsl::problem)
+            .filter(problem_dsl::id.eq(soft_deleted.id().into_untyped_uuid()))
+            .set(problem_dsl::time_deleted.eq(Utc::now()))
+            .execute_async(&*conn)
+            .await
+            .expect("soft-deleting the problem should succeed");
+        let err = datastore
+            .problem_revision_insert(
+                opctx,
+                make_revision(
+                    soft_deleted.id(),
+                    2,
+                    now,
+                    ProblemCode::UnhealthyZpool,
+                ),
+            )
+            .await
+            .expect_err(
+                "inserting a revision of a soft-deleted problem should fail",
+            );
+        assert_matches!(err, Error::ObjectNotFound { .. });
+        // Re-inserting a revision that already exists is also reported as
+        // not-found, rather than as an idempotent success, since the problem
+        // is gone.
+        let err = datastore
+            .problem_revision_insert(opctx, revisions[0].clone())
+            .await
+            .expect_err(
+                "re-inserting a revision of a soft-deleted problem should fail",
+            );
+        assert_matches!(err, Error::ObjectNotFound { .. });
+        assert_eq!(load_revisions(datastore, &soft_deleted).await, revisions);
+
+        // A hard-deleted problem.
+        let (hard_deleted, _) =
+            create_with_revisions(opctx, datastore, 0).await;
+        diesel::delete(problem_dsl::problem)
+            .filter(problem_dsl::id.eq(hard_deleted.id().into_untyped_uuid()))
+            .execute_async(&*conn)
+            .await
+            .expect("hard-deleting the problem should succeed");
+        let err = datastore
+            .problem_revision_insert(
+                opctx,
+                make_revision(
+                    hard_deleted.id(),
+                    1,
+                    now,
+                    ProblemCode::UnhealthyZpool,
+                ),
+            )
+            .await
+            .expect_err(
+                "inserting a revision of a hard-deleted problem should fail",
+            );
+        assert_matches!(err, Error::ObjectNotFound { .. });
+        assert_eq!(load_revisions(datastore, &hard_deleted).await, Vec::new());
 
         db.terminate().await;
         logctx.cleanup_successful();
@@ -988,7 +1147,7 @@ mod test {
             revision.time_resolved = Some(revision.time_created);
         }
         datastore
-            .problem_revision_insert(opctx, &authz_problem, revision)
+            .problem_revision_insert(opctx, revision)
             .await
             .expect("inserting a revision should succeed");
         datastore
@@ -1063,11 +1222,7 @@ mod test {
         resolving_revision.time_resolved =
             Some(resolving_revision.time_created);
         datastore
-            .problem_revision_insert(
-                opctx,
-                &pending_resolution,
-                resolving_revision,
-            )
+            .problem_revision_insert(opctx, resolving_revision)
             .await
             .expect("inserting a revision should succeed");
 

@@ -476,11 +476,7 @@ pub(super) mod problem {
                 ProblemCode::UnhealthyZpool,
             );
             let was_inserted = datastore
-                .problem_revision_insert(
-                    opctx,
-                    &authz_problem,
-                    revision.clone(),
-                )
+                .problem_revision_insert(opctx, revision.clone())
                 .await
                 .expect("inserting a revision should succeed");
             assert!(was_inserted, "a new revision should be inserted");
