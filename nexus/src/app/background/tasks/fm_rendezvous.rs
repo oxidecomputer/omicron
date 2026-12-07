@@ -698,25 +698,44 @@ impl FmRendezvous {
             .count();
 
         let mut result = OpResult::Completed;
+        let mut n_created = 0;
+        let mut n_published = 0;
+        let mut n_revs_made_current = 0;
         for problem in problems {
             let problem_id = problem.id;
             let mut problem_status = ProblemStatus::new(problem_id);
-            match self
+
+            // Attempt to ensure that the problem exists. Note that this returns
+            // a `Result`, but we shall unconditionally increment the running
+            // totals and add the problem's status to the status object before
+            // we decide what to do with that result.
+            let ensure_result = self
                 .ensure_problem(
                     &opctx,
                     problem,
                     expected_problem_generation,
                     &mut problem_status,
                 )
-                .await
-            {
+                .await;
+
+            n_published += usize::from(problem_status.published);
+            n_created +=
+                usize::from(problem_status.record == ProblemRecord::Created);
+            n_revs_made_current +=
+                usize::from(problem_status.revision_made_current.is_some());
+            status
+                .problems
+                .insert_unique(problem_status)
+                .expect("problem IDs in the sitrep are unique");
+
+            match ensure_result {
                 Ok(()) => {}
                 // We found out that our sitrep is stale before doing anything
                 // for this problem, so we don't record a status for it.
                 Err(EnsureProblemError::StaleSitrep) => {
                     // The current sitrep in the database has moved past ours.
-                    // Abort the rest of this activation; a fresher one will
-                    // pick up where we left off.
+                    // Abort the rest of this activation! An activation with a
+                    // newer sitrep will pick up where we left off.
                     slog::info!(
                         opctx.log,
                         "aborting problem rendezvous: sitrep is stale";
@@ -728,43 +747,29 @@ impl FmRendezvous {
                     break;
                 }
                 Err(EnsureProblemError::Other(e)) => {
-                    let e = format!("{e:#}");
+                    let error = InlineErrorChain::new(&e);
                     slog::warn!(
                         opctx.log,
                         "failed to ensure requested problem";
                         "problem_id" => %problem_id,
-                        "error" => %e,
+                        &error,
                     );
-                    errors.push(format!("problem {problem_id}: {e}"));
+                    errors.push(format!("problem {problem_id}: {error}"));
                 }
             }
-            status
-                .problems
-                .insert_unique(problem_status)
-                .expect("problem IDs in the sitrep are unique");
         }
 
         let n_errors = errors.len();
-        let n_published =
-            status.problems.iter().filter(|problem| problem.published).count();
-        let n_created = status
-            .problems
-            .iter()
-            .filter(|problem| problem.record == Some(ProblemRecord::Created))
-            .count();
-        let n_made_current = status
-            .problems
-            .iter()
-            .filter(|problem| problem.revision_made_current)
-            .count();
         if result == OpResult::StaleSitrep {
             slog::info!(
                 opctx.log,
                 "problem rendezvous aborted: sitrep stale relative to \
                  current";
                 "sitrep_id" => %sitrep.id(),
+                "total_problems_requested" => status.total_problems_requested,
                 "expected_problem_generation" => %expected_problem_generation,
                 "problems_published" => n_published,
+                "revisions_made_current" => n_revs_made_current,
                 "errors" => n_errors,
             );
         } else if n_errors > 0 {
@@ -775,6 +780,7 @@ impl FmRendezvous {
                 "sitrep_id" => %sitrep.id(),
                 "total_problems_requested" => status.total_problems_requested,
                 "problems_published" => n_published,
+                "revisions_made_current" => n_revs_made_current,
                 "errors" => n_errors,
             );
         } else {
@@ -785,7 +791,7 @@ impl FmRendezvous {
                 "sitrep_id" => %sitrep.id(),
                 "total_problems_requested" => status.total_problems_requested,
                 "problems_created" => n_created,
-                "revisions_made_current" => n_made_current,
+                "revisions_made_current" => n_revs_made_current,
             );
         }
 
@@ -808,7 +814,7 @@ impl FmRendezvous {
     ) -> Result<(), EnsureProblemError> {
         let problem_id = problem.id;
 
-        match self
+        let outcome = self
             .datastore
             .problem_create(
                 opctx,
@@ -816,20 +822,16 @@ impl FmRendezvous {
                 expected_problem_generation,
             )
             .await
-        {
-            Ok(SitrepGuardedInsertOutcome::Created(_)) => {
-                status.record = Some(ProblemRecord::Created);
+            .map_err(|e| e.internal_context("failed to create problem"))?;
+        match outcome {
+            SitrepGuardedInsertOutcome::Created(_) => {
+                status.record = ProblemRecord::Created;
             }
-            Ok(SitrepGuardedInsertOutcome::AlreadyCreated) => {
-                status.record = Some(ProblemRecord::AlreadyExisted);
+            SitrepGuardedInsertOutcome::AlreadyCreated => {
+                status.record = ProblemRecord::AlreadyCreated;
             }
-            Ok(SitrepGuardedInsertOutcome::StaleSitrep) => {
+            SitrepGuardedInsertOutcome::StaleSitrep => {
                 return Err(EnsureProblemError::StaleSitrep);
-            }
-            Err(e) => {
-                return Err(anyhow::Error::new(e)
-                    .context("failed to create problem")
-                    .into());
             }
         };
 
@@ -897,7 +899,7 @@ impl FmRendezvous {
                     ))
                 })?;
             if outcome == SetCurrentRevisionOutcome::Updated {
-                status.revision_made_current = true;
+                status.revision_made_current = Some(current_revision);
             }
             Ok(())
         }
@@ -916,12 +918,10 @@ impl FmRendezvous {
                     "problem has been deleted";
                     "problem_id" => %problem_id,
                 );
-                status.record = Some(ProblemRecord::Deleted);
+                status.record = ProblemRecord::Deleted;
             }
             Err(e) => {
-                return Err(anyhow::Error::new(e)
-                    .context("failed to publish problem")
-                    .into());
+                return Err(e.into());
             }
         }
         status.published = true;
@@ -1024,7 +1024,7 @@ enum EnsureProblemError {
     #[error("no problem was created, as the sitrep is out of date")]
     StaleSitrep,
     #[error(transparent)]
-    Other(#[from] anyhow::Error),
+    Other(#[from] Error),
 }
 
 /// What a rendezvous op returns to [`FmRendezvous::spawn_op`].
@@ -3039,11 +3039,11 @@ mod tests {
                 current_sitrep_problems_requested: 1,
                 problems: [ProblemStatus {
                     problem_id,
-                    record: Some(ProblemRecord::Created),
+                    record: ProblemRecord::Created,
                     revisions_created: 1,
                     alert_links_created: 1,
                     support_bundle_links_created: 1,
-                    revision_made_current: true,
+                    revision_made_current: Some(ProblemRevNum::from_u32(1)),
                     published: true,
                 }]
                 .into_iter()
@@ -3089,11 +3089,11 @@ mod tests {
                 current_sitrep_problems_requested: 0,
                 problems: [ProblemStatus {
                     problem_id,
-                    record: Some(ProblemRecord::AlreadyExisted),
+                    record: ProblemRecord::AlreadyCreated,
                     revisions_created: 1,
                     alert_links_created: 0,
                     support_bundle_links_created: 0,
-                    revision_made_current: true,
+                    revision_made_current: Some(ProblemRevNum::from_u32(2)),
                     published: true,
                 }]
                 .into_iter()
@@ -3322,11 +3322,11 @@ mod tests {
                 current_sitrep_problems_requested: 1,
                 problems: [ProblemStatus {
                     problem_id,
-                    record: Some(ProblemRecord::Created),
+                    record: ProblemRecord::Created,
                     revisions_created: 1,
                     alert_links_created: 0,
                     support_bundle_links_created: 0,
-                    revision_made_current: false,
+                    revision_made_current: None,
                     published: false,
                 }]
                 .into_iter()
@@ -3450,11 +3450,11 @@ mod tests {
                 current_sitrep_problems_requested: 0,
                 problems: [ProblemStatus {
                     problem_id,
-                    record: Some(ProblemRecord::Deleted),
+                    record: ProblemRecord::Deleted,
                     revisions_created: 0,
                     alert_links_created: 0,
                     support_bundle_links_created: 0,
-                    revision_made_current: false,
+                    revision_made_current: None,
                     published: true,
                 }]
                 .into_iter()

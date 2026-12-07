@@ -1733,6 +1733,7 @@ impl FmRendezvousStatus {
 
 pub mod fm_rendezvous {
     use super::*;
+    use omicron_generation_kinds::ProblemRevNum;
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
     pub enum OpStatus<T> {
@@ -1833,18 +1834,19 @@ pub mod fm_rendezvous {
     #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
     pub struct ProblemStatus {
         pub problem_id: ProblemUuid,
-        /// What we found when we tried to create the problem record. This is
-        /// `None` if we couldn't find out, because creating or looking up the
-        /// problem failed.
-        pub record: Option<ProblemRecord>,
+        /// The current state of the problem record, as determined by the
+        /// activation's attempt to create or look it up.
+        pub record: ProblemRecord,
         /// The number of revisions this activation created.
         pub revisions_created: usize,
         /// The number of alert links this activation created.
         pub alert_links_created: usize,
         /// The number of support bundle links this activation created.
         pub support_bundle_links_created: usize,
-        /// `true` if this activation advanced the problem's current revision.
-        pub revision_made_current: bool,
+        /// If this problem advanced the problem's current revision, the
+        /// revision number it advanced to. The presence of this field indicates
+        /// the revision has advanced.
+        pub revision_made_current: Option<ProblemRevNum>,
         /// `true` if the problem has a current revision, or had one before it
         /// was deleted. We don't create alerts linked to a problem until it's
         /// published.
@@ -1855,11 +1857,11 @@ pub mod fm_rendezvous {
         pub fn new(problem_id: ProblemUuid) -> Self {
             Self {
                 problem_id,
-                record: None,
+                record: ProblemRecord::Unknown,
                 revisions_created: 0,
                 alert_links_created: 0,
                 support_bundle_links_created: 0,
-                revision_made_current: false,
+                revision_made_current: None,
                 published: false,
             }
         }
@@ -1879,10 +1881,13 @@ pub mod fm_rendezvous {
         /// This activation created the problem record.
         Created,
         /// An earlier activation created the problem record.
-        AlreadyExisted,
+        AlreadyCreated,
         /// The problem has been deleted, so we stopped creating records for
         /// it.
         Deleted,
+        /// The state of the problem record is unknown, because an error
+        /// occurred while attempting to create or look it up.
+        Unknown,
     }
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
