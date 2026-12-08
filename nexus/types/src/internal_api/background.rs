@@ -1837,16 +1837,30 @@ pub mod fm_rendezvous {
         /// The current state of the problem record, as determined by the
         /// activation's attempt to create or look it up.
         pub record: ProblemRecord,
+        /// The latest revision of the problem in the sitrep.
+        pub latest_revision: ProblemRevNum,
+        /// The problem's current revision when this activation finished with
+        /// it, or `None` if the problem has been deleted or its state is
+        /// unknown because of an error.
+        ///
+        /// Rendezvous publishes a problem's revisions one at a time, so if
+        /// this is less than `latest_revision`, rendezvous published some, but
+        /// not all, of the problem's revisions, and the reason is in the
+        /// activation's errors.
+        pub current_revision: Option<ProblemRevNum>,
         /// The number of revisions this activation created.
         pub revisions_created: usize,
+        /// The number of revisions this activation made current.
+        pub revisions_made_current: usize,
         /// The number of alert links this activation created.
         pub alert_links_created: usize,
         /// The number of support bundle links this activation created.
         pub support_bundle_links_created: usize,
-        /// If this problem advanced the problem's current revision, the
-        /// revision number it advanced to. The presence of this field indicates
-        /// the revision has advanced.
-        pub revision_made_current: Option<ProblemRevNum>,
+        /// The number of alert and support bundle links in the sitrep that
+        /// are associated with revisions the sitrep doesn't contain.
+        /// Rendezvous doesn't create these links, and reports each of them in
+        /// the activation's errors.
+        pub links_to_missing_revisions: usize,
         /// `true` if the problem has a current revision, or had one before it
         /// was deleted. We don't create alerts linked to a problem until it's
         /// published.
@@ -1858,10 +1872,13 @@ pub mod fm_rendezvous {
             Self {
                 problem_id,
                 record: ProblemRecord::Unknown,
+                latest_revision: ProblemRevNum::ZERO,
+                current_revision: None,
                 revisions_created: 0,
+                revisions_made_current: 0,
                 alert_links_created: 0,
                 support_bundle_links_created: 0,
-                revision_made_current: None,
+                links_to_missing_revisions: 0,
                 published: false,
             }
         }
