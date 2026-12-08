@@ -176,6 +176,8 @@ pub fn functionally_same(base: CpuIdDump, target: CpuIdDump) -> bool {
     true
 }
 
+const CACHE_LINE_SIZE: u32 = 0x40;
+
 // CPU platforms currently describe Milan and Turin, with no specific platform
 // for Dense Turin.
 const VCPU_PER_CCD: u16 = 16;
@@ -902,12 +904,12 @@ pub fn turin_v2(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     leaf.set_dtlb_4k_size(0x60);
     leaf.set_dtlb_4k_associativity(0xff);
 
-    leaf.set_dcache_line_size(0x40);
+    leaf.set_dcache_line_size(CACHE_LINE_SIZE);
     leaf.set_dcache_lines_per_tag(0x01);
     leaf.set_dcache_associativity(0x0c);
     leaf.set_dcache_size(0x30);
 
-    leaf.set_icache_line_size(0x40);
+    leaf.set_icache_line_size(CACHE_LINE_SIZE);
     leaf.set_icache_lines_per_tag(0x01);
     leaf.set_icache_associativity(0x08);
     leaf.set_icache_size(0x20);
@@ -948,7 +950,7 @@ pub fn turin_v2(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     // Set up leaf 8000_0006h ECX
     //
     // This generally the same shape as Milan, but larger.
-    leaf.set_l2cache_line_size(0x40);
+    leaf.set_l2cache_line_size(CACHE_LINE_SIZE);
     leaf.set_l2cache_lines_per_tag(0x1);
     // 8-way associative (encoded as "8 to 15-way"). This was retained from
     // Milan in error, and should have been "8", encoding "16-way" to reflect
@@ -976,7 +978,7 @@ pub fn turin_v2(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         });
     }
     leaf.set_l3cache_size(leaf_edx_l3_size_scaled);
-    leaf.set_l3cache_line_size(0x40);
+    leaf.set_l3cache_line_size(CACHE_LINE_SIZE);
     leaf.set_l3cache_lines_per_tag(0x1);
     // "9" means "Value for all fields should be determined from Fn8000_001D". A
     // Turin V2 did not have a leaf 8000_001D, so arguably this should have been
@@ -1170,7 +1172,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
             cache_phys_partitions: 1,
             // Must be consistent with `set_dcache_line_size` (inherited from
             // `turin_v2`)
-            cache_line_size: 0x40,
+            cache_line_size: CACHE_LINE_SIZE,
         }
         .encode(),
         ecx: CachePropertiesEcx {
@@ -1200,7 +1202,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
             cache_phys_partitions: 1,
             // Must be consistent with `set_icache_line_size` (inherited from
             // `turin_v2`)
-            cache_line_size: 0x40,
+            cache_line_size: CACHE_LINE_SIZE,
         }
         .encode(),
         ecx: CachePropertiesEcx {
@@ -1228,7 +1230,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
             cache_num_ways: 16,
             cache_phys_partitions: 1,
             // In accordance with `set_l2cache_line_size` above.
-            cache_line_size: 64,
+            cache_line_size: CACHE_LINE_SIZE,
         }
         .encode(),
         ecx: CachePropertiesEcx {
@@ -1278,7 +1280,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
             cache_num_ways: VM_L3_NUM_WAYS as u16,
             cache_phys_partitions: 1,
             // In accordance with `set_l3cache_line_size` above.
-            cache_line_size: 64,
+            cache_line_size: CACHE_LINE_SIZE,
         }
         .encode(),
         ecx: CachePropertiesEcx { cache_num_sets: vm_l3_share_sets }.encode(),
