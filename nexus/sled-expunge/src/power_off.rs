@@ -118,8 +118,8 @@ impl PowerOffAttemptDecision {
 /// The sled expunge state machine decision after conducting a rack-wide check.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RackCheckDecision {
-    /// Advance the state machine to the `expunging` state without conducting a
-    /// power-off.
+    /// Advance the state machine to the `expunging` state without recording a
+    /// cubby or powering off the sled.
     ///
     /// This is returned when we know the sled isn't running in any cubby in the
     /// rack.
@@ -160,7 +160,7 @@ impl RackCheckDecision {
             SledExpungeScanPresence::Absent { absence } => {
                 RackCheckDecision::Advance { check_reason, absence }
             }
-            SledExpungeScanPresence::Unidentified { cubbies } => {
+            SledExpungeScanPresence::Unknown { cubbies } => {
                 RackCheckDecision::Wait(
                     SledExpungePowerOffWait::CubbiesUnidentified {
                         check_reason,
@@ -558,7 +558,7 @@ mod tests {
             RackCheckCase {
                 description: "unidentified cubbies wait",
                 check_reason: SledExpungeRackCheckReason::AbsentAtCreation,
-                presence: SledExpungeScanPresence::Unidentified {
+                presence: SledExpungeScanPresence::Unknown {
                     cubbies: cubbies.clone(),
                 },
                 expected: RackCheckDecision::Wait(
@@ -605,7 +605,7 @@ mod tests {
                 description: "a sled not seen in its recorded cubby, with \
                               unidentified cubbies, waits",
                 check_reason: not_seen_in_recorded_cubby.clone(),
-                presence: SledExpungeScanPresence::Unidentified {
+                presence: SledExpungeScanPresence::Unknown {
                     cubbies: cubbies.clone(),
                 },
                 expected: RackCheckDecision::Wait(

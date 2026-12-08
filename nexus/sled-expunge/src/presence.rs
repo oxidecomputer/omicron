@@ -20,21 +20,33 @@ use sled_hardware_types::BaseboardId;
 use std::collections::BTreeSet;
 use std::net::SocketAddrV6;
 
-/// The sled cubbies a scan must account for, either by reading their baseboard
-/// or by counting them as unidentified, for us to ascertain that a sled is not
-/// running in the rack.
+/// The set of cubbies which must be accounted for in order to ascertain that
+/// a sled is not running in the rack.
+///
+/// For each cubby number in `slots_to_read`, a scan will read the sled's
+/// baseboard if possible, or count that cubby as unidentified.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SledExpungeCubbiesToScan {
     /// The cubbies to read.
     slots_to_read: BTreeSet<u16>,
-    /// The cubbies that cannot be identified.
-    unidentifiable: IdOrdMap<SledCubbyIdentityEntry>,
+    /// Sled cubbies where Ignition reports a target that isn't a sled we
+    /// recognize. This indicates one of:
+    ///
+    /// * A newer model of sled than this code is aware of.
+    /// * Some kind of hardware or wiring issue.
+    ///
+    /// This code does not attempt to read such targets and instead counts them
+    /// as unidentified (the sled can't be shown as absent while any of them is
+    /// present).
+    ///
+    /// These cubbies are always disjoint from [`Self::slots_to_read`].
+    not_sleds: IdOrdMap<SledCubbyIdentityEntry>,
 }
 
 impl SledExpungeCubbiesToScan {
     pub fn new(ignition: &IdOrdMap<SpIgnitionInfo>) -> Self {
         let mut slots_to_read = BTreeSet::new();
-        let mut unidentifiable = IdOrdMap::new();
+        let mut not_sleds = IdOrdMap::new();
         for info in ignition {
             let slot = match info.id.typ {
                 SpType::Sled => info.id.slot,
@@ -52,7 +64,7 @@ impl SledExpungeCubbiesToScan {
                         RackScanCubbyUnidentifiedReason::UnexpectedSystemType {
                             system_type: *id,
                         };
-                    unidentifiable
+                    not_sleds
                         .insert_unique(SledCubbyIdentityEntry {
                             slot,
                             identity: SledCubbyIdentity::Unidentified(reason),
@@ -61,15 +73,15 @@ impl SledExpungeCubbiesToScan {
                 }
             }
         }
-        Self { slots_to_read, unidentifiable }
+        Self { slots_to_read, not_sleds }
     }
 
     pub fn slots_to_read(&self) -> &BTreeSet<u16> {
         &self.slots_to_read
     }
 
-    pub fn into_unidentifiable(self) -> IdOrdMap<SledCubbyIdentityEntry> {
-        self.unidentifiable
+    pub fn into_not_sleds(self) -> IdOrdMap<SledCubbyIdentityEntry> {
+        self.not_sleds
     }
 }
 
@@ -135,17 +147,18 @@ pub struct SledPowerReading {
 /// cubbies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SledExpungeScanPresence {
+    /// Our target baseboard was found in this cubby.
     InCubby {
         slot: u16,
         power: SledPowerReading,
         scan_read_failures: IdOrdMap<SledExpungeMgsReadFailure>,
     },
-    Absent {
-        absence: SledExpungeRackAbsence,
-    },
-    Unidentified {
-        cubbies: SledExpungeUnidentifiedCubbies,
-    },
+    /// Every cubby that Ignition shows as powered on was identified, and none
+    /// of them holds our baseboard.
+    Absent { absence: SledExpungeRackAbsence },
+    /// We can't tell whether the sled is present or absent, because some
+    /// cubbies couldn't be identified and our sled could be in one of them.
+    Unknown { cubbies: SledExpungeUnidentifiedCubbies },
 }
 
 impl SledExpungeScanPresence {
@@ -157,7 +170,7 @@ impl SledExpungeScanPresence {
     ///   true even if other cubbies are unidentified, because a baseboard can
     ///   only be in one cubby.)
     /// * Otherwise, if any cubby is unidentified, the sled could be in it, so
-    ///   the result is `Unidentified`.
+    ///   the result is `Unknown`.
     /// * The sled is `Absent` only if every sled cubby that Ignition shows as
     ///   powered on contains some other baseboard.
     pub fn for_scan(
@@ -174,14 +187,18 @@ impl SledExpungeScanPresence {
                     baseboard_id,
                     power,
                     prior_failures: read_failures,
+                } if baseboard_id == target => {
+                    return Self::InCubby {
+                        slot: entry.slot,
+                        power: *power,
+                        scan_read_failures: read_failures.clone(),
+                    };
+                }
+                SledCubbyIdentity::Known {
+                    baseboard_id,
+                    power: _,
+                    prior_failures: read_failures,
                 } => {
-                    if baseboard_id == target {
-                        return Self::InCubby {
-                            slot: entry.slot,
-                            power: *power,
-                            scan_read_failures: read_failures.clone(),
-                        };
-                    }
                     other_baseboards
                         .insert_unique(SledCubbyBaseboard {
                             slot: entry.slot,
@@ -209,7 +226,7 @@ impl SledExpungeScanPresence {
                 },
             }
         } else {
-            Self::Unidentified {
+            Self::Unknown {
                 cubbies: SledExpungeUnidentifiedCubbies::new(unidentified)
                     .expect("checked non-empty above"),
             }
@@ -271,7 +288,7 @@ mod tests {
             SledExpungeCubbiesToScan::new(&list),
             SledExpungeCubbiesToScan {
                 slots_to_read: BTreeSet::from([2, 3]),
-                unidentifiable: id_ord_map! {
+                not_sleds: id_ord_map! {
                     SledCubbyIdentityEntry {
                         slot: 4,
                         identity: SledCubbyIdentity::Unidentified(
@@ -305,7 +322,7 @@ mod tests {
             SledExpungeCubbiesToScan::new(&IdOrdMap::new()),
             SledExpungeCubbiesToScan {
                 slots_to_read: BTreeSet::new(),
-                unidentifiable: IdOrdMap::new(),
+                not_sleds: IdOrdMap::new(),
             },
         );
     }
@@ -475,7 +492,7 @@ mod tests {
                         ),
                     },
                 },
-                SledExpungeScanPresence::Unidentified {
+                SledExpungeScanPresence::Unknown {
                     cubbies: SledExpungeUnidentifiedCubbies::new(id_ord_map! {
                         UnidentifiedCubby { slot: 3, reason: unreachable },
                         UnidentifiedCubby { slot: 4, reason: mgs_failed },

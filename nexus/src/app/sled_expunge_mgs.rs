@@ -69,7 +69,8 @@ impl RackMgs {
     ) -> PowerOffAtSlotOutcome {
         let mut failed_attempts = IdOrdMap::new();
         for mgs in &self.rack.gateways {
-            let result = power_off_through_mgs(log, mgs, target, slot).await;
+            let result =
+                check_identity_and_send_power_off(log, mgs, target, slot).await;
             let failure = match result {
                 // Successfully powered off the sled, we're done here!
                 Ok(kind) => {
@@ -148,7 +149,7 @@ impl RackMgs {
         }
         let mut failed_attempts = IdOrdMap::new();
         for mgs in &self.rack.gateways {
-            match send_ignition_power_off(log, mgs, slot).await {
+            match send_power_off(log, mgs, slot).await {
                 Ok(()) => {
                     return PowerOffAtSlotOutcome::PoweredDown(
                         MgsPowerOffSuccess {
@@ -246,7 +247,7 @@ impl RackMgs {
                 .map(|slot| self.identify_cubby(log, listing_mgs, *slot)),
         )
         .await;
-        let mut identities = to_scan.into_unidentifiable();
+        let mut identities = to_scan.into_not_sleds();
         for entry in identified {
             identities.insert_unique(entry).expect(
                 "SledExpungeCubbiesToScan puts each cubby in one of its \
@@ -328,7 +329,7 @@ impl IdOrdItem for RackMgs {
 ///   power-off or because it was already in A2
 /// * `MgsPowerOffFailure` if the sled was not successfully determined
 ///   to be powered off.
-async fn power_off_through_mgs(
+async fn check_identity_and_send_power_off(
     log: &Logger,
     mgs: &GatewayClient,
     target: &BaseboardId,
@@ -355,7 +356,7 @@ async fn power_off_through_mgs(
     );
     match decision {
         SpReadingDecision::SendPowerOff => {
-            send_ignition_power_off(log, mgs, slot).await?;
+            send_power_off(log, mgs, slot).await?;
             Ok(MgsPowerOffSuccessKind::PoweredOff)
         }
         SpReadingDecision::AlreadyOff => {
@@ -385,7 +386,7 @@ async fn power_off_through_mgs(
 
 /// Requests that the sled in the provided cubby be powered off via Ignition,
 /// logging the result.
-async fn send_ignition_power_off(
+async fn send_power_off(
     log: &Logger,
     mgs: &GatewayClient,
     slot: u16,
