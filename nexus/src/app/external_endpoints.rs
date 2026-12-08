@@ -182,7 +182,8 @@ impl ExternalEndpoints {
                             silo_id,
                             agreement_text: silo_agreement_texts
                                 .get(&silo_id)
-                                .cloned(),
+                                .cloned()
+                                .into(),
                             db_silo,
                             tls_certs: Vec::new(),
                         });
@@ -212,7 +213,8 @@ impl ExternalEndpoints {
                             silo_id,
                             agreement_text: silo_agreement_texts
                                 .get(&silo_id)
-                                .cloned(),
+                                .cloned()
+                                .into(),
                             db_silo,
                             tls_certs: vec![],
                         })
@@ -290,7 +292,25 @@ pub struct ExternalEndpoint {
     tls_certs: Vec<TlsCertificate>,
     /// the agreement text to show on password-based login pages
     #[serde(skip)]
-    agreement_text: Option<String>,
+    agreement_text: AgreementText,
+}
+
+#[derive(PartialEq, Eq)]
+struct AgreementText(Option<String>);
+
+impl std::fmt::Debug for AgreementText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            None => f.write_str("None"),
+            Some(t) => write!(f, "Some(<{} chars>)", t.chars().count()),
+        }
+    }
+}
+
+impl From<Option<String>> for AgreementText {
+    fn from(text: Option<String>) -> Self {
+        AgreementText(text)
+    }
 }
 
 impl ExternalEndpoint {
@@ -299,7 +319,7 @@ impl ExternalEndpoint {
     }
 
     pub fn agreement_text(&self) -> Option<&str> {
-        self.agreement_text.as_deref()
+        self.agreement_text.0.as_deref()
     }
 
     /// Chooses a TLS certificate (chain) to use when handling connections to
