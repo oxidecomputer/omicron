@@ -79,6 +79,10 @@ pub enum RackCubbyScan {
     /// We successfully obtained the list of Ignition targets from MGS.
     Scanned {
         mgs: SocketAddrV6,
+        /// Information about MGS instances that failed to return the Ignition
+        /// list before the MGS at `mgs` successfully returned it.
+        ///
+        /// These failures are scoped to the whole rack.
         prior_failures: IdOrdMap<SledExpungeMgsFailure>,
         identities: IdOrdMap<SledCubbyIdentityEntry>,
     },
@@ -111,6 +115,10 @@ pub enum SledCubbyIdentity {
     Known {
         baseboard_id: BaseboardId,
         power: SledPowerReading,
+        /// Information about MGS instances that we failed to read the SP via
+        /// before the MGS at `power.mgs` was successful.
+        ///
+        /// These failures are scoped to this sled.
         prior_failures: IdOrdMap<SledExpungeMgsReadFailure>,
     },
     Unidentified(RackScanCubbyUnidentifiedReason),
