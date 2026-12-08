@@ -1130,10 +1130,10 @@ mod test {
     use nexus_db_schema::schema::rendezvous_support_bundle_created::dsl as marker_dsl;
 
     use crate::db::datastore::test::bp_insert_and_make_target;
-    use crate::db::datastore::test_utils::problem;
     use crate::db::pagination::Paginator;
     use crate::db::pub_test_utils::TestDatabase;
     use crate::db::pub_test_utils::helpers::sled_upsert_expect_written;
+    use crate::db::pub_test_utils::problem;
     use crate::db::raw_query_builder::expectorate_query_contents;
     use nexus_db_model::SledBaseboard;
     use nexus_db_model::SledCpuFamily;
@@ -3089,26 +3089,6 @@ mod test {
         .await;
     }
 
-    /// Counts every `problem_support_bundle` record for the problem `id`.
-    ///
-    /// Unlike [`list_attached_support_bundles`], this does not go through the
-    /// problem record, so it also counts records that would be orphaned if the
-    /// problem were deleted.
-    async fn count_support_bundle_attachments(
-        datastore: &DataStore,
-        id: ProblemUuid,
-    ) -> i64 {
-        use nexus_db_schema::schema::problem_support_bundle::dsl as problem_bundle_dsl;
-
-        let conn = datastore.pool_connection_for_tests().await.unwrap();
-        problem_bundle_dsl::problem_support_bundle
-            .filter(problem_bundle_dsl::problem_id.eq(id.into_untyped_uuid()))
-            .count()
-            .get_result_async(&*conn)
-            .await
-            .expect("counting support bundle attachments should succeed")
-    }
-
     /// Support bundles cannot be attached to a problem that was never created,
     /// has been soft-deleted, or has been hard-deleted.
     #[tokio::test]
@@ -3149,7 +3129,8 @@ mod test {
              with not-found, got {result:?}"
         );
         assert_eq!(
-            count_support_bundle_attachments(datastore, missing_id).await,
+            problem::count_support_bundle_attachments(datastore, missing_id)
+                .await,
             0
         );
 
@@ -3185,8 +3166,11 @@ mod test {
              with not-found, got {result:?}"
         );
         assert_eq!(
-            count_support_bundle_attachments(datastore, soft_deleted.id())
-                .await,
+            problem::count_support_bundle_attachments(
+                datastore,
+                soft_deleted.id()
+            )
+            .await,
             1,
             "only the attachment from before the problem was deleted should \
              exist",
@@ -3209,8 +3193,11 @@ mod test {
              with not-found, got {result:?}"
         );
         assert_eq!(
-            count_support_bundle_attachments(datastore, hard_deleted.id())
-                .await,
+            problem::count_support_bundle_attachments(
+                datastore,
+                hard_deleted.id()
+            )
+            .await,
             0
         );
 

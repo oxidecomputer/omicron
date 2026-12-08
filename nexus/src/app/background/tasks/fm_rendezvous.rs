@@ -1235,6 +1235,7 @@ mod tests {
     use nexus_db_queries::db;
     use nexus_db_queries::db::pub_test_utils::TestDatabase;
     use nexus_db_queries::db::pub_test_utils::helpers::sled_upsert_expect_written;
+    use nexus_db_queries::db::pub_test_utils::problem as helpers;
     use nexus_db_schema::schema::alert::dsl as alert_dsl;
     use nexus_types::alert::AlertClass;
     use nexus_types::fm;
@@ -3120,38 +3121,11 @@ mod tests {
         dbg!(task.actually_activate(opctx).await)
     }
 
-    /// Loads a problem's record, including if it has been deleted.
-    async fn load_problem(
-        datastore: &DataStore,
-        id: ProblemUuid,
-    ) -> db::model::Problem {
-        use nexus_db_schema::schema::problem::dsl;
-        let conn = datastore.pool_connection_for_tests().await.unwrap();
-        dsl::problem
-            .filter(dsl::id.eq(id.into_untyped_uuid()))
-            .select(db::model::Problem::as_select())
-            .first_async(&*conn)
-            .await
-            .expect("problem should exist")
-    }
-
     /// Counts a problem's revision records.
     async fn count_revisions(datastore: &DataStore, id: ProblemUuid) -> i64 {
         use nexus_db_schema::schema::problem_revision::dsl;
         let conn = datastore.pool_connection_for_tests().await.unwrap();
         dsl::problem_revision
-            .filter(dsl::problem_id.eq(id.into_untyped_uuid()))
-            .count()
-            .get_result_async(&*conn)
-            .await
-            .unwrap()
-    }
-
-    /// Counts a problem's alert link records.
-    async fn count_alert_links(datastore: &DataStore, id: ProblemUuid) -> i64 {
-        use nexus_db_schema::schema::problem_alert::dsl;
-        let conn = datastore.pool_connection_for_tests().await.unwrap();
-        dsl::problem_alert
             .filter(dsl::problem_id.eq(id.into_untyped_uuid()))
             .count()
             .get_result_async(&*conn)
@@ -3239,7 +3213,9 @@ mod tests {
             }
         );
         assert_eq!(
-            load_problem(&datastore, problem_id).await.current_revision(),
+            helpers::load_problem(&datastore, problem_id)
+                .await
+                .current_revision(),
             ProblemRevNum::from_u32(1),
         );
         // We created the problem before we started creating alerts, so we
@@ -3292,7 +3268,9 @@ mod tests {
             }
         );
         assert_eq!(
-            load_problem(&datastore, problem_id).await.current_revision(),
+            helpers::load_problem(&datastore, problem_id)
+                .await
+                .current_revision(),
             ProblemRevNum::from_u32(2),
         );
         assert_eq!(count_revisions(&datastore, problem_id).await, 2);
@@ -3526,7 +3504,9 @@ mod tests {
             }
         );
         assert_eq!(
-            load_problem(&datastore, problem_id).await.current_revision(),
+            helpers::load_problem(&datastore, problem_id)
+                .await
+                .current_revision(),
             ProblemRevNum::ZERO,
         );
 
@@ -3598,16 +3578,15 @@ mod tests {
         );
 
         // The (resolved) problem is deleted.
-        {
-            use nexus_db_schema::schema::problem::dsl;
-            let conn = datastore.pool_connection_for_tests().await.unwrap();
-            diesel::update(dsl::problem)
-                .filter(dsl::id.eq(problem_id.into_untyped_uuid()))
-                .set(dsl::time_deleted.eq(Utc::now()))
-                .execute_async(&*conn)
-                .await
-                .unwrap();
-        }
+        helpers::soft_delete(
+            datastore,
+            &authz::Problem::new(
+                authz::FLEET,
+                problem_id,
+                LookupType::by_id(problem_id),
+            ),
+        )
+        .await;
 
         // A later sitrep still carries the problem, now with an additional
         // revision and a linked alert.
@@ -3658,7 +3637,10 @@ mod tests {
         );
         // No records were created for the deleted problem.
         assert_eq!(count_revisions(&datastore, problem_id).await, 1);
-        assert_eq!(count_alert_links(&datastore, problem_id).await, 0);
+        assert_eq!(
+            helpers::count_alert_attachments(&datastore, problem_id).await,
+            0
+        );
         // We treat a deleted problem as published, so we should have created
         // the linked alert.
         let alerts = executed(&status.alerts);
@@ -3759,11 +3741,16 @@ mod tests {
             }),
         );
         assert_eq!(
-            load_problem(&datastore, problem_id).await.current_revision(),
+            helpers::load_problem(&datastore, problem_id)
+                .await
+                .current_revision(),
             ProblemRevNum::from_u32(3),
         );
         assert_eq!(count_revisions(&datastore, problem_id).await, 3);
-        assert_eq!(count_alert_links(&datastore, problem_id).await, 2);
+        assert_eq!(
+            helpers::count_alert_attachments(&datastore, problem_id).await,
+            2
+        );
 
         db.terminate().await;
         logctx.cleanup_successful();
@@ -3804,7 +3791,9 @@ mod tests {
         activate_with(&mut task, opctx, datastore, &sitrep_tx, sitrep1, 1)
             .await;
         assert_eq!(
-            load_problem(&datastore, problem_id).await.current_revision(),
+            helpers::load_problem(&datastore, problem_id)
+                .await
+                .current_revision(),
             ProblemRevNum::from_u32(2),
         );
 
@@ -3930,7 +3919,10 @@ mod tests {
                 published: true,
             }),
         );
-        assert_eq!(count_alert_links(&datastore, problem_id).await, 1);
+        assert_eq!(
+            helpers::count_alert_attachments(&datastore, problem_id).await,
+            1
+        );
 
         db.terminate().await;
         logctx.cleanup_successful();

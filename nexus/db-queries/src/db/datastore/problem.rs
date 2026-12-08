@@ -699,13 +699,14 @@ where
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::db::datastore::test_utils::problem::create_with_revisions;
-    use crate::db::datastore::test_utils::problem::hard_delete;
-    use crate::db::datastore::test_utils::problem::insert_current_sitrep;
-    use crate::db::datastore::test_utils::problem::make_revision;
-    use crate::db::datastore::test_utils::problem::rev;
-    use crate::db::datastore::test_utils::problem::soft_delete;
     use crate::db::pub_test_utils::TestDatabase;
+    use crate::db::pub_test_utils::problem::create_with_revisions;
+    use crate::db::pub_test_utils::problem::hard_delete;
+    use crate::db::pub_test_utils::problem::insert_current_sitrep;
+    use crate::db::pub_test_utils::problem::load_problem;
+    use crate::db::pub_test_utils::problem::make_revision;
+    use crate::db::pub_test_utils::problem::rev;
+    use crate::db::pub_test_utils::problem::soft_delete;
     use crate::db::raw_query_builder::expectorate_query_contents;
     use assert_matches::assert_matches;
     use dropshot::PaginationOrder;
@@ -733,21 +734,6 @@ mod test {
             .optional()
             .expect("loading the creation marker should succeed")
             .map(|marker| marker.created_at_generation())
-    }
-
-    /// Loads the `problem` record, including if it is deleted or still at
-    /// revision zero.
-    async fn load_problem(
-        datastore: &DataStore,
-        authz_problem: &authz::Problem,
-    ) -> Problem {
-        let conn = datastore.pool_connection_for_tests().await.unwrap();
-        problem_dsl::problem
-            .filter(problem_dsl::id.eq(authz_problem.id().into_untyped_uuid()))
-            .select(Problem::as_select())
-            .get_result_async(&*conn)
-            .await
-            .expect("problem record should exist")
     }
 
     /// Looks up a problem and fetches a view of it at its current revision,
@@ -1036,7 +1022,7 @@ mod test {
                      idempotently",
                 );
             assert_eq!(outcome, SetCurrentRevisionOutcome::AlreadyCurrent);
-            let problem = load_problem(datastore, &authz_problem).await;
+            let problem = load_problem(datastore, authz_problem.id()).await;
             assert_eq!(problem.current_revision(), number);
             assert_eq!(
                 problem.identity.time_modified, revision.time_created,
@@ -1078,7 +1064,7 @@ mod test {
             SetCurrentRevisionOutcome::Superseded { current_revision: rev(2) }
         );
 
-        let problem = load_problem(datastore, &authz_problem).await;
+        let problem = load_problem(datastore, authz_problem.id()).await;
         assert_eq!(problem.current_revision().as_u64(), 2);
         assert_eq!(problem.identity.time_modified, revisions[1].time_created);
 
@@ -1105,7 +1091,7 @@ mod test {
             .expect_err("making a missing revision current should fail");
         assert_matches!(err, Error::InternalError { .. });
 
-        let problem = load_problem(datastore, &authz_problem).await;
+        let problem = load_problem(datastore, authz_problem.id()).await;
         assert_eq!(problem.current_revision(), ProblemRevNum::ZERO);
 
         db.terminate().await;
@@ -1157,7 +1143,7 @@ mod test {
             .expect_err("updating a deleted problem should fail");
         assert_matches!(err, Error::ObjectNotFound { .. });
         assert_eq!(
-            load_problem(datastore, &authz_problem,)
+            load_problem(datastore, authz_problem.id())
                 .await
                 .current_revision()
                 .as_u64(),
@@ -1317,7 +1303,7 @@ mod test {
             result.expect("making a revision current should succeed");
         }
 
-        let problem = load_problem(datastore, &authz_problem).await;
+        let problem = load_problem(datastore, authz_problem.id()).await;
         assert_eq!(
             problem.current_revision(),
             ProblemRevNum::from_u32(REVISIONS)
