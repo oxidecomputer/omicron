@@ -4859,9 +4859,7 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
             if problem.published {
                 problems_published += 1;
             }
-            if problem.revision_made_current.is_some() {
-                revisions_made_current += 1;
-            }
+            revisions_made_current += problem.revisions_made_current;
             revisions_created += problem.revisions_created;
             alert_links_created += problem.alert_links_created;
             support_bundle_links_created +=
@@ -5109,25 +5107,32 @@ fn print_problem_rendezvous_status(status: &fm_rendezvous::ProblemStatus) {
     let fm_rendezvous::ProblemStatus {
         problem_id,
         record,
+        latest_revision,
+        current_revision,
         revisions_created,
+        revisions_made_current,
         alert_links_created,
         support_bundle_links_created,
-        revision_made_current,
+        links_to_missing_revisions,
         published,
     } = status;
     const RECORD: &str = "problem record:";
     const PUBLISHED: &str = "published:";
-    const MADE_CURRENT: &str = "revision made current:";
+    const CURRENT: &str = "current revision:";
     const REVISIONS: &str = "revisions created:";
+    const MADE_CURRENT: &str = "revisions made current:";
     const ALERT_LINKS: &str = "alert links created:";
     const BUNDLE_LINKS: &str = "support bundle links created:";
+    const MISSING_REVISIONS: &str = "links to missing revisions:";
     const WIDTH: usize = const_max_len(&[
         RECORD,
         PUBLISHED,
-        MADE_CURRENT,
+        CURRENT,
         REVISIONS,
+        MADE_CURRENT,
         ALERT_LINKS,
         BUNDLE_LINKS,
+        MISSING_REVISIONS,
     ]) + 1;
     const NUM_WIDTH: usize = 4;
     let record = match record {
@@ -5136,19 +5141,31 @@ fn print_problem_rendezvous_status(status: &fm_rendezvous::ProblemStatus) {
         fm_rendezvous::ProblemRecord::Deleted => "deleted",
         fm_rendezvous::ProblemRecord::Unknown => "unknown (see errors)",
     };
-    let revision_made_current = match revision_made_current {
-        Some(revision) => revision.to_string(),
-        None => String::from("none"),
+    // If the problem's current revision is behind the latest revision in the
+    // sitrep, we didn't finish publishing it, so warn about that.
+    let (current_icon, current) = match current_revision {
+        Some(current) => (
+            if current < latest_revision { ERRICON } else { "   " },
+            format!("{current} of {latest_revision}"),
+        ),
+        None => ("   ", format!("unknown (latest: {latest_revision})")),
     };
     let published_icon = if *published { "   " } else { ERRICON };
     println!("      problem {problem_id}:");
     println!("        {RECORD:<WIDTH$}{record}");
     println!("{published_icon}     {PUBLISHED:<WIDTH$}{published}");
-    println!("        {MADE_CURRENT:<WIDTH$}{revision_made_current}",);
+    println!("{current_icon}     {CURRENT:<WIDTH$}{current}");
     println!("        {REVISIONS:<WIDTH$}{revisions_created:>NUM_WIDTH$}");
+    println!(
+        "        {MADE_CURRENT:<WIDTH$}{revisions_made_current:>NUM_WIDTH$}"
+    );
     println!("        {ALERT_LINKS:<WIDTH$}{alert_links_created:>NUM_WIDTH$}");
     println!(
         "        {BUNDLE_LINKS:<WIDTH$}{support_bundle_links_created:>NUM_WIDTH$}"
+    );
+    println!(
+        "{}     {MISSING_REVISIONS:<WIDTH$}{links_to_missing_revisions:>NUM_WIDTH$}",
+        warn_if_nonzero(*links_to_missing_revisions),
     );
 }
 
