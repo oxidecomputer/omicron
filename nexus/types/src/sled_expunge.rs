@@ -25,6 +25,7 @@ use serde::Serialize;
 use sled_hardware_types::BaseboardId;
 use std::fmt;
 use std::net::SocketAddrV6;
+use std::num::NonZeroUsize;
 use trust_quorum_types::membership::TRUST_QUORUM_MIN_MEMBERS;
 use trust_quorum_types::types::Epoch;
 
@@ -865,9 +866,9 @@ impl SledExpungeUnidentifiedCubbies {
     }
 
     /// Returns the number of cubbies in the set.
-    #[expect(clippy::len_without_is_empty)]
-    pub fn len(&self) -> usize {
-        self.0.len()
+    pub fn len(&self) -> NonZeroUsize {
+        NonZeroUsize::new(self.0.len())
+            .expect("the set is non-empty by construction")
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &UnidentifiedCubby> {

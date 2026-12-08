@@ -3485,7 +3485,11 @@ impl fmt::Display for CubbyProvenanceDisplay<'_> {
             SledExpungeCubbyProvenance::FoundAfterAbsent {
                 scan_read_failures: _,
             } => {
-                write!(f, "cubby {slot} (found after being absent at creation)")
+                write!(
+                    f,
+                    "cubby {slot} (found after being absent when the request \
+                     was created)"
+                )
             }
         }
     }
@@ -3518,7 +3522,7 @@ impl fmt::Display for RackCheckReasonDisplay<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.check_reason {
             SledExpungeRackCheckReason::AbsentAtCreation => {
-                write!(f, "absent at creation")
+                write!(f, "absent when the expunge request was created")
             }
         }
     }
@@ -4729,19 +4733,35 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
     fn print_op<T>(
         name: impl std::fmt::Display,
         op: &fm_rendezvous::OpStatus<T>,
-        print_details: impl Fn(&T),
+        print_details: impl Fn(&T, &[String]),
     ) {
         println!("    {name}:");
-        match op.result {
-            fm_rendezvous::OpResult::Skipped => {
-                println!("(i)   note: this operation was not executed")
+        let op = match op {
+            fm_rendezvous::OpStatus::Skipped => {
+                println!("(i)   note: this operation was not executed");
+                return;
             }
-            fm_rendezvous::OpResult::Executed { start, end } => {
-                print_start_end_time(start, end, 6);
+            fm_rendezvous::OpStatus::Executed(op) => op,
+        };
+        let fm_rendezvous::ExecutedOpStatus {
+            start,
+            end,
+            result,
+            details,
+            errors,
+        } = op;
+        print_start_end_time(*start, *end, 6);
+        match result {
+            fm_rendezvous::OpResult::Completed => {}
+            fm_rendezvous::OpResult::StaleSitrep => {
+                println!(
+                    "(i)   note: this task stopped mid-execution, as the \
+                     sitrep it was executing is out of date."
+                );
             }
         }
 
-        print_details(&op.details)
+        print_details(details, errors)
     }
 
     let FmRendezvousStatus {
@@ -4777,13 +4797,12 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
              current_sitrep_alerts_requested,
              alerts_created,
              alerts_already_existed,
-             stale_sitrep,
-             errors,
-         }| {
+         },
+         errors| {
             const REQUESTED: &str = "alerts requested:";
             const REQUESTED_THIS_SITREP: &str = "  requested in this sitrep:";
             const CREATED: &str = "  created in this activation:";
-            const ALREADY_EXISTED: &str = "  already existed:";
+            const ALREADY_EXISTED: &str = "  already created:";
             const ERRORS: &str = "  errors:";
             const WIDTH: usize = const_max_len(&[
                 REQUESTED,
@@ -4793,9 +4812,6 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
                 ERRORS,
             ]) + 1;
             pub const NUM_WIDTH: usize = 4;
-            if *stale_sitrep {
-                println!("{ERRICON}   sitrep was stale");
-            }
             println!(
                 "      {REQUESTED:<WIDTH$}{total_alerts_requested:>NUM_WIDTH$}"
             );
@@ -4825,13 +4841,12 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
              current_sitrep_bundles_requested,
              bundles_created,
              bundles_already_existed,
-             stale_sitrep,
-             errors,
-         }| {
+         },
+         errors| {
             const REQUESTED: &str = "support bundles requested:";
             const REQUESTED_THIS_SITREP: &str = "  requested in this sitrep:";
             const CREATED: &str = "  created in this activation:";
-            const ALREADY_EXISTED: &str = "  already existed:";
+            const ALREADY_EXISTED: &str = "  already created:";
             const ERRORS: &str = "  errors:";
             const WIDTH: usize = const_max_len(&[
                 REQUESTED,
@@ -4841,9 +4856,6 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
                 ERRORS,
             ]) + 1;
             pub const NUM_WIDTH: usize = 4;
-            if *stale_sitrep {
-                println!("{ERRICON}   sitrep was stale");
-            }
             println!(
                 "      {REQUESTED:<WIDTH$}{total_bundles_requested:>NUM_WIDTH$}"
             );
@@ -4874,8 +4886,8 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
              total_ereports_in_sitrep,
              ereports_not_marked_in_sitrep,
              ereports_marked_seen,
-             errors,
-         }| {
+         },
+         errors| {
             const IN_SITREP: &str = "total ereports in sitrep:";
             const NOT_ALREADY_MARKED: &str =
                 "not marked when the sitrep was loaded:";
@@ -4946,9 +4958,11 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
     );
 }
 
-fn print_marker_gc_details(status: &fm_rendezvous::MarkerGcStatus) {
-    let fm_rendezvous::MarkerGcStatus { rows_deleted, batches, errors } =
-        status;
+fn print_marker_gc_details(
+    status: &fm_rendezvous::MarkerGcStatus,
+    errors: &[String],
+) {
+    let fm_rendezvous::MarkerGcStatus { rows_deleted, batches } = status;
     const ROWS_DELETED: &str = "rows deleted:";
     const BATCHES: &str = "batches:";
     const ERRORS: &str = "errors:";

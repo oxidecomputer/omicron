@@ -58,8 +58,8 @@ pub enum RackCheckDecision {
     /// Advance the state machine to the `expunging` state without conducting a
     /// power-off.
     ///
-    /// This is returned when we positively know the sled isn't running in any
-    /// cubby in the rack.
+    /// This is returned when we know the sled isn't running in any cubby in the
+    /// rack.
     Advance {
         check_reason: SledExpungeRackCheckReason,
         absence: SledExpungeRackAbsence,

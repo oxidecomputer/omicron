@@ -6,6 +6,7 @@
 
 use super::DataStore;
 use super::RunnableQuery;
+use super::problem::InsertProblemChild;
 use crate::authz;
 use crate::context::OpContext;
 use crate::db::model::ProblemSupportBundle;
@@ -33,7 +34,6 @@ use nexus_types::deployment::BlueprintExpungedZoneAccessReason;
 use nexus_types::fm::problem::SupportBundleLink;
 use nexus_types::support_bundle::BundleData;
 use nexus_types::support_bundle::BundleDataSelection;
-use omicron_common::api::external;
 use omicron_common::api::external::CreateResult;
 use omicron_common::api::external::DataPageParams;
 use omicron_common::api::external::Error;
@@ -90,32 +90,25 @@ pub struct SupportBundleCreateParams<'a> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum FmSupportBundleCreateError {
-    /// No free debug dataset was available to hold the bundle.
-    #[error("insufficient capacity to allocate a support bundle")]
-    TooManyBundles,
-    /// A bundle with this id was already created by an earlier rendezvous
-    /// activation; the `rendezvous_support_bundle_created` marker
-    /// short-circuited the insert.
-    #[error(
-        "support bundle was already created by a previous rendezvous activation"
-    )]
-    AlreadyCreated,
-    /// The sitrep being executed is stale: its `support_bundle_generation` is
-    /// behind the current sitrep in the database, so no bundle was created.
-    #[error("cannot create support bundle for a stale sitrep")]
-    StaleSitrep,
-    /// An error occurred while accessing the database.
-    #[error(transparent)]
-    Other(#[from] Error),
-}
-
-#[derive(Debug, thiserror::Error)]
 enum CreateError {
     #[error("insufficient capacity to allocate a support bundle")]
     TooManyBundles,
     #[error(transparent)]
     Database(#[from] diesel::result::Error),
+}
+
+impl From<CreateError> for Error {
+    fn from(e: CreateError) -> Self {
+        match e {
+            CreateError::TooManyBundles => Error::insufficient_capacity(
+                CANNOT_ALLOCATE_ERR_MSG,
+                "Support Bundle storage exhausted",
+            ),
+            CreateError::Database(e) => {
+                public_error_from_diesel(e, ErrorHandler::Server)
+            }
+        }
+    }
 }
 
 impl DataStore {
@@ -170,17 +163,7 @@ impl DataStore {
             },
         )
         .await
-        .map_err(|e| match e {
-            CreateError::TooManyBundles => {
-                external::Error::insufficient_capacity(
-                    CANNOT_ALLOCATE_ERR_MSG,
-                    "Support Bundle storage exhausted",
-                )
-            }
-            CreateError::Database(e) => {
-                public_error_from_diesel(e, ErrorHandler::Server)
-            }
-        })
+        .map_err(Error::from)
     }
 
     /// Creates a new support bundle (fault management rendezvous version)
@@ -205,19 +188,19 @@ impl DataStore {
     ///
     /// Finds a free debug dataset, creates a `SupportBundle` in `Collecting`
     /// state, and inserts it. If no free dataset is available, returns
-    /// [`FmSupportBundleCreateError::TooManyBundles`].
+    /// [`Error::insufficient_capacity`].
     ///
     /// # Arguments
     ///
     /// - `id`: The ID of the requested support bundle. If a support bundle with
-    ///   this ID already exists, this function returns
-    ///   [`FmSupportBundleCreateError::AlreadyCreated`].
+    ///   this ID was already created, this function returns
+    ///   [`SitrepGuardedInsertOutcome::AlreadyCreated`].
     /// - `case_id`: FM case that requested this bundle.
     /// - `expected_generation`: Generation counter the FM rendezvous task
     ///   expects to see in the latest sitrep's `support_bundle_generation`
     ///   column. If the generation of the current sitrep in the database has
     ///   advanced past this generation, this function returns
-    ///   [`FmSupportBundleCreateError::StaleSitrep`], and the support bundle
+    ///   [`SitrepGuardedInsertOutcome::StaleSitrep`], and the support bundle
     ///   is not created.
     pub async fn fm_rendezvous_support_bundle_create(
         &self,
@@ -226,10 +209,15 @@ impl DataStore {
         case_id: CaseUuid,
         expected_generation: SitrepSupportBundleGeneration,
         params: SupportBundleCreateParams<'_>,
-    ) -> Result<SupportBundle, FmSupportBundleCreateError> {
+    ) -> CreateResult<SitrepGuardedInsertOutcome<SupportBundle>> {
         opctx.authorize(authz::Action::Modify, &authz::FLEET).await?;
         let conn = self.pool_connection_authorized(opctx).await?;
-        let err = OptionalError::new();
+        // If the guarded insert doesn't create the bundle, we roll back the
+        // transaction, so that we don't create data selection rows if the
+        // bundle was created already or the sitrep was stale. In order to abort
+        // the transaction, we stuff the `SitrepGuardedInsertOutcome` in here,
+        // and return it once the transaction has been rolled back.
+        let not_created = OptionalError::new();
         let SupportBundleCreateParams {
             reason,
             nexus_id,
@@ -237,7 +225,7 @@ impl DataStore {
             data_selection,
         } = params;
         self.support_bundle_create_impl(&conn, data_selection, {
-            let err = err.clone();
+            let not_created = not_created.clone();
             let user_comment = user_comment.clone();
             let reason = reason.to_string();
             move |dataset, conn| {
@@ -264,30 +252,20 @@ impl DataStore {
                     );
                     match guarded.execute_async(&conn).await? {
                         SitrepGuardedInsertOutcome::Created(row) => Ok(row),
-                        SitrepGuardedInsertOutcome::AlreadyExists => Err(err
-                            .bail(FmSupportBundleCreateError::AlreadyCreated)),
-                        SitrepGuardedInsertOutcome::StaleSitrep => {
-                            Err(err
-                                .bail(FmSupportBundleCreateError::StaleSitrep))
-                        }
+                        outcome => Err(not_created.bail(outcome)),
                     }
                 })
             }
         })
         .await
-        .map_err(|e| {
-            if let Some(err) = err.take() {
-                return err;
-            };
-            match e {
-                CreateError::TooManyBundles => {
-                    FmSupportBundleCreateError::TooManyBundles
-                }
-                CreateError::Database(err) => {
-                    let err =
-                        public_error_from_diesel(err, ErrorHandler::Server);
-                    FmSupportBundleCreateError::Other(err)
-                }
+        .map(SitrepGuardedInsertOutcome::Created)
+        .or_else(|e| {
+            // If we aborted the transaction because the bundle was already
+            // created or the sitrep was stale, turn that into an `Ok` outcome.
+            // Otherwise, the bundle creation failed.
+            match not_created.take() {
+                Some(outcome) => Ok(outcome),
+                None => Err(e.into()),
             }
         })
     }
@@ -552,6 +530,15 @@ impl DataStore {
     /// support bundle is never created, its attachment record remains, but is
     /// never visible.
     ///
+    /// # Errors
+    ///
+    /// Returns a not-found error for `authz_problem` if the problem does not
+    /// exist or has been soft-deleted. If this is the case, no support bundles are
+    /// attached.
+    ///
+    /// If `links` is empty, this method returns `Ok(0)` without checking for
+    /// the problem's existence.
+    ///
     /// [`SitrepProblem::support_bundles`]: nexus_types::fm::problem::SitrepProblem::support_bundles
     pub async fn problem_attach_support_bundles(
         &self,
@@ -559,8 +546,6 @@ impl DataStore {
         authz_problem: &authz::Problem,
         links: impl IntoIterator<Item = &'_ SupportBundleLink>,
     ) -> CreateResult<usize> {
-        use nexus_db_schema::schema::problem_support_bundle::dsl as problem_bundle_dsl;
-
         opctx.authorize(authz::Action::Modify, authz_problem).await?;
         let problem_id = authz_problem.id();
         let records = links
@@ -572,16 +557,38 @@ impl DataStore {
         }
 
         let conn = self.pool_connection_authorized(opctx).await?;
-        diesel::insert_into(problem_bundle_dsl::problem_support_bundle)
-            .values(records)
-            .on_conflict((
-                problem_bundle_dsl::problem_id,
-                problem_bundle_dsl::support_bundle_id,
-            ))
-            .do_nothing()
-            .execute_async(&*conn)
+        Self::problem_attach_support_bundles_query(authz_problem, records)
+            .execute_async(&conn)
             .await
-            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
+    }
+
+    /// Returns the query run by [`Self::problem_attach_support_bundles`],
+    /// which inserts `records` if and only if the problem exists and has not
+    /// been soft-deleted. See [`InsertProblemChild`] for details.
+    ///
+    /// Every record in `records` must be for `authz_problem`, which
+    /// `problem_attach_support_bundles` ensures by construction.
+    ///
+    /// The SQL generated by this query is output to
+    /// `tests/output/problem_attach_support_bundles.sql`.
+    fn problem_attach_support_bundles_query(
+        authz_problem: &authz::Problem,
+        records: Vec<ProblemSupportBundle>,
+    ) -> InsertProblemChild<
+        impl diesel::query_builder::QueryFragment<diesel::pg::Pg> + Send + 'static,
+    > {
+        use nexus_db_schema::schema::problem_support_bundle::dsl as problem_bundle_dsl;
+
+        let insert =
+            diesel::insert_into(problem_bundle_dsl::problem_support_bundle)
+                .values(records)
+                .on_conflict((
+                    problem_bundle_dsl::problem_id,
+                    problem_bundle_dsl::support_bundle_id,
+                ))
+                .do_nothing()
+                .returning(problem_bundle_dsl::support_bundle_id);
+        InsertProblemChild::new(authz_problem, insert)
     }
 
     /// Lists one page of support bundles in a particular state, assigned to
@@ -1127,6 +1134,7 @@ mod test {
     use crate::db::pagination::Paginator;
     use crate::db::pub_test_utils::TestDatabase;
     use crate::db::pub_test_utils::helpers::sled_upsert_expect_written;
+    use crate::db::raw_query_builder::expectorate_query_contents;
     use nexus_db_model::SledBaseboard;
     use nexus_db_model::SledCpuFamily;
     use nexus_db_model::SledSystemHardware;
@@ -2549,7 +2557,7 @@ mod test {
         let bundle_id = SupportBundleUuid::new_v4();
         let case_id = CaseUuid::new_v4();
         let nexus_id = OmicronZoneUuid::new_v4();
-        let bundle = datastore
+        let outcome = datastore
             .fm_rendezvous_support_bundle_create(
                 &opctx,
                 bundle_id,
@@ -2566,6 +2574,10 @@ mod test {
             .expect(
                 "fm_rendezvous_support_bundle_create happy path should succeed",
             );
+        let SitrepGuardedInsertOutcome::Created(bundle) = outcome else {
+            panic!("expected the bundle to be created, got {outcome:?}");
+        };
+
         assert_eq!(SupportBundleUuid::from(bundle.id), bundle_id);
         assert_eq!(bundle.fm_case_id, Some(case_id.into()));
         assert_eq!(bundle.state, SupportBundleState::Collecting);
@@ -2643,8 +2655,8 @@ mod test {
             )
             .await;
         assert!(
-            matches!(result, Err(FmSupportBundleCreateError::AlreadyCreated)),
-            "expected Err(AlreadyCreated), got {result:?}"
+            matches!(result, Ok(SitrepGuardedInsertOutcome::AlreadyCreated)),
+            "expected Ok(AlreadyCreated), got {result:?}"
         );
 
         // No marker may have been written: the `new_marker` CTE is gated by
@@ -2697,8 +2709,8 @@ mod test {
             )
             .await;
         assert!(
-            matches!(result, Err(FmSupportBundleCreateError::StaleSitrep)),
-            "expected Err(StaleSitrep), got {result:?}"
+            matches!(result, Ok(SitrepGuardedInsertOutcome::StaleSitrep)),
+            "expected Ok(StaleSitrep), got {result:?}"
         );
 
         db.terminate().await;
@@ -3045,6 +3057,161 @@ mod test {
             BTreeSet::from([first, second]),
             "re-attaching a support bundle at a different revision should not \
              modify the existing attachment",
+        );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    #[tokio::test]
+    async fn expectorate_problem_attach_support_bundles() {
+        let problem_id: ProblemUuid =
+            "e2c7ba5e-2b1d-4c62-9d0b-6a2f8f4c1e01".parse().unwrap();
+        let bundle_id: SupportBundleUuid =
+            "6f1f3c1e-8d2a-4b7e-9c55-2a4e0d9b8f03".parse().unwrap();
+        let authz_problem = authz::Problem::new(
+            authz::FLEET,
+            problem_id,
+            LookupType::by_id(problem_id),
+        );
+        let records = vec![ProblemSupportBundle::from_sitrep(
+            problem_id,
+            &problem_link_request(bundle_id, 1),
+        )];
+        let query = DataStore::problem_attach_support_bundles_query(
+            &authz_problem,
+            records,
+        );
+        expectorate_query_contents(
+            &query,
+            "tests/output/problem_attach_support_bundles.sql",
+        )
+        .await;
+    }
+
+    /// Counts every `problem_support_bundle` record for the problem `id`.
+    ///
+    /// Unlike [`list_attached_support_bundles`], this does not go through the
+    /// problem record, so it also counts records that would be orphaned if the
+    /// problem were deleted.
+    async fn count_support_bundle_attachments(
+        datastore: &DataStore,
+        id: ProblemUuid,
+    ) -> i64 {
+        use nexus_db_schema::schema::problem_support_bundle::dsl as problem_bundle_dsl;
+
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        problem_bundle_dsl::problem_support_bundle
+            .filter(problem_bundle_dsl::problem_id.eq(id.into_untyped_uuid()))
+            .count()
+            .get_result_async(&*conn)
+            .await
+            .expect("counting support bundle attachments should succeed")
+    }
+
+    /// Support bundles cannot be attached to a problem that was never created,
+    /// has been soft-deleted, or has been hard-deleted.
+    #[tokio::test]
+    async fn test_problem_attach_support_bundles_deleted_or_missing() {
+        let logctx = dev::test_setup_log(
+            "test_problem_attach_support_bundles_deleted_or_missing",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        problem::insert_current_sitrep(
+            opctx,
+            datastore,
+            SitrepProblemGeneration::new(),
+        )
+        .await;
+        // Attachments don't require the support bundle to exist, so we needn't
+        // create any support bundles here.
+        let first = SupportBundleUuid::new_v4();
+        let second = SupportBundleUuid::new_v4();
+
+        // A problem that was never created.
+        let missing_id = ProblemUuid::new_v4();
+        let missing = authz::Problem::new(
+            authz::FLEET,
+            missing_id,
+            LookupType::by_id(missing_id),
+        );
+        let result = datastore
+            .problem_attach_support_bundles(
+                opctx,
+                &missing,
+                &[problem_link_request(first, 1)],
+            )
+            .await;
+        assert!(
+            matches!(result, Err(Error::ObjectNotFound { .. })),
+            "attaching a support bundle to a missing problem should fail \
+             with not-found, got {result:?}"
+        );
+        assert_eq!(
+            count_support_bundle_attachments(datastore, missing_id).await,
+            0
+        );
+
+        // A soft-deleted problem. Its existing attachment is left alone, and
+        // no new attachment may be inserted.
+        let (soft_deleted, _) =
+            problem::create_with_revisions(opctx, datastore, 1).await;
+        let attached = datastore
+            .problem_attach_support_bundles(
+                opctx,
+                &soft_deleted,
+                &[problem_link_request(first, 1)],
+            )
+            .await
+            .expect(
+                "attaching a support bundle to a live problem should succeed",
+            );
+        assert_eq!(attached, 1);
+        problem::soft_delete(datastore, &soft_deleted).await;
+        let result = datastore
+            .problem_attach_support_bundles(
+                opctx,
+                &soft_deleted,
+                &[
+                    problem_link_request(first, 1),
+                    problem_link_request(second, 1),
+                ],
+            )
+            .await;
+        assert!(
+            matches!(result, Err(Error::ObjectNotFound { .. })),
+            "attaching support bundles to a soft-deleted problem should fail \
+             with not-found, got {result:?}"
+        );
+        assert_eq!(
+            count_support_bundle_attachments(datastore, soft_deleted.id())
+                .await,
+            1,
+            "only the attachment from before the problem was deleted should \
+             exist",
+        );
+
+        // A hard-deleted problem.
+        let (hard_deleted, _) =
+            problem::create_with_revisions(opctx, datastore, 0).await;
+        problem::hard_delete(datastore, &hard_deleted).await;
+        let result = datastore
+            .problem_attach_support_bundles(
+                opctx,
+                &hard_deleted,
+                &[problem_link_request(first, 1)],
+            )
+            .await;
+        assert!(
+            matches!(result, Err(Error::ObjectNotFound { .. })),
+            "attaching a support bundle to a hard-deleted problem should fail \
+             with not-found, got {result:?}"
+        );
+        assert_eq!(
+            count_support_bundle_attachments(datastore, hard_deleted.id())
+                .await,
+            0
         );
 
         db.terminate().await;

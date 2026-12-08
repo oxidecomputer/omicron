@@ -637,8 +637,8 @@ impl SledExpunge {
         let decision = RackCheckDecision::for_check(check_reason, presence);
         match decision {
             RackCheckDecision::Advance { check_reason, absence } => {
-                // We've positively determined that the sled isn't running. The
-                // request can move on to `expunging`.
+                // We've determined that the sled isn't running. The request can
+                // move on to `expunging`.
                 info!(
                     log,
                     "sled not found powered on in any sled cubby, advancing \

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use crate::SimStateId;
+use crate::{SimOpId, SimStateId};
 
 /// The ways in which a command can fail, one variant per layer it can fail in.
 #[derive(Debug, thiserror::Error)]
@@ -30,4 +30,13 @@ pub enum SessionError {
     /// The session has no state with the given id.
     #[error("no such state: {0}")]
     NoSuchState(SimStateId),
+    /// The operation log has no operation with the given id.
+    #[error("no such operation: {0}")]
+    NoSuchOp(SimOpId),
+    /// The operation log has no earlier operation left to undo.
+    #[error("nothing to undo")]
+    NothingToUndo,
+    /// The operation log has no undone operation left to redo.
+    #[error("nothing to redo")]
+    NothingToRedo,
 }

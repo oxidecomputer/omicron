@@ -18,7 +18,7 @@ pub use power_off::SpReadingDecision;
 pub use presence::RackCubbyScan;
 pub use presence::SledCubbyIdentity;
 pub use presence::SledCubbyIdentityEntry;
-pub use presence::SledExpungeCubbiesToIdentify;
+pub use presence::SledExpungeCubbiesToScan;
 pub use presence::SledExpungeScanPresence;
 pub use presence::SledPowerReading;
 pub use trust_quorum::REMOVAL_PREPARING_ATTENTION_THRESHOLD;

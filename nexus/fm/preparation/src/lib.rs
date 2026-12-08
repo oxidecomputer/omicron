@@ -743,6 +743,7 @@ impl InputStep {
 mod tests {
     use super::*;
     use nexus_db_queries::db::pub_test_utils::TestDatabase;
+    use nexus_db_queries::db::sitrep_guard::SitrepGuardedInsertOutcome;
     use nexus_inventory::CollectionBuilder;
     use nexus_types::alert::AlertClass;
     use nexus_types::fm::Case;
@@ -866,7 +867,7 @@ mod tests {
             .fm_sitrep_insert(opctx, sitrep.clone(), None)
             .await
             .expect("inserted parent sitrep");
-        datastore
+        let outcome = datastore
             .fm_rendezvous_alert_create(
                 opctx,
                 &alert_request(satisfied_alert_id),
@@ -875,7 +876,10 @@ mod tests {
             )
             .await
             .expect("created the satisfied case's alert");
-
+        assert!(
+            matches!(outcome, SitrepGuardedInsertOutcome::Created(_)),
+            "alert should be created"
+        );
         let parent: CurrentSitrep = Arc::new((
             SitrepVersion {
                 id: sitrep_id,
