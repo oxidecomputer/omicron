@@ -213,77 +213,6 @@ pub fn example(
     (example.collection, example.input, blueprint)
 }
 
-/// What [`ExampleSystemBuilder::build`] uses to construct the
-/// [`ClickhousePolicy`] for the [`SystemDescription`] it builds.
-///
-/// This solves a small problem: [`ClickhousePolicy::time_created`] records the
-/// time the policy was created, but we don't know what time that ought to be
-/// until [`ExampleSystemBuilder::build`] is called. At that point, the time
-/// should be one of three things (in the following order of precedence):
-///
-///   - The value provided in [`ExampleSystemBuilder::clickhouse_policy`], if it
-///     was called.
-///   - The value provided to [`ExampleSystemBuilder::now`], if it was called.
-///   - The value of [`Utc::now`] at the time when the `ExampleSystemBuilder`
-///     was first created, if neither of the above methods was called.
-///
-/// Aside from [`ExampleSystemBuilder::clickhouse_policy`], the caller can also
-/// influence the policy using [`ExampleSystemBuilder::all_zone_types`], which
-/// deploys replicated Clickhouse. This can be called at any point prior to
-/// [`ExampleSystemBuilder::build`], and [`ExampleSystemBuilder::now`] still
-/// needs to do the right thing regardless of ordering.
-///
-/// So we don't store a `ClickhousePolicy` directly in `ExampleSystemBuilder`.
-/// Instead we store a `BuilderClickhousePolicy` as a sort of placeholder, which
-/// tells us what to eventually construct in [`ExampleSystemBuilder::build`].
-#[derive(Debug, Clone)]
-enum BuilderClickhousePolicy {
-    /// The default policy used by [`ExampleSystemBuilder`]: only single-node
-    /// Clickhouse is deployed. See [`ClickhouseMode::SingleNodeOnly`].
-    SingleNodeOnly,
-    /// The policy set when [`ExampleSystemBuilder::all_zone_types`] is called:
-    /// replicated Clickhouse is deployed alongside single-node Clickhouse. See
-    /// [`ClickhouseMode::Both`].
-    Both,
-    /// The policy set in [`ExampleSystemBuilder::clickhouse_policy`]. Note that
-    /// the given policy's `time_created` will be used as is, instead of the
-    /// value provided to [`ExampleSystemBuilder::now`].
-    Provided(ClickhousePolicy),
-}
-
-impl BuilderClickhousePolicy {
-    /// Returns the policy, with `time_created` set to `now` unless the caller
-    /// provided the policy in [`ExampleSystemBuilder::clickhouse_policy`].
-    fn to_policy(&self, now: DateTime<Utc>) -> ClickhousePolicy {
-        // A policy's version only matters to the datastore, which uses it as
-        // a generation number (i.e. for optimistic concurrency). Nothing that
-        // consumes an example system, neither tests nor simulators, ever reads
-        // it, so we just use a dummy version here.
-        //
-        // We use 0 specifically because the datastore requires positive values
-        // for `version`; if this ever inadvertently gets to the datastore in a
-        // real system, it will be rejected.
-        const DUMMY_VERSION: u32 = 0;
-
-        match self {
-            Self::SingleNodeOnly => ClickhousePolicy {
-                version: DUMMY_VERSION,
-                mode: ClickhouseMode::SingleNodeOnly,
-                time_created: now,
-            },
-            Self::Both => ClickhousePolicy {
-                version: DUMMY_VERSION,
-                mode: ClickhouseMode::Both {
-                    target_servers: 2,
-                    target_keepers: 3,
-                },
-                time_created: now,
-            },
-            Self::Provided(policy) => policy.clone(),
-        }
-    }
-}
-
 /// A builder for the example system.
 #[derive(Debug, Clone)]
 pub struct ExampleSystemBuilder {
@@ -303,7 +232,7 @@ pub struct ExampleSystemBuilder {
     oximeter_count: ZoneCount,
     cockroachdb_count: ZoneCount,
     boundary_ntp_count: ZoneCount,
-    clickhouse_policy: BuilderClickhousePolicy,
+    clickhouse_mode: ClickhouseMode,
     scrimlet_count: u8,
     create_zones: bool,
     create_disks_in_blueprint: bool,
@@ -346,7 +275,7 @@ impl ExampleSystemBuilder {
             oximeter_count: ZoneCount(0),
             cockroachdb_count: ZoneCount(0),
             boundary_ntp_count: ZoneCount(0),
-            clickhouse_policy: BuilderClickhousePolicy::SingleNodeOnly,
+            clickhouse_mode: ClickhouseMode::SingleNodeOnly,
             scrimlet_count: 0,
             create_zones: true,
             create_disks_in_blueprint: true,
@@ -496,13 +425,15 @@ impl ExampleSystemBuilder {
         self
     }
 
-    /// Set the Clickhouse policy for the example system.
+    /// Set the Clickhouse mode for the example system: which kinds of
+    /// Clickhouse are deployed and, for replicated Clickhouse, how many servers
+    /// and keepers.
     ///
     /// The default is that only single-node Clickhouse is deployed.
     ///
     /// If [`Self::create_zones`] is set to `false`, this is ignored.
-    pub fn clickhouse_policy(mut self, policy: ClickhousePolicy) -> Self {
-        self.clickhouse_policy = BuilderClickhousePolicy::Provided(policy);
+    pub fn clickhouse_mode(mut self, mode: ClickhouseMode) -> Self {
+        self.clickhouse_mode = mode;
         self
     }
 
@@ -512,14 +443,16 @@ impl ExampleSystemBuilder {
     /// `ZoneKind` variant, including oximeter, CockroachDB, boundary NTP,
     /// external DNS, and replicated ClickHouse.
     pub fn all_zone_types(self) -> anyhow::Result<Self> {
-        let mut builder = self
+        Ok(self
             .nsleds(5)
             .oximeter_count(OXIMETER_REDUNDANCY)
             .cockroachdb_count(COCKROACHDB_REDUNDANCY)
             .boundary_ntp_count(2)
-            .external_dns_count(1)?;
-        builder.clickhouse_policy = BuilderClickhousePolicy::Both;
-        Ok(builder)
+            .external_dns_count(1)?
+            .clickhouse_mode(ClickhouseMode::Both {
+                target_servers: 2,
+                target_keepers: 3,
+            }))
     }
 
     /// Create zones in the example system.
@@ -635,7 +568,21 @@ impl ExampleSystemBuilder {
     /// Return the system, and the initial blueprint that matches it.
     pub fn build(&self) -> (ExampleSystem, Blueprint) {
         let nexus_count = self.get_nexus_zones();
-        let clickhouse_policy = self.clickhouse_policy.to_policy(self.now);
+
+        // A Clickhouse policy's version only matters to the datastore, which
+        // uses it as a generation number (i.e. for optimistic concurrency).
+        // Nothing that consumes an example system, neither tests nor
+        // simulators, ever reads it, so we just use a dummy version here.
+        //
+        // We use 0 specifically because the datastore requires positive values
+        // for `version`; if this ever inadvertently gets to the datastore in a
+        // real system, it will be rejected.
+        const DUMMY_VERSION: u32 = 0;
+        let clickhouse_policy = ClickhousePolicy {
+            version: DUMMY_VERSION,
+            mode: self.clickhouse_mode.clone(),
+            time_created: self.now,
+        };
 
         slog::debug!(
             &self.log,
@@ -1336,7 +1283,7 @@ mod tests {
     use std::time::Duration;
 
     use anyhow::anyhow;
-    use chrono::{DateTime, TimeDelta, Utc};
+    use chrono::{DateTime, Utc};
     use hickory_resolver::ResolveErrorKind;
     use hickory_resolver::proto::ProtoErrorKind;
     use iddqd::IdOrdMap;
@@ -1433,29 +1380,6 @@ mod tests {
     }
 
     #[test]
-    fn builder_clickhouse_policy_and_now_are_commutative() {
-        static TEST_NAME: &str =
-            "builder_clickhouse_policy_and_now_are_commutative";
-        let logctx = test_setup_log(TEST_NAME);
-        let now = DateTime::UNIX_EPOCH;
-        let policy = ClickhousePolicy {
-            version: 1,
-            mode: ClickhouseMode::SingleNodeOnly,
-            time_created: now + TimeDelta::days(1),
-        };
-
-        let now_first = build_with(&logctx.log, TEST_NAME, |b| {
-            b.now(now).clickhouse_policy(policy.clone())
-        });
-        let now_last = build_with(&logctx.log, TEST_NAME, |b| {
-            b.clickhouse_policy(policy.clone()).now(now)
-        });
-        assert!(now_first == now_last);
-
-        logctx.cleanup_successful();
-    }
-
-    #[test]
     fn builder_zone_counts() {
         static TEST_NAME: &str = "example_builder_zone_counts";
         let logctx = test_setup_log(TEST_NAME);
@@ -1472,13 +1396,9 @@ mod tests {
                 .oximeter_count(4)
                 .cockroachdb_count(3)
                 .boundary_ntp_count(2)
-                .clickhouse_policy(ClickhousePolicy {
-                    version: 0,
-                    mode: ClickhouseMode::Both {
-                        target_servers: 3,
-                        target_keepers: 4,
-                    },
-                    time_created: chrono::Utc::now(),
+                .clickhouse_mode(ClickhouseMode::Both {
+                    target_servers: 3,
+                    target_keepers: 4,
                 })
                 .build();
 
@@ -1734,13 +1654,9 @@ mod tests {
                 .external_dns_count(5)
                 .expect("expected to be able to set external_dns_count")
                 .scrimlet_count(2)
-                .clickhouse_policy(ClickhousePolicy {
-                    version: 0,
-                    mode: ClickhouseMode::Both {
-                        target_servers: 2,
-                        target_keepers: 3,
-                    },
-                    time_created: chrono::Utc::now(),
+                .clickhouse_mode(ClickhouseMode::Both {
+                    target_servers: 2,
+                    target_keepers: 3,
                 })
                 .build();
         let sleds_by_id = blueprint
