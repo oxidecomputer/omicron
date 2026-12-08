@@ -321,13 +321,13 @@ impl<'a> Planner<'a> {
             PlanningZoneUpdatesStepReport::waiting_on(
                 ZoneUpdatesWaitingOn::PendingMgsUpdates,
             )
-        } else if !mgs_updates.blocked_mgs_updates.is_empty() {
+        } else if mgs_updates.has_blocked_mgs_updates() {
             // ... or if there are blocked updates for the RoT / SP / Host OS /
             // RoT bootloader.
             PlanningZoneUpdatesStepReport::waiting_on(
                 ZoneUpdatesWaitingOn::BlockedMgsUpdates,
             )
-        } else if !mgs_updates.update_disposition_changes.is_empty() {
+        } else if mgs_updates.has_update_disposition_changes() {
             // ... or if we need to change sleds to or from the evacuating
             // update disposition
             PlanningZoneUpdatesStepReport::waiting_on(
@@ -1586,7 +1586,6 @@ impl<'a> Planner<'a> {
         &mut self,
         zone_safety_checks: &ZoneSafetyChecks,
     ) -> Result<PlanningMgsUpdatesStepReport, Error> {
-        let mut report = PlanningMgsUpdatesStepReport::new();
         // Determine which baseboards we will consider updating.
         //
         // Sleds may be present but not adopted as part of the control plane.
@@ -1681,11 +1680,11 @@ impl<'a> Planner<'a> {
 
         self.blueprint.pending_mgs_updates_replace_all(pending_updates.clone());
 
-        report.pending_mgs_updates = pending_updates;
-        report.blocked_mgs_updates = blocked_mgs_updates;
-        report.update_disposition_changes =
-            pending_update_disposition_changes.into_inner();
-        Ok(report)
+        Ok(PlanningMgsUpdatesStepReport::processed(
+            pending_updates,
+            blocked_mgs_updates,
+            pending_update_disposition_changes.into_inner(),
+        ))
     }
 
     // Returns the zones which appear in the blueprint on commissioned sleds,
@@ -2512,15 +2511,16 @@ impl<'a> Planner<'a> {
         // pending updates for components earlier in the update ordering
         // than zones: RoT bootloader / RoT / SP / Host OS.
         //
-        // This deliberately ignores whether the planner skipped the MGS
-        // update step (`mgs_updates.waiting_on`).  In that case, there may
-        // be no outstanding updates even though the planner has not verified
-        // that all MGS-driven updates are finished.  Neither answer is safe in
+        // If the planner skipped the MGS update step, there may be no
+        // outstanding updates even though the planner has not verified that
+        // all MGS-driven updates are finished.  Neither answer is safe in
         // every case.  Returning true could put a new zone on a sled whose
         // host OS hasn't been updated yet.  Returning false could deploy an
         // old zone after its clients have already been updated (e.g., when a
         // sled goes offline after an update finishes).  See omicron#11672 for
-        // an example of deploying an old zone.
+        // an example of deploying an old zone.  For now, we preserve the
+        // behavior from before the planner reported this case explicitly: we
+        // look only at the outstanding updates.
         !mgs_updates.has_outstanding_updates()
     }
 

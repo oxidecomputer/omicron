@@ -1156,13 +1156,36 @@ impl fmt::Display for PlanningMeasurementUpdatesStepReport {
 )]
 #[cfg_attr(test, derive(test_strategy::Arbitrary))]
 pub struct PlanningMgsUpdatesStepReport {
-    /// what's preventing the planner from processing MGS-driven updates, if
-    /// anything
-    pub waiting_on: Option<MgsUpdatesWaitingOn>,
-    pub blocked_mgs_updates: Vec<BlockedMgsUpdate>,
+    /// MGS-driven updates in the blueprint that are still in progress
     pub pending_mgs_updates: PendingMgsUpdates,
-    #[cfg_attr(test, any(((0, 16).into(), Default::default())))]
-    pub update_disposition_changes: IdOrdMap<SledUpdateDispositionChange>,
+    /// whether the planner processed MGS-driven updates and what it did
+    pub actions: MgsUpdatesStepActions,
+}
+
+/// Describes whether the planner processed MGS-driven updates and, if so, what
+/// it did
+#[derive(
+    Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Diffable, JsonSchema,
+)]
+#[serde(rename_all = "snake_case", tag = "type")]
+#[cfg_attr(test, derive(test_strategy::Arbitrary))]
+pub enum MgsUpdatesStepActions {
+    /// the planner did not process MGS-driven updates
+    ///
+    /// In this case, the planner neither checked whether pending updates have
+    /// finished nor planned new ones.
+    Skipped {
+        /// what's preventing the planner from processing MGS-driven updates
+        waiting_on: MgsUpdatesWaitingOn,
+    },
+    /// the planner processed MGS-driven updates
+    Processed {
+        /// MGS-driven updates that the planner wanted to make but could not
+        blocked_mgs_updates: Vec<BlockedMgsUpdate>,
+        /// changes to sleds' update dispositions
+        #[cfg_attr(test, any(((0, 16).into(), Default::default())))]
+        update_disposition_changes: IdOrdMap<SledUpdateDispositionChange>,
+    },
 }
 
 /// Describes a change to a sled's update disposition (e.g., marking it for
@@ -1208,12 +1231,26 @@ impl MgsUpdatesWaitingOn {
 }
 
 impl PlanningMgsUpdatesStepReport {
+    /// Returns a report for a planning run that processed MGS-driven updates
+    /// and found nothing to do
+    ///
+    /// Besides tests, this is used to construct an empty `PlanningReport`.
     pub fn new() -> Self {
+        Self::processed(PendingMgsUpdates::new(), Vec::new(), IdOrdMap::new())
+    }
+
+    /// Returns a report for a planning run that processed MGS-driven updates
+    pub fn processed(
+        pending_mgs_updates: PendingMgsUpdates,
+        blocked_mgs_updates: Vec<BlockedMgsUpdate>,
+        update_disposition_changes: IdOrdMap<SledUpdateDispositionChange>,
+    ) -> Self {
         Self {
-            waiting_on: None,
-            blocked_mgs_updates: Vec::new(),
-            pending_mgs_updates: PendingMgsUpdates::new(),
-            update_disposition_changes: IdOrdMap::new(),
+            pending_mgs_updates,
+            actions: MgsUpdatesStepActions::Processed {
+                blocked_mgs_updates,
+                update_disposition_changes,
+            },
         }
     }
 
@@ -1227,39 +1264,75 @@ impl PlanningMgsUpdatesStepReport {
     pub fn blocked_on_measurements(
         pending_mgs_updates: PendingMgsUpdates,
     ) -> Self {
-        let mut new = Self::new();
-        new.waiting_on = Some(MgsUpdatesWaitingOn::Measurements);
-        new.pending_mgs_updates = pending_mgs_updates;
-        new
+        Self {
+            pending_mgs_updates,
+            actions: MgsUpdatesStepActions::Skipped {
+                waiting_on: MgsUpdatesWaitingOn::Measurements,
+            },
+        }
     }
 
     /// Returns true if there's nothing meaningful to print out about this
     /// report
     pub fn is_empty(&self) -> bool {
         // Unlike `has_outstanding_updates()`, this function cares about
-        // `waiting_on`.  If the planner skipped this step, the report should
+        // whether the planner skipped this step.  If it did, the report should
         // say so.
-        self.waiting_on.is_none() && !self.has_outstanding_updates()
+        match &self.actions {
+            MgsUpdatesStepActions::Skipped { .. } => false,
+            MgsUpdatesStepActions::Processed { .. } => {
+                !self.has_outstanding_updates()
+            }
+        }
     }
 
     /// Returns whether this report contains any MGS-driven updates that are
     /// pending or blocked, or any sled update disposition changes
     ///
-    /// This ignores `waiting_on`.  A report for a skipped step may have no
-    /// outstanding updates, but that does not mean that the planner has
-    /// verified that all MGS-driven updates are finished.
+    /// This ignores whether the planner skipped this step.  A report for a
+    /// skipped step may have no outstanding updates, but that does not mean
+    /// that the planner has verified that all MGS-driven updates are finished.
     pub fn has_outstanding_updates(&self) -> bool {
-        // The exhaustive match catches newly-added fields that require an
-        // update to this function.
-        let Self {
-            waiting_on: _,
-            blocked_mgs_updates,
-            pending_mgs_updates,
-            update_disposition_changes,
-        } = self;
+        // The exhaustive destructuring catches newly-added fields that require
+        // an update to this function.
+        let Self { pending_mgs_updates, actions: _ } = self;
         !pending_mgs_updates.is_empty()
-            || !blocked_mgs_updates.is_empty()
-            || !update_disposition_changes.is_empty()
+            || self.has_blocked_mgs_updates()
+            || self.has_update_disposition_changes()
+    }
+
+    /// Returns whether this report contains any MGS-driven updates that the
+    /// planner wanted to make but could not
+    ///
+    /// If the planner skipped this step, this returns false.  In that case,
+    /// the planner did not look for any updates to make.
+    pub fn has_blocked_mgs_updates(&self) -> bool {
+        // The exhaustive match catches newly-added variants and fields that
+        // require an update to this function.
+        match &self.actions {
+            MgsUpdatesStepActions::Skipped { waiting_on: _ } => false,
+            MgsUpdatesStepActions::Processed {
+                blocked_mgs_updates,
+                update_disposition_changes: _,
+            } => !blocked_mgs_updates.is_empty(),
+        }
+    }
+
+    /// Returns whether this report contains any changes to sleds' update
+    /// dispositions
+    ///
+    /// If the planner skipped this step, this returns false.  In that case,
+    /// the planner did not make any such changes.
+    pub fn has_update_disposition_changes(&self) -> bool {
+        // The exhaustive match catches newly-added variants and fields that
+        // require an update to this function.
+        match &self.actions {
+            MgsUpdatesStepActions::Skipped { waiting_on: _ } => false,
+            MgsUpdatesStepActions::Processed {
+                blocked_mgs_updates: _,
+                update_disposition_changes,
+            } => !update_disposition_changes.is_empty(),
+        }
     }
 
     /// Returns what an automated update is waiting for, if this step is
@@ -1285,9 +1358,21 @@ impl PlanningMgsUpdatesStepReport {
         // change.  There is no analog for a sled that's waiting to become
         // available without an update disposition change because the planner
         // doesn't really wait for this per se.)
+        //
+        // If the planner skipped this step, then there are no disposition
+        // changes or blocked updates to look at.
+        let (blocked_mgs_updates, update_disposition_changes) = match &self
+            .actions
+        {
+            MgsUpdatesStepActions::Skipped { waiting_on: _ } => (None, None),
+            MgsUpdatesStepActions::Processed {
+                blocked_mgs_updates,
+                update_disposition_changes,
+            } => (Some(blocked_mgs_updates), Some(update_disposition_changes)),
+        };
         let mut blocked_on_evacuation = None;
         let mut blocked_on_available = None;
-        for change in self.update_disposition_changes.iter() {
+        for change in update_disposition_changes.into_iter().flatten() {
             match change.kind {
                 BlueprintSledUpdateDispositionKind::Evacuating { .. } => {
                     blocked_on_evacuation.get_or_insert_with(|| {
@@ -1311,9 +1396,9 @@ impl PlanningMgsUpdatesStepReport {
 
         // Next, look for any reasons why an MGS update might be blocked.
         let mut blocked_on_other = None;
-        for wait in self
-            .blocked_mgs_updates
-            .iter()
+        for wait in blocked_mgs_updates
+            .into_iter()
+            .flatten()
             .filter_map(BlockedMgsUpdate::indicates_update_waiting)
         {
             match wait {
@@ -1365,13 +1450,8 @@ impl PlanningMgsUpdatesStepReport {
 
 impl fmt::Display for PlanningMgsUpdatesStepReport {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let Self {
-            waiting_on,
-            blocked_mgs_updates,
-            pending_mgs_updates,
-            update_disposition_changes,
-        } = self;
-        if let Some(waiting_on) = waiting_on {
+        let Self { pending_mgs_updates, actions } = self;
+        if let MgsUpdatesStepActions::Skipped { waiting_on } = actions {
             writeln!(
                 f,
                 "* processing of MGS updates is blocked on {}",
@@ -1391,6 +1471,14 @@ impl fmt::Display for PlanningMgsUpdatesStepReport {
                 )?;
             }
         }
+
+        let MgsUpdatesStepActions::Processed {
+            blocked_mgs_updates,
+            update_disposition_changes,
+        } = actions
+        else {
+            return Ok(());
+        };
 
         if !blocked_mgs_updates.is_empty() {
             let n = blocked_mgs_updates.len();
@@ -2579,6 +2667,45 @@ mod tests {
     use test_strategy::proptest;
     use uuid::Uuid;
 
+    /// Adds a blocked MGS update to a report for a processed step
+    ///
+    /// Panics if the planner skipped this step.
+    fn add_blocked_mgs_update(
+        report: &mut PlanningMgsUpdatesStepReport,
+        update: BlockedMgsUpdate,
+    ) {
+        match &mut report.actions {
+            MgsUpdatesStepActions::Processed {
+                blocked_mgs_updates,
+                update_disposition_changes: _,
+            } => blocked_mgs_updates.push(update),
+            MgsUpdatesStepActions::Skipped { .. } => {
+                panic!("cannot add a blocked update to a skipped step")
+            }
+        }
+    }
+
+    /// Adds a sled update disposition change to a report for a processed step
+    ///
+    /// Panics if the planner skipped this step or if the report already has a
+    /// change for the same sled.
+    fn add_update_disposition_change(
+        report: &mut PlanningMgsUpdatesStepReport,
+        change: SledUpdateDispositionChange,
+    ) {
+        match &mut report.actions {
+            MgsUpdatesStepActions::Processed {
+                blocked_mgs_updates: _,
+                update_disposition_changes,
+            } => update_disposition_changes
+                .insert_unique(change)
+                .expect("sled ids are unique"),
+            MgsUpdatesStepActions::Skipped { .. } => panic!(
+                "cannot add an update disposition change to a skipped step"
+            ),
+        }
+    }
+
     // Test that planning reports can be serialized and deserialized.
     #[proptest]
     fn planning_report_json_roundtrip(planning_report: PlanningReport) {
@@ -2610,24 +2737,24 @@ mod tests {
         let evacuating_sled_id =
             SledUuid::from_untyped_uuid(Uuid::from_u128(2));
         let mut report = PlanningMgsUpdatesStepReport::new();
-        report
-            .update_disposition_changes
-            .insert_unique(SledUpdateDispositionChange {
+        add_update_disposition_change(
+            &mut report,
+            SledUpdateDispositionChange {
                 sled_id: SledUuid::from_untyped_uuid(Uuid::from_u128(1)),
                 baseboard_id: Arc::clone(&available_board),
                 kind: BlueprintSledUpdateDispositionKind::Available,
-            })
-            .expect("sled ids are unique");
-        report
-            .update_disposition_changes
-            .insert_unique(SledUpdateDispositionChange {
+            },
+        );
+        add_update_disposition_change(
+            &mut report,
+            SledUpdateDispositionChange {
                 sled_id: evacuating_sled_id,
                 baseboard_id: Arc::clone(&evacuating_board),
                 kind: BlueprintSledUpdateDispositionKind::Evacuating {
                     policy: ReconfiguratorDisruptionPolicy::default(),
                 },
-            })
-            .expect("sled ids are unique");
+            },
+        );
 
         match report.indicates_update_waiting() {
             Some(UpdateWait::SledEvacuation {
@@ -2678,10 +2805,13 @@ mod tests {
         ];
         for reason in blocked_reasons {
             let mut report = PlanningMgsUpdatesStepReport::new();
-            report.blocked_mgs_updates.push(BlockedMgsUpdate {
-                baseboard_id: board("serial0"),
-                reason: reason.clone(),
-            });
+            add_blocked_mgs_update(
+                &mut report,
+                BlockedMgsUpdate {
+                    baseboard_id: board("serial0"),
+                    reason: reason.clone(),
+                },
+            );
             assert_eq!(
                 report.indicates_update_waiting(),
                 Some(expected_wait.clone()),
@@ -2689,14 +2819,14 @@ mod tests {
             );
 
             // A sled returning to service does not change the result.
-            report
-                .update_disposition_changes
-                .insert_unique(SledUpdateDispositionChange {
+            add_update_disposition_change(
+                &mut report,
+                SledUpdateDispositionChange {
                     sled_id: SledUuid::from_untyped_uuid(Uuid::from_u128(1)),
                     baseboard_id: board("serial1"),
                     kind: BlueprintSledUpdateDispositionKind::Available,
-                })
-                .expect("sled ids are unique");
+                },
+            );
             assert_eq!(
                 report.indicates_update_waiting(),
                 Some(expected_wait.clone()),
@@ -2706,16 +2836,16 @@ mod tests {
             // A sled evacuation does change the result.
             let evacuating_sled_id =
                 SledUuid::from_untyped_uuid(Uuid::from_u128(2));
-            report
-                .update_disposition_changes
-                .insert_unique(SledUpdateDispositionChange {
+            add_update_disposition_change(
+                &mut report,
+                SledUpdateDispositionChange {
                     sled_id: evacuating_sled_id,
                     baseboard_id: board("serial2"),
                     kind: BlueprintSledUpdateDispositionKind::Evacuating {
                         policy: ReconfiguratorDisruptionPolicy::default(),
                     },
-                })
-                .expect("sled ids are unique");
+                },
+            );
             assert_eq!(
                 report.indicates_update_waiting(),
                 Some(UpdateWait::SledEvacuation {

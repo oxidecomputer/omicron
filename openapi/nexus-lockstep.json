@@ -6530,6 +6530,78 @@
           "waiting"
         ]
       },
+      "MgsUpdatesStepActions": {
+        "description": "Describes whether the planner processed MGS-driven updates and, if so, what it did",
+        "oneOf": [
+          {
+            "description": "the planner did not process MGS-driven updates\n\nIn this case, the planner neither checked whether pending updates have finished nor planned new ones.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "skipped"
+                ]
+              },
+              "waiting_on": {
+                "description": "what's preventing the planner from processing MGS-driven updates",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/MgsUpdatesWaitingOn"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "type",
+              "waiting_on"
+            ]
+          },
+          {
+            "description": "the planner processed MGS-driven updates",
+            "type": "object",
+            "properties": {
+              "blocked_mgs_updates": {
+                "description": "MGS-driven updates that the planner wanted to make but could not",
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/BlockedMgsUpdate"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "processed"
+                ]
+              },
+              "update_disposition_changes": {
+                "title": "IdOrdMap",
+                "description": "changes to sleds' update dispositions",
+                "x-rust-type": {
+                  "crate": "iddqd",
+                  "parameters": [
+                    {
+                      "$ref": "#/components/schemas/SledUpdateDispositionChange"
+                    }
+                  ],
+                  "path": "iddqd::IdOrdMap",
+                  "version": "*"
+                },
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SledUpdateDispositionChange"
+                },
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "blocked_mgs_updates",
+              "type",
+              "update_disposition_changes"
+            ]
+          }
+        ]
+      },
       "MgsUpdatesWaitingOn": {
         "description": "Reasons why the planner may not process MGS-driven updates",
         "oneOf": [
@@ -8171,47 +8243,26 @@
       "PlanningMgsUpdatesStepReport": {
         "type": "object",
         "properties": {
-          "blocked_mgs_updates": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BlockedMgsUpdate"
-            }
-          },
-          "pending_mgs_updates": {
-            "$ref": "#/components/schemas/PendingMgsUpdates"
-          },
-          "update_disposition_changes": {
-            "title": "IdOrdMap",
-            "x-rust-type": {
-              "crate": "iddqd",
-              "parameters": [
-                {
-                  "$ref": "#/components/schemas/SledUpdateDispositionChange"
-                }
-              ],
-              "path": "iddqd::IdOrdMap",
-              "version": "*"
-            },
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/SledUpdateDispositionChange"
-            },
-            "uniqueItems": true
-          },
-          "waiting_on": {
-            "nullable": true,
-            "description": "what's preventing the planner from processing MGS-driven updates, if anything",
+          "actions": {
+            "description": "whether the planner processed MGS-driven updates and what it did",
             "allOf": [
               {
-                "$ref": "#/components/schemas/MgsUpdatesWaitingOn"
+                "$ref": "#/components/schemas/MgsUpdatesStepActions"
+              }
+            ]
+          },
+          "pending_mgs_updates": {
+            "description": "MGS-driven updates in the blueprint that are still in progress",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PendingMgsUpdates"
               }
             ]
           }
         },
         "required": [
-          "blocked_mgs_updates",
-          "pending_mgs_updates",
-          "update_disposition_changes"
+          "actions",
+          "pending_mgs_updates"
         ]
       },
       "PlanningNexusGenerationBumpReport": {
