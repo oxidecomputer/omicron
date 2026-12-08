@@ -298,6 +298,8 @@ EXTERNAL_DNS_DOMAIN="$(sed -n 's/external_dns_zone_name = "\(.*\)"/\1/p' pkg/con
 
 # Substitute addresses from the external network range into the RSS config.
 sed -i~ "
+	/^ntp_servers/c\\
+ntp_servers = [ \"ntp.eng.oxide.computer\" ]
 	/^external_dns_ips/c\\
 external_dns_ips = [ \"$DNS_IP1\", \"$DNS_IP2\" ]
 	/^\\[\\[service_ip_pools/,/^\$/ {
