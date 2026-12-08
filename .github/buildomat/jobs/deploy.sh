@@ -186,7 +186,7 @@ pfexec mkdir /opt/oxide/work
 pfexec chown build:build /opt/oxide/work
 cd /opt/oxide/work
 
-ptime -m tar xvzf /input/package/work/package.tar.gz
+zstd -dc /input/package/work/package.tar.zst | ptime -m tar xvf -
 
 # shellcheck source=/dev/null
 source .github/buildomat/ci-env.sh

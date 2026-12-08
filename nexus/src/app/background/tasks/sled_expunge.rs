@@ -575,6 +575,11 @@ impl SledExpunge {
         // Without a recorded cubby, we don't know which slot to send the
         // power-off to, so we have to do a rack-wide check to find the
         // baseboard.
+        //
+        // If `power_off_via_rack_check` finds the sled during the rack-wide
+        // check, it powers the sled off itself, using the identity and power
+        // state that the scan just read. This avoids having to read the SP a
+        // second time.
         let Some(cubby) = current.state.recorded_cubby() else {
             return self
                 .power_off_via_rack_check(
@@ -638,7 +643,7 @@ impl SledExpunge {
         let target = &current.baseboard_id;
         progress.operation = SledExpungeTaskOperation::CheckingRack;
         let presence = match rack_mgs.get_or_scan_cubbies(&opctx.log).await {
-            RackCubbyScan::Scanned { mgs, prior_failures, identities } => {
+            RackCubbyScan::Completed { mgs, prior_failures, identities } => {
                 // We successfully obtained an Ignition list. Use it to
                 // determine where the sled is located.
                 SledExpungeScanPresence::for_scan(
@@ -3147,7 +3152,7 @@ mod tests {
             rack_id,
             gateways: vec![down, up1.clone()],
         });
-        let RackCubbyScan::Scanned { mgs, prior_failures, identities } =
+        let RackCubbyScan::Completed { mgs, prior_failures, identities } =
             one_up.get_or_scan_cubbies(log).await
         else {
             panic!("the scan read up1's ignition list");
