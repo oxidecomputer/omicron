@@ -122,6 +122,11 @@ impl RackMgs {
         // reading is already known, this function is different enough that
         // attempting to deduplicate it further will most likely hurt
         // readability.
+        //
+        // Note that unlike `power_off_sled_at_slot`, during the rack-wide scan
+        // we just performed, we verified that the SP is correct. So we don't
+        // have to read the SP again (and so we don't have to handle the case
+        // where there's a different baseboard in the cubby.)
         match power.power_state {
             PowerState::A2 => {
                 info!(
