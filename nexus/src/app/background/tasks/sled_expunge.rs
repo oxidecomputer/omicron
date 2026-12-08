@@ -1853,12 +1853,8 @@ mod tests {
     // --- Powering off at a slot ---
 
     async fn ignition_power(mgs: &GatewayClient, slot: u16) -> bool {
-        let ignition = mgs
-            .client
-            .ignition_list()
-            .await
-            .expect("listed ignition state")
-            .into_inner();
+        let ignition =
+            mgs.ignition_list().await.expect("listed ignition state");
         let info = ignition
             .get(&SpIdentifier { typ: SpType::Sled, slot })
             .expect("ignition reports the sled cubby");

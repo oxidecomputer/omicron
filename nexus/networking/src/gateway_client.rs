@@ -6,6 +6,7 @@ use gateway_client::types::IgnitionCommand;
 use gateway_types::component::PowerState;
 use gateway_types::component::SpIdentifier;
 use gateway_types::component::SpType;
+use gateway_types::ignition::SpIgnitionInfo;
 use iddqd::IdHashMap;
 use iddqd::IdOrdMap;
 use nexus_types::sled_expunge::CubbyUnidentified;
@@ -149,6 +150,19 @@ impl GatewayClient {
             serial_number: state.serial_number,
         };
         Ok(SpReading { baseboard_id, power_state: state.power_state })
+    }
+
+    /// Fetches this MGS's ignition list.
+    pub async fn ignition_list(
+        &self,
+    ) -> Result<IdOrdMap<SpIgnitionInfo>, GatewayIgnitionError> {
+        let ignition = self
+            .client
+            .ignition_list()
+            .await
+            .map_err(GatewayIgnitionError::from_ignition_request)?
+            .into_inner();
+        Ok(ignition)
     }
 
     /// Sends an Ignition power-off to the SP of type `sp_type` in slot `slot`
