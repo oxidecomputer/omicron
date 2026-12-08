@@ -7,7 +7,7 @@
 use clap::Subcommand;
 use renderdag::{Ancestor, GraphRowRenderer, Renderer};
 
-use crate::{Error, SimStateId, SimStateOrigin, Simulator};
+use crate::{SessionError, SimStateId, SimStateOrigin, Simulator};
 
 /// The glyph for the current state's row.
 const CURRENT: &str = "@";
@@ -28,7 +28,10 @@ pub(crate) enum StateCmd {
 }
 
 /// Runs a `state` command.
-pub(crate) fn run(sim: &mut Simulator, cmd: StateCmd) -> Result<String, Error> {
+pub(crate) fn run(
+    sim: &mut Simulator,
+    cmd: StateCmd,
+) -> Result<String, SessionError> {
     match cmd {
         StateCmd::Log => Ok(log(sim)),
         StateCmd::Switch { state } => {

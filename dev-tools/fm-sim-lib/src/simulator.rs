@@ -11,13 +11,11 @@ use std::fmt;
 use std::num::ParseIntError;
 use std::str::FromStr;
 
-use clap::Subcommand;
 use nexus_fm_simulation::{SimState, SimStateBuilder};
 use nonempty::NonEmpty;
 
-use crate::command::{Mutate, Query, SimCommand, Verb};
-use crate::session::{SessionCommand, op, state};
-use crate::{CliCommand, Error, SessionError, parse};
+use crate::command::{self, Mutate};
+use crate::{CliCommand, Error, SessionError, SimError, parse, session};
 
 /// Uniquely identifies a [`SimStateNode`] within a [`Simulator`]'s history
 /// tree.
@@ -109,10 +107,11 @@ pub struct SimOp {
     pub kind: SimOpKind,
     /// The state that was current after this operation.
     ///
+    /// All `SimOp`s provided by a [`Simulator`] are guaranteed to have a
+    /// `current` that references an existing state in that simulator's history.
     /// Because no state is ever discarded, returning to an earlier operation
-    /// using [`Simulator::undo`], [`Simulator::redo`], or
-    /// [`Simulator::restore`] just means making that operation's `current` the
-    /// current state again.
+    /// with [`Simulator::undo`], [`Simulator::redo`], or [`Simulator::restore`]
+    /// just means making that operation's `current` the current state again.
     pub current: SimStateId,
 }
 
@@ -379,49 +378,32 @@ impl Simulator {
     /// Parses `line` as a command and executes it.
     pub fn run(&mut self, line: &str) -> Result<String, Error> {
         let line = line.trim();
-        match parse(line)? {
-            CliCommand::Sim(SimCommand::Time(verb)) => self.verb(line, verb),
-            CliCommand::Session(SessionCommand::State(cmd)) => {
-                state::run(self, cmd)
-            }
-            CliCommand::Session(SessionCommand::Op(cmd)) => op::run(self, cmd),
-        }
+        Ok(match parse(line)? {
+            CliCommand::Sim(cmd) => command::run(self, line, cmd)?,
+            CliCommand::Session(cmd) => session::run(self, cmd)?,
+        })
     }
 
-    /// Runs one verb command against the current state.
+    /// Runs one mutation against the current state.
     ///
-    /// A query runs against the current state and changes nothing else. A
-    /// mutation adds the state it produced as a child of the current state,
-    /// recording `line` as that state's origin, and makes it current. A
-    /// failed verb is recorded nowhere and changes nothing.
-    fn verb<Q, M>(
+    /// If the mutation succeeds, then the state it produced is added as a child
+    /// of the current state, with `line` recorded as its origin, and becomes
+    /// the new current state. A failed mutation does nothing.
+    pub(crate) fn mutate(
         &mut self,
         line: &str,
-        verb: Verb<Q, M>,
-    ) -> Result<String, Error>
-    where
-        Q: Subcommand + Query,
-        M: Subcommand + Mutate,
-    {
-        match verb {
-            Verb::Query(query) => Ok(query.run(self.current())?),
-            Verb::Mutate(mutate) => {
-                let mut builder = SimStateBuilder::from_state(self.current());
-                let output = mutate.apply(&mut builder)?;
-                // Record the mutation command as the origin for the new state.
-                let origin = SimStateOrigin::Command {
-                    parent: self.current_id(),
-                    line: line.to_owned(),
-                };
-                self.states
-                    .push(SimStateNode { state: builder.build(), origin });
-                self.push_op(
-                    SimOpKind::StateAdd,
-                    SimStateId(self.states.len() - 1),
-                );
-                Ok(output)
-            }
-        }
+        command: &impl Mutate,
+    ) -> Result<String, SimError> {
+        let mut builder = SimStateBuilder::from_state(self.current());
+        let output = command.apply(&mut builder)?;
+        // Record the mutation command as the origin for the new state.
+        let origin = SimStateOrigin::Command {
+            parent: self.current_id(),
+            line: line.to_owned(),
+        };
+        self.states.push(SimStateNode { state: builder.build(), origin });
+        self.push_op(SimOpKind::StateAdd, SimStateId(self.states.len() - 1));
+        Ok(output)
     }
 
     /// Appends a [`SimOpKind::StateSwitch`] to the operation log, which makes
@@ -546,7 +528,7 @@ impl Simulator {
 #[cfg(test)]
 mod tests {
     use assert_matches::assert_matches;
-    use nexus_fm_simulation::Error as SimError;
+    use nexus_fm_simulation::TimeError;
     use nonempty::nonempty;
     use proptest::prelude::*;
     use test_strategy::proptest;
@@ -737,7 +719,10 @@ mod tests {
         run_ok(&mut sim, "time advance 1m");
 
         let error = run_err(&mut sim, "time advance 1000000years");
-        assert_matches!(error, Error::Sim(SimError::TimeOutOfRange));
+        assert_matches!(
+            error,
+            Error::Sim(SimError::Time(TimeError::OutOfRange))
+        );
         let error = run_err(&mut sim, "state switch 2");
         assert_matches!(
             error,

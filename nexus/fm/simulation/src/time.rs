@@ -8,23 +8,32 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 
-use crate::{Error, SimStateBuilder};
+use crate::SimStateBuilder;
+
+/// Why a `time` operation failed.
+#[derive(Debug, thiserror::Error)]
+pub enum TimeError {
+    /// [`advance`] was given a duration it cannot advance by: either zero, or
+    /// so long that the clock would exceed what chrono can represent.
+    #[error("duration out of range for the simulated clock")]
+    OutOfRange,
+}
 
 /// Moves the simulated clock forward by `duration`, and returns the new time.
 ///
 /// If `duration` is zero, or the result is later than the clock can represent,
-/// this returns `Error::TimeOutOfRange` and leaves the clock unchanged.
+/// this returns [`TimeError::OutOfRange`] and leaves the clock unchanged.
 pub fn advance(
     builder: &mut SimStateBuilder,
     duration: Duration,
-) -> Result<DateTime<Utc>, Error> {
+) -> Result<DateTime<Utc>, TimeError> {
     if duration.is_zero() {
-        return Err(Error::TimeOutOfRange);
+        return Err(TimeError::OutOfRange);
     }
     let delta =
-        TimeDelta::from_std(duration).map_err(|_| Error::TimeOutOfRange)?;
+        TimeDelta::from_std(duration).map_err(|_| TimeError::OutOfRange)?;
     let now =
-        builder.now().checked_add_signed(delta).ok_or(Error::TimeOutOfRange)?;
+        builder.now().checked_add_signed(delta).ok_or(TimeError::OutOfRange)?;
     builder.set_now(now);
     Ok(now)
 }
@@ -50,7 +59,7 @@ mod tests {
         let mut builder = SimStateBuilder::new();
         let error = advance(&mut builder, Duration::ZERO)
             .expect_err("a zero duration does not move the clock");
-        assert_matches!(error, Error::TimeOutOfRange);
+        assert_matches!(error, TimeError::OutOfRange);
         assert_eq!(builder.now(), SimState::EPOCH);
     }
 
@@ -59,7 +68,7 @@ mod tests {
         let mut builder = SimStateBuilder::new();
         let error = advance(&mut builder, Duration::MAX)
             .expect_err("Duration::MAX is longer than chrono can hold");
-        assert_matches!(error, Error::TimeOutOfRange);
+        assert_matches!(error, TimeError::OutOfRange);
         assert_eq!(builder.now(), SimState::EPOCH);
     }
 }

@@ -7,7 +7,7 @@
 use clap::Subcommand;
 
 use crate::{
-    Error, SessionError, SimOp, SimOpId, SimOpKind, SimStateOrigin, Simulator,
+    SessionError, SimOp, SimOpId, SimOpKind, SimStateOrigin, Simulator,
 };
 
 /// `op` verbs.
@@ -50,9 +50,12 @@ pub(crate) enum OpCmd {
 }
 
 /// Runs an `op` command.
-pub(crate) fn run(sim: &mut Simulator, cmd: OpCmd) -> Result<String, Error> {
+pub(crate) fn run(
+    sim: &mut Simulator,
+    cmd: OpCmd,
+) -> Result<String, SessionError> {
     match cmd {
-        OpCmd::Log => Ok(log(sim)?),
+        OpCmd::Log => Ok(log(sim)),
         OpCmd::Undo => {
             let undone = sim.undo()?;
             Ok(format!("undid op {undone}, now at state {}", sim.current_id()))
@@ -72,16 +75,21 @@ pub(crate) fn run(sim: &mut Simulator, cmd: OpCmd) -> Result<String, Error> {
 }
 
 /// One line saying what `op` did.
-fn describe(sim: &Simulator, op: &SimOp) -> Result<String, SessionError> {
+fn describe(sim: &Simulator, op: &SimOp) -> String {
     let current = op.current;
-    let description = match op.kind {
+    match op.kind {
         SimOpKind::Start => "start session".to_owned(),
-        SimOpKind::StateAdd => match &sim.node(current)?.origin {
-            SimStateOrigin::Root => format!("add state {current}: (root)"),
-            SimStateOrigin::Command { line, .. } => {
-                format!("add state {current}: {line}")
+        SimOpKind::StateAdd => {
+            let node = sim
+                .node(current)
+                .expect("an operation's current state always exists");
+            match &node.origin {
+                SimStateOrigin::Root => format!("add state {current}: (root)"),
+                SimStateOrigin::Command { line, .. } => {
+                    format!("add state {current}: {line}")
+                }
             }
-        },
+        }
         SimOpKind::StateSwitch => format!("switch to state {current}"),
         SimOpKind::Step { direction, subject, .. } => {
             format!("{direction} op {subject}, to state {current}")
@@ -89,20 +97,19 @@ fn describe(sim: &Simulator, op: &SimOp) -> Result<String, SessionError> {
         SimOpKind::Restore { target } => {
             format!("restore op {target}, to state {current}")
         }
-    };
-    Ok(description)
+    }
 }
 
 /// `op log`: the operation log, newest first.
-fn log(sim: &Simulator) -> Result<String, SessionError> {
+fn log(sim: &Simulator) -> String {
     // Ids are right-aligned to the width of the last one, which is the widest.
     let width = sim.last_op_id().to_string().len();
     let rows = sim
         .ops()
         .rev()
-        .map(|(id, op)| Ok(format!("{id:>width$}  {}", describe(sim, op)?)))
-        .collect::<Result<Vec<_>, SessionError>>()?;
-    Ok(rows.join("\n"))
+        .map(|(id, op)| format!("{id:>width$}  {}", describe(sim, op)))
+        .collect::<Vec<_>>();
+    rows.join("\n")
 }
 
 #[cfg(test)]

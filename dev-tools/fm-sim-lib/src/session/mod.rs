@@ -7,8 +7,10 @@
 
 use clap::Subcommand;
 
-pub(crate) mod op;
-pub(crate) mod state;
+use crate::{SessionError, Simulator};
+
+mod op;
+mod state;
 
 pub(crate) use op::OpCmd;
 pub(crate) use state::StateCmd;
@@ -25,4 +27,15 @@ pub(crate) enum SessionCommand {
     Op(OpCmd),
     // TODO(#10209): Add support for the rest of the planned session commands:
     // `script`.
+}
+
+/// Runs a session command.
+pub(crate) fn run(
+    sim: &mut Simulator,
+    cmd: SessionCommand,
+) -> Result<String, SessionError> {
+    match cmd {
+        SessionCommand::State(cmd) => state::run(sim, cmd),
+        SessionCommand::Op(cmd) => op::run(sim, cmd),
+    }
 }
