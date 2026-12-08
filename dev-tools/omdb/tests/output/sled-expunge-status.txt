@@ -34,7 +34,7 @@
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          powering_off
         state after:           done
-        power check:           absent at creation: not found via [fd00:1122:3344:101::2]:12225: ignition shows only other sleds powered on (2)
+        power check:           absent when the expunge request was created: not found via [fd00:1122:3344:101::2]:12225: ignition shows only other sleds powered on (2)
             cubby 0: 913-0000019:BRM42220002
             cubby 1: 913-0000019:BRM42220003
                 earlier read via [fd00:1122:3344:101::2]:12225: SP unreachable: Error Response: status: 503 Service Unavailable
@@ -69,20 +69,20 @@
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          powering_off
         state after:           done
-        power check:           powered off in cubby 6 (found after being absent at creation) via [fd00:1122:3344:101::2]:12225
+        power check:           powered off in cubby 6 (found after being absent when the request was created) via [fd00:1122:3344:101::2]:12225
             scan read via [fd00:1122:3344:102::2]:12225: SP unreachable: Error Response: status: 503 Service Unavailable
         activity:              expunged the sled; done
     request 00000000-0000-0000-0000-00005ab0000a
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          powering_off
-        power check:           absent at creation: no MGS returned its ignition list
+        power check:           absent when the expunge request was created: no MGS returned its ignition list
             ignition via [fd00:1122:3344:101::2]:12225: Communication Error: timed out
             ignition via [fd00:1122:3344:102::2]:12225: Error Response: status: 503 Service Unavailable
         activity:              waiting to power off the sled
     request 00000000-0000-0000-0000-00005ab0000b
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          powering_off
-        power check:           absent at creation: sled cubbies not identified
+        power check:           absent when the expunge request was created: sled cubbies not identified
             cubby 2: read via [fd00:1122:3344:101::2]:12225: SP unreachable: Error Response: status: 503 Service Unavailable
             cubby 2: read via [fd00:1122:3344:102::2]:12225: SP unreachable: Error Response: status: 503 Service Unavailable
             cubby 8: read via [fd00:1122:3344:101::2]:12225: MGS request failed: Communication Error: error sending request

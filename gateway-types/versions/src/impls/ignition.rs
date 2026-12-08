@@ -65,7 +65,7 @@ impl From<gateway_messages::ignition::SystemType> for SpIgnitionSystemType {
 impl SpIgnitionSystemType {
     /// Returns `true` if this is a sled.
     ///
-    /// Returns `false` for unknown system types.
+    /// Returns `false` for sidecars, PSCs, and unknown system types.
     pub fn is_sled(&self) -> bool {
         match self {
             Self::Gimlet | Self::Cosmo => true,

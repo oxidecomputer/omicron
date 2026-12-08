@@ -185,7 +185,9 @@ fn write_power_off_wait(
             cubbies,
         } => {
             write_rack_check_reason(f, check_reason)?;
-            if cubbies.len() == 1 {
+            // cubbies is a non-empty set (cubbies.len() is a NonZeroUsize), so
+            // we don't need to handle the case with zero cubbies.
+            if cubbies.len().get() == 1 {
                 f.write_str(": the baseboard of the sled in cubby ")?;
             } else {
                 f.write_str(": the baseboards of the sleds in cubbies ")?;
@@ -195,7 +197,7 @@ fn write_power_off_wait(
                 write!(f, "{sep}{}", cubby.slot)?;
                 sep = ", ";
             }
-            if cubbies.len() == 1 {
+            if cubbies.len().get() == 1 {
                 f.write_str(
                     " could not be identified, so the expunged sled may still \
                      be running in that cubby.",
