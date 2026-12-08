@@ -1633,7 +1633,7 @@ dependencies = [
 [[package]]
 name = "client-common"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/maghemite?rev=711e4c273317e282c09da5ccdb003c0a18bd8d6d#711e4c273317e282c09da5ccdb003c0a18bd8d6d"
+source = "git+https://github.com/oxidecomputer/maghemite?rev=930995dec9fe02a363be74c3fbda187b8c5f7cf9#930995dec9fe02a363be74c3fbda187b8c5f7cf9"
 
 [[package]]
 name = "clipboard-win"
@@ -2704,7 +2704,7 @@ dependencies = [
 [[package]]
 name = "ddm-admin-client"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/maghemite?rev=711e4c273317e282c09da5ccdb003c0a18bd8d6d#711e4c273317e282c09da5ccdb003c0a18bd8d6d"
+source = "git+https://github.com/oxidecomputer/maghemite?rev=930995dec9fe02a363be74c3fbda187b8c5f7cf9#930995dec9fe02a363be74c3fbda187b8c5f7cf9"
 dependencies = [
  "ddm-api-types",
  "ddm-api-types-versions",
@@ -2720,7 +2720,7 @@ dependencies = [
 [[package]]
 name = "ddm-api-types"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/maghemite?rev=711e4c273317e282c09da5ccdb003c0a18bd8d6d#711e4c273317e282c09da5ccdb003c0a18bd8d6d"
+source = "git+https://github.com/oxidecomputer/maghemite?rev=930995dec9fe02a363be74c3fbda187b8c5f7cf9#930995dec9fe02a363be74c3fbda187b8c5f7cf9"
 dependencies = [
  "ddm-api-types-versions",
 ]
@@ -2728,7 +2728,7 @@ dependencies = [
 [[package]]
 name = "ddm-api-types-versions"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/maghemite?rev=711e4c273317e282c09da5ccdb003c0a18bd8d6d#711e4c273317e282c09da5ccdb003c0a18bd8d6d"
+source = "git+https://github.com/oxidecomputer/maghemite?rev=930995dec9fe02a363be74c3fbda187b8c5f7cf9#930995dec9fe02a363be74c3fbda187b8c5f7cf9"
 dependencies = [
  "ddm-protocol",
  "schemars 0.8.22",
@@ -2740,7 +2740,7 @@ dependencies = [
 [[package]]
 name = "ddm-protocol"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/maghemite?rev=711e4c273317e282c09da5ccdb003c0a18bd8d6d#711e4c273317e282c09da5ccdb003c0a18bd8d6d"
+source = "git+https://github.com/oxidecomputer/maghemite?rev=930995dec9fe02a363be74c3fbda187b8c5f7cf9#930995dec9fe02a363be74c3fbda187b8c5f7cf9"
 dependencies = [
  "oxnet",
  "schemars 0.8.22",
@@ -7278,7 +7278,7 @@ dependencies = [
 [[package]]
 name = "mg-admin-client"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/maghemite?rev=711e4c273317e282c09da5ccdb003c0a18bd8d6d#711e4c273317e282c09da5ccdb003c0a18bd8d6d"
+source = "git+https://github.com/oxidecomputer/maghemite?rev=930995dec9fe02a363be74c3fbda187b8c5f7cf9#930995dec9fe02a363be74c3fbda187b8c5f7cf9"
 dependencies = [
  "chrono",
  "client-common",
@@ -7299,7 +7299,7 @@ dependencies = [
 [[package]]
 name = "mg-api-types"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/maghemite?rev=711e4c273317e282c09da5ccdb003c0a18bd8d6d#711e4c273317e282c09da5ccdb003c0a18bd8d6d"
+source = "git+https://github.com/oxidecomputer/maghemite?rev=930995dec9fe02a363be74c3fbda187b8c5f7cf9#930995dec9fe02a363be74c3fbda187b8c5f7cf9"
 dependencies = [
  "mg-api-types-versions",
 ]
@@ -7307,7 +7307,7 @@ dependencies = [
 [[package]]
 name = "mg-api-types-versions"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/maghemite?rev=711e4c273317e282c09da5ccdb003c0a18bd8d6d#711e4c273317e282c09da5ccdb003c0a18bd8d6d"
+source = "git+https://github.com/oxidecomputer/maghemite?rev=930995dec9fe02a363be74c3fbda187b8c5f7cf9#930995dec9fe02a363be74c3fbda187b8c5f7cf9"
 dependencies = [
  "chrono",
  "nom 8.0.0",
