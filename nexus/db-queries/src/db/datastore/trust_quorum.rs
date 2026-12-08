@@ -14,6 +14,7 @@ use crate::db::model::to_db_sled_policy;
 use crate::db::pagination::paginated;
 use async_bb8_diesel::AsyncRunQueryDsl;
 use diesel::prelude::*;
+use itertools::Itertools;
 use nexus_db_errors::ErrorHandler;
 use nexus_db_errors::OptionalError;
 use nexus_db_errors::TransactionError;
@@ -26,6 +27,7 @@ use nexus_db_model::HwBaseboardId;
 use nexus_db_model::TrustQuorumConfiguration as DbTrustQuorumConfiguration;
 use nexus_db_model::TrustQuorumMember as DbTrustQuorumMember;
 use nexus_types::external_api::sled::SledPolicy;
+use nexus_types::sled_expunge::SledExpungeRequest;
 use nexus_types::trust_quorum::IsLrtqUpgrade;
 use nexus_types::trust_quorum::ProposedTrustQuorumConfig;
 use nexus_types::trust_quorum::{
@@ -38,6 +40,7 @@ use omicron_common::api::external::ListResultVec;
 use omicron_common::api::external::OptionalLookupResult;
 use omicron_common::bail_unless;
 use omicron_common::now_db_precision;
+use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::RackKind;
 use omicron_uuid_kinds::RackUuid;
@@ -230,6 +233,37 @@ impl ReconfigurationBase {
             }) => Some(config),
         }
     }
+
+    /// Returns the last committed config and the next epoch to use.
+    ///
+    /// Returns a 409 error if the rack doesn't have a committed config. (This
+    /// should only happen with LRTQ upgrades, which we are long overdue for
+    /// cleaning up; see #9311.)
+    pub(super) fn base_for_next_config(
+        &self,
+    ) -> Result<(&TrustQuorumConfig, Epoch), Error> {
+        let rack_id = self.rack_id;
+        match &self.latest {
+            None => Err(Error::conflict(format!(
+                "Missing trust quorum configurations for rack {rack_id}. \
+                 Upgrade to trust quorum required."
+            ))),
+            Some(LatestConfig::Aborted { epoch, last_committed: None }) => {
+                Err(Error::conflict(format!(
+                    "No committed trust quorum configuration for rack \
+                     {rack_id}: the upgrade from LRTQ at epoch {epoch} was \
+                     aborted. Retry the upgrade from LRTQ."
+                )))
+            }
+            Some(LatestConfig::LastCommitted(config)) => {
+                Ok((config, config.epoch))
+            }
+            Some(LatestConfig::Aborted {
+                epoch,
+                last_committed: Some(config),
+            }) => Ok((config, *epoch)),
+        }
+    }
 }
 
 /// The latest trust quorum configuration for a rack, once we've verified that a
@@ -252,6 +286,40 @@ enum LatestConfig {
         /// aborted LRTQ upgrade.
         last_committed: Option<TrustQuorumConfig>,
     },
+}
+
+/// Builds the 409 error returned when a proposal would add sleds that have
+/// unfinished expunge requests. The message includes information about each
+/// blocking request.
+///
+/// Returns `None` if there are no unfinished expunge requests.
+fn re_add_while_expunging_conflict(
+    requests: &[SledExpungeRequest],
+) -> Option<Error> {
+    let summary = match requests.len() {
+        0 => return None,
+        1 => "1 sled has an unfinished expunge request".to_string(),
+        count => format!("{count} sleds have unfinished expunge requests"),
+    };
+    let listed = requests
+        .iter()
+        .map(|request| {
+            format!(
+                "sled {} ({}), request {} in state {}",
+                request.sled_id,
+                request.baseboard_id,
+                request.id,
+                request.state.kind(),
+            )
+        })
+        .join("; ");
+    Some(Error::conflict(format!(
+        "Cannot add sleds to the trust quorum: {summary}: {listed}. Wait for \
+         each expunge request to finish, then retry. Use \
+         sled_expunge_request_view to follow each request's progress. If a \
+         request is not making progress, contact Oxide support with the request \
+         IDs above."
+    )))
 }
 
 impl DataStore {
@@ -821,12 +889,18 @@ impl DataStore {
         )
         .await?;
 
-        let known: BTreeSet<BaseboardId> =
-            hw_baseboard_ids.into_iter().map(BaseboardId::from).collect();
+        let member_ids: BTreeMap<BaseboardId, DbBaseboardUuid> =
+            hw_baseboard_ids
+                .into_iter()
+                .map(|row| {
+                    let id = row.id();
+                    (BaseboardId::from(row), id)
+                })
+                .collect();
         let unknown: Vec<&BaseboardId> = proposed
             .members
             .iter()
-            .filter(|member| !known.contains(*member))
+            .filter(|member| !member_ids.contains_key(*member))
             .collect();
         if !unknown.is_empty() {
             return Err(Error::invalid_request(format!(
@@ -955,6 +1029,19 @@ impl DataStore {
         // configuration to be installed. If the latter is true then we must
         // mark the old configuration `CommittedPartially` in the DB.
         let mut commit_partially_epoch = None;
+
+        if let Some(last_committed_config) = base.last_committed() {
+            Self::check_no_new_member_being_expunged_conn(
+                conn,
+                &proposed,
+                last_committed_config,
+                &member_ids,
+            )
+            .await?;
+        } else {
+            // If there's no committed config, this proposal is an LRTQ upgrade,
+            // and it can't re-add a sled being expunged.
+        }
 
         // At this point we have either loaded the proposed last committed
         // configuration or there is not one.
@@ -1820,6 +1907,59 @@ impl DataStore {
         query.load_async(conn).await.map_err(TransactionError::Database)
     }
 
+    /// Refuses a proposal that adds a baseboard if there's an unfinished sled
+    /// expunge request for it.
+    ///
+    /// Trying to re-add a particular baseboard while also removing it is a
+    /// confusing situation, so we prevent a re-add and remove happening on the
+    /// same baseboard at the same time.
+    ///
+    /// # Notes
+    ///
+    /// Why only check for new members (i.e., members in `proposed` that aren't
+    /// in `base_config`) having unfinished requests?
+    ///
+    /// * If a sled's TQ removal has gone through, it is not an existing member,
+    ///   so there's nothing to find there.
+    /// * If the removal was aborted, the sled is still a member, yet has an
+    ///   unfinished request until the sled expunge bg task marks the request
+    ///   aborted. Refusing a proposal in the interim would block other
+    ///   TQ changes for no reason.
+    async fn check_no_new_member_being_expunged_conn(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        proposed: &ProposedTrustQuorumConfig,
+        base_config: &TrustQuorumConfig,
+        member_ids: &BTreeMap<BaseboardId, DbBaseboardUuid>,
+    ) -> Result<(), TransactionError<Error>> {
+        let new_member_ids = proposed
+            .members
+            .iter()
+            .filter(|member| !base_config.members.contains_key(*member))
+            .map(|member| {
+                member_ids.get(member).copied().ok_or_else(|| {
+                    TransactionError::CustomError(Error::internal_error(
+                        format!(
+                            "proposed trust quorum member {member} has no \
+                             hw_baseboard_id, but the existence check \
+                             passed",
+                        ),
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let requests =
+            Self::sled_expunge_request_unfinished_for_baseboards_conn(
+                conn,
+                new_member_ids,
+            )
+            .await?;
+
+        match re_add_while_expunging_conflict(&requests) {
+            None => Ok(()),
+            Some(error) => Err(TransactionError::CustomError(error)),
+        }
+    }
+
     async fn tq_get_latest_config_conn(
         conn: &async_bb8_diesel::Connection<DbConnection>,
         rack_id: RackUuid,
@@ -1943,7 +2083,11 @@ mod tests {
     use crate::db::datastore::sled::TransitionError;
     use crate::db::model::to_db_typed_uuid;
     use crate::db::pub_test_utils::TestDatabase;
+    use crate::db::pub_test_utils::helpers::create_hw_baseboard_ids;
+    use crate::db::pub_test_utils::helpers::insert_sled_for_baseboard;
     use crate::db::pub_test_utils::helpers::sled_upsert_for_baseboard;
+    use crate::db::pub_test_utils::sled_expunge_request::TestSledExpungeRequest;
+    use crate::db::pub_test_utils::trust_quorum::make_authz_tq;
     use async_bb8_diesel::AsyncSimpleConnection;
     use diesel::result::Error as DieselError;
     use nexus_db_lookup::LookupPath;
@@ -1953,7 +2097,7 @@ mod tests {
     use nexus_db_model::PhysicalDiskPolicy;
     use nexus_db_model::SledState;
     use nexus_types::external_api::sled::SledProvisionPolicy;
-    use nexus_types::identity::Asset;
+    use nexus_types::sled_expunge::SledExpungeRequestStateKind;
     use nexus_types::trust_quorum::{
         IsLrtqUpgrade, TrustQuorumConfigState, TrustQuorumMemberState,
     };
@@ -1961,55 +2105,6 @@ mod tests {
     use omicron_uuid_kinds::PhysicalDiskUuid;
     use omicron_uuid_kinds::RackUuid;
     use omicron_uuid_kinds::SledUuid;
-    use uuid::Uuid;
-
-    fn make_authz_tq(rack_id: RackUuid) -> authz::TrustQuorumConfig {
-        authz::TrustQuorumConfig::for_rack_id(rack_id)
-    }
-
-    async fn insert_hw_baseboard_ids(db: &TestDatabase) -> Vec<HwBaseboardId> {
-        let (_, datastore) = (db.opctx(), db.datastore());
-        let conn = datastore.pool_connection_for_tests().await.unwrap();
-        use nexus_db_schema::schema::hw_baseboard_id::dsl;
-        let mut hw_baseboard_ids: Vec<_> = (0..10)
-            .map(|_| HwBaseboardId {
-                id: Uuid::new_v4(),
-                part_number: "test-part".to_string(),
-                serial_number: Uuid::new_v4().to_string(),
-            })
-            .collect();
-
-        // Sort like a `BaseboardId` would be sorted in a `BTreeSet`. This
-        // allows us to use the coordinator as first entry in the set for our
-        // tests.
-        hw_baseboard_ids.sort_by(|a, b| {
-            (&a.part_number, &a.serial_number)
-                .cmp(&(&b.part_number, &b.serial_number))
-        });
-
-        diesel::insert_into(dsl::hw_baseboard_id)
-            .values(hw_baseboard_ids.clone())
-            .execute_async(&*conn)
-            .await
-            .unwrap();
-
-        hw_baseboard_ids
-    }
-
-    /// Insert a sled whose baseboard matches `hw`.
-    async fn insert_sled_for_baseboard(
-        datastore: &DataStore,
-        rack_id: RackUuid,
-        hw: &HwBaseboardId,
-    ) -> SledUuid {
-        sled_upsert_for_baseboard(
-            datastore,
-            rack_id,
-            &BaseboardId::from(hw.clone()),
-        )
-        .await
-        .id()
-    }
 
     async fn insert_sleds_for_baseboards(
         datastore: &DataStore,
@@ -2027,7 +2122,7 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         let members: BTreeSet<_> =
             hw_ids.iter().cloned().map(BaseboardId::from).collect();
@@ -2117,7 +2212,7 @@ mod tests {
         let conn = datastore.pool_connection_for_tests().await.unwrap();
 
         let hw = |part: &str, serial: &str| HwBaseboardId {
-            id: Uuid::new_v4(),
+            id: DbBaseboardUuid::new_v4().into(),
             part_number: part.to_string(),
             serial_number: serial.to_string(),
         };
@@ -2199,7 +2294,7 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let datastore = db.datastore();
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let proposed_rack_id = RackUuid::new_v4();
         let authorized_rack_id = RackUuid::new_v4();
         let proposed = ProposedTrustQuorumConfig {
@@ -2253,7 +2348,7 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         insert_sleds_for_baseboards(datastore, rack_id, &hw_ids).await;
         let members: BTreeSet<_> =
@@ -2341,7 +2436,7 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         insert_sleds_for_baseboards(datastore, rack_id, &hw_ids).await;
         let members: BTreeSet<_> =
@@ -2390,7 +2485,7 @@ mod tests {
         let (opctx, datastore) = (db.opctx(), db.datastore());
         let conn = datastore.pool_connection_for_tests().await.unwrap();
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         let committed_members: BTreeSet<_> =
             hw_ids[..5].iter().cloned().map(BaseboardId::from).collect();
@@ -2446,7 +2541,7 @@ mod tests {
                  If the rack was just initialized or these sleds were just \
                  added, wait for them to register with the control plane and \
                  retry. Otherwise, contact Oxide support.",
-                // insert_hw_baseboard_ids returns the baseboards in sorted
+                // create_hw_baseboard_ids returns the baseboards in sorted
                 // order, so we don't need to sort them.
                 hw_ids[..5]
                     .iter()
@@ -2491,7 +2586,7 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         insert_sleds_for_baseboards(datastore, rack_id, &hw_ids).await;
         let members: BTreeSet<_> =
@@ -2750,7 +2845,7 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         insert_sleds_for_baseboards(datastore, rack_id, &hw_ids).await;
         let members: BTreeSet<_> =
@@ -3220,7 +3315,7 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         insert_sleds_for_baseboards(datastore, rack_id, &hw_ids).await;
         let members: BTreeSet<_> =
@@ -3415,7 +3510,7 @@ mod tests {
 
         // Create an initial config for 3 diff racks
         for rack_id in [rack_id1, rack_id2, rack_id3] {
-            let hw_ids = insert_hw_baseboard_ids(&db).await;
+            let hw_ids = create_hw_baseboard_ids(&db, 10).await;
             insert_sleds_for_baseboards(datastore, rack_id, &hw_ids).await;
             let members: BTreeSet<_> =
                 hw_ids.iter().cloned().map(BaseboardId::from).collect();
@@ -3475,7 +3570,7 @@ mod tests {
 
         use nexus_db_schema::schema::sled::dsl as sled_dsl;
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         let members: BTreeSet<_> =
             hw_ids.iter().cloned().map(BaseboardId::from).collect();
@@ -3603,7 +3698,7 @@ mod tests {
         let (opctx, datastore) = (db.opctx(), db.datastore());
         let conn = datastore.pool_connection_for_tests().await.unwrap();
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         let non_member_hw = &hw_ids[0];
         let member_hw = &hw_ids[1];
@@ -3822,7 +3917,7 @@ mod tests {
         let (opctx, datastore) = (db.opctx(), db.datastore());
         let conn = datastore.pool_connection_for_tests().await.unwrap();
 
-        let hw_ids = insert_hw_baseboard_ids(&db).await;
+        let hw_ids = create_hw_baseboard_ids(&db, 10).await;
         let rack_id = RackUuid::new_v4();
         let sled_hw = &hw_ids[0];
         let others: BTreeSet<_> =
@@ -3912,6 +4007,227 @@ mod tests {
                 assert_eq!(message.external_message(), expected_message);
             }
             other => panic!("expected Conflict, got {other:?}"),
+        }
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    // --- Refusing to re-add sleds being expunged ---
+
+    async fn latest_config(
+        datastore: &DataStore,
+        opctx: &OpContext,
+        rack_id: RackUuid,
+    ) -> TrustQuorumConfig {
+        datastore
+            .tq_get_latest_config(opctx, make_authz_tq(rack_id))
+            .await
+            .expect("read the latest trust quorum config")
+            .expect("rack has a trust quorum config")
+    }
+
+    async fn assert_refused(
+        datastore: &DataStore,
+        opctx: &OpContext,
+        latest_before: &TrustQuorumConfig,
+        result: Result<(), Error>,
+        expected_error: Error,
+    ) {
+        assert_eq!(result, Err(expected_error));
+        assert_eq!(
+            &latest_config(datastore, opctx, latest_before.rack_id).await,
+            latest_before,
+            "a refused proposal inserts no config",
+        );
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum ReAddMember {
+        New,
+        Existing,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum ReAddRequestRack {
+        ThisRack,
+        OtherRack,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum ReAddExpected {
+        Refused,
+        Inserted,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct ReAddRequest {
+        member: ReAddMember,
+        state: SledExpungeRequestStateKind,
+        rack: ReAddRequestRack,
+    }
+
+    /// Checks that a proposal that adds a sled with an unfinished expunge
+    /// request is refused.
+    #[tokio::test]
+    async fn test_tq_insert_refuses_re_adding_sleds_being_expunged() {
+        let logctx = test_setup_log(
+            "test_tq_insert_refuses_re_adding_sleds_being_expunged",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+
+        let cases = [
+            (None, ReAddExpected::Inserted),
+            (
+                Some(ReAddRequest {
+                    member: ReAddMember::New,
+                    state: SledExpungeRequestStateKind::WaitingForTrustQuorum,
+                    rack: ReAddRequestRack::ThisRack,
+                }),
+                ReAddExpected::Refused,
+            ),
+            (
+                Some(ReAddRequest {
+                    member: ReAddMember::New,
+                    state: SledExpungeRequestStateKind::Expunging,
+                    rack: ReAddRequestRack::OtherRack,
+                }),
+                ReAddExpected::Refused,
+            ),
+            (
+                Some(ReAddRequest {
+                    member: ReAddMember::New,
+                    state: SledExpungeRequestStateKind::Done,
+                    rack: ReAddRequestRack::ThisRack,
+                }),
+                ReAddExpected::Inserted,
+            ),
+            (
+                Some(ReAddRequest {
+                    member: ReAddMember::New,
+                    state: SledExpungeRequestStateKind::Aborted,
+                    rack: ReAddRequestRack::ThisRack,
+                }),
+                ReAddExpected::Inserted,
+            ),
+            (
+                Some(ReAddRequest {
+                    member: ReAddMember::New,
+                    state: SledExpungeRequestStateKind::InvariantViolation,
+                    rack: ReAddRequestRack::ThisRack,
+                }),
+                ReAddExpected::Inserted,
+            ),
+            (
+                // A proposal that retains a sled with an unfinished request is
+                // accepted, because the re-add check only looks at sleds added
+                // by a proposal (i.e., not all of them). This can happen if the
+                // config that removes the sled is aborted.
+                Some(ReAddRequest {
+                    member: ReAddMember::Existing,
+                    state: SledExpungeRequestStateKind::WaitingForTrustQuorum,
+                    rack: ReAddRequestRack::ThisRack,
+                }),
+                ReAddExpected::Inserted,
+            ),
+        ];
+
+        for (request, expected) in cases {
+            // For each case we set up:
+            //
+            // * A fresh rack, because we write out the rack's first committed TQ
+            //   config then propose the next one.
+            // * A fresh baseboard, because requests from earlier cases stay in
+            //   the table.
+            let rack_id = RackUuid::new_v4();
+            let baseboards: Vec<BaseboardId> = create_hw_baseboard_ids(&db, 4)
+                .await
+                .into_iter()
+                .map(BaseboardId::from)
+                .collect();
+            let conn = datastore
+                .pool_connection_for_tests()
+                .await
+                .expect("got a database connection");
+            let coordinator = &baseboards[0];
+            DataStore::tq_insert_rss_config_after_handoff(
+                opctx,
+                &conn,
+                make_authz_tq(rack_id),
+                // The initial config has the first 3 baseboards.
+                TrustQuorumMembers::new(
+                    baseboards[..3].iter().cloned().collect(),
+                )
+                .expect("three members are within the size bounds"),
+                coordinator.clone(),
+            )
+            .await
+            .expect("inserted the committed base config");
+            sled_upsert_for_baseboard(datastore, rack_id, coordinator).await;
+
+            let request = match request {
+                None => None,
+                Some(ReAddRequest { member, state, rack }) => {
+                    let baseboard_id = match member {
+                        // For new members, use the 4th baseboard.
+                        ReAddMember::New => &baseboards[3],
+                        ReAddMember::Existing => &baseboards[1],
+                    };
+                    let request_rack_id = match rack {
+                        ReAddRequestRack::ThisRack => rack_id,
+                        ReAddRequestRack::OtherRack => RackUuid::new_v4(),
+                    };
+                    Some(
+                        TestSledExpungeRequest {
+                            rack_id: request_rack_id,
+                            ..TestSledExpungeRequest::new(Epoch(1), state)
+                        }
+                        .insert(datastore, baseboard_id)
+                        .await,
+                    )
+                }
+            };
+
+            let proposal = ProposedTrustQuorumConfig {
+                rack_id,
+                epoch: Epoch(2),
+                is_lrtq_upgrade: IsLrtqUpgrade::No {
+                    last_committed_epoch: Epoch(1),
+                },
+                members: TrustQuorumMembers::new(
+                    baseboards.iter().cloned().collect(),
+                )
+                .expect("four members are within the size bounds"),
+            };
+            let latest_before = latest_config(datastore, opctx, rack_id).await;
+            let result =
+                datastore.tq_insert_latest_config(opctx, proposal).await;
+            match expected {
+                ReAddExpected::Refused => {
+                    let request =
+                        request.expect("a refused case has a request");
+                    assert_refused(
+                        datastore,
+                        opctx,
+                        &latest_before,
+                        result,
+                        super::re_add_while_expunging_conflict(&[request])
+                            .expect("one request is a conflict"),
+                    )
+                    .await;
+                }
+                ReAddExpected::Inserted => {
+                    result.unwrap_or_else(|error| {
+                        panic!("{request:?}: inserted the proposal: {error}")
+                    });
+                    assert_eq!(
+                        latest_config(datastore, opctx, rack_id).await.epoch,
+                        Epoch(2),
+                        "{request:?}",
+                    );
+                }
+            }
         }
 
         db.terminate().await;

@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use super::ProblemSetBuilder;
 use super::rng;
 use anyhow::Context;
 use fm::analysis_reports;
@@ -9,9 +10,12 @@ use iddqd::id_ord_map::{self, IdOrdMap};
 use nexus_types::alert::AlertPayload;
 use nexus_types::fm;
 use nexus_types::support_bundle::BundleDataSelection;
+use omicron_uuid_kinds::AlertUuid;
 use omicron_uuid_kinds::CaseUuid;
 use omicron_uuid_kinds::FactUuid;
+use omicron_uuid_kinds::ProblemUuid;
 use omicron_uuid_kinds::SitrepUuid;
+use omicron_uuid_kinds::SupportBundleUuid;
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -161,7 +165,7 @@ impl CaseBuilder {
         &mut self,
         alert: &A,
         comment: impl ToString,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<AlertUuid> {
         let class = A::CLASS;
         let version = A::VERSION;
         let payload_type = std::any::type_name::<A>();
@@ -199,14 +203,14 @@ impl CaseBuilder {
             .comment(comment)
             .finish();
         self.new_alerts_requested = true;
-        Ok(())
+        Ok(id)
     }
 
     pub fn request_support_bundle(
         &mut self,
         data_selection: BundleDataSelection,
         comment: impl ToString,
-    ) {
+    ) -> SupportBundleUuid {
         let id = loop {
             let id = self.rng.next_support_bundle();
             if !self.case.support_bundles_requested.contains_key(&id) {
@@ -228,6 +232,51 @@ impl CaseBuilder {
             .kv("support_bundle_id", id)
             .comment(comment);
         self.new_support_bundles_requested = true;
+        id
+    }
+
+    /// Associates the problem with ID `problem_id` with this case.
+    ///
+    /// A problem may be associated with any number of cases, and a case with
+    /// any number of problems. If the problem is already associated with this
+    /// case, either in the parent sitrep or earlier in the current one, the
+    /// existing association is left unchanged and a warning is recorded in
+    /// the debug log.
+    ///
+    /// The problem being linked to the case must exist in the current sitrep.
+    /// If it does not, no link is created, and a warning will be logged when
+    /// this sitrep is built. This is necessary in order to ensure that
+    /// diagnosis engines can rely on the non-existence of a linked problem in a
+    /// future sitrep as an indication that the problem has been resolved.
+    pub fn link_active_problem(
+        &mut self,
+        problem_id: ProblemUuid,
+        comment: impl ToString,
+    ) {
+        let comment = comment.to_string();
+        if let Some(existing) = self.case.problems.get(&problem_id) {
+            let linked_sitrep_id = existing.linked_sitrep_id;
+            self.log_warning(
+                "attempted to link an active problem to a case twice",
+            )
+            .kv("problem_id", problem_id)
+            .kv("existing_link_sitrep_id", linked_sitrep_id)
+            .comment(comment)
+            .finish();
+            return;
+        }
+        self.case
+            .problems
+            .insert_unique(fm::case::CaseProblem {
+                problem_id,
+                linked_sitrep_id: self.sitrep_id,
+                comment: comment.clone(),
+            })
+            .expect("we just checked that the problem is not already linked");
+        self.log_event("linked active problem to case")
+            .kv("problem_id", problem_id)
+            .comment(comment)
+            .finish();
     }
 
     pub fn close(&mut self, comment: impl ToString) {
@@ -352,6 +401,45 @@ impl CaseBuilder {
         event: impl ToString,
     ) -> fm::analysis_reports::LogEntryBuilder<'_> {
         self.report_log.warning(&self.log, event)
+    }
+
+    /// Ensures that any problem links being added to the case in this sitrep
+    /// reference problems that actually exist in this sitrep. Any links to
+    /// problems that do not exist are removed and a warning is logged.
+    ///
+    /// This should be called only when building the sitrep, so that no new
+    /// problems will be added to the problem set builder after this check is
+    /// performed.
+    pub(in crate::builder) fn ensure_new_problem_links_exist(
+        &mut self,
+        problems: &ProblemSetBuilder,
+    ) {
+        let report_log = &mut self.report_log;
+        self.case.problems.retain(|link| {
+            // If the problem was linked in a previous sitrep, it's okay for the
+            // problem to no longer exist. This would just indicate that it was
+            // resolved several sitreps ago and is no longer being copied
+            // forward.
+            if link.linked_sitrep_id != self.sitrep_id {
+                return true;
+            }
+
+            // Otherwise, if the link was added in this sitrep, the problem
+            // should also exist in this sitrep! If it doesn't, remove it and
+            // log a warning.
+            if !problems.contains(&link.problem_id) {
+                report_log
+                    .warning(
+                        &self.log,
+                        "a problem link added in this sitrep references \
+                        a problem that does not exist, removing it!",
+                    )
+                    .kv("problem_id", &link.problem_id);
+                false
+            } else {
+                true
+            }
+        })
     }
 
     pub(crate) fn build(self) -> (fm::Case, fm::analysis_reports::CaseReport) {

@@ -227,6 +227,16 @@ stderr:
 note: using database URL postgresql://root@[::1]:REDACTED_PORT/omicron?sslmode=disable
 note: database schema version matches expected (<redacted database version>)
 =============================================
+EXECUTING COMMAND: omdb ["db", "sled-expunge-requests", "list"]
+termination: Exited(0)
+---------------------------------------------
+stdout:
+ID RACK_ID SLED_ID SERIAL CUBBY STATE LAST_ERROR TQ_EPOCH TIME_CREATED TIME_MODIFIED 
+---------------------------------------------
+stderr:
+note: using database URL postgresql://root@[::1]:REDACTED_PORT/omicron?sslmode=disable
+note: database schema version matches expected (<redacted database version>)
+=============================================
 EXECUTING COMMAND: omdb ["mgs", "inventory"]
 termination: Exited(0)
 ---------------------------------------------
@@ -637,6 +647,10 @@ task: "session_cleanup"
     hard-deletes expired console sessions based on absolute timeout
 
 
+task: "sled_expunge"
+    drives operator-requested sled expunges (RFD 747)
+
+
 task: "sp_ereport_ingester"
     collects error reports from service processors
 
@@ -859,6 +873,8 @@ task: "capacity_metrics"
     started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
     silo samples: 0
     project samples: 0
+    sled samples: <SLED_SAMPLES_REDACTED>
+    zpool samples: <ZPOOL_SAMPLES_REDACTED>
 
 task: "crdb_node_id_collector"
   configured period: every <REDACTED_DURATION>m
@@ -1190,6 +1206,12 @@ task: "session_cleanup"
     deleted: 0
     cutoff:  <REDACTED_TIMESTAMP>
     limit:   10000
+
+task: "sled_expunge"
+  configured period: every <REDACTED_DURATION>m
+  last completed activation: <REDACTED ITERATIONS>, triggered by <TRIGGERED_BY_REDACTED>
+    started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
+    unfinished requests: 0
 
 task: "sp_ereport_ingester"
   configured period: every <REDACTED_DURATION>s
@@ -1604,6 +1626,8 @@ task: "capacity_metrics"
     started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
     silo samples: 0
     project samples: 0
+    sled samples: <SLED_SAMPLES_REDACTED>
+    zpool samples: <ZPOOL_SAMPLES_REDACTED>
 
 task: "crdb_node_id_collector"
   configured period: every <REDACTED_DURATION>m
@@ -1936,6 +1960,12 @@ task: "session_cleanup"
     cutoff:  <REDACTED_TIMESTAMP>
     limit:   10000
 
+task: "sled_expunge"
+  configured period: every <REDACTED_DURATION>m
+  last completed activation: <REDACTED ITERATIONS>, triggered by <TRIGGERED_BY_REDACTED>
+    started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
+    unfinished requests: 0
+
 task: "sp_ereport_ingester"
   configured period: every <REDACTED_DURATION>s
   last completed activation: <REDACTED ITERATIONS>, triggered by <TRIGGERED_BY_REDACTED>
@@ -2122,6 +2152,7 @@ parent:    <none>
     config generation::   2
     subnet:::::::::::::   ::/64
     last allocated IP::   ::2
+    wicket SSH access::   unauthenticated (generation 1)
 
     host phase 2 contents:
     ------------------------
@@ -2173,6 +2204,7 @@ parent:    <none>
     config generation::   2
     subnet:::::::::::::   ::/64
     last allocated IP::   ::2
+    wicket SSH access::   unauthenticated (generation 1)
 
     host phase 2 contents:
     ------------------------
@@ -2272,6 +2304,7 @@ parent:    <none>
     config generation::   2
     subnet:::::::::::::   ::/64
     last allocated IP::   ::2
+    wicket SSH access::   unauthenticated (generation 1)
 
     host phase 2 contents:
     ------------------------
@@ -2323,6 +2356,7 @@ parent:    <none>
     config generation::   2
     subnet:::::::::::::   ::/64
     last allocated IP::   ::2
+    wicket SSH access::   unauthenticated (generation 1)
 
     host phase 2 contents:
     ------------------------

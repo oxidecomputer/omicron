@@ -46,7 +46,7 @@ impl InstanceCreateBuilder {
             anti_affinity_groups: Vec::new(),
             multicast_groups: Vec::new(),
             enable_jumbo_frames: false,
-            shutdown_policy: instance::InstanceShutdownPolicy::HardOff,
+            stop_timeout_seconds: instance::StopTimeoutSeconds::ZERO,
         };
 
         Self { interim_body }
@@ -162,11 +162,11 @@ impl InstanceCreateBuilder {
         self
     }
 
-    pub fn with_shutdown_policy(
+    pub fn with_stop_timeout_seconds(
         mut self,
-        shutdown_policy: instance::InstanceShutdownPolicy,
+        stop_timeout_seconds: instance::StopTimeoutSeconds,
     ) -> Self {
-        self.interim_body.shutdown_policy = shutdown_policy;
+        self.interim_body.stop_timeout_seconds = stop_timeout_seconds;
         self
     }
 

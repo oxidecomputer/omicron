@@ -41,6 +41,7 @@ use nexus_types::inventory::TimeSync;
 use nexus_types::inventory::Zpool;
 use omicron_cockroach_metrics::CockroachMetric;
 use omicron_cockroach_metrics::PrometheusMetrics;
+use omicron_common::timestamp_db_precision;
 use omicron_uuid_kinds::CollectionKind;
 use omicron_uuid_kinds::RackUuid;
 use sled_agent_types::disk::M2Slot;
@@ -154,9 +155,21 @@ impl CollectionBuilder {
     where
         String: From<S>,
     {
+        Self::new_with_timestamp(collector, now_db_precision())
+    }
+
+    /// Like [`Self::new`], but the caller supplies the time the collection
+    /// started.
+    pub fn new_with_timestamp<S>(
+        collector: S,
+        time_started: DateTime<Utc>,
+    ) -> Self
+    where
+        String: From<S>,
+    {
         CollectionBuilder {
             errors: vec![],
-            time_started: now_db_precision(),
+            time_started: timestamp_db_precision(time_started),
             collector: String::from(collector),
             baseboards: BTreeSet::new(),
             cabooses: BTreeSet::new(),
@@ -179,12 +192,21 @@ impl CollectionBuilder {
     }
 
     /// Assemble a complete `Collection` representation
-    pub fn build(mut self) -> Collection {
+    pub fn build(self) -> Collection {
+        self.build_with_timestamp(now_db_precision())
+    }
+
+    /// Like [`Self::build`], but the caller supplies the time the collection
+    /// finished.
+    pub fn build_with_timestamp(
+        mut self,
+        time_done: DateTime<Utc>,
+    ) -> Collection {
         Collection {
             id: self.rng.id_rng.next(),
             errors: self.errors.into_iter().map(|e| e.to_string()).collect(),
             time_started: self.time_started,
-            time_done: now_db_precision(),
+            time_done: timestamp_db_precision(time_done),
             collector: self.collector,
             baseboards: self.baseboards,
             cabooses: self.cabooses,
@@ -232,6 +254,27 @@ impl CollectionBuilder {
         sp_slot: u16,
         sp_state: SpState,
     ) -> Option<Arc<BaseboardId>> {
+        self.found_sp_state_with_timestamp(
+            source,
+            rack_id,
+            sp_type,
+            sp_slot,
+            sp_state,
+            now_db_precision(),
+        )
+    }
+
+    /// Like [`Self::found_sp_state`], but the caller supplies
+    /// the time the data was collected.
+    pub fn found_sp_state_with_timestamp(
+        &mut self,
+        source: &str,
+        rack_id: RackUuid,
+        sp_type: SpType,
+        sp_slot: u16,
+        sp_state: SpState,
+        time_collected: DateTime<Utc>,
+    ) -> Option<Arc<BaseboardId>> {
         // Normalize the baseboard id: i.e., if we've seen this baseboard
         // before, use the same baseboard id record.  Otherwise, make a new one.
         let baseboard = Self::normalize_item(
@@ -244,10 +287,10 @@ impl CollectionBuilder {
 
         // Separate the SP state into the SP-specific state and the RoT state,
         // if any.
-        let now = now_db_precision();
+        let time_collected = timestamp_db_precision(time_collected);
         let _ = self.sps.entry(baseboard.clone()).or_insert_with(|| {
             ServiceProcessor {
-                time_collected: now,
+                time_collected,
                 source: source.to_owned(),
 
                 sp_type,
@@ -272,7 +315,7 @@ impl CollectionBuilder {
                 let _ =
                     self.rots.entry(baseboard.clone()).or_insert_with(|| {
                         RotState {
-                            time_collected: now,
+                            time_collected,
                             source: source.to_owned(),
                             active_slot: active,
                             persistent_boot_preference,
@@ -314,7 +357,7 @@ impl CollectionBuilder {
                 let _ =
                     self.rots.entry(baseboard.clone()).or_insert_with(|| {
                         RotState {
-                            time_collected: now,
+                            time_collected,
                             source: source.to_owned(),
                             active_slot: active,
                             persistent_boot_preference,
@@ -361,6 +404,23 @@ impl CollectionBuilder {
         source: &str,
         slot: M2Slot,
     ) -> Result<(), CollectorBug> {
+        self.found_host_phase_1_active_slot_with_timestamp(
+            baseboard,
+            source,
+            slot,
+            now_db_precision(),
+        )
+    }
+
+    /// Like [`Self::found_host_phase_1_active_slot`], but the caller supplies
+    /// the time the data was collected.
+    pub fn found_host_phase_1_active_slot_with_timestamp(
+        &mut self,
+        baseboard: &BaseboardId,
+        source: &str,
+        slot: M2Slot,
+        time_collected: DateTime<Utc>,
+    ) -> Result<(), CollectorBug> {
         let (baseboard, _) =
             self.sps.get_key_value(baseboard).ok_or_else(|| {
                 anyhow!(
@@ -371,7 +431,7 @@ impl CollectionBuilder {
         if let Some(previous) = self.host_phase_1_active_slots.insert(
             baseboard.clone(),
             HostPhase1ActiveSlot {
-                time_collected: now_db_precision(),
+                time_collected: timestamp_db_precision(time_collected),
                 source: source.to_owned(),
                 slot,
             },
@@ -423,6 +483,25 @@ impl CollectionBuilder {
         source: &str,
         hash: ArtifactHash,
     ) -> Result<(), CollectorBug> {
+        self.found_host_phase_1_flash_hash_with_timestamp(
+            baseboard,
+            slot,
+            source,
+            hash,
+            now_db_precision(),
+        )
+    }
+
+    /// Like [`Self::found_host_phase_1_flash_hash`], but the caller supplies
+    /// the time the data was collected.
+    pub fn found_host_phase_1_flash_hash_with_timestamp(
+        &mut self,
+        baseboard: &BaseboardId,
+        slot: M2Slot,
+        source: &str,
+        hash: ArtifactHash,
+        time_collected: DateTime<Utc>,
+    ) -> Result<(), CollectorBug> {
         let (baseboard, _) =
             self.sps.get_key_value(baseboard).ok_or_else(|| {
                 anyhow!(
@@ -437,7 +516,7 @@ impl CollectionBuilder {
         if let Some(previous) = by_id.insert(
             baseboard.clone(),
             HostPhase1FlashHash {
-                time_collected: now_db_precision(),
+                time_collected: timestamp_db_precision(time_collected),
                 source: source.to_owned(),
                 slot,
                 hash,
@@ -490,6 +569,25 @@ impl CollectionBuilder {
         source: &str,
         caboose: SpComponentCaboose,
     ) -> Result<(), CollectorBug> {
+        self.found_caboose_with_timestamp(
+            baseboard,
+            which,
+            source,
+            caboose,
+            now_db_precision(),
+        )
+    }
+
+    /// Like [`Self::found_caboose`], but the caller supplies
+    /// the time the data was collected.
+    pub fn found_caboose_with_timestamp(
+        &mut self,
+        baseboard: &BaseboardId,
+        which: CabooseWhich,
+        source: &str,
+        caboose: SpComponentCaboose,
+        time_collected: DateTime<Utc>,
+    ) -> Result<(), CollectorBug> {
         // Normalize the caboose contents: i.e., if we've seen this exact
         // caboose contents before, use the same record from before.  Otherwise,
         // make a new one.
@@ -508,7 +606,7 @@ impl CollectionBuilder {
         if let Some(previous) = by_id.insert(
             baseboard.clone(),
             CabooseFound {
-                time_collected: now_db_precision(),
+                time_collected: timestamp_db_precision(time_collected),
                 source: source.to_owned(),
                 caboose: sw_caboose.clone(),
             },
@@ -562,6 +660,25 @@ impl CollectionBuilder {
         source: &str,
         page: RotPage,
     ) -> Result<(), CollectorBug> {
+        self.found_rot_page_with_timestamp(
+            baseboard,
+            which,
+            source,
+            page,
+            now_db_precision(),
+        )
+    }
+
+    /// Like [`Self::found_rot_page`], but the caller supplies
+    /// the time the data was collected.
+    pub fn found_rot_page_with_timestamp(
+        &mut self,
+        baseboard: &BaseboardId,
+        which: RotPageWhich,
+        source: &str,
+        page: RotPage,
+        time_collected: DateTime<Utc>,
+    ) -> Result<(), CollectorBug> {
         // Normalize the page contents: i.e., if we've seen this exact page
         // before, use the same record from before.  Otherwise, make a new one.
         let sw_rot_page = Self::normalize_item(&mut self.rot_pages, page);
@@ -577,7 +694,7 @@ impl CollectionBuilder {
         if let Some(previous) = by_id.insert(
             baseboard.clone(),
             RotPageFound {
-                time_collected: now_db_precision(),
+                time_collected: timestamp_db_precision(time_collected),
                 source: source.to_owned(),
                 page: sw_rot_page.clone(),
             },
@@ -637,6 +754,21 @@ impl CollectionBuilder {
         source: &str,
         inventory: Inventory,
     ) -> Result<(), anyhow::Error> {
+        self.found_sled_inventory_with_timestamp(
+            source,
+            inventory,
+            now_db_precision(),
+        )
+    }
+
+    /// Like [`Self::found_sled_inventory`], but the caller supplies
+    /// the time the data was collected.
+    pub fn found_sled_inventory_with_timestamp(
+        &mut self,
+        source: &str,
+        inventory: Inventory,
+        time_collected: DateTime<Utc>,
+    ) -> Result<(), anyhow::Error> {
         let Inventory {
             sled_id,
             sled_agent_address,
@@ -658,10 +790,7 @@ impl CollectionBuilder {
             smf_services_enabled_not_online,
             reference_measurements,
             fmd,
-            // TODO omicron#11821 We should store the wicket SSH auth status in
-            // inventory in the DB. For now just drop it; reading inventory will
-            // fill in a dummy value.
-            wicket_ssh_auth_status: _,
+            wicket_ssh_auth_status,
         } = inventory;
 
         let baseboard_id =
@@ -671,7 +800,7 @@ impl CollectionBuilder {
         // means they don't get validated when everything else does.  This
         // error is an operational error in collecting the data, not a collector
         // bug.
-        let time_collected = now_db_precision();
+        let time_collected = timestamp_db_precision(time_collected);
         let sled = SledAgent {
             source: source.to_string(),
             sled_agent_address,
@@ -698,6 +827,7 @@ impl CollectionBuilder {
             smf_services_enabled_not_online,
             reference_measurements,
             fmd,
+            wicket_ssh_auth_status,
         };
 
         self.sleds

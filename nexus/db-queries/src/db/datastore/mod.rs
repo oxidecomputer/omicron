@@ -136,6 +136,7 @@ mod silo_auth_settings;
 mod silo_group;
 mod silo_user;
 pub mod sled;
+mod sled_expunge_request;
 mod sled_instance;
 mod snapshot;
 mod ssh_key;
@@ -158,6 +159,7 @@ mod volume;
 mod volume_repair;
 mod vpc;
 pub mod webhook_delivery;
+mod wicket_ssh_auth;
 mod zpool;
 
 pub use address_lot::AddressLotCreateResult;
@@ -166,6 +168,7 @@ pub use alert::FmRendezvousAlertCreateError;
 pub use bootstore::BootstoreGenerationBump;
 pub use db_metadata::DatastoreSetupAction;
 pub use db_metadata::ValidatedDatastoreSetupAction;
+pub use deployment::BlueprintTargetSetError;
 pub use deployment::BpTargetPruneable;
 pub use deployment::ExternalServiceNetworkingConfig;
 pub use deployment::KeepWhat;
@@ -214,6 +217,12 @@ pub use silo_user::SiloUserLookup;
 pub use silo_user::SiloUserScim;
 pub use sled::SledTransition;
 pub use sled::TransitionError;
+pub use sled_expunge_request::SledExpungeRequestCompleteOutcome;
+pub use sled_expunge_request::SledExpungeRequestCreateOutcome;
+pub use sled_expunge_request::SledExpungeRequestUpdateOutcome;
+pub use sled_expunge_request::SledTqRemovalStatusOutcome;
+#[cfg(any(test, feature = "testing"))]
+pub(crate) use sled_expunge_request::update_at_generation_read;
 pub use support_bundle::FmSupportBundleCreateError;
 pub use support_bundle::SupportBundleCreateParams;
 pub use support_bundle::SupportBundleExpungementReport;
@@ -227,6 +236,7 @@ pub use vmm::VmmStateUpdateResult;
 pub use vmm::VmmStoppableForUpdate;
 pub use volume::*;
 pub use webhook_delivery::WebhookDeliveryFilters;
+pub use wicket_ssh_auth::WicketSshAuthGenerationDescription;
 
 // Number of unique datasets required to back a region.
 // TODO: This should likely turn into a configuration option.

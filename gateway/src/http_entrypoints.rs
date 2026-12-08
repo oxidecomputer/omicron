@@ -44,6 +44,7 @@ use gateway_types::component_details::SpComponentDetails;
 use gateway_types::component_vpd::ComponentVpd;
 use gateway_types::host::ComponentFirmwareHashStatus;
 use gateway_types::host::HostStartupOptions;
+use gateway_types::ignition::IgnitionList;
 use gateway_types::ignition::PathSpIgnitionCommand;
 use gateway_types::ignition::SpIgnitionInfo;
 use gateway_types::local::RackId;
@@ -64,6 +65,7 @@ use gateway_types::update::InstallinatorImageId;
 use gateway_types::update::SpComponentResetError;
 use gateway_types::update::SpUpdateStatus;
 use gateway_types::update::UpdateAbortBody;
+use iddqd::IdOrdMap;
 use omicron_uuid_kinds::GenericUuid;
 use slog::warn;
 use slog_error_chain::InlineErrorChain;
@@ -890,20 +892,24 @@ impl GatewayApi for GatewayImpl {
 
     async fn ignition_list(
         rqctx: RequestContext<Self::Context>,
-    ) -> Result<HttpResponseOk<Vec<SpIgnitionInfo>>, HttpError> {
+    ) -> Result<HttpResponseOk<IgnitionList>, HttpError> {
         let apictx = rqctx.context();
         let mgmt_switch = &apictx.mgmt_switch;
         let handler = async {
-            let out = mgmt_switch
-                .bulk_ignition_state()
-                .await?
-                .map(|(id, state)| SpIgnitionInfo {
-                    id: id.into(),
-                    details: state.into(),
-                })
-                .collect();
+            let mut sps = IdOrdMap::new();
+            for (id, state) in mgmt_switch.bulk_ignition_state().await? {
+                let info =
+                    SpIgnitionInfo { id: id.into(), details: state.into() };
+                if let Err(error) = sps.insert_unique(info) {
+                    return Err(HttpError::for_internal_error(format!(
+                        "MGS's configuration maps more than one switch port \
+                         to SP {}",
+                        error.new_item().id,
+                    )));
+                }
+            }
 
-            Ok(HttpResponseOk(out))
+            Ok(HttpResponseOk(IgnitionList(sps)))
         };
         apictx.latencies.instrument_dropshot_handler(&rqctx, handler).await
     }

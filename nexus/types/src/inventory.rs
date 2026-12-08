@@ -39,6 +39,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
 use sled_agent_types::disk::M2Slot;
+use sled_agent_types::inventory::WicketSshAuthStatus;
 use sled_agent_types_versions::latest::disk::DiskIdentity;
 use sled_agent_types_versions::latest::inventory::ConfigReconcilerInventory;
 use sled_agent_types_versions::latest::inventory::ConfigReconcilerInventoryResult;
@@ -1280,6 +1281,7 @@ pub struct SledAgent {
     pub smf_services_enabled_not_online: SvcsEnabledNotOnlineResult,
     pub reference_measurements: IdOrdMap<SingleMeasurementInventory>,
     pub fmd: Result<FmdInventory, FmdInventoryError>,
+    pub wicket_ssh_auth_status: WicketSshAuthStatus,
 }
 
 impl IdOrdItem for SledAgent {
@@ -1343,6 +1345,8 @@ pub struct DiscoveredRack {
     pub rack_subnet: Ipv6Subnet<RACK_PREFIX_LENGTH>,
     /// Underlay address of the sled running the multirack join service.
     pub join_service_ip: Ipv6Addr,
+    /// Listen port of the sled agent running the multirack join service.
+    pub join_service_port: u16,
     /// Sleds on this rack that we've discovered via the join service.
     pub discovered_sleds: IdOrdMap<DiscoveredSled>,
 }

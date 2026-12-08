@@ -137,6 +137,7 @@ use super::tasks::region_snapshot_replacement_step::*;
 use super::tasks::saga_recovery;
 use super::tasks::service_firewall_rules;
 use super::tasks::session_cleanup;
+use super::tasks::sled_expunge;
 use super::tasks::support_bundle_collector;
 use super::tasks::sync_switch_configuration::SwitchPortSettingsManager;
 use super::tasks::trust_quorum;
@@ -163,6 +164,7 @@ use nexus_db_queries::db::DataStore;
 use nexus_types::deployment::PendingMgsUpdates;
 use nexus_types::fm::CurrentSitrep;
 
+use nexus_types::internal_api::background::BlueprintPlannerLatest;
 use nexus_types::inventory::Collection;
 use nexus_types::support_bundle::SupportBundleSizeLimit;
 use omicron_uuid_kinds::OmicronZoneUuid;
@@ -285,6 +287,7 @@ impl BackgroundTasksInitializer {
             task_probe_distributor: Activator::new(),
             task_multicast_reconciler: Activator::new(),
             task_trust_quorum_manager: Activator::new(),
+            task_sled_expunge: Activator::new(),
             task_attached_subnet_manager: Activator::new(),
             task_session_cleanup: Activator::new(),
             task_populate_switch_ports: Activator::new(),
@@ -383,6 +386,7 @@ impl BackgroundTasksInitializer {
             task_probe_distributor,
             task_multicast_reconciler,
             task_trust_quorum_manager,
+            task_sled_expunge,
             task_attached_subnet_manager,
             task_session_cleanup,
             task_audit_log_timeout_incomplete,
@@ -588,6 +592,7 @@ impl BackgroundTasksInitializer {
             reconfigurator_config_watcher.clone(),
             inventory_load_watcher.clone(),
             rx_blueprint.clone(),
+            args.blueprint_planner_latest_tx,
             args.debug_dropbox_reconfigurator.clone(),
             nexus_id,
         );
@@ -1283,10 +1288,28 @@ impl BackgroundTasksInitializer {
             period: config.trust_quorum.period_secs,
             task_impl: Box::new(trust_quorum::TrustQuorumManager::new(
                 datastore.clone(),
+                task_sled_expunge.clone(),
             )),
             opctx: opctx.child(BTreeMap::new()),
             watchers: vec![],
             activator: task_trust_quorum_manager,
+        });
+
+        driver.register(TaskDefinition {
+            name: "sled_expunge",
+            description: "drives operator-requested sled expunges (RFD 747)",
+            period: config.sled_expunge.period_secs,
+            task_impl: Box::new(sled_expunge::SledExpunge::new(
+                datastore.clone(),
+                resolver.clone(),
+                sled_expunge::SledExpungeActivators {
+                    instance_watcher: task_instance_watcher.clone(),
+                    blueprint_planner: task_blueprint_planner.clone(),
+                },
+            )),
+            opctx: opctx.child(BTreeMap::new()),
+            watchers: vec![],
+            activator: task_sled_expunge,
         });
 
         driver.register(TaskDefinition {
@@ -1437,6 +1460,8 @@ pub struct BackgroundTasksData {
     pub tuf_artifact_replication_rx: mpsc::Receiver<Repository>,
     /// Channel for exposing the latest loaded blueprint
     pub blueprint_load_tx: watch::Sender<Option<LoadedTargetBlueprint>>,
+    /// Channel for exposing the latest results from the blueprint planner
+    pub blueprint_planner_latest_tx: watch::Sender<BlueprintPlannerLatest>,
     /// [`ExternalHttpClient`] for webhook delivery requests.
     ///
     /// This is shared with the external API as it's also used when sending
@@ -1641,7 +1666,8 @@ pub mod test {
         let dns_config_client = dns_service_client::Client::new(
             &format!("http://{}", initial_dns_dropshot_server.local_addr()),
             cptestctx.logctx.log.clone(),
-        );
+        )
+        .expect("DNS config client");
         let config = dns_config_client
             .dns_config_get()
             .await
@@ -1813,7 +1839,8 @@ pub mod test {
         let client = dns_service_client::Client::new(
             &format!("http://{}", addr),
             log.clone(),
-        );
+        )
+        .expect("DNS config client");
         let poll_max = Duration::from_secs(30);
         let result = poll::wait_for_condition(
             || async {
