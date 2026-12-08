@@ -48,6 +48,7 @@ use nexus_types::sled_expunge::SledExpungeRequestState;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
 use omicron_common::api::external::Error;
 use omicron_common::now_db_precision;
+use omicron_common::policy::NEXUS_REDUNDANCY;
 use omicron_uuid_kinds::RackUuid;
 use serde_json::json;
 use slog::Logger;
@@ -62,6 +63,13 @@ use std::time::Duration;
 
 /// Maximum concurrency for requests driven at once.
 const MAX_CONCURRENT_REQUESTS: usize = 16;
+
+/// The number of times an advance to `expunging` is retried after another Nexus
+/// only updates `last_error`.
+///
+/// Each other Nexus writes `last_error` at most once per activation, so one
+/// retry per other Nexus is sufficient.
+const MAX_ADVANCE_RETRIES: usize = NEXUS_REDUNDANCY - 1;
 
 /// Timeout for the power-off pass of a single request.
 ///
@@ -676,10 +684,6 @@ impl SledExpunge {
                 // be powered off via Ignition, but lost the CAS race for the
                 // advance to `expunging`, so the sled is still in its cubby. We
                 // accept this because the sled is powered off either way.
-                //
-                // TODO: If a Nexus does manage to power the sled off, we should
-                // arrange for that to be positively recorded regardless of CAS
-                // races.
                 let power_off = SledExpungePowerOff::NotFound {
                     last_known_cubby: current.state.recorded_cubby(),
                 };
@@ -827,14 +831,65 @@ impl SledExpunge {
         progress: &mut RequestProgress,
     ) -> PoweringOffOutcome {
         progress.operation = SledExpungeTaskOperation::AdvancingToExpunging;
-        let result = self
-            .datastore
-            .sled_expunge_request_to_expunging(
-                opctx,
-                request,
-                SledExpungePowerOffOutcome::from(power_off),
-            )
-            .await;
+        let outcome = SledExpungePowerOffOutcome::from(power_off);
+
+        // Retry the advance in the following race:
+        //
+        // 1. This Nexus reads the request at generation N and powers off the
+        //    sled.
+        // 2. Meanwhile, another Nexus fails to make progress on the same
+        //    request and writes `last_error`, which moves the row to
+        //    generation N+1.
+        // 3. This Nexus's advance to `expunging`, a compare-and-swap on
+        //    generation N, comes back stal.
+        //
+        // If the row is exactly one generation ahead and still `powering_off`
+        // with the same recorded cubby, only `last_error` changed, retry the
+        // advance against the current row. Any other change continues to be
+        // treated as stale.
+        //
+        // Without the retry, the request would stay in `powering_off` with the
+        // sled already off. In the next activation, this task would fall back
+        // to the rack-wide check, which can fail due to unidentified cubbies
+        // elsewhere in the rack, causing the expunge state machine to be stuck
+        // indefinitely.
+        //
+        // (There are still cases where we could get stuck indefinitely, e.g.,
+        // if this Nexus powers off the sled but writing to crdb fails due to a
+        // network issue. We acknowledge this risk; fixing it is quite difficult
+        // given the nature of Ignition.)
+        let mut current = request.clone();
+        let mut retries = 0;
+        let result = loop {
+            let result = self
+                .datastore
+                .sled_expunge_request_to_expunging(opctx, &current, outcome)
+                .await;
+            match result {
+                Ok(SledExpungeRequestUpdateOutcome::Stale {
+                    current: newer,
+                }) if retries < MAX_ADVANCE_RETRIES
+                    && only_last_error_changed(&current, &newer) =>
+                {
+                    retries += 1;
+                    info!(
+                        log,
+                        "another Nexus wrote last_error after this power-off, \
+                         retrying the advance to expunging";
+                        "retry" => retries,
+                        "retries_remaining" => MAX_ADVANCE_RETRIES - retries,
+                    );
+                    current = newer;
+                }
+                Ok(
+                    update @ (SledExpungeRequestUpdateOutcome::Updated {
+                        ..
+                    }
+                    | SledExpungeRequestUpdateOutcome::Stale { .. }),
+                ) => break Ok(update),
+                Err(error) => break Err(error),
+            }
+        };
         let expunging = match WriteOutcome::new(log, progress, result) {
             WriteOutcome::Updated(expunging) => expunging,
             WriteOutcome::Stopped(activity) => {
@@ -1151,6 +1206,44 @@ impl PowerOffDriver for ActivationDriver<'_> {
             .drive_powering_off(self.opctx, log, self.mgs, request, progress)
             .await
     }
+}
+
+/// Returns `true` if all of the following are true:
+///
+/// * Both `current` and `ours` are in the `powering_off` state.
+/// * Both `current` and `ours` have the same recorded cubby.
+/// * `current` is exactly one generation ahead of `ours`.
+/// * `last_error` might (or might not) be different in `current` vs `ours`.
+///
+/// The goal of this function is to be able to positively record the fact that
+/// this Nexus powered off a sled, even if another Nexus errored out and bumped
+/// the request's generation up in between.
+///
+/// TODO: This is a bit too strict: if a sled is moved twice, that is positive
+/// evidence that it was turned off after removal from TQ. But none of the sled
+/// expunge state machine uses this as evidence right now.
+fn only_last_error_changed(
+    ours: &SledExpungeRequest,
+    current: &SledExpungeRequest,
+) -> bool {
+    if current.generation != ours.generation.next() {
+        return false;
+    }
+    let SledExpungeRequestState::PoweringOff {
+        cubby: ours_cubby,
+        last_error: _,
+    } = &ours.state
+    else {
+        return false;
+    };
+    let SledExpungeRequestState::PoweringOff {
+        cubby: current_cubby,
+        last_error: _,
+    } = &current.state
+    else {
+        return false;
+    };
+    ours_cubby == current_cubby
 }
 
 fn request_log(log: &Logger, request: &SledExpungeRequest) -> Logger {
@@ -2619,6 +2712,172 @@ mod tests {
         );
 
         refusing.shutdown().await;
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// Tests that advancing to `expunging` after a power-off still succeeds
+    /// when another Nexus has only written `last_error` in the meantime, and
+    /// stays stale when another Nexus has recorded a different cubby.
+    #[tokio::test]
+    async fn test_sled_expunge_advance_retries_after_last_error() {
+        let logctx = dev::test_setup_log(
+            "test_sled_expunge_advance_retries_after_last_error",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let task = sled_expunge_task_without_mgs(&db);
+        let log = &db.opctx().log;
+
+        // Another Nexus writes `last_error` after we read the request, so our
+        // copy is one generation behind. The advance still goes through,
+        // because the power-off it records still stands.
+        let rack =
+            TestRack { target_cubby: Some(3), ..TestRack::new(&db).await };
+        let ours = rack.insert_powering_off(&db).await;
+        let cubby = ours
+            .state
+            .recorded_cubby()
+            .expect("the powering_off request has a recorded cubby");
+        let written = db
+            .datastore()
+            .sled_expunge_request_set_last_error(
+                db.opctx(),
+                &ours,
+                "written by another Nexus".to_string(),
+            )
+            .await
+            .expect("wrote last_error as another Nexus");
+        let SledExpungeRequestUpdateOutcome::Updated { request: _ } = written
+        else {
+            panic!("another Nexus wrote last_error: {written:?}");
+        };
+        let mut progress =
+            RequestProgress::new(SledExpungeTaskOperation::SendingPowerOff);
+        let outcome = task
+            .advance_to_expunging(
+                db.opctx(),
+                log,
+                &ours,
+                SledExpungePowerOff::PoweredOff { cubby },
+                &mut progress,
+            )
+            .await;
+        let expunging = db
+            .datastore()
+            .sled_expunge_request_get(db.opctx(), ours.id)
+            .await
+            .expect("read the sled expunge request");
+        assert_eq!(
+            expunging.state.kind(),
+            SledExpungeRequestStateKind::Expunging,
+        );
+        assert_eq!(outcome, PoweringOffOutcome::AdvancedToExpunging(expunging));
+
+        // Simulate the situation where two writes occur before our advance.
+        // This is an ABA race which the generation number protects against.
+        // (But see the doc comment for `only_last_error_changed` -- a sled
+        // moving twice is positive evidence that it was turned off after TQ
+        // removal. It's not evidence we act on at the moment, though.)
+        let rack =
+            TestRack { target_cubby: Some(3), ..TestRack::new(&db).await };
+        let ours = rack.insert_powering_off(&db).await;
+        let cubby = ours
+            .state
+            .recorded_cubby()
+            .expect("the powering_off request has a recorded cubby");
+        let mut latest = ours.clone();
+        for n in 0..2 {
+            let written = db
+                .datastore()
+                .sled_expunge_request_set_last_error(
+                    db.opctx(),
+                    &latest,
+                    format!("written by another Nexus ({n})"),
+                )
+                .await
+                .expect("wrote last_error as another Nexus");
+            let SledExpungeRequestUpdateOutcome::Updated { request } = written
+            else {
+                panic!("another Nexus wrote last_error: {written:?}");
+            };
+            latest = request;
+        }
+        let mut progress =
+            RequestProgress::new(SledExpungeTaskOperation::SendingPowerOff);
+        let outcome = task
+            .advance_to_expunging(
+                db.opctx(),
+                log,
+                &ours,
+                SledExpungePowerOff::PoweredOff { cubby },
+                &mut progress,
+            )
+            .await;
+        assert_eq!(
+            outcome,
+            PoweringOffOutcome::Stopped(SledExpungeRequestActivity::Stale {
+                current_state: SledExpungeRequestStateKind::PoweringOff,
+            }),
+        );
+        assert_eq!(
+            db.datastore()
+                .sled_expunge_request_get(db.opctx(), ours.id)
+                .await
+                .expect("read the sled expunge request"),
+            latest,
+        );
+
+        // Another Nexus records a different cubby instead. Our power-off was
+        // for the old cubby, so our data is stale.
+        let rack =
+            TestRack { target_cubby: Some(3), ..TestRack::new(&db).await };
+        let ours = rack.insert_powering_off(&db).await;
+        let cubby = ours
+            .state
+            .recorded_cubby()
+            .expect("the powering_off request has a recorded cubby");
+        let relocated = db
+            .datastore()
+            .sled_expunge_request_record_sp_slot(
+                db.opctx(),
+                &ours,
+                SledExpungeRecordedCubby {
+                    slot: 5,
+                    source: SledExpungeSpSlotSource::Relocated,
+                },
+            )
+            .await
+            .expect("recorded a new cubby as another Nexus");
+        let SledExpungeRequestUpdateOutcome::Updated { request: relocated } =
+            relocated
+        else {
+            panic!("another Nexus recorded a new cubby: {relocated:?}");
+        };
+        let mut progress =
+            RequestProgress::new(SledExpungeTaskOperation::SendingPowerOff);
+        let outcome = task
+            .advance_to_expunging(
+                db.opctx(),
+                log,
+                &ours,
+                SledExpungePowerOff::PoweredOff { cubby },
+                &mut progress,
+            )
+            .await;
+        assert_eq!(
+            outcome,
+            PoweringOffOutcome::Stopped(SledExpungeRequestActivity::Stale {
+                current_state: SledExpungeRequestStateKind::PoweringOff,
+            }),
+        );
+        assert_eq!(
+            db.datastore()
+                .sled_expunge_request_get(db.opctx(), ours.id)
+                .await
+                .expect("read the sled expunge request"),
+            relocated,
+        );
+
         db.terminate().await;
         logctx.cleanup_successful();
     }
