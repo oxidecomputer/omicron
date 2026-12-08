@@ -1156,6 +1156,9 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         }
     }
 
+    let cache_line_size: u16 =
+        CACHE_LINE_SIZE.try_into().expect("0x40 fits in u16");
+
     let l1d_desc = CpuIdResult {
         eax: CachePropertiesEax {
             num_sharing_cache: 1,
@@ -1172,7 +1175,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
             cache_phys_partitions: 1,
             // Must be consistent with `set_dcache_line_size` (inherited from
             // `turin_v2`)
-            cache_line_size: CACHE_LINE_SIZE,
+            cache_line_size,
         }
         .encode(),
         ecx: CachePropertiesEcx {
@@ -1202,7 +1205,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
             cache_phys_partitions: 1,
             // Must be consistent with `set_icache_line_size` (inherited from
             // `turin_v2`)
-            cache_line_size: CACHE_LINE_SIZE,
+            cache_line_size,
         }
         .encode(),
         ecx: CachePropertiesEcx {
@@ -1230,7 +1233,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
             cache_num_ways: 16,
             cache_phys_partitions: 1,
             // In accordance with `set_l2cache_line_size` above.
-            cache_line_size: CACHE_LINE_SIZE,
+            cache_line_size,
         }
         .encode(),
         ecx: CachePropertiesEcx {
@@ -1279,7 +1282,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
             cache_num_ways: VM_L3_NUM_WAYS as u16,
             cache_phys_partitions: 1,
             // In accordance with `set_l3cache_line_size` above.
-            cache_line_size: CACHE_LINE_SIZE,
+            cache_line_size,
         }
         .encode(),
         ecx: CachePropertiesEcx { cache_num_sets: vm_l3_share_sets }.encode(),
