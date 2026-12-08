@@ -242,6 +242,16 @@ fn write_rack_check_reason(
             "This sled was not found when the request was created, and the \
              system cannot yet confirm that it is gone",
         ),
+        SledExpungeRackCheckReason::NotSeenInRecordedCubby {
+            slot,
+            source: _,
+            failed_attempts: _,
+        } => write!(
+            f,
+            "This sled was not found in cubby {slot}, where it was last known \
+             to be, and the system cannot yet confirm that it is gone from the \
+             rack"
+        ),
     }
 }
 
@@ -481,6 +491,52 @@ mod tests {
                                     slot: 9,
                                     reason: RackScanCubbyUnidentifiedReason::UnexpectedSystemType {
                                         system_type: SpIgnitionSystemType::Sidecar,
+                                    },
+                                },
+                            },
+                        )
+                        .expect("passed in a non-empty set"),
+                    },
+                ),
+            ),
+            (
+                "a sled not seen in its recorded cubby, with one unidentified cubby",
+                NeedsAttention::PowerOff(
+                    SledExpungePowerOffWait::CubbiesUnidentified {
+                        check_reason:
+                            SledExpungeRackCheckReason::NotSeenInRecordedCubby {
+                                slot: 3,
+                                source: SledExpungeSpSlotSource::AtCreation(
+                                    SledExpungeCreationSpSlotSource::Inventory,
+                                ),
+                                failed_attempts: id_ord_map! {
+                                    SledExpungeMgsPowerOffFailure {
+                                        mgs,
+                                        failure:
+                                            MgsPowerOffFailure::OtherBaseboardPresent {
+                                                found: BaseboardId {
+                                                    part_number: "913-0000019"
+                                                        .to_string(),
+                                                    serial_number: "BRM42220004"
+                                                        .to_string(),
+                                                },
+                                            },
+                                    },
+                                },
+                            },
+                        cubbies: SledExpungeUnidentifiedCubbies::new(
+                            id_ord_map! {
+                                UnidentifiedCubby {
+                                    slot: 2,
+                                    reason: RackScanCubbyUnidentifiedReason::ReadFailed {
+                                        failed_attempts: id_ord_map! {
+                                            SledExpungeMgsReadFailure {
+                                                mgs,
+                                                reason: CubbyUnidentifiedReason::SpUnreachable {
+                                                    error: "error".to_string(),
+                                                },
+                                            },
+                                        },
                                     },
                                 },
                             },

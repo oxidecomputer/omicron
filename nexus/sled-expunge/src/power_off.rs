@@ -18,6 +18,66 @@ use sled_hardware_types::BaseboardId;
 /// The sled expunge state machine decision after trying to power off the sled
 /// in its recorded cubby.
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PowerOffStepDecision {
+    /// Attempt to power off the sled in its recorded cubby.
+    ApplyAttempt(PowerOffAttemptDecision),
+    /// Perform a rack-wide check to look for the baseboard.
+    CheckRack(SledExpungeRackCheckReason),
+}
+
+impl PowerOffStepDecision {
+    /// Decides what to do based on the provided inputs.
+    pub fn for_outcome(
+        cubby: SledExpungeRecordedCubby,
+        outcome: PowerOffAtSlotOutcome,
+    ) -> Self {
+        let provenance =
+            SledExpungeCubbyProvenance::Recorded { source: cubby.source };
+        let failed_attempts = match outcome {
+            PowerOffAtSlotOutcome::PoweredDown(_) => {
+                return Self::ApplyAttempt(
+                    PowerOffAttemptDecision::for_outcome(
+                        cubby, provenance, outcome,
+                    ),
+                );
+            }
+            PowerOffAtSlotOutcome::NotPoweredOff { failed_attempts } => {
+                failed_attempts
+            }
+        };
+        if failed_attempts
+            .iter()
+            .any(|attempt| attempt.failure.verified_target_baseboard())
+        {
+            // We positively know that the cubby has the baseboard we're trying
+            // to power off, but that failed.
+            Self::ApplyAttempt(PowerOffAttemptDecision::for_outcome(
+                cubby,
+                provenance,
+                PowerOffAtSlotOutcome::NotPoweredOff { failed_attempts },
+            ))
+        } else {
+            // We do not know where the baseboard is, so do a rack-wide scan.
+            Self::CheckRack(
+                SledExpungeRackCheckReason::NotSeenInRecordedCubby {
+                    slot: cubby.slot,
+                    source: cubby.source,
+                    failed_attempts,
+                },
+            )
+        }
+    }
+}
+
+/// The sled expunge state machine decision after trying to power off the sled
+/// in its cubby (which can be recorded, or found after a rack-wide scan).
+///
+/// The difference between [`PowerOffStepDecision`] and this is that the former
+/// also encapsulates the idea that a sled might not be in the recorded cubby.
+/// Or, in other words, a [`PowerOffStepDecision`] can lead to either this
+/// directly (if it is found in the recorded cubby), or this after a rack-wide
+/// scan.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PowerOffAttemptDecision {
     /// Advance the state machine to the next state.
     Advance {
@@ -76,6 +136,15 @@ pub enum RackCheckDecision {
         provenance: SledExpungeCubbyProvenance,
         power: SledPowerReading,
     },
+    /// In the rack-wide check, we found the sled in its recorded cubby, even
+    /// though during the initial `sp_get` that failed for some reason. This is
+    /// a bit of a strange situation (did MGS time out and then start responding
+    /// again?), but it is the evidence we need to power off the sled.
+    PowerOffInRecordedCubby {
+        cubby: SledExpungeRecordedCubby,
+        // The provenance remains the same.
+        power: SledPowerReading,
+    },
 }
 
 impl RackCheckDecision {
@@ -112,6 +181,37 @@ impl RackCheckDecision {
                                 scan_read_failures,
                             },
                         power,
+                    }
+                }
+                SledExpungeRackCheckReason::NotSeenInRecordedCubby {
+                    slot: recorded_slot,
+                    source,
+                    failed_attempts: _,
+                } => {
+                    if recorded_slot == slot {
+                        // The baseboard was found in the recorded cubby. It's
+                        // strange that we're here (did MGS time out and then
+                        // start responding again?), but we know the sled is in
+                        // the cubby we previously recorded, so we can power it
+                        // off now.
+                        RackCheckDecision::PowerOffInRecordedCubby {
+                            cubby: SledExpungeRecordedCubby { slot, source },
+                            power,
+                        }
+                    } else {
+                        // The sled moved to another cubby, so record that cubby
+                        // and power the sled off there.
+                        RackCheckDecision::RecordCubbyAndPowerOff {
+                            cubby: SledExpungeRecordedCubby {
+                                slot,
+                                source: SledExpungeSpSlotSource::Relocated,
+                            },
+                            provenance: SledExpungeCubbyProvenance::Relocated {
+                                recorded_slot,
+                                scan_read_failures,
+                            },
+                            power,
+                        }
                     }
                 }
             },
@@ -154,6 +254,7 @@ mod tests {
     use nexus_types::internal_api::background::MgsPowerOffSuccessKind;
     use nexus_types::internal_api::background::SledExpungeMgsPowerOffFailure;
     use nexus_types::sled_expunge::CubbyUnidentifiedReason;
+    use nexus_types::sled_expunge::IgnitionCommandFailure;
     use nexus_types::sled_expunge::MgsPowerOffFailure;
     use nexus_types::sled_expunge::RackScanCubbyUnidentifiedReason;
     use nexus_types::sled_expunge::SledCubbyBaseboard;
@@ -175,25 +276,34 @@ mod tests {
     const RECORDED_PROVENANCE: SledExpungeCubbyProvenance =
         SledExpungeCubbyProvenance::Recorded { source: SOURCE };
 
-    // --- Power-off attempt ---
+    // --- Power-off step ---
 
-    struct PowerOffAttemptCase {
+    struct PowerOffStepCase {
         description: &'static str,
         outcome: PowerOffAtSlotOutcome,
-        expected: PowerOffAttemptDecision,
+        expected: PowerOffStepDecision,
     }
 
     #[test]
-    fn test_power_off_attempt_decision_for_outcome() {
-        let other_baseboard = BaseboardId {
-            part_number: "913-0000019".to_string(),
-            serial_number: "BRM42220004".to_string(),
+    fn test_power_off_step_decision_for_outcome() {
+        let success = MgsPowerOffSuccess {
+            mgs: MGS0,
+            kind: MgsPowerOffSuccessKind::PoweredOff,
+            prior_failures: IdOrdMap::new(),
         };
-        let unreachable_at_mgs0 = id_ord_map! {
+        let unreachable_and_power_off_failed = id_ord_map! {
             SledExpungeMgsPowerOffFailure {
                 mgs: MGS0,
                 failure: MgsPowerOffFailure::Unidentified {
                     reason: CubbyUnidentifiedReason::SpUnreachable {
+                        error: "timed out".to_string(),
+                    },
+                },
+            },
+            SledExpungeMgsPowerOffFailure {
+                mgs: MGS1,
+                failure: MgsPowerOffFailure::IgnitionPowerOffFailed {
+                    reason: IgnitionCommandFailure::SwitchSpRequestFailed {
                         error: "timed out".to_string(),
                     },
                 },
@@ -211,7 +321,84 @@ mod tests {
             SledExpungeMgsPowerOffFailure {
                 mgs: MGS1,
                 failure: MgsPowerOffFailure::OtherBaseboardPresent {
-                    found: other_baseboard.clone(),
+                    found: BaseboardId {
+                        part_number: "913-0000019".to_string(),
+                        serial_number: "BRM42220004".to_string(),
+                    },
+                },
+            },
+        };
+        let cases = [
+            PowerOffStepCase {
+                description: "a sled powered down in its recorded cubby \
+                              advances",
+                outcome: PowerOffAtSlotOutcome::PoweredDown(success.clone()),
+                expected: PowerOffStepDecision::ApplyAttempt(
+                    PowerOffAttemptDecision::Advance {
+                        cubby: RECORDED,
+                        provenance: RECORDED_PROVENANCE,
+                        success,
+                    },
+                ),
+            },
+            PowerOffStepCase {
+                description: "a sled read in its recorded cubby but not \
+                              powered off waits there",
+                outcome: PowerOffAtSlotOutcome::NotPoweredOff {
+                    failed_attempts: unreachable_and_power_off_failed.clone(),
+                },
+                expected: PowerOffStepDecision::ApplyAttempt(
+                    PowerOffAttemptDecision::Wait(
+                        SledExpungePowerOffWait::NotPoweredOff {
+                            slot: RECORDED_SLOT,
+                            provenance: RECORDED_PROVENANCE,
+                            failed_attempts: unreachable_and_power_off_failed,
+                        },
+                    ),
+                ),
+            },
+            PowerOffStepCase {
+                description: "another baseboard in the recorded cubby checks \
+                              the rack",
+                outcome: PowerOffAtSlotOutcome::NotPoweredOff {
+                    failed_attempts: unreachable_and_other_baseboard.clone(),
+                },
+                expected: PowerOffStepDecision::CheckRack(
+                    SledExpungeRackCheckReason::NotSeenInRecordedCubby {
+                        slot: RECORDED_SLOT,
+                        source: SOURCE,
+                        failed_attempts: unreachable_and_other_baseboard,
+                    },
+                ),
+            },
+        ];
+
+        for PowerOffStepCase { description, outcome, expected } in cases {
+            assert_eq!(
+                PowerOffStepDecision::for_outcome(RECORDED, outcome),
+                expected,
+                "{description}",
+            );
+        }
+    }
+
+    // --- Power-off attempt ---
+
+    struct PowerOffAttemptCase {
+        description: &'static str,
+        outcome: PowerOffAtSlotOutcome,
+        expected: PowerOffAttemptDecision,
+    }
+
+    #[test]
+    fn test_power_off_attempt_decision_for_outcome() {
+        let unreachable_at_mgs0 = id_ord_map! {
+            SledExpungeMgsPowerOffFailure {
+                mgs: MGS0,
+                failure: MgsPowerOffFailure::Unidentified {
+                    reason: CubbyUnidentifiedReason::SpUnreachable {
+                        error: "timed out".to_string(),
+                    },
                 },
             },
         };
@@ -263,21 +450,7 @@ mod tests {
                     SledExpungePowerOffWait::NotPoweredOff {
                         slot: RECORDED_SLOT,
                         provenance: RECORDED_PROVENANCE,
-                        failed_attempts: unreachable_at_mgs0.clone(),
-                    },
-                ),
-            },
-            PowerOffAttemptCase {
-                description: "another baseboard in the recorded cubby means \
-                              that the request stays in the power-off state",
-                outcome: PowerOffAtSlotOutcome::NotPoweredOff {
-                    failed_attempts: unreachable_and_other_baseboard.clone(),
-                },
-                expected: PowerOffAttemptDecision::Wait(
-                    SledExpungePowerOffWait::NotPoweredOff {
-                        slot: RECORDED_SLOT,
-                        provenance: RECORDED_PROVENANCE,
-                        failed_attempts: unreachable_and_other_baseboard,
+                        failed_attempts: unreachable_at_mgs0,
                     },
                 ),
             },
@@ -308,6 +481,22 @@ mod tests {
 
     #[test]
     fn test_rack_check_decision_for_check() {
+        let recorded_attempts = id_ord_map! {
+            SledExpungeMgsPowerOffFailure {
+                mgs: MGS0,
+                failure: MgsPowerOffFailure::Unidentified {
+                    reason: CubbyUnidentifiedReason::SpUnreachable {
+                        error: "timed out".to_string(),
+                    },
+                },
+            },
+        };
+        let not_seen_in_recorded_cubby =
+            SledExpungeRackCheckReason::NotSeenInRecordedCubby {
+                slot: RECORDED_SLOT,
+                source: SOURCE,
+                failed_attempts: recorded_attempts,
+            };
         let absence = SledExpungeRackAbsence {
             mgs: MGS0,
             prior_failures: IdOrdMap::new(),
@@ -356,7 +545,7 @@ mod tests {
                 },
                 expected: RackCheckDecision::Advance {
                     check_reason: SledExpungeRackCheckReason::AbsentAtCreation,
-                    absence,
+                    absence: absence.clone(),
                 },
             },
             RackCheckCase {
@@ -369,7 +558,7 @@ mod tests {
                     SledExpungePowerOffWait::CubbiesUnidentified {
                         check_reason:
                             SledExpungeRackCheckReason::AbsentAtCreation,
-                        cubbies,
+                        cubbies: cubbies.clone(),
                     },
                 ),
             },
@@ -388,6 +577,66 @@ mod tests {
                         source: SledExpungeSpSlotSource::FoundAfterAbsent,
                     },
                     provenance: SledExpungeCubbyProvenance::FoundAfterAbsent {
+                        scan_read_failures: scan_read_failures.clone(),
+                    },
+                    power: FOUND_POWER,
+                },
+            },
+            RackCheckCase {
+                description: "a sled not seen in its recorded cubby and absent \
+                              from the rack settles",
+                check_reason: not_seen_in_recorded_cubby.clone(),
+                presence: SledExpungeScanPresence::Absent {
+                    absence: absence.clone(),
+                },
+                expected: RackCheckDecision::Advance {
+                    check_reason: not_seen_in_recorded_cubby.clone(),
+                    absence,
+                },
+            },
+            RackCheckCase {
+                description: "a sled not seen in its recorded cubby, with \
+                              unidentified cubbies, waits",
+                check_reason: not_seen_in_recorded_cubby.clone(),
+                presence: SledExpungeScanPresence::Unidentified {
+                    cubbies: cubbies.clone(),
+                },
+                expected: RackCheckDecision::Wait(
+                    SledExpungePowerOffWait::CubbiesUnidentified {
+                        check_reason: not_seen_in_recorded_cubby.clone(),
+                        cubbies,
+                    },
+                ),
+            },
+            RackCheckCase {
+                description: "a sled found in its recorded cubby by the \
+                              rack-wide check is powered off there",
+                check_reason: not_seen_in_recorded_cubby.clone(),
+                presence: SledExpungeScanPresence::InCubby {
+                    slot: RECORDED_SLOT,
+                    power: FOUND_POWER,
+                    scan_read_failures: IdOrdMap::new(),
+                },
+                expected: RackCheckDecision::PowerOffInRecordedCubby {
+                    cubby: RECORDED,
+                    power: FOUND_POWER,
+                },
+            },
+            RackCheckCase {
+                description: "a sled found in another cubby records that cubby",
+                check_reason: not_seen_in_recorded_cubby,
+                presence: SledExpungeScanPresence::InCubby {
+                    slot: FOUND_SLOT,
+                    power: FOUND_POWER,
+                    scan_read_failures: scan_read_failures.clone(),
+                },
+                expected: RackCheckDecision::RecordCubbyAndPowerOff {
+                    cubby: SledExpungeRecordedCubby {
+                        slot: FOUND_SLOT,
+                        source: SledExpungeSpSlotSource::Relocated,
+                    },
+                    provenance: SledExpungeCubbyProvenance::Relocated {
+                        recorded_slot: RECORDED_SLOT,
                         scan_read_failures,
                     },
                     power: FOUND_POWER,

@@ -2135,6 +2135,12 @@ pub enum SledExpungeCubbyProvenance {
         /// Details about MGS instances that failed during the rack-wide scan.
         scan_read_failures: IdOrdMap<SledExpungeMgsReadFailure>,
     },
+    /// The sled wasn't in `recorded_slot`, so a rack-wide check was performed.
+    /// As a result of it, it was found in this cubby instead.
+    Relocated {
+        recorded_slot: u16,
+        scan_read_failures: IdOrdMap<SledExpungeMgsReadFailure>,
+    },
 }
 
 /// For the sled expunge background task's power-off step, how one MGS's
@@ -2207,8 +2213,19 @@ pub enum SledExpungeRackCheckReason {
     /// The cubby was not found at the time the sled expunge request was
     /// created.
     AbsentAtCreation,
-    // TODO: Add a variant for there being a different baseboard in the recorded
-    // cubby.
+    /// The baseboard was not seen in the recorded cubby.
+    ///
+    /// This can happen because:
+    ///
+    /// * There is a different baseboard in the cubby.
+    /// * The SP is unreachable (for example, the sled was already powered off
+    ///   through Ignition by a different Nexus.)
+    /// * The request to MGS failed.
+    NotSeenInRecordedCubby {
+        slot: u16,
+        source: SledExpungeSpSlotSource,
+        failed_attempts: IdOrdMap<SledExpungeMgsPowerOffFailure>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

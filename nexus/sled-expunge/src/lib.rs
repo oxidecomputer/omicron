@@ -13,6 +13,7 @@ mod trust_quorum;
 pub use messages::InvariantViolationReason;
 pub use messages::NeedsAttention;
 pub use power_off::PowerOffAttemptDecision;
+pub use power_off::PowerOffStepDecision;
 pub use power_off::RackCheckDecision;
 pub use power_off::SpReadingDecision;
 pub use presence::RackCubbyScan;

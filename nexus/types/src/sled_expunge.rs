@@ -256,6 +256,20 @@ pub enum MgsPowerOffFailure {
     IgnitionPowerOffFailed { reason: IgnitionCommandFailure },
 }
 
+impl MgsPowerOffFailure {
+    /// Returns `true` if we successfully determined that the target baseboard
+    /// is in the cubby.
+    pub fn verified_target_baseboard(&self) -> bool {
+        match self {
+            // This means that we verified that the cubby is in the baseboard,
+            // then the Ignition request failed.
+            Self::IgnitionPowerOffFailed { reason: _ } => true,
+            Self::Unidentified { reason: _ }
+            | Self::OtherBaseboardPresent { found: _ } => false,
+        }
+    }
+}
+
 impl fmt::Display for MgsPowerOffFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -645,9 +659,9 @@ pub enum SledExpungePowerOff {
     /// was done. (Notably, this sled was _not_ Ignition powered off because in
     /// that case the SP would be unresponsive).
     AlreadyOff { cubby: SledExpungeRecordedCubby },
-    /// The sled had no recorded cubby, and wasn't in any sled cubby where
-    /// Ignition indicated the sled was powered on, so the expunge request
-    /// proceeded without powering off any sleds.
+    /// The sled either had no recorded cubby or wasn't in it, and wasn't in any
+    /// sled cubby where Ignition indicated the sled was powered on, so the
+    /// expunge request proceeded without powering off any sleds.
     ///
     /// Only sleds that are powered on by Ignition can be checked, so the sled
     /// may still be in a cubby, powered off.
