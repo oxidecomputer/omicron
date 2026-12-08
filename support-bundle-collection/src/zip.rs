@@ -47,6 +47,7 @@ use slog::Logger;
 use slog::warn;
 use slog_error_chain::InlineErrorChain;
 use std::collections::BTreeSet;
+use std::io::BufReader;
 use std::io::BufWriter;
 use std::io::Write;
 
@@ -246,8 +247,9 @@ impl<'a, W: Write + std::io::Seek> BundleZip<'a, W> {
             .large_file(true);
 
         self.zip.start_file(name, opts)?;
-        let mut file = std::fs::File::open(&src)?;
-        std::io::copy(&mut file, &mut self.zip)?;
+        let file = std::fs::File::open(&src)?;
+        let mut reader = BufReader::with_capacity(COPY_BUF_BYTES, file);
+        std::io::copy(&mut reader, &mut self.zip)?;
         Ok(())
     }
 
