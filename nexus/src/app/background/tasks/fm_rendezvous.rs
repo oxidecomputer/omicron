@@ -669,10 +669,10 @@ impl FmRendezvous {
 
 /// What a rendezvous op returns to [`FmRendezvous::spawn_op`].
 struct OpOutput<T> {
-    /// What the op did, reported as [`OpStatus::details`].
+    /// What the op did, reported as [`ExecutedOpStatus::details`].
     details: T,
-    /// Failures of individual items, reported as [`OpStatus::errors`]. These do
-    /// not stop the op.
+    /// Failures of individual items, reported as [`ExecutedOpStatus::errors`].
+    /// These do not stop the op.
     errors: Vec<String>,
     /// Whether the op ran to completion, or stopped early because a
     /// `SitrepGuardedInsert` found its sitrep to be stale. If it stopped,
