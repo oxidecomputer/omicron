@@ -17,6 +17,14 @@ mod lockstep_api;
 mod populate;
 mod saga_interface;
 
+// In dev builds, these sharded crates provide generated code for DataStore
+// methods, massively speeding up build times. See
+// https://docs.rs/preinstantiate for more.
+use nexus_db_queries_preinstantiate_0 as _;
+use nexus_db_queries_preinstantiate_1 as _;
+use nexus_db_queries_preinstantiate_2 as _;
+use nexus_db_queries_preinstantiate_3 as _;
+
 use crate::internal_api::params::ServiceIpPoolConfig;
 use crate::internal_api::params::ServiceIpPoolError;
 pub use app::Nexus;
@@ -238,19 +246,7 @@ impl Server {
         // than repeat it for each server.
         let external_version_policy = || {
             dropshot::VersionPolicy::Dynamic(Box::new(
-                dropshot::ClientSpecifiesVersionInHeader::new(
-                    omicron_common::api::VERSION_HEADER,
-                    nexus_external_api::latest_version(),
-                )
-                // Reject requests for versions older than the oldest one that
-                // this server still supports.
-                .min_version(nexus_external_api::oldest_version())
-                // Since we don't have control over all clients to the external
-                // API, we allow the api-version header to not be specified
-                // (picking the latest version in that case). However, all
-                // clients that *are* under our control should specify the
-                // api-version header.
-                .on_missing(nexus_external_api::latest_version()),
+                nexus_external_api::ExternalVersionPolicy,
             ))
         };
 

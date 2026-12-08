@@ -5,8 +5,11 @@
 //! [`DataStore`] methods on [`SupportBundle`]s.
 
 use super::DataStore;
+use super::RunnableQuery;
+use super::problem::InsertProblemChild;
 use crate::authz;
 use crate::context::OpContext;
+use crate::db::model::ProblemSupportBundle;
 use crate::db::model::RendezvousDebugDataset;
 use crate::db::model::SupportBundle;
 use crate::db::model::SupportBundleState;
@@ -28,9 +31,9 @@ use nexus_db_lookup::LookupPath;
 use nexus_db_schema::schema::support_bundle::dsl as support_bundle_dsl;
 use nexus_types::deployment::BlueprintDatasetDisposition;
 use nexus_types::deployment::BlueprintExpungedZoneAccessReason;
+use nexus_types::fm::problem::SupportBundleLink;
 use nexus_types::support_bundle::BundleData;
 use nexus_types::support_bundle::BundleDataSelection;
-use omicron_common::api::external;
 use omicron_common::api::external::CreateResult;
 use omicron_common::api::external::DataPageParams;
 use omicron_common::api::external::Error;
@@ -40,6 +43,7 @@ use omicron_generation_kinds::SitrepSupportBundleGeneration;
 use omicron_uuid_kinds::CaseUuid;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::OmicronZoneUuid;
+use omicron_uuid_kinds::ProblemUuid;
 use omicron_uuid_kinds::SupportBundleUuid;
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -86,32 +90,25 @@ pub struct SupportBundleCreateParams<'a> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum FmSupportBundleCreateError {
-    /// No free debug dataset was available to hold the bundle.
-    #[error("insufficient capacity to allocate a support bundle")]
-    TooManyBundles,
-    /// A bundle with this id was already created by an earlier rendezvous
-    /// activation; the `rendezvous_support_bundle_created` marker
-    /// short-circuited the insert.
-    #[error(
-        "support bundle was already created by a previous rendezvous activation"
-    )]
-    AlreadyCreated,
-    /// The sitrep being executed is stale: its `support_bundle_generation` is
-    /// behind the current sitrep in the database, so no bundle was created.
-    #[error("cannot create support bundle for a stale sitrep")]
-    StaleSitrep,
-    /// An error occurred while accessing the database.
-    #[error(transparent)]
-    Other(#[from] Error),
-}
-
-#[derive(Debug, thiserror::Error)]
 enum CreateError {
     #[error("insufficient capacity to allocate a support bundle")]
     TooManyBundles,
     #[error(transparent)]
     Database(#[from] diesel::result::Error),
+}
+
+impl From<CreateError> for Error {
+    fn from(e: CreateError) -> Self {
+        match e {
+            CreateError::TooManyBundles => Error::insufficient_capacity(
+                CANNOT_ALLOCATE_ERR_MSG,
+                "Support Bundle storage exhausted",
+            ),
+            CreateError::Database(e) => {
+                public_error_from_diesel(e, ErrorHandler::Server)
+            }
+        }
+    }
 }
 
 impl DataStore {
@@ -166,17 +163,7 @@ impl DataStore {
             },
         )
         .await
-        .map_err(|e| match e {
-            CreateError::TooManyBundles => {
-                external::Error::insufficient_capacity(
-                    CANNOT_ALLOCATE_ERR_MSG,
-                    "Support Bundle storage exhausted",
-                )
-            }
-            CreateError::Database(e) => {
-                public_error_from_diesel(e, ErrorHandler::Server)
-            }
-        })
+        .map_err(Error::from)
     }
 
     /// Creates a new support bundle (fault management rendezvous version)
@@ -201,19 +188,19 @@ impl DataStore {
     ///
     /// Finds a free debug dataset, creates a `SupportBundle` in `Collecting`
     /// state, and inserts it. If no free dataset is available, returns
-    /// [`FmSupportBundleCreateError::TooManyBundles`].
+    /// [`Error::insufficient_capacity`].
     ///
     /// # Arguments
     ///
     /// - `id`: The ID of the requested support bundle. If a support bundle with
-    ///   this ID already exists, this function returns
-    ///   [`FmSupportBundleCreateError::AlreadyCreated`].
+    ///   this ID was already created, this function returns
+    ///   [`SitrepGuardedInsertOutcome::AlreadyCreated`].
     /// - `case_id`: FM case that requested this bundle.
     /// - `expected_generation`: Generation counter the FM rendezvous task
     ///   expects to see in the latest sitrep's `support_bundle_generation`
     ///   column. If the generation of the current sitrep in the database has
     ///   advanced past this generation, this function returns
-    ///   [`FmSupportBundleCreateError::StaleSitrep`], and the support bundle
+    ///   [`SitrepGuardedInsertOutcome::StaleSitrep`], and the support bundle
     ///   is not created.
     pub async fn fm_rendezvous_support_bundle_create(
         &self,
@@ -222,10 +209,15 @@ impl DataStore {
         case_id: CaseUuid,
         expected_generation: SitrepSupportBundleGeneration,
         params: SupportBundleCreateParams<'_>,
-    ) -> Result<SupportBundle, FmSupportBundleCreateError> {
+    ) -> CreateResult<SitrepGuardedInsertOutcome<SupportBundle>> {
         opctx.authorize(authz::Action::Modify, &authz::FLEET).await?;
         let conn = self.pool_connection_authorized(opctx).await?;
-        let err = OptionalError::new();
+        // If the guarded insert doesn't create the bundle, we roll back the
+        // transaction, so that we don't create data selection rows if the
+        // bundle was created already or the sitrep was stale. In order to abort
+        // the transaction, we stuff the `SitrepGuardedInsertOutcome` in here,
+        // and return it once the transaction has been rolled back.
+        let not_created = OptionalError::new();
         let SupportBundleCreateParams {
             reason,
             nexus_id,
@@ -233,7 +225,7 @@ impl DataStore {
             data_selection,
         } = params;
         self.support_bundle_create_impl(&conn, data_selection, {
-            let err = err.clone();
+            let not_created = not_created.clone();
             let user_comment = user_comment.clone();
             let reason = reason.to_string();
             move |dataset, conn| {
@@ -260,30 +252,20 @@ impl DataStore {
                     );
                     match guarded.execute_async(&conn).await? {
                         SitrepGuardedInsertOutcome::Created(row) => Ok(row),
-                        SitrepGuardedInsertOutcome::AlreadyExists => Err(err
-                            .bail(FmSupportBundleCreateError::AlreadyCreated)),
-                        SitrepGuardedInsertOutcome::StaleSitrep => {
-                            Err(err
-                                .bail(FmSupportBundleCreateError::StaleSitrep))
-                        }
+                        outcome => Err(not_created.bail(outcome)),
                     }
                 })
             }
         })
         .await
-        .map_err(|e| {
-            if let Some(err) = err.take() {
-                return err;
-            };
-            match e {
-                CreateError::TooManyBundles => {
-                    FmSupportBundleCreateError::TooManyBundles
-                }
-                CreateError::Database(err) => {
-                    let err =
-                        public_error_from_diesel(err, ErrorHandler::Server);
-                    FmSupportBundleCreateError::Other(err)
-                }
+        .map(SitrepGuardedInsertOutcome::Created)
+        .or_else(|e| {
+            // If we aborted the transaction because the bundle was already
+            // created or the sitrep was stale, turn that into an `Ok` outcome.
+            // Otherwise, the bundle creation failed.
+            match not_created.take() {
+                Some(outcome) => Ok(outcome),
+                None => Err(e.into()),
             }
         })
     }
@@ -457,6 +439,156 @@ impl DataStore {
         .load_async(&*conn)
         .await
         .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
+    }
+
+    /// Lists one page of support bundles attached to a problem as of its
+    /// current revision, ordered by creation time.
+    ///
+    /// Only support bundles attached at the problem's current revision or
+    /// earlier are listed. Support bundles which do not
+    /// exist (or no longer exist) are not listed. If the problem has been
+    /// deleted, no support bundles are listed.
+    pub async fn problem_list_support_bundles(
+        &self,
+        opctx: &OpContext,
+        authz_problem: &authz::Problem,
+        pagparams: &DataPageParams<'_, (chrono::DateTime<chrono::Utc>, Uuid)>,
+    ) -> ListResultVec<SupportBundle> {
+        opctx.authorize(authz::Action::ListChildren, authz_problem).await?;
+
+        let conn = self.pool_connection_authorized(opctx).await?;
+        Self::problem_list_support_bundles_query(authz_problem.id(), pagparams)
+            .load_async(&*conn)
+            .await
+            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
+    }
+
+    fn problem_list_support_bundles_query(
+        problem_id: ProblemUuid,
+        pagparams: &DataPageParams<'_, (chrono::DateTime<chrono::Utc>, Uuid)>,
+    ) -> impl RunnableQuery<SupportBundle> + use<> {
+        use nexus_db_schema::schema::problem::dsl as problem_dsl;
+        use nexus_db_schema::schema::problem_support_bundle::dsl as problem_bundle_dsl;
+        use nexus_db_schema::schema::support_bundle::dsl;
+
+        // Unlike `alert_list_matching`, the problem filter here is not
+        // optional, so we can use an INNER JOIN rather than a subquery. Since
+        // `(problem_id, support_bundle_id)` is the primary key of
+        // `problem_support_bundle`, each support bundle matches at most one
+        // association record, so the join will not return duplicates.
+        paginated_multicolumn(
+            dsl::support_bundle,
+            (dsl::time_created, dsl::id),
+            pagparams,
+        )
+        .inner_join(
+            problem_bundle_dsl::problem_support_bundle.on(
+                problem_bundle_dsl::support_bundle_id.eq(dsl::id).and(
+                    problem_bundle_dsl::problem_id
+                        .eq(problem_id.into_untyped_uuid()),
+                ),
+            ),
+        )
+        .inner_join(
+            problem_dsl::problem.on(problem_dsl::id
+                .eq(problem_bundle_dsl::problem_id)
+                .and(problem_dsl::time_deleted.is_null())
+                .and(
+                    problem_bundle_dsl::revision
+                        .le(problem_dsl::current_revision),
+                )),
+        )
+        .select(SupportBundle::as_select())
+    }
+
+    /// Creates externally-visible records in the `problem_support_bundle`
+    /// association table for support bundle links requested for
+    /// `authz_problem` in a sitrep.
+    ///
+    /// All records created by this method are for the problem ID provided by
+    /// `authz_problem`. Callers must pass in only `links` requested for that
+    /// problem in the sitrep (i.e. those returned by
+    /// [`SitrepProblem::support_bundles`]).
+    ///
+    /// This function may create support bundle links requested by multiple
+    /// revisions of the problem's revision history. A support bundle attached
+    /// at a given revision remains attached in subsequent revisions of the
+    /// problem. Attached support bundles do not become visible in the external
+    /// API until the revision at which they were attached (or a later one)
+    /// becomes the problem's current revision.
+    ///
+    /// Attaching support bundles to a problem is idempotent. If a given support
+    /// bundle UUID is already attached to the problem, no association record
+    /// is created for that support bundle, even if the existing attachment's
+    /// revision differs from the requested one. This function returns the
+    /// number of new support bundle link records that were actually created.
+    ///
+    /// This does not check that the revisions or the support bundles exist. A
+    /// support bundle may be attached before it has been created. In that
+    /// case, it will not be returned by [`Self::problem_list_support_bundles`]
+    /// until the support bundle record with the provided ID exists. If such a
+    /// support bundle is never created, its attachment record remains, but is
+    /// never visible.
+    ///
+    /// # Errors
+    ///
+    /// Returns a not-found error for `authz_problem` if the problem does not
+    /// exist or has been soft-deleted. If this is the case, no support bundles are
+    /// attached.
+    ///
+    /// If `links` is empty, this method returns `Ok(0)` without checking for
+    /// the problem's existence.
+    ///
+    /// [`SitrepProblem::support_bundles`]: nexus_types::fm::problem::SitrepProblem::support_bundles
+    pub async fn problem_attach_support_bundles(
+        &self,
+        opctx: &OpContext,
+        authz_problem: &authz::Problem,
+        links: impl IntoIterator<Item = &'_ SupportBundleLink>,
+    ) -> CreateResult<usize> {
+        opctx.authorize(authz::Action::Modify, authz_problem).await?;
+        let problem_id = authz_problem.id();
+        let records = links
+            .into_iter()
+            .map(|link| ProblemSupportBundle::from_sitrep(problem_id, link))
+            .collect::<Vec<_>>();
+        if records.is_empty() {
+            return Ok(0);
+        }
+
+        let conn = self.pool_connection_authorized(opctx).await?;
+        Self::problem_attach_support_bundles_query(authz_problem, records)
+            .execute_async(&conn)
+            .await
+    }
+
+    /// Returns the query run by [`Self::problem_attach_support_bundles`],
+    /// which inserts `records` if and only if the problem exists and has not
+    /// been soft-deleted. See [`InsertProblemChild`] for details.
+    ///
+    /// Every record in `records` must be for `authz_problem`, which
+    /// `problem_attach_support_bundles` ensures by construction.
+    ///
+    /// The SQL generated by this query is output to
+    /// `tests/output/problem_attach_support_bundles.sql`.
+    fn problem_attach_support_bundles_query(
+        authz_problem: &authz::Problem,
+        records: Vec<ProblemSupportBundle>,
+    ) -> InsertProblemChild<
+        impl diesel::query_builder::QueryFragment<diesel::pg::Pg> + Send + 'static,
+    > {
+        use nexus_db_schema::schema::problem_support_bundle::dsl as problem_bundle_dsl;
+
+        let insert =
+            diesel::insert_into(problem_bundle_dsl::problem_support_bundle)
+                .values(records)
+                .on_conflict((
+                    problem_bundle_dsl::problem_id,
+                    problem_bundle_dsl::support_bundle_id,
+                ))
+                .do_nothing()
+                .returning(problem_bundle_dsl::support_bundle_id);
+        InsertProblemChild::new(authz_problem, insert)
     }
 
     /// Lists one page of support bundles in a particular state, assigned to
@@ -994,11 +1126,15 @@ mod test {
     use super::*;
     use diesel::ExpressionMethods;
     use diesel::QueryDsl;
+    use dropshot::PaginationOrder;
     use nexus_db_schema::schema::rendezvous_support_bundle_created::dsl as marker_dsl;
 
     use crate::db::datastore::test::bp_insert_and_make_target;
+    use crate::db::datastore::test_utils::problem;
+    use crate::db::pagination::Paginator;
     use crate::db::pub_test_utils::TestDatabase;
     use crate::db::pub_test_utils::helpers::sled_upsert_expect_written;
+    use crate::db::raw_query_builder::expectorate_query_contents;
     use nexus_db_model::SledBaseboard;
     use nexus_db_model::SledCpuFamily;
     use nexus_db_model::SledSystemHardware;
@@ -1021,9 +1157,46 @@ mod test {
     use omicron_uuid_kinds::DatasetUuid;
     use omicron_uuid_kinds::PhysicalDiskUuid;
     use omicron_uuid_kinds::RackUuid;
+    use omicron_uuid_kinds::SitrepUuid;
     use omicron_uuid_kinds::SledUuid;
     use omicron_uuid_kinds::ZpoolUuid;
     use rand::Rng;
+    use std::collections::BTreeSet;
+    use std::num::NonZeroU32;
+
+    #[tokio::test]
+    async fn explain_problem_list_support_bundles() {
+        use crate::db::explain::ExplainableAsync;
+
+        let logctx =
+            dev::test_setup_log("explain_problem_list_support_bundles");
+        let db = TestDatabase::new_with_pool(&logctx.log).await;
+        let conn = db.pool().claim().await.unwrap();
+
+        let pagparams = DataPageParams {
+            marker: None,
+            direction: dropshot::PaginationOrder::Ascending,
+            limit: NonZeroU32::new(100).unwrap(),
+        };
+        let query = DataStore::problem_list_support_bundles_query(
+            ProblemUuid::new_v4(),
+            &pagparams,
+        );
+        let explanation = query
+            .explain_async(&conn)
+            .await
+            .expect("Failed to explain query - is it valid SQL?");
+
+        eprintln!("--- explanation: {explanation}");
+
+        assert!(
+            !explanation.contains("FULL SCAN"),
+            "Found an unexpected FULL SCAN: {explanation}",
+        );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
 
     fn authz_support_bundle_from_id(
         id: SupportBundleUuid,
@@ -2384,7 +2557,7 @@ mod test {
         let bundle_id = SupportBundleUuid::new_v4();
         let case_id = CaseUuid::new_v4();
         let nexus_id = OmicronZoneUuid::new_v4();
-        let bundle = datastore
+        let outcome = datastore
             .fm_rendezvous_support_bundle_create(
                 &opctx,
                 bundle_id,
@@ -2401,6 +2574,10 @@ mod test {
             .expect(
                 "fm_rendezvous_support_bundle_create happy path should succeed",
             );
+        let SitrepGuardedInsertOutcome::Created(bundle) = outcome else {
+            panic!("expected the bundle to be created, got {outcome:?}");
+        };
+
         assert_eq!(SupportBundleUuid::from(bundle.id), bundle_id);
         assert_eq!(bundle.fm_case_id, Some(case_id.into()));
         assert_eq!(bundle.state, SupportBundleState::Collecting);
@@ -2478,8 +2655,8 @@ mod test {
             )
             .await;
         assert!(
-            matches!(result, Err(FmSupportBundleCreateError::AlreadyCreated)),
-            "expected Err(AlreadyCreated), got {result:?}"
+            matches!(result, Ok(SitrepGuardedInsertOutcome::AlreadyCreated)),
+            "expected Ok(AlreadyCreated), got {result:?}"
         );
 
         // No marker may have been written: the `new_marker` CTE is gated by
@@ -2532,8 +2709,8 @@ mod test {
             )
             .await;
         assert!(
-            matches!(result, Err(FmSupportBundleCreateError::StaleSitrep)),
-            "expected Err(StaleSitrep), got {result:?}"
+            matches!(result, Ok(SitrepGuardedInsertOutcome::StaleSitrep)),
+            "expected Ok(StaleSitrep), got {result:?}"
         );
 
         db.terminate().await;
@@ -2604,6 +2781,438 @@ mod test {
             .expect("empty input must return Ok");
 
         assert!(existing.is_empty(), "empty input returns empty result");
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// Creates a support bundle record that is not associated with any FM
+    /// case.
+    ///
+    /// This inserts the record directly, rather than using
+    /// `support_bundle_create`, which requires a debug dataset to allocate the
+    /// bundle in.
+    async fn create_support_bundle(datastore: &DataStore) -> SupportBundleUuid {
+        let bundle = SupportBundle::new(
+            SupportBundleUuid::new_v4(),
+            "test support bundle".to_string(),
+            ZpoolUuid::new_v4(),
+            // Each bundle gets its own dataset ID, since the
+            // `one_bundle_per_dataset` index permits only one bundle per
+            // dataset.
+            DatasetUuid::new_v4(),
+            OmicronZoneUuid::new_v4(),
+            None,
+            None,
+        );
+        let id = bundle.id();
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        diesel::insert_into(support_bundle_dsl::support_bundle)
+            .values(bundle)
+            .execute_async(&*conn)
+            .await
+            .expect("creating a support bundle should succeed");
+        id
+    }
+
+    fn problem_link_request(
+        support_bundle_id: SupportBundleUuid,
+        revision: u32,
+    ) -> SupportBundleLink {
+        SupportBundleLink {
+            support_bundle_id,
+            revision: problem::rev(revision),
+            linked_sitrep_id: SitrepUuid::new_v4(),
+            comment: "test support bundle link".to_string(),
+        }
+    }
+
+    /// Lists the support bundles attached to a problem as of its current
+    /// revision, similarly to the external API.
+    async fn list_attached_support_bundles(
+        opctx: &OpContext,
+        datastore: &DataStore,
+        authz_problem: &authz::Problem,
+    ) -> BTreeSet<SupportBundleUuid> {
+        let mut bundles = BTreeSet::new();
+        let mut paginator = Paginator::new(
+            // Use a page size of 1 to ensure that any time we list more than
+            // one support bundle, pagination is also exercised.
+            NonZeroU32::new(1).unwrap(),
+            PaginationOrder::Ascending,
+        );
+        while let Some(p) = paginator.next() {
+            let page = datastore
+                .problem_list_support_bundles(
+                    opctx,
+                    authz_problem,
+                    &p.current_pagparams(),
+                )
+                .await
+                .expect("listing support bundles should succeed");
+            paginator = p.found_batch(&page, &|bundle| {
+                (bundle.time_created, bundle.id().into_untyped_uuid())
+            });
+            // This also ensures that the loop terminates if the query ignores
+            // the pagination marker and returns the same page again.
+            for bundle in page {
+                let id = bundle.id();
+                assert!(
+                    bundles.insert(id),
+                    "support bundle {id} was returned on more than one page \
+                     (already listed: {bundles:?})",
+                );
+            }
+        }
+        bundles
+    }
+
+    /// Tests that a problem's support bundle list includes support bundles
+    /// attached at its current revision or any earlier one. Support bundles
+    /// that do not exist, support bundles at revisions that have not yet been
+    /// made the current revision, and support bundles not attached to the
+    /// problem are not returned.
+    #[tokio::test]
+    async fn test_problem_support_bundle_list_as_of_current_revision() {
+        let logctx = dev::test_setup_log(
+            "test_problem_support_bundle_list_as_of_current_revision",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        problem::insert_current_sitrep(
+            opctx,
+            datastore,
+            SitrepProblemGeneration::new(),
+        )
+        .await;
+
+        let (authz_problem, _) =
+            problem::create_with_revisions(opctx, datastore, 2).await;
+        let (other_problem, _) =
+            problem::create_with_revisions(opctx, datastore, 1).await;
+        let rev1_bundle = create_support_bundle(datastore).await;
+        let rev2_bundle = create_support_bundle(datastore).await;
+        let other_bundle = create_support_bundle(datastore).await;
+        // A support bundle that is not attached to any problem at all.
+        create_support_bundle(datastore).await;
+        // A support bundle that is attached to the problem, but has not been
+        // created.
+        let nonexistent_bundle = SupportBundleUuid::new_v4();
+
+        let attached = datastore
+            .problem_attach_support_bundles(
+                opctx,
+                &authz_problem,
+                &[
+                    problem_link_request(rev1_bundle, 1),
+                    problem_link_request(nonexistent_bundle, 1),
+                    problem_link_request(rev2_bundle, 2),
+                ],
+            )
+            .await
+            .expect("attaching support bundles should succeed");
+        assert_eq!(
+            attached, 3,
+            "all support bundle attachment records should be created"
+        );
+        let attached = datastore
+            .problem_attach_support_bundles(
+                opctx,
+                &other_problem,
+                &[problem_link_request(other_bundle, 1)],
+            )
+            .await
+            .expect("attaching support bundles should succeed");
+        assert_eq!(attached, 1, "the attachment should be inserted");
+
+        assert_eq!(
+            list_attached_support_bundles(opctx, datastore, &authz_problem)
+                .await,
+            BTreeSet::new(),
+            "a problem at revision zero should have no visible support \
+             bundles",
+        );
+
+        datastore
+            .problem_set_current_revision(
+                opctx,
+                &authz_problem,
+                problem::rev(1),
+            )
+            .await
+            .expect("making revision 1 current should succeed");
+        assert_eq!(
+            list_attached_support_bundles(opctx, datastore, &authz_problem)
+                .await,
+            BTreeSet::from([rev1_bundle]),
+            "a support bundle attached at a revision which is not yet \
+             current, or which does not exist, should not be visible",
+        );
+
+        datastore
+            .problem_set_current_revision(
+                opctx,
+                &authz_problem,
+                problem::rev(2),
+            )
+            .await
+            .expect("making revision 2 current should succeed");
+        assert_eq!(
+            list_attached_support_bundles(opctx, datastore, &authz_problem)
+                .await,
+            BTreeSet::from([rev1_bundle, rev2_bundle]),
+            "support bundles attached at earlier revisions should remain \
+             attached",
+        );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// Tests that re-attaching support bundles that are already attached does
+    /// not insert them again or modify the existing attachments, even if the
+    /// requested revision differs, while any new support bundles in the same
+    /// batch are attached.
+    #[tokio::test]
+    async fn test_problem_attach_support_bundles_is_idempotent() {
+        let logctx = dev::test_setup_log(
+            "test_problem_attach_support_bundles_is_idempotent",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        problem::insert_current_sitrep(
+            opctx,
+            datastore,
+            SitrepProblemGeneration::new(),
+        )
+        .await;
+
+        let (authz_problem, _) =
+            problem::create_with_revisions(opctx, datastore, 2).await;
+        datastore
+            .problem_set_current_revision(
+                opctx,
+                &authz_problem,
+                problem::rev(1),
+            )
+            .await
+            .expect("making revision 1 current should succeed");
+        let first = create_support_bundle(datastore).await;
+        let second = create_support_bundle(datastore).await;
+
+        let attached = datastore
+            .problem_attach_support_bundles(opctx, &authz_problem, &[])
+            .await
+            .expect("attaching no support bundles should succeed");
+        assert_eq!(attached, 0);
+
+        let attached = datastore
+            .problem_attach_support_bundles(
+                opctx,
+                &authz_problem,
+                &[problem_link_request(first, 1)],
+            )
+            .await
+            .expect("attaching a support bundle should succeed");
+        assert_eq!(attached, 1, "a new attachment should be inserted");
+
+        let attached = datastore
+            .problem_attach_support_bundles(
+                opctx,
+                &authz_problem,
+                &[
+                    problem_link_request(first, 1),
+                    problem_link_request(second, 1),
+                ],
+            )
+            .await
+            .expect(
+                "re-attaching a support bundle should succeed idempotently",
+            );
+        assert_eq!(
+            attached, 1,
+            "only the support bundle which was not already attached should be \
+             inserted"
+        );
+
+        // If attaching `first` at revision 2 overwrote the existing
+        // attachment, it would no longer be visible at revision 1.
+        let attached = datastore
+            .problem_attach_support_bundles(
+                opctx,
+                &authz_problem,
+                &[problem_link_request(first, 2)],
+            )
+            .await
+            .expect(
+                "re-attaching a support bundle should succeed idempotently",
+            );
+        assert_eq!(
+            attached, 0,
+            "an existing attachment should not be re-created"
+        );
+        assert_eq!(
+            list_attached_support_bundles(opctx, datastore, &authz_problem)
+                .await,
+            BTreeSet::from([first, second]),
+            "re-attaching a support bundle at a different revision should not \
+             modify the existing attachment",
+        );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    #[tokio::test]
+    async fn expectorate_problem_attach_support_bundles() {
+        let problem_id: ProblemUuid =
+            "e2c7ba5e-2b1d-4c62-9d0b-6a2f8f4c1e01".parse().unwrap();
+        let bundle_id: SupportBundleUuid =
+            "6f1f3c1e-8d2a-4b7e-9c55-2a4e0d9b8f03".parse().unwrap();
+        let authz_problem = authz::Problem::new(
+            authz::FLEET,
+            problem_id,
+            LookupType::by_id(problem_id),
+        );
+        let records = vec![ProblemSupportBundle::from_sitrep(
+            problem_id,
+            &problem_link_request(bundle_id, 1),
+        )];
+        let query = DataStore::problem_attach_support_bundles_query(
+            &authz_problem,
+            records,
+        );
+        expectorate_query_contents(
+            &query,
+            "tests/output/problem_attach_support_bundles.sql",
+        )
+        .await;
+    }
+
+    /// Counts every `problem_support_bundle` record for the problem `id`.
+    ///
+    /// Unlike [`list_attached_support_bundles`], this does not go through the
+    /// problem record, so it also counts records that would be orphaned if the
+    /// problem were deleted.
+    async fn count_support_bundle_attachments(
+        datastore: &DataStore,
+        id: ProblemUuid,
+    ) -> i64 {
+        use nexus_db_schema::schema::problem_support_bundle::dsl as problem_bundle_dsl;
+
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        problem_bundle_dsl::problem_support_bundle
+            .filter(problem_bundle_dsl::problem_id.eq(id.into_untyped_uuid()))
+            .count()
+            .get_result_async(&*conn)
+            .await
+            .expect("counting support bundle attachments should succeed")
+    }
+
+    /// Support bundles cannot be attached to a problem that was never created,
+    /// has been soft-deleted, or has been hard-deleted.
+    #[tokio::test]
+    async fn test_problem_attach_support_bundles_deleted_or_missing() {
+        let logctx = dev::test_setup_log(
+            "test_problem_attach_support_bundles_deleted_or_missing",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        problem::insert_current_sitrep(
+            opctx,
+            datastore,
+            SitrepProblemGeneration::new(),
+        )
+        .await;
+        // Attachments don't require the support bundle to exist, so we needn't
+        // create any support bundles here.
+        let first = SupportBundleUuid::new_v4();
+        let second = SupportBundleUuid::new_v4();
+
+        // A problem that was never created.
+        let missing_id = ProblemUuid::new_v4();
+        let missing = authz::Problem::new(
+            authz::FLEET,
+            missing_id,
+            LookupType::by_id(missing_id),
+        );
+        let result = datastore
+            .problem_attach_support_bundles(
+                opctx,
+                &missing,
+                &[problem_link_request(first, 1)],
+            )
+            .await;
+        assert!(
+            matches!(result, Err(Error::ObjectNotFound { .. })),
+            "attaching a support bundle to a missing problem should fail \
+             with not-found, got {result:?}"
+        );
+        assert_eq!(
+            count_support_bundle_attachments(datastore, missing_id).await,
+            0
+        );
+
+        // A soft-deleted problem. Its existing attachment is left alone, and
+        // no new attachment may be inserted.
+        let (soft_deleted, _) =
+            problem::create_with_revisions(opctx, datastore, 1).await;
+        let attached = datastore
+            .problem_attach_support_bundles(
+                opctx,
+                &soft_deleted,
+                &[problem_link_request(first, 1)],
+            )
+            .await
+            .expect(
+                "attaching a support bundle to a live problem should succeed",
+            );
+        assert_eq!(attached, 1);
+        problem::soft_delete(datastore, &soft_deleted).await;
+        let result = datastore
+            .problem_attach_support_bundles(
+                opctx,
+                &soft_deleted,
+                &[
+                    problem_link_request(first, 1),
+                    problem_link_request(second, 1),
+                ],
+            )
+            .await;
+        assert!(
+            matches!(result, Err(Error::ObjectNotFound { .. })),
+            "attaching support bundles to a soft-deleted problem should fail \
+             with not-found, got {result:?}"
+        );
+        assert_eq!(
+            count_support_bundle_attachments(datastore, soft_deleted.id())
+                .await,
+            1,
+            "only the attachment from before the problem was deleted should \
+             exist",
+        );
+
+        // A hard-deleted problem.
+        let (hard_deleted, _) =
+            problem::create_with_revisions(opctx, datastore, 0).await;
+        problem::hard_delete(datastore, &hard_deleted).await;
+        let result = datastore
+            .problem_attach_support_bundles(
+                opctx,
+                &hard_deleted,
+                &[problem_link_request(first, 1)],
+            )
+            .await;
+        assert!(
+            matches!(result, Err(Error::ObjectNotFound { .. })),
+            "attaching a support bundle to a hard-deleted problem should fail \
+             with not-found, got {result:?}"
+        );
+        assert_eq!(
+            count_support_bundle_attachments(datastore, hard_deleted.id())
+                .await,
+            0
+        );
 
         db.terminate().await;
         logctx.cleanup_successful();

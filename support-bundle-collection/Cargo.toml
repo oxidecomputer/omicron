@@ -54,3 +54,7 @@ zstd.workspace = true
 [[bench]]
 name = "zone_logs"
 harness = false
+
+[[bench]]
+name = "zip_files"
+harness = false

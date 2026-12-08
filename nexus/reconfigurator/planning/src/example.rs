@@ -20,8 +20,9 @@ use crate::system::RotStateOverrides;
 use crate::system::SimulatedSledResources;
 use crate::system::SledBuilder;
 use crate::system::SystemDescription;
+use anyhow::Context;
 use anyhow::bail;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use nexus_inventory::CollectionBuilderRng;
 use nexus_types::deployment::Blueprint;
 use nexus_types::deployment::BlueprintArtifactMeasurements;
@@ -232,11 +233,12 @@ pub struct ExampleSystemBuilder {
     oximeter_count: ZoneCount,
     cockroachdb_count: ZoneCount,
     boundary_ntp_count: ZoneCount,
-    clickhouse_policy: ClickhousePolicy,
+    clickhouse_mode: ClickhouseMode,
     scrimlet_count: u8,
     create_zones: bool,
     create_disks_in_blueprint: bool,
     target_release: TargetReleaseDescription,
+    now: DateTime<Utc>,
 }
 
 impl ExampleSystemBuilder {
@@ -274,22 +276,38 @@ impl ExampleSystemBuilder {
             oximeter_count: ZoneCount(0),
             cockroachdb_count: ZoneCount(0),
             boundary_ntp_count: ZoneCount(0),
-            clickhouse_policy: ClickhousePolicy {
-                version: 1,
-                mode: ClickhouseMode::SingleNodeOnly,
-                time_created: Utc::now(),
-            },
+            clickhouse_mode: ClickhouseMode::SingleNodeOnly,
             scrimlet_count: 0,
             create_zones: true,
             create_disks_in_blueprint: true,
             target_release: TargetReleaseDescription::Initial,
+            now: Utc::now(),
         }
+    }
+
+    /// Set the time recorded in the [`SystemDescription`] and [`Collection`]
+    /// that [`Self::build`] returns. If this is not set, the default timestamp
+    /// is the wall-clock time ([`Utc::now`]) at the moment the builder is
+    /// created.
+    ///
+    /// Note that this time _isn't_ used for the [`Blueprint`]s that
+    /// [`Self::build`] returns; the blueprints just use the wall-clock time at
+    /// the moment they're created. This is only because the current callers
+    /// don't happen to care about it (specifically, the reconfigurator sim
+    /// always uses wall-clock time, and the fault management sim doesn't use
+    /// blueprints). If this ever changes, we should update [`BlueprintBuilder`]
+    /// to take an optional timestamp.
+    pub fn now(mut self, now: DateTime<Utc>) -> Self {
+        self.now = now;
+        self
     }
 
     /// Set the number of sleds in the example system.
     ///
-    /// Currently, this value can be anywhere between 0 and 5. (More can be
-    /// added in the future if necessary.)
+    /// This can be at most 32, the number of slots a [`SystemDescription`] has
+    /// for sleds. Other settings can lower the limit: for example, there is one
+    /// Nexus zone per sled unless [`Self::nexus_count`] says otherwise, and
+    /// each one needs an external IP address.
     pub fn nsleds(mut self, nsleds: usize) -> Self {
         self.sled_settings.resize(nsleds, BuilderSledSettings::default());
         self
@@ -298,9 +316,8 @@ impl ExampleSystemBuilder {
     /// Set the number of disks per sled in the example system.
     ///
     /// The default value is [`SledBuilder::DEFAULT_NPOOLS`]. A value of 0 is
-    /// permitted.
-    ///
-    /// If [`Self::create_zones`] is set to `false`, this is ignored.
+    /// permitted only if [`Self::create_zones`] is set to `false`, because
+    /// every zone needs a zpool.
     pub fn ndisks_per_sled(mut self, ndisks_per_sled: u8) -> Self {
         self.ndisks_per_sled = ndisks_per_sled;
         self
@@ -410,13 +427,15 @@ impl ExampleSystemBuilder {
         self
     }
 
-    /// Set the Clickhouse policy for the example system.
+    /// Set the Clickhouse mode for the example system: which kinds of
+    /// Clickhouse are deployed and, for replicated Clickhouse, how many servers
+    /// and keepers.
     ///
     /// The default is that only single-node Clickhouse is deployed.
     ///
     /// If [`Self::create_zones`] is set to `false`, this is ignored.
-    pub fn clickhouse_policy(mut self, policy: ClickhousePolicy) -> Self {
-        self.clickhouse_policy = policy;
+    pub fn clickhouse_mode(mut self, mode: ClickhouseMode) -> Self {
+        self.clickhouse_mode = mode;
         self
     }
 
@@ -432,13 +451,9 @@ impl ExampleSystemBuilder {
             .cockroachdb_count(COCKROACHDB_REDUNDANCY)
             .boundary_ntp_count(2)
             .external_dns_count(1)?
-            .clickhouse_policy(ClickhousePolicy {
-                version: 0,
-                mode: ClickhouseMode::Both {
-                    target_servers: 2,
-                    target_keepers: 3,
-                },
-                time_created: Utc::now(),
+            .clickhouse_mode(ClickhouseMode::Both {
+                target_servers: 2,
+                target_keepers: 3,
             }))
     }
 
@@ -456,6 +471,9 @@ impl ExampleSystemBuilder {
     ///
     /// If [`Self::ndisks_per_sled`] is set to 0, then this is implied: if no
     /// disks are created, then the blueprint won't have any disks.
+    ///
+    /// If this is set to `false`, then [`Self::create_zones`] must be too,
+    /// because every zone needs a zpool from a disk in the blueprint.
     pub fn create_disks_in_blueprint(mut self, create: bool) -> Self {
         self.create_disks_in_blueprint = create;
         self
@@ -553,8 +571,35 @@ impl ExampleSystemBuilder {
     /// Create a new example system with the given modifications.
     ///
     /// Return the system, and the initial blueprint that matches it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the system can't be built as configured. See
+    /// [`Self::try_build`] for a version that returns an error instead.
+    #[track_caller]
     pub fn build(&self) -> (ExampleSystem, Blueprint) {
+        self.try_build().expect("failed to build example system")
+    }
+
+    /// Like [`Self::build`], but returns an error instead of panicking if the
+    /// system can't be built as configured.
+    pub fn try_build(&self) -> anyhow::Result<(ExampleSystem, Blueprint)> {
         let nexus_count = self.get_nexus_zones();
+
+        // A Clickhouse policy's version only matters to the datastore, which
+        // uses it as a generation number (i.e. for optimistic concurrency).
+        // Nothing that consumes an example system, neither tests nor
+        // simulators, ever reads it, so we just use a dummy version here.
+        //
+        // We use 0 specifically because the datastore requires positive values
+        // for `version`; if this ever inadvertently gets to the datastore in a
+        // real system, it will be rejected.
+        const DUMMY_VERSION: u32 = 0;
+        let clickhouse_policy = ClickhousePolicy {
+            version: DUMMY_VERSION,
+            mode: self.clickhouse_mode.clone(),
+            time_created: self.now,
+        };
 
         slog::debug!(
             &self.log,
@@ -568,14 +613,14 @@ impl ExampleSystemBuilder {
             "oximeter_count" => self.oximeter_count.0,
             "cockroachdb_count" => self.cockroachdb_count.0,
             "boundary_ntp_count" => self.boundary_ntp_count.0,
-            "clickhouse_policy" => ?self.clickhouse_policy,
+            "clickhouse_policy" => ?clickhouse_policy,
             "create_zones" => self.create_zones,
             "create_disks_in_blueprint" => self.create_disks_in_blueprint,
         );
 
         let mut rng = self.rng.clone();
 
-        let mut system = SystemDescription::new();
+        let mut system = SystemDescription::new_with_timestamp(self.now);
         // Update the system's target counts with the counts configured by the
         // caller.  The target counts are essentially planner configuration
         // (part of system policy).  The idea here is to configure the resulting
@@ -597,7 +642,7 @@ impl ExampleSystemBuilder {
             .set_target_boundary_ntp_zone_count(self.boundary_ntp_count.0);
 
         // Set the clickhouse policy
-        system.clickhouse_policy(self.clickhouse_policy.clone());
+        system.clickhouse_policy(clickhouse_policy.clone());
 
         // Set the target release if one is available. We don't do this
         // unconditionally because we don't want the target release generation
@@ -622,9 +667,12 @@ impl ExampleSystemBuilder {
             })
             .collect();
 
-        for (sled_id, settings, role) in &sled_ids_with_settings {
+        let nsleds = sled_ids_with_settings.len();
+        for (i, (sled_id, settings, role)) in
+            sled_ids_with_settings.iter().enumerate()
+        {
             let _ = system
-                .sled(
+                .sled_with_timestamp(
                     SledBuilder::new()
                         .id(*sled_id)
                         .sled_role(*role)
@@ -633,8 +681,11 @@ impl ExampleSystemBuilder {
                         .resources(
                             settings.resources.unwrap_or(self.sled_resources),
                         ),
+                    self.now,
                 )
-                .unwrap();
+                .with_context(|| {
+                    format!("failed to add sled {} of {nsleds}", i + 1)
+                })?;
         }
 
         // Add as many external IPs as is necessary for external DNS zones. We
@@ -645,21 +696,22 @@ impl ExampleSystemBuilder {
             builder
                 .push_service_pool_ipv4_range(
                     Ipv4Range::new(
-                        "198.51.100.1".parse::<Ipv4Addr>().unwrap(),
-                        "198.51.100.30".parse::<Ipv4Addr>().unwrap(),
+                        Ipv4Addr::new(198, 51, 100, 1),
+                        Ipv4Addr::new(198, 51, 100, 30),
                     )
-                    .unwrap(),
+                    .expect("first address is below last"),
                 )
-                .unwrap();
+                .context("failed to add external DNS IP range")?;
             for i in 0..self.external_dns_count.0 {
+                // `external_dns_count` is at most 30, so this always fits.
                 let lo = (i + 1)
                     .try_into()
-                    .expect("external_dns_count is always <= 30");
+                    .context("external DNS count is too large")?;
                 builder
                     .add_external_dns_ip(IpAddr::V4(Ipv4Addr::new(
                         198, 51, 100, lo,
                     )))
-                    .expect("test IPs are valid service IPs");
+                    .context("failed to add external DNS IP")?;
             }
             system.set_external_ip_policy(builder.build());
         }
@@ -672,7 +724,7 @@ impl ExampleSystemBuilder {
                     &mut rng.blueprint1_rng,
                 ),
             ))
-            .expect("failed to make planning input builder");
+            .context("failed to make planning input builder")?;
 
         let base_input = input_builder.clone().build();
         let initial_blueprint = Arc::clone(&base_input.parent_blueprint());
@@ -685,8 +737,11 @@ impl ExampleSystemBuilder {
             "test suite",
             rng.blueprint2_rng,
         )
-        .unwrap();
-        Planner::update_builder_from_planning_input(&mut builder, &base_input);
+        .context("failed to create blueprint builder")?;
+        Planner::update_builder_from_planning_input(&mut builder, &base_input)
+            .context(
+                "failed to update blueprint builder from planning input",
+            )?;
 
         let discretionary_sled_count =
             base_input.all_sled_ids(SledFilter::Discretionary).count();
@@ -695,7 +750,7 @@ impl ExampleSystemBuilder {
                 &builder,
                 base_input.external_ip_policy(),
             )
-            .expect("constructed ExternalNetworkingAllocator");
+            .context("failed to construct external networking allocator")?;
 
         // * Create disks and non-discretionary zones on all sleds.
         // * Only create discretionary zones on discretionary sleds.
@@ -706,7 +761,7 @@ impl ExampleSystemBuilder {
             if self.create_disks_in_blueprint {
                 let _ = builder
                     .sled_add_disks(sled_id, &sled_details.resources)
-                    .unwrap();
+                    .context("failed to add disks")?;
             }
             if self.create_zones {
                 // Add NTP zones. On the first N discretionary sleds, we'll add
@@ -721,10 +776,9 @@ impl ExampleSystemBuilder {
                         .sled_ensure_zone_ntp(
                             sled_id,
                             self.target_release
-                                .zone_image_source(ZoneKind::InternalNtp)
-                                .expect("obtained InternalNtp image source"),
+                                .zone_image_source(ZoneKind::InternalNtp)?,
                         )
-                        .unwrap();
+                        .context("failed to add InternalNtp zone")?;
                 }
 
                 // Create discretionary zones if allowed.
@@ -732,15 +786,15 @@ impl ExampleSystemBuilder {
                     for _ in 0..nexus_count
                         .on(discretionary_ix, discretionary_sled_count)
                     {
-                        let external_ip = external_networking_alloc
-                            .for_new_nexus()
-                            .expect("should have an external IP for Nexus");
+                        let external_ip =
+                            external_networking_alloc.for_new_nexus().context(
+                                "failed to allocate networking for Nexus",
+                            )?;
                         builder
                             .sled_add_zone_nexus(
                                 sled_id,
                                 self.target_release
-                                    .zone_image_source(ZoneKind::Nexus)
-                                    .expect("obtained Nexus image source"),
+                                    .zone_image_source(ZoneKind::Nexus)?,
                                 external_ip,
                                 initial_blueprint.nexus_generation,
                                 &OperatorNexusConfig {
@@ -748,27 +802,25 @@ impl ExampleSystemBuilder {
                                     external_dns_servers: &[],
                                 },
                             )
-                            .unwrap();
+                            .context("failed to add Nexus zone")?;
                     }
                     // Add single-node Clickhouse zone if the policy enables it.
                     if discretionary_ix == 0
-                        && self.clickhouse_policy.mode.single_node_enabled()
+                        && clickhouse_policy.mode.single_node_enabled()
                     {
                         builder
                             .sled_add_zone_clickhouse(
                                 sled_id,
                                 self.target_release
-                                    .zone_image_source(ZoneKind::Clickhouse)
-                                    .expect("obtained Clickhouse image source"),
+                                    .zone_image_source(ZoneKind::Clickhouse)?,
                             )
-                            .unwrap();
+                            .context("failed to add Clickhouse zone")?;
                     }
                     // Add ClickhouseKeeper and ClickhouseServer zones if the
                     // policy enables clustering.
-                    if self.clickhouse_policy.mode.cluster_enabled() {
-                        let policy = &self.clickhouse_policy;
+                    if clickhouse_policy.mode.cluster_enabled() {
                         let (target_keepers, target_servers) =
-                            match &policy.mode {
+                            match &clickhouse_policy.mode {
                                 ClickhouseMode::Both {
                                     target_keepers,
                                     target_servers,
@@ -785,16 +837,13 @@ impl ExampleSystemBuilder {
                             builder
                                 .sled_add_zone_clickhouse_keeper(
                                     sled_id,
-                                    self.target_release
-                                        .zone_image_source(
-                                            ZoneKind::ClickhouseKeeper,
-                                        )
-                                        .expect(
-                                            "obtained ClickhouseKeeper image \
-                                             source",
-                                        ),
+                                    self.target_release.zone_image_source(
+                                        ZoneKind::ClickhouseKeeper,
+                                    )?,
                                 )
-                                .unwrap();
+                                .context(
+                                    "failed to add ClickhouseKeeper zone",
+                                )?;
                         }
                         for _ in 0..ZoneCount(target_servers.into())
                             .on(discretionary_ix, discretionary_sled_count)
@@ -802,20 +851,19 @@ impl ExampleSystemBuilder {
                             builder
                                 .sled_add_zone_clickhouse_server(
                                     sled_id,
-                                    self.target_release
-                                        .zone_image_source(
-                                            ZoneKind::ClickhouseServer,
-                                        )
-                                        .expect(
-                                            "obtained ClickhouseServer image \
-                                             source",
-                                        ),
+                                    self.target_release.zone_image_source(
+                                        ZoneKind::ClickhouseServer,
+                                    )?,
                                 )
-                                .unwrap();
+                                .context(
+                                    "failed to add ClickhouseServer zone",
+                                )?;
                         }
                     }
                     let mut internal_dns_subnets =
-                        builder.available_internal_dns_subnets().unwrap();
+                        builder.available_internal_dns_subnets().context(
+                            "failed to get available internal DNS subnets",
+                        )?;
                     for _ in 0..self
                         .internal_dns_count
                         .on(discretionary_ix, discretionary_sled_count)
@@ -824,15 +872,12 @@ impl ExampleSystemBuilder {
                             .sled_add_zone_internal_dns(
                                 sled_id,
                                 self.target_release
-                                    .zone_image_source(ZoneKind::InternalDns)
-                                    .expect(
-                                        "obtained InternalDNS image source",
-                                    ),
-                                internal_dns_subnets.next().expect(
-                                    "sufficient available internal DNS subnets",
-                                ),
+                                    .zone_image_source(ZoneKind::InternalDns)?,
+                                internal_dns_subnets.next().context(
+                                    "ran out of internal DNS subnets",
+                                )?,
                             )
-                            .unwrap();
+                            .context("failed to add InternalDns zone")?;
                     }
                     for _ in 0..self
                         .external_dns_count
@@ -840,20 +885,17 @@ impl ExampleSystemBuilder {
                     {
                         let external_ip = external_networking_alloc
                             .for_new_external_dns()
-                            .expect(
-                                "should have an external IP for external DNS",
-                            );
+                            .context(
+                                "failed to allocate networking for ExternalDns",
+                            )?;
                         builder
                             .sled_add_zone_external_dns(
                                 sled_id,
                                 self.target_release
-                                    .zone_image_source(ZoneKind::ExternalDns)
-                                    .expect(
-                                        "obtained ExternalDNS image source",
-                                    ),
+                                    .zone_image_source(ZoneKind::ExternalDns)?,
                                 external_ip,
                             )
-                            .unwrap();
+                            .context("failed to add ExternalDns zone")?;
                     }
                     for _ in 0..self
                         .crucible_pantry_count
@@ -862,13 +904,11 @@ impl ExampleSystemBuilder {
                         builder
                             .sled_add_zone_crucible_pantry(
                                 sled_id,
-                                self.target_release
-                                    .zone_image_source(ZoneKind::CruciblePantry)
-                                    .expect(
-                                        "obtained CruciblePantry image source",
-                                    ),
+                                self.target_release.zone_image_source(
+                                    ZoneKind::CruciblePantry,
+                                )?,
                             )
-                            .unwrap();
+                            .context("failed to add CruciblePantry zone")?;
                     }
                     for _ in 0..self
                         .oximeter_count
@@ -878,10 +918,9 @@ impl ExampleSystemBuilder {
                             .sled_add_zone_oximeter(
                                 sled_id,
                                 self.target_release
-                                    .zone_image_source(ZoneKind::Oximeter)
-                                    .expect("obtained Oximeter image source"),
+                                    .zone_image_source(ZoneKind::Oximeter)?,
                             )
-                            .unwrap();
+                            .context("failed to add Oximeter zone")?;
                     }
                     for _ in 0..self
                         .cockroachdb_count
@@ -891,12 +930,9 @@ impl ExampleSystemBuilder {
                             .sled_add_zone_cockroachdb(
                                 sled_id,
                                 self.target_release
-                                    .zone_image_source(ZoneKind::CockroachDb)
-                                    .expect(
-                                        "obtained CockroachDb image source",
-                                    ),
+                                    .zone_image_source(ZoneKind::CockroachDb)?,
                             )
-                            .unwrap();
+                            .context("failed to add CockroachDb zone")?;
                     }
                     // Add BoundaryNtp zones on the first N discretionary sleds.
                     if will_get_boundary_ntp {
@@ -912,17 +948,14 @@ impl ExampleSystemBuilder {
                         let domain = networking.upstream_ntp_domain.clone();
                         let external_ip = external_networking_alloc
                             .for_new_boundary_ntp()
-                            .expect(
-                                "should have an external IP for BoundaryNtp",
-                            );
+                            .context(
+                                "failed to allocate networking for BoundaryNtp",
+                            )?;
                         builder
                             .sled_add_zone_boundary_ntp(
                                 sled_id,
                                 self.target_release
-                                    .zone_image_source(ZoneKind::BoundaryNtp)
-                                    .expect(
-                                        "obtained BoundaryNtp image source",
-                                    ),
+                                    .zone_image_source(ZoneKind::BoundaryNtp)?,
                                 external_ip,
                                 &UpstreamNtpConfig {
                                     ntp_servers: &ntp_servers,
@@ -930,7 +963,7 @@ impl ExampleSystemBuilder {
                                     domain: domain.as_deref(),
                                 },
                             )
-                            .unwrap();
+                            .context("failed to add BoundaryNtp zone")?;
                     }
                     discretionary_ix += 1;
                 }
@@ -941,13 +974,14 @@ impl ExampleSystemBuilder {
                             sled_id,
                             *pool_name,
                             self.target_release
-                                .zone_image_source(ZoneKind::Crucible)
-                                .expect("obtained Crucible image source"),
+                                .zone_image_source(ZoneKind::Crucible)?,
                         )
-                        .unwrap();
+                        .context("failed to add Crucible zone")?;
                 }
             }
-            builder.sled_ensure_zone_datasets(sled_id).unwrap();
+            builder
+                .sled_ensure_zone_datasets(sled_id)
+                .context("failed to add zone datasets")?;
 
             if let Some(repo) = self.target_release.tuf_repo() {
                 // Set the host phase 2 artifact version to Artifact to avoid a
@@ -957,7 +991,7 @@ impl ExampleSystemBuilder {
                     .get_only(
                         &OsPhase2Tags { os_variant: OsVariant::Host }.into(),
                     )
-                    .unwrap();
+                    .context("failed to get host phase 2 artifact")?;
 
                 builder
                     .sled_set_host_phase_2(
@@ -985,7 +1019,7 @@ impl ExampleSystemBuilder {
                                 },
                         },
                     )
-                    .expect("sled is present in blueprint");
+                    .context("failed to set host phase 2 in blueprint")?;
 
                 let mut artifacts = BTreeSet::new();
                 for measurement_artifact in repo
@@ -1006,10 +1040,12 @@ impl ExampleSystemBuilder {
                             artifacts: BlueprintArtifactMeasurements::new(
                                 artifacts,
                             )
-                            .expect("should be non-empty"),
+                            .context(
+                                "target release has no measurement artifacts",
+                            )?,
                         },
                     )
-                    .expect("sled is present in blueprint");
+                    .context("failed to set measurements in blueprint")?;
             };
         }
 
@@ -1039,7 +1075,9 @@ impl ExampleSystemBuilder {
                                 service_id,
                                 external_ip,
                             )
-                            .expect("failed to add Omicron zone external IP");
+                            .context(
+                                "failed to add Omicron zone external IP",
+                            )?;
                     }
                     let nic = networking.nic();
                     input_builder
@@ -1054,14 +1092,18 @@ impl ExampleSystemBuilder {
                                 primary: nic.primary,
                             },
                         )
-                        .expect("failed to add Omicron zone NIC");
+                        .context("failed to add Omicron zone NIC")?;
                 }
             }
         }
 
         for (sled_id, sled_cfg) in &blueprint.sleds {
             let sled_cfg = sled_cfg.clone().into_in_service_sled_config();
-            system.sled_set_omicron_config(*sled_id, sled_cfg).unwrap();
+            system
+                .sled_set_omicron_config_with_timestamp(
+                    *sled_id, sled_cfg, self.now,
+                )
+                .context("failed to set sled config")?;
         }
 
         // We just ensured that a handful of datasets should exist in
@@ -1070,10 +1112,12 @@ impl ExampleSystemBuilder {
         // Go back and add them so that the blueprint is consistent with
         // inventory.
         for (sled_id, sled_cfg) in &blueprint.sleds {
-            let sled = system.get_sled_mut(*sled_id).unwrap();
+            let sled = system
+                .get_sled_mut(*sled_id)
+                .context("failed to look up sled")?;
 
             for dataset_config in sled_cfg.datasets.iter() {
-                let config = dataset_config.clone().try_into().unwrap();
+                let config = dataset_config.clone().into();
                 sled.add_synthetic_dataset(config);
             }
         }
@@ -1086,7 +1130,7 @@ impl ExampleSystemBuilder {
                 .artifacts
                 .filter_tags(|tags| matches!(tags, KnownArtifactTags::Sp(_)))
                 .next()
-                .unwrap()
+                .context("target release has no SP artifact")?
                 .version
                 .clone();
             let rot_a_version = repo
@@ -1101,7 +1145,7 @@ impl ExampleSystemBuilder {
                     )
                 })
                 .next()
-                .unwrap()
+                .context("target release has no RoT slot A artifact")?
                 .version
                 .clone();
             let rot_b_version = repo
@@ -1116,7 +1160,7 @@ impl ExampleSystemBuilder {
                     )
                 })
                 .next()
-                .unwrap()
+                .context("target release has no RoT slot B artifact")?
                 .version
                 .clone();
             let host_phase_1_hash = repo
@@ -1128,12 +1172,12 @@ impl ExampleSystemBuilder {
                     }
                     .into(),
                 )
-                .unwrap()
+                .context("failed to get host phase 1 artifact")?
                 .hash;
             let host_phase_2_hash = repo
                 .artifacts
                 .get_only(&OsPhase2Tags { os_variant: OsVariant::Host }.into())
-                .unwrap()
+                .context("failed to get host phase 2 artifact")?
                 .hash;
 
             for sled_id in blueprint.sleds.keys() {
@@ -1143,7 +1187,7 @@ impl ExampleSystemBuilder {
                         Some(sp_version.clone()),
                         Some(ExpectedVersion::Version(sp_version.clone())),
                     )
-                    .expect("sled was just added to the system");
+                    .context("failed to set SP versions")?;
                 system
                     .sled_update_rot_versions(
                         *sled_id,
@@ -1160,7 +1204,7 @@ impl ExampleSystemBuilder {
                             transient_boot_preference_override: None,
                         },
                     )
-                    .expect("sled was just added to the system");
+                    .context("failed to set RoT versions")?;
 
                 // TODO-correctness Need to choose gimlet vs cosmo here! Need help
                 // from tufaceous to tell us which is which.
@@ -1172,7 +1216,7 @@ impl ExampleSystemBuilder {
                         Some(host_phase_1_hash),
                         Some(host_phase_1_hash),
                     )
-                    .expect("sled was just added to the system");
+                    .context("failed to set host phase 1 artifacts")?;
 
                 // We must set host phase 2 artifacts after sled_set_omicron_config
                 // is called, because sled_set_omicron_config resets
@@ -1185,12 +1229,13 @@ impl ExampleSystemBuilder {
                         Some(host_phase_2_hash),
                         Some(host_phase_2_hash),
                     )
-                    .expect("sled was just added to the system");
+                    .context("failed to set host phase 2 artifacts")?;
             }
         }
 
-        let mut builder =
-            system.to_collection_builder().expect("failed to build collection");
+        let mut builder = system
+            .to_collection_builder_with_timestamp(self.now)
+            .context("failed to build collection")?;
         builder.set_rng(rng.collection_rng);
 
         // The blueprint evolves separately from the system -- so it's returned
@@ -1198,10 +1243,10 @@ impl ExampleSystemBuilder {
         let example = ExampleSystem {
             system,
             input: input_builder.build(),
-            collection: builder.build(),
+            collection: builder.build_with_timestamp(self.now),
             initial_blueprint,
         };
-        (example, blueprint)
+        Ok((example, blueprint))
     }
 }
 
@@ -1266,6 +1311,7 @@ mod tests {
     use omicron_generation_kinds::{Generation, NexusGeneration};
     use omicron_test_utils::dev::test_setup_log;
     use sled_agent_types::inventory::{OmicronZoneConfig, ZoneKind};
+    use slog::Logger;
     use slog_error_chain::InlineErrorChain;
     use strum::IntoEnumIterator;
     use transient_dns_server::TransientDnsServer;
@@ -1294,6 +1340,57 @@ mod tests {
     }
 
     #[test]
+    fn builder_is_deterministic() {
+        static TEST_NAME: &str = "example_builder_is_deterministic";
+        let logctx = test_setup_log(TEST_NAME);
+        let now = DateTime::UNIX_EPOCH;
+        let build = || {
+            let rng = ExampleSystemRng::from_seed(TEST_NAME);
+            let (example, _) =
+                ExampleSystemBuilder::new_with_rng(&logctx.log, rng)
+                    .now(now)
+                    .build();
+            (example.system, example.collection)
+        };
+
+        // Nothing in the system or the collection comes from the wall clock,
+        // so the same RNG and time build the same ones.
+        assert!(build() == build());
+
+        logctx.cleanup_successful();
+    }
+
+    /// Builds an example system with the given RNG seed and setters.
+    fn build_with(
+        log: &Logger,
+        seed: &str,
+        setters: impl FnOnce(ExampleSystemBuilder) -> ExampleSystemBuilder,
+    ) -> (SystemDescription, Collection) {
+        let rng = ExampleSystemRng::from_seed(seed);
+        let (example, _) =
+            setters(ExampleSystemBuilder::new_with_rng(log, rng)).build();
+        (example.system, example.collection)
+    }
+
+    #[test]
+    fn builder_all_zone_types_and_now_are_commutative() {
+        static TEST_NAME: &str =
+            "builder_all_zone_types_and_now_are_commutative";
+        let logctx = test_setup_log(TEST_NAME);
+        let now = DateTime::UNIX_EPOCH;
+
+        let now_first = build_with(&logctx.log, TEST_NAME, |b| {
+            b.now(now).all_zone_types().unwrap()
+        });
+        let now_last = build_with(&logctx.log, TEST_NAME, |b| {
+            b.all_zone_types().unwrap().now(now)
+        });
+        assert!(now_first == now_last);
+
+        logctx.cleanup_successful();
+    }
+
+    #[test]
     fn builder_zone_counts() {
         static TEST_NAME: &str = "example_builder_zone_counts";
         let logctx = test_setup_log(TEST_NAME);
@@ -1310,13 +1407,9 @@ mod tests {
                 .oximeter_count(4)
                 .cockroachdb_count(3)
                 .boundary_ntp_count(2)
-                .clickhouse_policy(ClickhousePolicy {
-                    version: 0,
-                    mode: ClickhouseMode::Both {
-                        target_servers: 3,
-                        target_keepers: 4,
-                    },
-                    time_created: chrono::Utc::now(),
+                .clickhouse_mode(ClickhouseMode::Both {
+                    target_servers: 3,
+                    target_keepers: 4,
                 })
                 .build();
 
@@ -1572,13 +1665,9 @@ mod tests {
                 .external_dns_count(5)
                 .expect("expected to be able to set external_dns_count")
                 .scrimlet_count(2)
-                .clickhouse_policy(ClickhousePolicy {
-                    version: 0,
-                    mode: ClickhouseMode::Both {
-                        target_servers: 2,
-                        target_keepers: 3,
-                    },
-                    time_created: chrono::Utc::now(),
+                .clickhouse_mode(ClickhouseMode::Both {
+                    target_servers: 2,
+                    target_keepers: 3,
                 })
                 .build();
         let sleds_by_id = blueprint

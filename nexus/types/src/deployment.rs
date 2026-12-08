@@ -60,6 +60,7 @@ use sled_agent_types::disk::M2Slot;
 use sled_agent_types::disk::OmicronPhysicalDiskConfig;
 use sled_agent_types::disk::SharedDatasetConfig;
 use sled_agent_types::inventory::OmicronSledUpdateDisposition;
+use sled_agent_types::inventory::WicketSshAuth;
 use sled_agent_types::system_networking::ServiceZoneNatEntries;
 use sled_agent_types::system_networking::ServiceZoneNatEntriesError;
 use sled_agent_types::system_networking::ServiceZoneNatEntry;
@@ -91,6 +92,7 @@ mod blueprint_display;
 mod clickhouse;
 pub mod execution;
 mod network_resources;
+mod operator_status;
 mod planning_input;
 pub mod planning_report;
 mod reconfigurator_config;
@@ -121,6 +123,12 @@ pub use network_resources::OmicronZoneNicEntry;
 pub use network_resources::OmicronZoneNicIp;
 pub use network_resources::ZoneExternalSnatError;
 use omicron_common::api::external::Error;
+pub use operator_status::OperatorStatus;
+pub use operator_status::OperatorStatusDescription;
+pub use operator_status::QuiesceInfo;
+pub use operator_status::SledEvacuationProgress;
+pub use operator_status::UnknownReason;
+pub use operator_status::UpdateWait;
 pub use planning_input::ClickhouseMode;
 pub use planning_input::ClickhousePolicy;
 pub use planning_input::CockroachDbClusterVersion;
@@ -164,6 +172,7 @@ pub use planning_report::PlanningNoopImageSourceSkipZoneReason;
 pub use planning_report::PlanningNoopImageSourceStepReport;
 pub use planning_report::PlanningReport;
 pub use planning_report::PlanningZoneUpdatesStepReport;
+pub use planning_report::UnsafeZones;
 pub use planning_report::ZoneAddWaitingOn;
 pub use planning_report::ZoneUnsafeToShutdown;
 pub use planning_report::ZoneUpdatesWaitingOn;
@@ -1594,6 +1603,7 @@ impl fmt::Display for BlueprintDisplay<'_> {
                 host_phase_2,
                 measurements,
                 update_disposition,
+                wicket_ssh_auth,
             } = config;
 
             // Report toplevel sled info
@@ -1604,6 +1614,7 @@ impl fmt::Display for BlueprintDisplay<'_> {
                 (CONFIG_GENERATION, sled_agent_generation.to_string()),
                 (SUBNET, subnet.to_string()),
                 (LAST_ALLOCATED_IP, last_allocated_ip.to_string()),
+                (WICKET_SSH_ACCESS, wicket_ssh_auth.display().to_string()),
             ];
 
             if let Some(id) = remove_mupdate_override {
@@ -1747,6 +1758,7 @@ pub struct BlueprintSledConfig {
     pub host_phase_2: BlueprintHostPhase2DesiredSlots,
     pub measurements: BlueprintMeasurements,
     pub update_disposition: BlueprintSledUpdateDisposition,
+    pub wicket_ssh_auth: WicketSshAuth,
 }
 
 /// Controls a sled's availability for provisioning and whether its migratable
@@ -1912,6 +1924,7 @@ impl BlueprintSledConfig {
             host_phase_2: self.host_phase_2.into(),
             measurements: self.measurements.into(),
             update_disposition: self.update_disposition.into(),
+            wicket_ssh_auth: self.wicket_ssh_auth,
         }
     }
 

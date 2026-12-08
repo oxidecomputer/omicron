@@ -589,6 +589,21 @@ async fn test_ping_on_second_external_address() {
     cptestctx.teardown().await;
 }
 
+#[nexus_test]
+async fn test_version(cptestctx: &ControlPlaneTestContext) {
+    let client = &cptestctx.external_client;
+
+    // No `authn_as`: the endpoint has to work without authentication.
+    let version = NexusRequest::object_get(client, "/v1/version")
+        .execute_and_parse_unwrap::<system::SystemVersion>()
+        .await;
+    assert_eq!(version.api_version, nexus_external_api::latest_version());
+    // The system version is the major version from tools/pins.toml.
+    let pins = include_str!("../../../tools/pins.toml");
+    let expected = format!("\nsystem_version = \"{}.", version.system_version);
+    assert!(pins.contains(&expected), "{expected:?} not in pins.toml");
+}
+
 /// Test that the external API returns gzip-compressed responses when the
 /// client sends Accept-Encoding: gzip.
 #[nexus_test]
@@ -697,21 +712,25 @@ async fn test_api_version_range(cptestctx: &ControlPlaneTestContext) {
     }
 
     // Requests for versions older than the oldest supported version or newer
-    // than the latest supported version fail.  Both errors should report the
-    // requested version.
+    // than the latest supported version fail.  Each error should say what is
+    // wrong with the requested version and report it and the latest one.
     let too_old = semver::Version::new(oldest.major - 1, 0, 0);
     let too_new = semver::Version::new(latest.major + 1, 0, 0);
-    for version in [&too_old, &too_new] {
+    for (version, problem) in
+        [(&too_old, "no longer supported"), (&too_new, "too new")]
+    {
         let response =
             ping_with_api_version(client, version, StatusCode::BAD_REQUEST)
                 .await;
         let error: HttpErrorResponseBody = response.parsed_body().unwrap();
-        assert!(
-            error.message.contains(&version.to_string()),
-            "expected error message to mention version {version}, \
-             found: {:?}",
-            error.message,
-        );
+        assert_eq!(error.error_code.as_deref(), Some("ApiVersionMismatch"));
+        for expected in [problem, &version.to_string(), &latest.to_string()] {
+            assert!(
+                error.message.contains(expected),
+                "expected error message to contain {expected:?}, found: {:?}",
+                error.message,
+            );
+        }
     }
 }
 

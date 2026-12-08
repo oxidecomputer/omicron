@@ -282,7 +282,7 @@ impl ReconfiguratorSim {
                     .map_or(NEXUS_REDUNDANCY, |n| n.into()),
             ))?;
 
-        let (example, blueprint) = builder.build();
+        let (example, blueprint) = builder.try_build()?;
 
         // Generate the internal and external DNS configs based on the blueprint.
         let sleds_by_id = make_sleds_by_id(&example.system)?;
@@ -2728,7 +2728,8 @@ fn cmd_blueprint_edit(
 
     // We're acting as the planner here, so we need to update the builder for
     // any static changes in the input (e.g., new sleds, new DNS versions, ...).
-    Planner::update_builder_from_planning_input(&mut builder, &planning_input);
+    Planner::update_builder_from_planning_input(&mut builder, &planning_input)
+        .context("updating builder from planning input")?;
 
     if let Some(comment) = args.comment {
         builder.comment(comment);

@@ -53,8 +53,10 @@ impl_typed_generation_kinds! {
         SitrepProblem = {},
         SitrepSupportBundle = {},
         SledConfig = {},
+        SledExpungeRequest = {},
         SledRegistration = {},
         TargetRelease = {},
         UpdateDisposition = {},
+        WicketSshAuth = {},
     },
 }

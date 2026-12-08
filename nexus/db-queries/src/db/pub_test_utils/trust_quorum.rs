@@ -18,6 +18,8 @@ use trust_quorum_types::crypto::Sha3_256Digest;
 use trust_quorum_types::membership::TrustQuorumMembers;
 use trust_quorum_types::types::Epoch;
 
+pub const TEST_TQ_ABORT_REASON: &str = "aborted by test";
+
 /// A helper to drive a trust quorum reconfiguration state machine.
 ///
 /// This simulates the trust quorum protocol from the perspective of:
@@ -157,7 +159,7 @@ impl TrustQuorumConfigDriver<'_> {
                 self.opctx,
                 self.authz_tq(),
                 Epoch(epoch),
-                "aborted by test".to_string(),
+                TEST_TQ_ABORT_REASON.to_string(),
             )
             .await
             .unwrap_or_else(|error| {
@@ -165,4 +167,8 @@ impl TrustQuorumConfigDriver<'_> {
             });
         assert_eq!(aborted.state, TrustQuorumConfigState::Aborted);
     }
+}
+
+pub fn make_authz_tq(rack_id: RackUuid) -> authz::TrustQuorumConfig {
+    authz::TrustQuorumConfig::for_rack_id(rack_id)
 }

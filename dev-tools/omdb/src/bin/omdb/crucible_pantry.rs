@@ -10,8 +10,8 @@ use clap::Args;
 use clap::Subcommand;
 use crucible_pantry_client::Client;
 use crucible_pantry_client::types::VolumeStatus;
-use omicron_nexus::app::crucible::UpstairsHealthDegradedDetails;
-use omicron_nexus::app::crucible::crucible_pantry_client_volume_health;
+use nexus_crucible_health::UpstairsHealthDegradedDetails;
+use nexus_crucible_health::crucible_pantry_client_volume_health;
 use tabled::Tabled;
 use uuid::Uuid;
 
@@ -72,7 +72,8 @@ impl CruciblePantryArgs {
                 OMDB_CRUCIBLE_PANTRY_URL"
             );
         };
-        let client = Client::new(crucible_pantry_url);
+        let client =
+            Client::new(crucible_pantry_url).expect("crucible pantry client");
 
         match &self.command {
             CruciblePantryCommands::IsFinished(id) => {

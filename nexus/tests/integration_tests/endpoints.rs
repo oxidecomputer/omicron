@@ -51,6 +51,7 @@ use nexus_types::external_api::system_networking;
 use nexus_types::external_api::timeseries;
 use nexus_types::external_api::update;
 use nexus_types::external_api::vpc;
+use nexus_types::external_api::wicket_ssh_auth;
 use omicron_common::address::{IpRange, IpVersion, Ipv4Range};
 use omicron_common::api::external::AllowedSourceIps;
 use omicron_common::api::external::ByteCount;
@@ -149,6 +150,8 @@ pub static HARDWARE_DISKS_UNADOPTED_URL: &'static str =
     "/v1/system/hardware/disks-unadopted";
 
 pub const HARDWARE_DISKS_URL: &'static str = "/v1/system/hardware/disks";
+pub const HARDWARE_EXPUNGE_PRECHECK_URL: &'static str =
+    "/v1/system/hardware/expunge-precheck";
 pub static HARDWARE_DISK_URL: LazyLock<String> = LazyLock::new(|| {
     format!("/v1/system/hardware/disks/{}", PHYSICAL_DISK_UUID)
 });
@@ -162,6 +165,8 @@ pub static SLED_INSTANCES_URL: LazyLock<String> = LazyLock::new(|| {
 
 pub const MULTIRACK_RACKS_UNADOPTED_URL: &'static str =
     "/v1/system/hardware/racks-unadopted";
+pub static DEMO_RACK_ADOPT_REQUEST: LazyLock<rack::RackToAdopt> =
+    LazyLock::new(|| rack::RackToAdopt { rack_id: RACK_UUID });
 
 pub const SUPPORT_BUNDLES_URL: &'static str = "/v1/system/support-bundles";
 pub static SUPPORT_BUNDLE_URL: LazyLock<String> =
@@ -825,7 +830,7 @@ pub static DEMO_INSTANCE_UPDATE: LazyLock<instance::InstanceUpdate> =
         memory: ByteCount::from_gibibytes_u32(16),
         multicast_groups: None,
         enable_jumbo_frames: false,
-        shutdown_policy: Nullable(None),
+        stop_timeout_seconds: instance::StopTimeoutSeconds::ZERO,
     });
 
 // The instance needs a network interface, too.
@@ -1638,6 +1643,14 @@ pub static DEMO_UPDATE_TRUST_ROOT_CREATE: LazyLock<serde_json::Value> =
         serde_json::from_str(include_str!("data/tuf-expired-root.json"))
             .unwrap()
     });
+
+// wicket SSH auth
+pub static DEMO_WICKET_SSH_AUTH: LazyLock<
+    wicket_ssh_auth::WicketSshAuthCreate,
+> = LazyLock::new(|| wicket_ssh_auth::WicketSshAuthCreate {
+    description: "".to_string(),
+    kind: wicket_ssh_auth::WicketSshAuthKind::Unauthenticated,
+});
 
 pub static AUDIT_LOG_URL: LazyLock<String> = LazyLock::new(|| {
     String::from("/v1/system/audit-log?start_time=2025-01-01T00:00:00Z")
@@ -2999,7 +3012,13 @@ pub static VERIFY_ENDPOINTS: LazyLock<Vec<VerifyEndpoint>> = LazyLock::new(
                 url: "/v1/system/hardware/racks",
                 visibility: Visibility::Public,
                 unprivileged_access: UnprivilegedAccess::None,
-                allowed_methods: vec![AllowedMethod::Get],
+                allowed_methods: vec![
+                    AllowedMethod::Get,
+                    AllowedMethod::Post(
+                        serde_json::to_value(&*DEMO_RACK_ADOPT_REQUEST)
+                            .unwrap(),
+                    ),
+                ],
             },
             VerifyEndpoint {
                 url: &HARDWARE_RACK_URL,
@@ -3096,6 +3115,12 @@ pub static VERIFY_ENDPOINTS: LazyLock<Vec<VerifyEndpoint>> = LazyLock::new(
             VerifyEndpoint {
                 url: &HARDWARE_DISK_URL,
                 visibility: Visibility::Protected,
+                unprivileged_access: UnprivilegedAccess::None,
+                allowed_methods: vec![AllowedMethod::Get],
+            },
+            VerifyEndpoint {
+                url: &HARDWARE_EXPUNGE_PRECHECK_URL,
+                visibility: Visibility::Public,
                 unprivileged_access: UnprivilegedAccess::None,
                 allowed_methods: vec![AllowedMethod::Get],
             },
@@ -3999,6 +4024,27 @@ pub static VERIFY_ENDPOINTS: LazyLock<Vec<VerifyEndpoint>> = LazyLock::new(
                 visibility: Visibility::Protected,
                 unprivileged_access: UnprivilegedAccess::None,
                 allowed_methods: vec![AllowedMethod::Delete],
+            },
+            // wicket SSH auth configuration
+            VerifyEndpoint {
+                url: "/v1/system/wicket/ssh-auth",
+                visibility: Visibility::Public,
+                unprivileged_access: UnprivilegedAccess::None,
+                allowed_methods: vec![
+                    AllowedMethod::Get,
+                    AllowedMethod::Post(
+                        serde_json::to_value(&*DEMO_WICKET_SSH_AUTH).unwrap(),
+                    ),
+                ],
+            },
+            VerifyEndpoint {
+                url: "/v1/system/wicket/ssh-auth/status",
+                visibility: Visibility::Public,
+                unprivileged_access: UnprivilegedAccess::None,
+                // This endpoint's response includes timestamps from an
+                // inventory collection, which changes when the inventory
+                // collector background task executes and is therefore volatile.
+                allowed_methods: vec![AllowedMethod::GetVolatile],
             },
         ]
     },
