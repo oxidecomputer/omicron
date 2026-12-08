@@ -589,8 +589,10 @@ impl SledExpunge {
             rack_mgs.power_off_sled_at_slot(log, target, cubby.slot).await;
         match PowerOffRecordedCubbyDecision::for_outcome(cubby, outcome) {
             PowerOffRecordedCubbyDecision::AdvanceOrWait(decision) => {
-                // The attempt at the recorded cubby settled things, so the
-                // request advances or waits as per the decision made.
+                // We found the sled in the same cubby that was recorded
+                // previously. Either advance the expunge request to expunging
+                // if the sled is now powered off, or wait if powering it off
+                // failed.
                 self.apply_power_off_attempt(
                     opctx, log, &current, decision, progress,
                 )
@@ -601,8 +603,8 @@ impl SledExpunge {
                 // rack-wide scan.
                 info!(
                     log,
-                    "no MGS found the sled in its recorded cubby, checking the \
-                     whole rack";
+                    "the sled was not found while attempting to power it off \
+                     in its previously-recorded cubby, checking the whole rack";
                     "slot" => cubby.slot,
                 );
                 self.power_off_via_rack_check(

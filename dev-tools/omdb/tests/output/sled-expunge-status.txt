@@ -44,7 +44,7 @@
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          powering_off
         state after:           done
-        power check:           not seen in recorded cubby 3 (source: inventory): not found via [fd00:1122:3344:101::2]:12225: ignition shows only other sleds powered on (2)
+        power check:           not seen in previously-recorded cubby 3 (source: inventory): not found via [fd00:1122:3344:101::2]:12225: ignition shows only other sleds powered on (2)
             cubby 0: 913-0000019:BRM42220002
             cubby 1: 913-0000019:BRM42220003
                 earlier read via [fd00:1122:3344:101::2]:12225: SP unreachable: Error Response: status: 503 Service Unavailable
@@ -55,13 +55,13 @@
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          powering_off
         state after:           done
-        power check:           already in A2 in cubby 4 (relocated from recorded cubby 3) per [fd00:1122:3344:101::2]:12225
+        power check:           already in A2 in cubby 4 (relocated from previously-recorded cubby 3) per [fd00:1122:3344:101::2]:12225
         activity:              expunged the sled; done
     request 00000000-0000-0000-0000-00005ab00008
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          powering_off
         state after:           done
-        power check:           not seen in recorded cubby 5 (source: found_after_absent): not found via [fd00:1122:3344:101::2]:12225: ignition shows no sled powered on
+        power check:           not seen in previously-recorded cubby 5 (source: found_after_absent): not found via [fd00:1122:3344:101::2]:12225: ignition shows no sled powered on
             at recorded cubby 5 via [fd00:1122:3344:101::2]:12225: could not identify the baseboard: SP unreachable: Error Response: status: 503 Service Unavailable
             at recorded cubby 5 via [fd00:1122:3344:102::2]:12225: could not identify the baseboard: SP unreachable: Error Response: status: 503 Service Unavailable
         activity:              expunged the sled; done
@@ -91,7 +91,7 @@
     request 00000000-0000-0000-0000-00005ab0000c
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          powering_off
-        power check:           not seen in recorded cubby 3 (source: relocated): sled cubbies not identified
+        power check:           not seen in previously-recorded cubby 3 (source: relocated): sled cubbies not identified
             at recorded cubby 3 via [fd00:1122:3344:101::2]:12225: could not identify the baseboard: SP unreachable: Error Response: status: 503 Service Unavailable
             at recorded cubby 3 via [fd00:1122:3344:102::2]:12225: could not identify the baseboard: SP unreachable: Error Response: status: 503 Service Unavailable
             cubby 2: read via [fd00:1122:3344:101::2]:12225: SP unreachable: Error Response: status: 503 Service Unavailable

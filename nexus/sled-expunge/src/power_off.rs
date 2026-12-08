@@ -53,7 +53,7 @@ impl PowerOffRecordedCubbyDecision {
             .any(|attempt| attempt.failure.verified_target_baseboard())
         {
             // We know that the cubby has the baseboard we're trying to power
-            // off, but that failed.
+            // off, but powering it off failed.
             Self::AdvanceOrWait(PowerOffAttemptDecision::for_outcome(
                 cubby,
                 provenance,

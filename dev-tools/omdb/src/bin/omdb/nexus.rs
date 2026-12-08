@@ -3499,7 +3499,8 @@ impl fmt::Display for CubbyProvenanceDisplay<'_> {
                 scan_read_failures: _,
             } => write!(
                 f,
-                "cubby {slot} (relocated from recorded cubby {recorded_slot})"
+                "cubby {slot} (relocated from previously-recorded cubby \
+                 {recorded_slot})"
             ),
         }
     }
@@ -3544,7 +3545,7 @@ impl fmt::Display for RackCheckReasonDisplay<'_> {
                 failed_attempts: _,
             } => write!(
                 f,
-                "not seen in recorded {}",
+                "not seen in previously-recorded {}",
                 SledCubbyDisplay { slot: *slot, source: *source },
             ),
         }
