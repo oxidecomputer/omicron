@@ -684,10 +684,10 @@ service_name = "propolis-server"
 only_for_targets.image = "standard"
 source.type = "prebuilt"
 source.repo = "propolis"
-source.commit = "aeda335ecc83f756c9c409253ab542469c6938cd"
+source.commit = "e863687117b970b189028101dcfb54bde365a10b"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/propolis/image/<commit>/propolis-server.sha256.txt
-source.sha256 = "a9f671f58d4286881549598e07f640a051539f3c4611e20df7790079a96e382f"
+source.sha256 = "75d1e3fb2310af901042086381fb27066139ee440e5ca92188fe10b4c9e70a90"
 output.type = "zone"
 
 [package.mg-ddm-gz]

@@ -4917,7 +4917,7 @@
           "has_smt": {
             "type": "boolean"
           },
-          "max_sharing_l3": {
+          "max_vcpus_sharing_l3": {
             "type": "integer",
             "format": "uint16",
             "minimum": 0
@@ -4933,7 +4933,7 @@
         },
         "required": [
           "has_smt",
-          "max_sharing_l3",
+          "max_vcpus_sharing_l3",
           "sockets",
           "topo_leaves"
         ],

@@ -1111,8 +1111,6 @@ pub fn milan_rfd314() -> CpuIdDump {
             ecx: 0x00000000,
             edx: 0x00000000,
         },
-        // TODO ACF 2026-12-14: add L3 per
-        // https://github.com/oxidecomputer/propolis/pull/1237/changes/3489a4e09a3369d43852d721f89f8d9b206e86ab#r4778801271
     ];
     cpuid
         .set_extended_cache_parameters(Some(levels.as_slice()))
