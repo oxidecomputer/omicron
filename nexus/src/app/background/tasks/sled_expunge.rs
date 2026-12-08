@@ -64,13 +64,6 @@ use std::time::Duration;
 /// Maximum concurrency for requests driven at once.
 const MAX_CONCURRENT_REQUESTS: usize = 16;
 
-/// The number of times an advance to `expunging` is retried after another Nexus
-/// only updates `last_error`.
-///
-/// Each other Nexus writes `last_error` at most once per activation, so one
-/// retry per other Nexus is sufficient.
-const MAX_ADVANCE_RETRIES: usize = NEXUS_REDUNDANCY - 1;
-
 /// Timeout for the power-off pass of a single request.
 ///
 /// This is set above the worst case of about 120 seconds. (The MGS client
@@ -837,6 +830,13 @@ impl SledExpunge {
         power_off: SledExpungePowerOff,
         progress: &mut RequestProgress,
     ) -> PoweringOffOutcome {
+        /// The number of times an advance to `expunging` is retried after
+        /// another Nexus only updates `last_error`.
+        ///
+        /// Each other Nexus writes `last_error` at most once per activation, so
+        /// one retry per other Nexus is sufficient.
+        const MAX_ADVANCE_RETRIES: usize = NEXUS_REDUNDANCY - 1;
+
         progress.operation = SledExpungeTaskOperation::AdvancingToExpunging;
         let outcome = SledExpungePowerOffOutcome::from(power_off);
 
@@ -876,7 +876,9 @@ impl SledExpunge {
                 Ok(SledExpungeRequestUpdateOutcome::Stale {
                     current: newer,
                 }) if retries < MAX_ADVANCE_RETRIES
-                    && only_last_error_changed(&current, &newer) =>
+                    && is_still_powering_off_in_same_cubby(
+                        &current, &newer,
+                    ) =>
                 {
                     retries += 1;
                     info!(
@@ -1229,7 +1231,7 @@ impl PowerOffDriver for ActivationDriver<'_> {
 /// TODO: This is a bit too strict: if a sled is moved twice, that is positive
 /// evidence that it was turned off after removal from TQ. But none of the sled
 /// expunge state machine uses this as evidence right now.
-fn only_last_error_changed(
+fn is_still_powering_off_in_same_cubby(
     ours: &SledExpungeRequest,
     current: &SledExpungeRequest,
 ) -> bool {
@@ -2782,9 +2784,10 @@ mod tests {
 
         // Simulate the situation where two writes occur before our advance.
         // This is an ABA race which the generation number protects against.
-        // (But see the doc comment for `only_last_error_changed` -- a sled
-        // moving twice is positive evidence that it was turned off after TQ
-        // removal. It's not evidence we act on at the moment, though.)
+        // (But see the doc comment for
+        // `is_still_powering_off_in_same_cubby` -- a sled moving twice is
+        // positive evidence that it was turned off after TQ removal. It's not
+        // evidence we act on at the moment, though.)
         let rack =
             TestRack { target_cubby: Some(3), ..TestRack::new(&db).await };
         let ours = rack.insert_powering_off(&db).await;
