@@ -285,10 +285,8 @@ impl super::Nexus {
             if text.trim().is_empty() {
                 return Err(Error::invalid_value(
                     "agreement_text",
-                    format!(
-                        "must not be empty (pass `null` to have no login \
-                        agreement)"
-                    ),
+                    "must not be empty (pass `null` to have no login \
+                        agreement)".to_string(),
                 ));
             }
         }
