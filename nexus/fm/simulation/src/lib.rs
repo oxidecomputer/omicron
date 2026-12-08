@@ -8,9 +8,8 @@
 //! management in a simulated environment. It's designed to be used both in unit
 //! tests and as the basis for the simulator CLI in `dev-tools/fm-sim(-lib)`.
 
-mod error;
 mod state;
 pub mod time;
 
-pub use error::Error;
 pub use state::{SimState, SimStateBuilder};
+pub use time::TimeError;
