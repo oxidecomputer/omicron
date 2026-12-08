@@ -108,6 +108,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_11_01, STABILIZE_LLDP_AND_LINK_STATE_TYPES),
     (2026_12_11_00, RENAME_SLED_EXPUNGE_PARAMS),
     (2026_12_10_01, INSTANCE_CPU_TYPE_TURIN_V3),
     (2026_12_10_00, SILO_LOGIN_AGREEMENT),
@@ -6525,7 +6526,7 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/system/hardware/rack-switch-port/{rack_id}/{switch_slot}/{port}/lldp/neighbors",
         tags = ["system/networking"],
-        versions = VERSION_SWITCH_SLOT_ENUM..,
+        versions = VERSION_STABILIZE_LLDP_AND_LINK_STATE_TYPES..,
     }]
     async fn networking_switch_port_lldp_neighbors(
         rqctx: RequestContext<Self::Context>,
@@ -6535,6 +6536,34 @@ pub trait NexusExternalApi {
         HttpResponseOk<ResultsPage<latest::networking::LldpNeighbor>>,
         HttpError,
     >;
+
+    /// Fetch LLDP neighbors for switch port
+    #[endpoint {
+        method = GET,
+        path = "/v1/system/hardware/rack-switch-port/{rack_id}/{switch_slot}/{port}/lldp/neighbors",
+        tags = ["system/networking"],
+        versions = VERSION_SWITCH_SLOT_ENUM..VERSION_STABILIZE_LLDP_AND_LINK_STATE_TYPES,
+        operation_id = "networking_switch_port_lldp_neighbors",
+    }]
+    async fn networking_switch_port_lldp_neighbors_v2026_03_06_01(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<latest::networking::LldpPortPathSelector>,
+        query_params: Query<PaginatedById>,
+    ) -> Result<
+        HttpResponseOk<ResultsPage<v2025_11_20_00::networking::LldpNeighbor>>,
+        HttpError,
+    > {
+        let page = Self::networking_switch_port_lldp_neighbors(
+            rqctx,
+            path_params,
+            query_params,
+        )
+        .await?;
+        Ok(page.map(|inner| ResultsPage {
+            next_page: inner.next_page,
+            items: inner.items.into_iter().map(Into::into).collect(),
+        }))
+    }
 
     /// Fetch LLDP neighbors for switch port
     #[endpoint {
@@ -6549,11 +6578,11 @@ pub trait NexusExternalApi {
         path_params: Path<v2025_11_20_00::networking::LldpPortPathSelector>,
         query_params: Query<PaginatedById>,
     ) -> Result<
-        HttpResponseOk<ResultsPage<latest::networking::LldpNeighbor>>,
+        HttpResponseOk<ResultsPage<v2025_11_20_00::networking::LldpNeighbor>>,
         HttpError,
     > {
         let path_params = path_params.try_map(TryInto::try_into)?;
-        Self::networking_switch_port_lldp_neighbors(
+        Self::networking_switch_port_lldp_neighbors_v2026_03_06_01(
             rqctx,
             path_params,
             query_params,
