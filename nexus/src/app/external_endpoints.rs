@@ -766,6 +766,7 @@ mod test {
     use nexus_db_model::DnsZone;
     use nexus_db_model::ServiceKind;
     use nexus_db_model::Silo;
+    use nexus_db_model::SiloAuthSettings;
     use nexus_types::external_api::certificate;
     use nexus_types::external_api::silo;
     use nexus_types::identity::Resource;
@@ -802,6 +803,15 @@ mod test {
             Silo::new(params, false)
         }
         .unwrap()
+    }
+
+    fn create_silo_auth_settings(
+        silo_id: SiloUuid,
+        agreement_text: Option<&str>,
+    ) -> SiloAuthSettings {
+        let mut settings = SiloAuthSettings::new(silo_id);
+        settings.agreement_text = agreement_text.map(String::from);
+        settings
     }
 
     fn create_certificate(
@@ -1020,10 +1030,10 @@ mod test {
         let silo2_same_name =
             create_silo(Some(silo2_same_name_id), "dummy", false);
         let ee6 = ExternalEndpoints::new(
-            vec![silo, silo2_same_name],
+            vec![silo.clone(), silo2_same_name],
             vec![],
-            vec![cert],
-            vec![dns_zone1],
+            vec![cert.clone()],
+            vec![dns_zone1.clone()],
         );
         assert_ne!(ee5, ee6);
         assert_eq!(ee6.ndomains(), 1);
@@ -1039,6 +1049,23 @@ mod test {
             has the same DNS name (\"dummy.sys.oxide1.test\") as \
             previously-found silo 6bcbd3bb-f93b-e8b3-d41c-dce6d98281d3 \
             (\"dummy\")"
+        );
+
+        // Add an agreement text associated with the first silo.
+        let auth_settings = create_silo_auth_settings(
+            silo.id(),
+            Some("Please enjoy my website."),
+        );
+        let ee7 = ExternalEndpoints::new(
+            vec![silo],
+            vec![auth_settings],
+            vec![cert],
+            vec![dns_zone1],
+        );
+        assert_ne!(ee4, ee7);
+        assert_eq!(
+            ee7.by_dns_name["dummy.sys.oxide1.test"].agreement_text(),
+            Some("Please enjoy my website.")
         );
     }
 
