@@ -126,7 +126,7 @@ impl From<Inventory> for v22::inventory::Inventory {
 }
 
 /// Identifies information about zpools managed by the control plane
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema, Serialize)]
 pub struct InventoryZpool {
     pub id: ZpoolUuid,
     pub total_size: ByteCount,

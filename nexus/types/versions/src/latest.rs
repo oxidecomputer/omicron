@@ -194,12 +194,18 @@ pub mod instance {
 
     pub use crate::v2026_06_08_00::instance::InstanceCpuPlatform;
 
+    // `AcpiTimeoutSecs` and `InstanceShutdownPolicy` are no longer part of the
+    // external API, but (for now) are still used to communicate shutdown
+    // parameters to sled-agent.
     pub use crate::v2026_11_11_00::instance::AcpiTimeoutSecs;
-    pub use crate::v2026_11_11_00::instance::Instance;
-    pub use crate::v2026_11_11_00::instance::InstanceCreate;
     pub use crate::v2026_11_11_00::instance::InstanceShutdownPolicy;
+
     pub use crate::v2026_11_11_00::instance::InstanceStopOrRebootParams;
-    pub use crate::v2026_11_11_00::instance::InstanceUpdate;
+
+    pub use crate::v2026_11_30_00::instance::Instance;
+    pub use crate::v2026_11_30_00::instance::InstanceCreate;
+    pub use crate::v2026_11_30_00::instance::InstanceUpdate;
+    pub use crate::v2026_11_30_00::instance::StopTimeoutSeconds;
 }
 
 pub mod internet_gateway {
@@ -401,7 +407,9 @@ pub mod project {
 
 pub mod expunge_precheck {
     pub use crate::v2026_11_24_00::expunge_precheck::DistributedStoragePrecheck;
-    pub use crate::v2026_11_24_00::expunge_precheck::ExpungePrecheck;
+
+    pub use crate::v2026_12_07_00::expunge_precheck::ControlPlanePrecheck;
+    pub use crate::v2026_12_07_00::expunge_precheck::ExpungePrecheck;
 }
 
 pub mod saml {
@@ -483,10 +491,12 @@ pub mod update {
     pub use crate::v2025_11_20_00::update::UpdatesPutRepositoryParams;
     pub use crate::v2025_11_20_00::update::UpdatesTrustRoot;
 
-    pub use crate::v2026_05_20_00::update::UpdateStatus;
-
     pub use crate::v2026_10_13_00::update::TufRepo;
     pub use crate::v2026_10_13_00::update::TufRepoUpload;
+
+    pub use crate::v2026_12_02_00::update::OperatorNotes;
+    pub use crate::v2026_12_02_00::update::OperatorStatus;
+    pub use crate::v2026_12_02_00::update::UpdateStatus;
 }
 
 pub mod vpc {
@@ -552,6 +562,8 @@ pub mod rack {
 
     pub use crate::v2026_10_29_00::rack::RackMembershipAddSledsRequest;
     pub use crate::v2026_10_29_00::rack::SledAddPrecheckOverrides;
+
+    pub use crate::v2026_12_01_00::rack::RackToAdopt;
 }
 
 pub mod subnet_pool {
@@ -654,4 +666,16 @@ pub mod path_params {
     pub use crate::v2025_11_20_00::path_params::TufTrustRootPath;
     pub use crate::v2025_11_20_00::path_params::UserPath;
     pub use crate::v2025_11_20_00::path_params::VpcPath;
+}
+
+pub mod wicket_ssh_auth {
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuth;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthCreate;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthGenerationSelector;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthKind;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthStatus;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthStatusSled;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthStatusSledLatest;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthSwitchZoneStatus;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshKey;
 }

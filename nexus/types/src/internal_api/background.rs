@@ -4,6 +4,10 @@
 
 use crate::deployment::PlanningReport;
 use crate::external_api::alert;
+use crate::sled_expunge::MgsPowerOffFailure;
+use crate::sled_expunge::SledExpungeRequest;
+use crate::sled_expunge::SledExpungeRequestStateKind;
+use crate::sled_expunge::SledExpungeSpSlotSource;
 use chrono::DateTime;
 use chrono::Utc;
 use gateway_types::component::SpType;
@@ -19,6 +23,7 @@ use omicron_uuid_kinds::CollectionUuid;
 use omicron_uuid_kinds::PropolisUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SitrepUuid;
+use omicron_uuid_kinds::SledExpungeRequestUuid;
 use omicron_uuid_kinds::SledUuid;
 use omicron_uuid_kinds::SupportBundleUuid;
 use omicron_uuid_kinds::TufRepoUuid;
@@ -27,12 +32,14 @@ use semver::Version;
 use serde::Deserialize;
 use serde::Serialize;
 use sled_agent_types::early_networking::SwitchSlot;
+use sled_hardware_types::BaseboardId;
 use slog::Key;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::net::Ipv6Addr;
+use std::net::SocketAddrV6;
 use std::sync::Arc;
 use swrite::SWrite;
 use swrite::swriteln;
@@ -46,6 +53,10 @@ pub struct CapacityMetricsStatus {
     pub silo_samples: usize,
     /// Number of project quota samples retrieved.
     pub project_samples: usize,
+    /// Number of sled capacity samples retrieved.
+    pub sled_samples: usize,
+    /// Number of zpool capacity samples retrieved.
+    pub zpool_samples: usize,
 }
 
 /// The status of a `region_replacement` background task activation
@@ -954,6 +965,141 @@ pub enum InventoryLoadStatus {
     },
 }
 
+/// Most recent results from this Nexus's `blueprint_planner` background task
+///
+/// The task publishes this over a watch channel so that other parts of Nexus
+/// (e.g., the update status endpoint) can report what the system is doing.
+#[derive(Clone, Debug)]
+pub enum BlueprintPlannerLatest {
+    /// the planner has not run since this Nexus started
+    NotYetRun { time_created: DateTime<Utc> },
+    /// the most recent planner activation succeeded
+    Succeeded {
+        time_planned: DateTime<Utc>,
+
+        /// id of the target blueprint after this planning run
+        ///
+        /// If the planner made a new blueprint the target, this is that
+        /// blueprint.  If the planner produced a blueprint that was equivalent
+        /// to the current target blueprint, then this is the current target
+        /// blueprint id.  In both cases, this represents the latest target
+        /// blueprint as of this planning run.
+        blueprint_id: BlueprintUuid,
+
+        /// planning report from the last planner run
+        ///
+        /// Intuitively, this goes with blueprint `blueprint_id`, but that's not
+        /// strictly true.  This is always the report from the blueprint that
+        /// the planner generated.  If that blueprint differed from its parent
+        /// (the target blueprint when the planner started), then `blueprint_id`
+        /// is the id of the new blueprint and this report is indeed the report
+        /// from generating that blueprint.  However, if the planner generated a
+        /// blueprint that was equivalent to the target blueprint, then
+        /// `blueprint_id` refers to that target blueprint but this planning
+        /// report refers to the second, equivalent blueprint.  The assumption
+        /// is that it's equivalent for most purposes because the blueprints
+        /// themselves are equivalent.
+        report: Arc<PlanningReport>,
+    },
+    /// the most recent planner activation did not produce a usable plan
+    Failed { time_planned: DateTime<Utc>, reason: PlannerFailure },
+}
+
+/// Why a planner activation did not produce a usable plan
+#[derive(Clone, Debug, PartialEq, Eq, strum::EnumDiscriminants)]
+#[strum_discriminants(derive(strum::EnumIter))]
+pub enum PlannerFailure {
+    /// automatic blueprint planning is disabled
+    Disabled,
+    /// the reconfigurator config has not been loaded yet
+    ConfigNotYetLoaded,
+    /// the system has reached its limit on the number of blueprints
+    LimitReached { limit: u64 },
+    /// some other error occurred
+    Error(String),
+}
+
+impl BlueprintPlannerLatest {
+    /// Returns a value for a planner that has not yet run
+    pub fn not_yet_run() -> BlueprintPlannerLatest {
+        BlueprintPlannerLatest::NotYetRun { time_created: Utc::now() }
+    }
+
+    /// Returns when this value was last updated
+    ///
+    /// This is when the planner activation described by this value started or,
+    /// if the planner has not yet run, when this value was created.
+    pub fn time_updated(&self) -> DateTime<Utc> {
+        match self {
+            BlueprintPlannerLatest::NotYetRun { time_created } => *time_created,
+            BlueprintPlannerLatest::Succeeded { time_planned, .. }
+            | BlueprintPlannerLatest::Failed { time_planned, .. } => {
+                *time_planned
+            }
+        }
+    }
+
+    /// Updates this value to reflect the outcome of a planner activation
+    ///
+    /// `time_planned` is when the activation started.
+    pub fn record_activation(
+        &mut self,
+        time_planned: DateTime<Utc>,
+        status: &BlueprintPlannerStatus,
+    ) {
+        *self = match status {
+            BlueprintPlannerStatus::Disabled => {
+                BlueprintPlannerLatest::Failed {
+                    time_planned,
+                    reason: PlannerFailure::Disabled,
+                }
+            }
+            BlueprintPlannerStatus::ConfigNotYetLoaded => {
+                BlueprintPlannerLatest::Failed {
+                    time_planned,
+                    reason: PlannerFailure::ConfigNotYetLoaded,
+                }
+            }
+            BlueprintPlannerStatus::Error(error) => {
+                BlueprintPlannerLatest::Failed {
+                    time_planned,
+                    reason: PlannerFailure::Error(error.clone()),
+                }
+            }
+            // In this case, the planner produced a report, but the blueprint
+            // it describes did not become the target and no other planner will
+            // make progress either.  The report would describe changes that are
+            // not actually happening.
+            BlueprintPlannerStatus::LimitReached { limit, report: _ } => {
+                BlueprintPlannerLatest::Failed {
+                    time_planned,
+                    reason: PlannerFailure::LimitReached { limit: *limit },
+                }
+            }
+            // Another Nexus made a different blueprint the target before we
+            // could make ours the target.  Our report may not describe what
+            // the system is actually doing, so we keep whatever we had before.
+            // That may be a step behind, but it's not incorrect, and it will
+            // be replaced as soon as the planner runs again from the new
+            // target (which should happen within seconds, since a new target
+            // activates the planner).
+            BlueprintPlannerStatus::LostRace { .. } => return,
+            BlueprintPlannerStatus::Unchanged {
+                parent_blueprint_id: blueprint_id,
+                report,
+                ..
+            }
+            | BlueprintPlannerStatus::Targeted {
+                blueprint_id, report, ..
+            } => BlueprintPlannerLatest::Succeeded {
+                time_planned,
+                blueprint_id: *blueprint_id,
+                report: Arc::clone(report),
+            },
+        };
+    }
+}
+
 /// The status of a `blueprint_planner` background task activation.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum BlueprintPlannerStatus {
@@ -985,11 +1131,14 @@ pub enum BlueprintPlannerStatus {
         limit: u64,
     },
 
-    /// Planning produced a new blueprint, but we failed to make it
-    /// the current target and so deleted it.
-    Planned {
+    /// Planning produced a new blueprint, but another Nexus made a different
+    /// blueprint the target first, so we deleted ours.
+    ///
+    /// This is expected when multiple Nexus instances plan concurrently.  If
+    /// we failed to make the new blueprint the target for any other reason,
+    /// the status is `Error` instead.
+    LostRace {
         parent_blueprint_id: BlueprintUuid,
-        error: String,
         report: Arc<PlanningReport>,
         blueprint_count: u64,
         limit: u64,
@@ -1853,19 +2002,529 @@ pub struct PhysicalDiskAdoptionStatus {
     pub errors: Vec<String>,
 }
 
+/// Status of the sled expunge background task.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SledExpungeStatus {
+    /// There was an error listing unfinished expunge requests, so no actions
+    /// were performed.
+    ListError { error: String },
+    /// Expunge requests were successfully listed.
+    Listed {
+        /// Information about the requests.
+        requests: IdOrdMap<SledExpungeRequestStatus>,
+        /// Information about MGS discovery in this activation.
+        mgs_discovery: SledExpungeMgsDiscovery,
+    },
+}
+
+/// Information about MGS discovery in one activation of the sled expunge
+/// background task.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungeMgsDiscovery {
+    /// MGS was not required during this activation, so there was no discovery.
+    NotDone,
+    Failed {
+        error: String,
+    },
+    Discovered {
+        rack_id_unknown: IdOrdMap<SledExpungeMgsFailure>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SledExpungeMgsFailure {
+    pub mgs: SocketAddrV6,
+    pub error: String,
+}
+
+impl IdOrdItem for SledExpungeMgsFailure {
+    type Key<'a> = SocketAddrV6;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.mgs
+    }
+
+    id_upcast!();
+}
+
+/// Status of a single sled expunge request in the sled expunge background task.
+///
+/// Part of [`SledExpungeStatus::Listed`].
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SledExpungeRequestStatus {
+    pub request_id: SledExpungeRequestUuid,
+    pub sled_id: SledUuid,
+    pub baseboard_id: BaseboardId,
+    /// The initial state of the request.
+    pub state_before: SledExpungeRequestStateKind,
+    /// What the activation did with the request.
+    ///
+    /// To obtain the state after the activity, use
+    /// [`SledExpungeRequestActivity::state_after`].
+    pub activity: SledExpungeRequestActivity,
+    /// What the power-off step decided and did in this activation, if it
+    /// ran.
+    pub power_check: Option<SledExpungePowerCheck>,
+}
+
+impl SledExpungeRequestStatus {
+    /// Builds a [`SledExpungeRequestStatus`] from the given request and
+    /// activity.
+    pub fn new(
+        request: &SledExpungeRequest,
+        activity: SledExpungeRequestActivity,
+    ) -> Self {
+        Self {
+            request_id: request.id,
+            sled_id: request.sled_id,
+            baseboard_id: request.baseboard_id.clone(),
+            state_before: request.state.kind(),
+            activity,
+            power_check: None,
+        }
+    }
+}
+
+impl IdOrdItem for SledExpungeRequestStatus {
+    type Key<'a> = SledExpungeRequestUuid;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.request_id
+    }
+
+    id_upcast!();
+}
+
+/// For the sled expunge background task, what the power-off step decided and
+/// did for one request.
+///
+/// This is internal detail for omdb, so unlike `last_error` it may carry MGS
+/// addresses and MGS error text.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum SledExpungePowerCheck {
+    PoweredDown {
+        slot: u16,
+        provenance: SledExpungeCubbyProvenance,
+        success: MgsPowerOffSuccess,
+    },
+    Waiting {
+        wait: SledExpungePowerOffWait,
+    },
+}
+
+/// For the sled expunge background task's power-off step, how the cubby that
+/// the power-off request was sent to was chosen.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungeCubbyProvenance {
+    /// This is the request's recorded cubby.
+    Recorded { source: SledExpungeSpSlotSource },
+}
+
+/// For the sled expunge background task's power-off step, how one MGS's
+/// attempt to power off the sled succeeded.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct MgsPowerOffSuccess {
+    pub mgs: SocketAddrV6,
+    pub kind: MgsPowerOffSuccessKind,
+    /// Prior failed attempts from other MGSes.
+    pub prior_failures: IdOrdMap<SledExpungeMgsPowerOffFailure>,
+}
+
+/// For the sled expunge background task's power-off step, whether the sled was
+/// already off or was explicitly powered off.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MgsPowerOffSuccessKind {
+    /// The sled was found powered on, so it was successfully powered off via
+    /// Ignition.
+    PoweredOff,
+    /// The sled was already in A2, so it wasn't explicitly powered off.
+    AlreadyOff,
+}
+
+/// For the sled expunge background task's power-off step, the reason it is
+/// still waiting.
+///
+/// These are rendered as an operator-facing `last_error` string.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungePowerOffWait {
+    NoMgs,
+    NotPoweredOff {
+        slot: u16,
+        provenance: SledExpungeCubbyProvenance,
+        failed_attempts: IdOrdMap<SledExpungeMgsPowerOffFailure>,
+    },
+    AbsentAtCreation,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SledExpungeMgsPowerOffFailure {
+    pub mgs: SocketAddrV6,
+    pub failure: MgsPowerOffFailure,
+}
+
+impl IdOrdItem for SledExpungeMgsPowerOffFailure {
+    type Key<'a> = SocketAddrV6;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.mgs
+    }
+
+    id_upcast!();
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SledExpungeTaskOperation {
+    DispatchingListedRequest,
+    CheckingTrustQuorum,
+    FindingMgs,
+    ReReadingRequest,
+    SendingPowerOff,
+    AdvancingToPoweringOff,
+    AdvancingToExpunging,
+    Completing,
+    SettingLastError,
+    Aborting,
+    RecordingInvariantViolation,
+}
+
+impl SledExpungeTaskOperation {
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::DispatchingListedRequest => {
+                "sorting the listed requests by state"
+            }
+            Self::CheckingTrustQuorum => {
+                "checking the trust quorum removal status"
+            }
+            Self::FindingMgs => "finding the rack's management gateways",
+            Self::ReReadingRequest => {
+                "re-reading the request before powering off"
+            }
+            Self::SendingPowerOff => "sending the power-off",
+            Self::AdvancingToPoweringOff => "advancing to powering_off",
+            Self::AdvancingToExpunging => "advancing to expunging",
+            Self::Completing => "completing the request",
+            Self::SettingLastError => "setting last_error",
+            Self::Aborting => "aborting the request",
+            Self::RecordingInvariantViolation => {
+                "recording an invariant violation"
+            }
+        }
+    }
+}
+
+/// A description of what (if anything) was done to a particular
+/// sled expunge request in a given activation of the sled expunge
+/// background task.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungeRequestActivity {
+    /// The Trust Quorum removal is still in the Preparing state.
+    RemovalPreparing,
+    /// The Trust Quorum removal is stuck.
+    RemovalStuck { last_error: String },
+    /// The request is in `powering_off`, and the sled could not be powered off
+    /// during this activation.
+    PowerOffWaiting,
+    /// The power-off pass took longer than the task's per-request timeout.
+    PowerOffTimedOut {
+        /// The operation the task was in when it timed out.
+        operation: SledExpungeTaskOperation,
+    },
+    /// The activation expunged the sled and completed the expunge request.
+    ///
+    /// This moves the state machine to `Done`, a terminal state.
+    Completed,
+    /// Trust Quorum removal was aborted, and as a result the expunge request
+    /// was aborted.
+    ///
+    /// `Aborted` is a terminal state.
+    Aborted { reason: String },
+    /// An invariant violation occurred, and as a result the expunge request
+    /// was unsuccessful.
+    ///
+    /// `InvariantViolation` is a terminal state.
+    ///
+    /// This can only happen due to a programming error, a backdoor database
+    /// write, or the sled being expunged outside the request.
+    InvariantViolation { reason: String },
+    /// The task lost a CAS race, as a result of which it stopped working on
+    /// the request.
+    Stale {
+        /// The state the request is in after the other writer won the CAS
+        /// race.
+        current_state: SledExpungeRequestStateKind,
+    },
+    /// An error (such as a database error) occurred.
+    ///
+    /// This is not a terminal state. The request will be retried on the next
+    /// activation.
+    OperationFailed { error: String },
+}
+
+impl SledExpungeRequestActivity {
+    /// Returns the state a request ended up in after an activation.
+    pub fn state_after(
+        &self,
+        listed: SledExpungeRequestStateKind,
+    ) -> SledExpungeStateAfter {
+        match self {
+            Self::RemovalPreparing | Self::RemovalStuck { .. } => {
+                SledExpungeStateAfter::Known(listed)
+            }
+            Self::PowerOffWaiting => SledExpungeStateAfter::Known(
+                SledExpungeRequestStateKind::PoweringOff,
+            ),
+            Self::Completed => {
+                SledExpungeStateAfter::Known(SledExpungeRequestStateKind::Done)
+            }
+            Self::Aborted { .. } => SledExpungeStateAfter::Known(
+                SledExpungeRequestStateKind::Aborted,
+            ),
+            Self::InvariantViolation { .. } => SledExpungeStateAfter::Known(
+                SledExpungeRequestStateKind::InvariantViolation,
+            ),
+            Self::Stale { current_state } => {
+                SledExpungeStateAfter::MovedConcurrently(*current_state)
+            }
+            Self::PowerOffTimedOut { .. } | Self::OperationFailed { .. } => {
+                SledExpungeStateAfter::Unknown
+            }
+        }
+    }
+}
+
+/// The state a request ended up in after an activation.
+///
+/// Returned by [`SledExpungeRequestActivity::state_after`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SledExpungeStateAfter {
+    /// The request ended up in a known state.
+    Known(SledExpungeRequestStateKind),
+    /// Another Nexus instance updated the state concurrently.
+    MovedConcurrently(SledExpungeRequestStateKind),
+    /// The state is unknown because of a database error or similar.
+    Unknown,
+}
+
 #[cfg(test)]
 mod test {
+    use super::BlueprintPlannerLatest;
+    use super::BlueprintPlannerStatus;
+    use super::PlannerFailure;
     use super::TufRepoInfo;
     use super::TufRepoPrunerDetails;
     use super::TufRepoPrunerStatus;
+    use crate::deployment::OperatorStatus;
+    use crate::deployment::PlanningReport;
+    use crate::deployment::QuiesceInfo;
+    use crate::deployment::UnknownReason;
     use crate::internal_api::background::BlueprintPrunerDetails;
     use crate::internal_api::background::BlueprintPrunerStatus;
     use crate::internal_api::background::DeletedBlueprint;
     use crate::internal_api::background::fm_analysis::PreparationStatus;
     use crate::internal_api::background::fm_analysis::PreparationStepStatus;
+    use chrono::DateTime;
+    use chrono::Utc;
     use expectorate::assert_contents;
     use iddqd::IdOrdMap;
+    use omicron_uuid_kinds::BlueprintUuid;
+    use std::sync::Arc;
     use std::time::Duration;
+
+    // Before the planner runs, the operator status says why it is unknown.
+    #[test]
+    fn test_planner_latest_not_yet_run() {
+        let time = Utc::now();
+        let latest = BlueprintPlannerLatest::NotYetRun { time_created: time };
+        assert_eq!(latest.time_updated(), time);
+        assert_eq!(
+            OperatorStatus::from_planner(&latest, QuiesceInfo::Unknown),
+            OperatorStatus::Unknown(UnknownReason::PlannerNotYetRun)
+        );
+    }
+
+    // Failed activations are recorded with their reason, and the operator
+    // status reports that reason.
+    #[test]
+    fn test_planner_latest_failed() {
+        let cases = [
+            (
+                BlueprintPlannerStatus::ConfigNotYetLoaded,
+                PlannerFailure::ConfigNotYetLoaded,
+            ),
+            (BlueprintPlannerStatus::Disabled, PlannerFailure::Disabled),
+            (
+                BlueprintPlannerStatus::Error(String::from("boom")),
+                PlannerFailure::Error(String::from("boom")),
+            ),
+            (
+                BlueprintPlannerStatus::LimitReached {
+                    limit: 10,
+                    report: Arc::new(PlanningReport::new()),
+                },
+                PlannerFailure::LimitReached { limit: 10 },
+            ),
+        ];
+        for (status, expected_reason) in cases {
+            let time = Utc::now();
+            let latest = recorded(time, &status);
+            match &latest {
+                BlueprintPlannerLatest::Failed { time_planned, reason } => {
+                    assert_eq!(*time_planned, time, "after {status:?}");
+                    assert_eq!(*reason, expected_reason, "after {status:?}");
+                }
+                other => panic!("unexpected state after {status:?}: {other:?}"),
+            }
+            assert_eq!(latest.time_updated(), time);
+            assert_eq!(
+                OperatorStatus::from_planner(&latest, QuiesceInfo::Unknown),
+                OperatorStatus::Unknown(UnknownReason::PlannerFailed(
+                    expected_reason
+                ))
+            );
+        }
+    }
+
+    // Successful activations keep their report, and the operator status
+    // comes from it.
+    #[test]
+    fn test_planner_latest_succeeded() {
+        let report = Arc::new(PlanningReport::new());
+        // For `Targeted`, the planned blueprint is the new target.  For
+        // `Unchanged`, it's the parent.
+        let targeted_id = BlueprintUuid::new_v4();
+        let unchanged_id = BlueprintUuid::new_v4();
+        let cases = [
+            (
+                BlueprintPlannerStatus::Targeted {
+                    parent_blueprint_id: BlueprintUuid::new_v4(),
+                    blueprint_id: targeted_id,
+                    report: Arc::clone(&report),
+                    blueprint_count: 1,
+                    limit: 10,
+                },
+                targeted_id,
+            ),
+            (
+                BlueprintPlannerStatus::Unchanged {
+                    parent_blueprint_id: unchanged_id,
+                    report: Arc::clone(&report),
+                    blueprint_count: 1,
+                    limit: 10,
+                },
+                unchanged_id,
+            ),
+        ];
+        for (status, expected_blueprint_id) in cases {
+            let time = Utc::now();
+            let latest = recorded(time, &status);
+            let BlueprintPlannerLatest::Succeeded {
+                time_planned,
+                blueprint_id,
+                report: latest_report,
+            } = &latest
+            else {
+                panic!("unexpected state after {status:?}: {latest:?}");
+            };
+            assert_eq!(*time_planned, time, "after {status:?}");
+            assert_eq!(
+                *blueprint_id, expected_blueprint_id,
+                "after {status:?}"
+            );
+            assert!(Arc::ptr_eq(latest_report, &report), "after {status:?}");
+            assert_eq!(latest.time_updated(), time);
+            assert_eq!(
+                OperatorStatus::from_planner(&latest, QuiesceInfo::Unknown),
+                report.operator_status(QuiesceInfo::Unknown),
+                "after {status:?}",
+            );
+        }
+    }
+
+    // When another Nexus wins the race to set the target, we keep whatever we
+    // had before.
+    #[test]
+    fn test_planner_latest_lost_race() {
+        let lost_race = BlueprintPlannerStatus::LostRace {
+            parent_blueprint_id: BlueprintUuid::new_v4(),
+            report: Arc::new(PlanningReport::new()),
+            blueprint_count: 1,
+            limit: 10,
+        };
+
+        let time0 = Utc::now();
+        let mut latest =
+            BlueprintPlannerLatest::NotYetRun { time_created: time0 };
+        latest.record_activation(Utc::now(), &lost_race);
+        assert!(
+            matches!(
+                latest,
+                BlueprintPlannerLatest::NotYetRun { time_created }
+                    if time_created == time0
+            ),
+            "{latest:?}"
+        );
+
+        let time1 = Utc::now();
+        let mut latest = recorded(
+            time1,
+            &BlueprintPlannerStatus::Error(String::from("boom")),
+        );
+        latest.record_activation(Utc::now(), &lost_race);
+        assert!(
+            matches!(
+                &latest,
+                BlueprintPlannerLatest::Failed {
+                    time_planned,
+                    reason: PlannerFailure::Error(error),
+                } if *time_planned == time1 && error == "boom"
+            ),
+            "{latest:?}"
+        );
+
+        let report1 = Arc::new(PlanningReport::new());
+        let time1 = Utc::now();
+        let mut latest = recorded(
+            time1,
+            &BlueprintPlannerStatus::Unchanged {
+                parent_blueprint_id: BlueprintUuid::new_v4(),
+                report: Arc::clone(&report1),
+                blueprint_count: 1,
+                limit: 10,
+            },
+        );
+        latest.record_activation(Utc::now(), &lost_race);
+        assert!(
+            matches!(
+                &latest,
+                BlueprintPlannerLatest::Succeeded {
+                    time_planned,
+                    report,
+                    ..
+                } if *time_planned == time1 && Arc::ptr_eq(report, &report1)
+            ),
+            "{latest:?}"
+        );
+    }
+
+    /// Returns the value that results from recording `status` (at time `time`)
+    /// starting from `NotYetRun`
+    fn recorded(
+        time: DateTime<Utc>,
+        status: &BlueprintPlannerStatus,
+    ) -> BlueprintPlannerLatest {
+        let mut latest = BlueprintPlannerLatest::not_yet_run();
+        latest.record_activation(time, status);
+        latest
+    }
 
     #[test]
     fn test_display_tuf_repo_pruner_status_enabled() {
