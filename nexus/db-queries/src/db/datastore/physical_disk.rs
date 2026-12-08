@@ -534,8 +534,8 @@ impl DataStore {
     }
 
     /// Returns all physical disks in inventory that are inserted in
-    /// active sleds and do not yet have a record in `physical_disk` or
-    /// `physical_disk_adoption_request` tables.
+    /// active sleds on initialized racks and do not yet have a record in
+    /// `physical_disk` or `physical_disk_adoption_request` tables.
     pub async fn physical_disk_list_new_inventory_on_connection(
         &self,
         conn: &async_bb8_diesel::Connection<DbConnection>,
@@ -544,12 +544,23 @@ impl DataStore {
         use nexus_db_schema::schema::inv_physical_disk::dsl as inv_physical_disk_dsl;
         use nexus_db_schema::schema::physical_disk::dsl as physical_disk_dsl;
         use nexus_db_schema::schema::physical_disk_adoption_request::dsl as adoption_request_dsl;
+        use nexus_db_schema::schema::rack::dsl as rack_dsl;
         use nexus_db_schema::schema::sled::dsl as sled_dsl;
 
         let disks = sled_dsl::sled
             // If the sled is not in-service, drop the list immediately.
             .filter(sled_dsl::time_deleted.is_null())
             .sled_filter(SledFilter::InService)
+            // Make sure the sled's rack is initialized; if it's not, then this
+            // sled's physical disks will get inserted via a different code path
+            // at RSS handoff time, and we specifically don't want to include
+            // them here. This avoids a race where the handoff transaction could
+            // fail if the same disk already exists.
+            .inner_join(
+                rack_dsl::rack.on(rack_dsl::id
+                    .eq(sled_dsl::rack_id)
+                    .and(rack_dsl::initialized.eq(true))),
+            )
             // Look up all inventory physical disks that could match this sled
             .inner_join(
                 inv_physical_disk_dsl::inv_physical_disk.on(
@@ -951,6 +962,7 @@ mod test {
     use dropshot::PaginationOrder;
     use iddqd::IdOrdMap;
     use nexus_db_lookup::LookupPath;
+    use nexus_db_model::{Rack, RackIdentity};
     use nexus_types::identity::Asset;
     use omicron_common::api::external::ByteCount;
     use omicron_test_utils::dev;
@@ -1972,6 +1984,15 @@ mod test {
         let conn = datastore.pool_connection_for_tests().await.unwrap();
         let sled = create_test_sled(&datastore).await;
 
+        // If there's no corresponding initialized rack for our test sled, the
+        // queries will filter out that sled's disks, so insert a test rack:
+        let test_rack = Rack {
+            identity: RackIdentity::new(sled.rack_id()),
+            initialized: true,
+            rack_subnet: None,
+        };
+        datastore.rack_insert(&opctx, &test_rack).await.unwrap();
+
         // No inventory -> No new disks
         let new = datastore
             .physical_disk_list_new_inventory_on_connection(
@@ -1987,6 +2008,13 @@ mod test {
         let mut builder = nexus_inventory::CollectionBuilder::new("test");
         let inv_disk = create_inv_disk("serial-001".to_string(), 1);
         add_sled_to_inventory(&mut builder, &sled, vec![inv_disk.clone()]);
+
+        // And, also create another test sled, which will have a different
+        // randomly generated rack ID and should therefore be ignored since
+        // there's no corresponding initialized rack in the database:
+        let sled2 = create_test_sled(&datastore).await;
+        add_sled_to_inventory(&mut builder, &sled2, vec![inv_disk.clone()]);
+
         let collection = builder.build();
         let collection_id = collection.id;
 
