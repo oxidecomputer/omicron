@@ -1860,7 +1860,7 @@ pub mod fm_rendezvous {
         /// are associated with revisions the sitrep doesn't contain.
         /// Rendezvous doesn't create these links, and reports each of them in
         /// the activation's errors.
-        pub links_to_missing_revisions: usize,
+        pub records_for_missing_revisions: usize,
         /// `true` if the problem has a current revision, or had one before it
         /// was deleted. We don't create alerts linked to a problem until it's
         /// published.
@@ -1878,7 +1878,7 @@ pub mod fm_rendezvous {
                 revisions_made_current: 0,
                 alert_links_created: 0,
                 support_bundle_links_created: 0,
-                links_to_missing_revisions: 0,
+                records_for_missing_revisions: 0,
                 published: false,
             }
         }
