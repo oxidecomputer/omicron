@@ -11,6 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::Unrepresentable;
 use crate::v2025_11_20_00;
 use crate::v2025_11_20_00::instance::{
     InstanceAutoRestartPolicy, InstanceAutoRestartStatus, InstanceCpuCount,
@@ -100,7 +101,7 @@ impl From<v2025_11_20_00::instance::InstanceCpuPlatform>
 impl TryFrom<InstanceCpuPlatform>
     for v2025_11_20_00::instance::InstanceCpuPlatform
 {
-    type Error = dropshot::HttpError;
+    type Error = Unrepresentable;
 
     fn try_from(new: InstanceCpuPlatform) -> Result<Self, Self::Error> {
         match new {
@@ -110,15 +111,9 @@ impl TryFrom<InstanceCpuPlatform>
             InstanceCpuPlatform::AmdTurin => {
                 Ok(v2025_11_20_00::instance::InstanceCpuPlatform::AmdTurin)
             }
-            InstanceCpuPlatform::AmdTurinV2 => {
-                Err(dropshot::HttpError::for_client_error(
-                    Some(String::from("Not Acceptable")),
-                    dropshot::ClientErrorStatusCode::NOT_ACCEPTABLE,
-                    String::from(
-                        "CPU platform amd_turin_v2 not supported for client version",
-                    ),
-                ))
-            }
+            InstanceCpuPlatform::AmdTurinV2 => Err(Unrepresentable {
+                what: "an instance with the `amd_turin_v2` CPU platform",
+            }),
         }
     }
 }
@@ -179,7 +174,7 @@ impl From<v2026_06_05_00::instance::Instance> for Instance {
 }
 
 impl TryFrom<Instance> for v2026_06_05_00::instance::Instance {
-    type Error = dropshot::HttpError;
+    type Error = Unrepresentable;
 
     fn try_from(value: Instance) -> Result<Self, Self::Error> {
         let converted_cpu = match value.cpu_platform {

@@ -25,6 +25,7 @@ mod data_migrations;
 mod demo_saga;
 mod device_auth;
 mod disks;
+mod expunge_precheck;
 mod external_ips;
 mod external_subnets;
 mod images;
@@ -74,6 +75,7 @@ mod vpc_routers;
 mod vpc_subnets;
 mod vpcs;
 mod webhooks;
+mod wicket_ssh_auth;
 
 // These modules are used only for shared data/utilities, not test cases.
 mod endpoint_coverage;

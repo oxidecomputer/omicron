@@ -63,6 +63,7 @@ progenitor::generate_api!(
     },
     crates = {
         "byte-wrapper" = "*",
+        "iddqd" = "*",
         "omicron-uuid-kinds" = "*",
     },
 
@@ -83,6 +84,7 @@ progenitor::generate_api!(
         SpComponentPresence = gateway_types::component::SpComponentPresence,
         SpIdentifier = gateway_types::component::SpIdentifier,
         SpIgnition = gateway_types::ignition::SpIgnition,
+        SpIgnitionInfo = gateway_types::ignition::SpIgnitionInfo,
         SpIgnitionSystemType = gateway_types::ignition::SpIgnitionSystemType,
         SpState = gateway_types::component::SpState,
         SpType = gateway_types::component::SpType,

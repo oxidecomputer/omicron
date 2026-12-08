@@ -15,6 +15,7 @@ daft.workspace = true
 ereport-types.workspace = true
 gateway-messages.workspace = true
 gateway-types.workspace = true
+iddqd.workspace = true
 omicron-uuid-kinds.workspace = true
 omicron-workspace-hack.workspace = true
 progenitor.workspace = true
