@@ -166,6 +166,9 @@ impl RackMgs {
         &self,
         log: &Logger,
     ) -> &RackCubbyScan {
+        // Note that this does negative caching of the failure if this fails.
+        // This cache is within the scope of a single background task
+        // activation.
         self.cubby_scan.get_or_init(|| self.scan_cubbies(log)).await
     }
 
@@ -180,6 +183,10 @@ impl RackMgs {
             // running sled there looks absent and is treated as absent. We
             // could check the other MGS as well but that adds a lot of
             // complexity that probably isn't worth it.
+            //
+            // In the future, if one MGS says some Ignition targets are absent,
+            // maybe we could query the second MGS as well to double-check that.
+            // It doesn't seem worth it for now.
             let ignition = match mgs.ignition_list().await {
                 Ok(ignition) => ignition,
                 Err(error) => {

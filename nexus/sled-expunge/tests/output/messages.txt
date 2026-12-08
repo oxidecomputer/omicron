@@ -10,14 +10,14 @@ a power-off with no MGS for the rack:
 a power-off that failed in every way, with repeats:
   The sled could not be powered off (a management gateway could not reach the sled's service processor; a management gateway did not confirm the power-off; a request to a management gateway for the sled's state failed; a request to a management gateway to power off the sled failed; another baseboard was found in the cubby). The system will keep retrying.
 
-a sled absent at creation, with no ignition list:
+a sled absent at creation, and the Ignition list could not be obtained:
   This sled was not found when the request was created, and the system cannot yet confirm that it is gone: neither management gateway could read the rack's Ignition state. The system will keep retrying.
 
 a sled absent at creation, with one unidentified cubby:
-  This sled was not found when the request was created, and the system cannot yet confirm that it is gone: the baseboard in sled cubby 2 could not be identified, so the sled may still be running in it. The system will keep retrying.
+  This sled was not found when the request was created, and the system cannot yet confirm that it is gone: the baseboard of the sled in cubby 2 could not be identified, so the expunged sled may still be running in that cubby. The system will keep retrying.
 
 a sled absent at creation, with an unidentified cubby of each kind:
-  This sled was not found when the request was created, and the system cannot yet confirm that it is gone: the baseboards in sled cubbies 2, 5, 9 could not be identified, so the sled may still be running in one of them. The system will keep retrying.
+  This sled was not found when the request was created, and the system cannot yet confirm that it is gone: the baseboards of the sleds in cubbies 2, 5, 9 could not be identified, so the expunged sled may still be running in one of those cubbies. The system will keep retrying.
 
 a missing removal configuration:
   This request's rack membership change (version 2) could not be found, so the sled was not expunged. Contact Oxide support.

@@ -28,7 +28,7 @@ use nexus_sled_expunge::NeedsAttention;
 use nexus_sled_expunge::PowerOffAttemptDecision;
 use nexus_sled_expunge::RackCheckDecision;
 use nexus_sled_expunge::RackCubbyScan;
-use nexus_sled_expunge::SledExpungeLivePresence;
+use nexus_sled_expunge::SledExpungeScanPresence;
 use nexus_sled_expunge::TqDecision;
 use nexus_types::internal_api::background::SledExpungeCubbyProvenance;
 use nexus_types::internal_api::background::SledExpungeMgsDiscovery;
@@ -587,7 +587,7 @@ impl SledExpunge {
             SledExpungeCubbyProvenance::Recorded { source: cubby.source },
             outcome,
         );
-        self.finish_power_off_attempt(opctx, log, &current, decision, progress)
+        self.apply_power_off_attempt(opctx, log, &current, decision, progress)
             .await
     }
 
@@ -608,7 +608,9 @@ impl SledExpunge {
         progress.operation = SledExpungeTaskOperation::CheckingRack;
         let presence = match rack_mgs.get_or_scan_cubbies(&opctx.log).await {
             RackCubbyScan::Scanned { mgs, prior_failures, identities } => {
-                SledExpungeLivePresence::for_scan(
+                // We successfully obtained an Ignition list. Use it to
+                // determine where the sled is located.
+                SledExpungeScanPresence::for_scan(
                     target,
                     *mgs,
                     prior_failures,
@@ -616,6 +618,8 @@ impl SledExpunge {
                 )
             }
             RackCubbyScan::IgnitionUnavailable { failed_attempts } => {
+                // We were unable to obtain an Ignition list. We've got to wait
+                // until we have one.
                 return self
                     .record_power_off_wait(
                         opctx,
@@ -633,6 +637,8 @@ impl SledExpunge {
         let decision = RackCheckDecision::for_check(check_reason, presence);
         match decision {
             RackCheckDecision::Advance { check_reason, absence } => {
+                // We've positively determined that the sled isn't running. The
+                // request can move on to `expunging`.
                 info!(
                     log,
                     "sled not found powered on in any sled cubby, advancing \
@@ -652,6 +658,9 @@ impl SledExpunge {
                     .await;
             }
             RackCheckDecision::Wait(wait) => {
+                // At least one cubby couldn't be identified, so the sled may
+                // still be running there. We've got to wait until we have
+                // positive identification.
                 return self
                     .record_power_off_wait(opctx, log, current, wait, progress)
                     .await;
@@ -661,6 +670,8 @@ impl SledExpunge {
                 provenance,
                 power,
             } => {
+                // We found the sled in another cubby, so record it and power
+                // the sled off (if it isn't in A2).
                 info!(
                     log,
                     "rack-wide check found the sled in a sled cubby, \
@@ -686,7 +697,7 @@ impl SledExpunge {
                 let decision = PowerOffAttemptDecision::for_outcome(
                     cubby, provenance, outcome,
                 );
-                self.finish_power_off_attempt(
+                self.apply_power_off_attempt(
                     opctx, log, &recorded, decision, progress,
                 )
                 .await
@@ -694,8 +705,8 @@ impl SledExpunge {
         }
     }
 
-    /// Finishes a power-off attempt by acting on `decision`.
-    async fn finish_power_off_attempt(
+    /// Applies `decision`, made after a power-off attempt.
+    async fn apply_power_off_attempt(
         &self,
         opctx: &OpContext,
         log: &Logger,
@@ -705,6 +716,8 @@ impl SledExpunge {
     ) -> PoweringOffOutcome {
         match decision {
             PowerOffAttemptDecision::Advance { cubby, provenance, success } => {
+                // The sled is powered down, so the request moves on to
+                // `expunging`.
                 let power_off =
                     SledExpungePowerOff::for_success(success.kind, cubby);
                 progress.power_check =
@@ -719,6 +732,8 @@ impl SledExpunge {
                 .await
             }
             PowerOffAttemptDecision::Wait(wait) => {
+                // We were unable to power the sled down. We've got to wait
+                // until the next activation.
                 self.record_power_off_wait(opctx, log, request, wait, progress)
                     .await
             }
@@ -1496,12 +1511,8 @@ mod tests {
     }
 
     async fn ignition_power(mgs: &GatewayClient, slot: u16) -> bool {
-        let ignition = mgs
-            .client
-            .ignition_list()
-            .await
-            .expect("listed ignition state")
-            .into_inner();
+        let ignition =
+            mgs.ignition_list().await.expect("listed ignition state");
         let info = ignition
             .get(&SpIdentifier { typ: SpType::Sled, slot })
             .expect("ignition reports the sled cubby");

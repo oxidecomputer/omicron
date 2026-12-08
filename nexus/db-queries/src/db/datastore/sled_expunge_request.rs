@@ -909,8 +909,8 @@ impl DataStore {
                     request.state.recorded_cubby().map(|cubby| cubby.slot);
                 if previous == Some(found) {
                     return Err(Error::internal_error(format!(
-                        "recording cubby {found} for {}: the request already \
-                         records that cubby",
+                        "cannot record cubby {found} for {}: it is already the \
+                         recorded cubby",
                         sled_expunge_request_context(request),
                     )));
                 }
@@ -3535,8 +3535,8 @@ mod tests {
                     .await
                     .expect_err("recording the same slot again fails"),
                 Error::internal_error(format!(
-                    "recording cubby {recorded} for {}: the request already \
-                     records that cubby",
+                    "cannot record cubby {recorded} for {}: it is already the \
+                     recorded cubby",
                     sled_expunge_request_context(&after),
                 )),
                 "{context}",

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use crate::presence::SledExpungeLivePresence;
+use crate::presence::SledExpungeScanPresence;
 use crate::presence::SledPowerReading;
 use nexus_types::internal_api::background::MgsPowerOffSuccess;
 use nexus_types::internal_api::background::SledExpungeCubbyProvenance;
@@ -30,8 +30,8 @@ pub enum PowerOffAttemptDecision {
 }
 
 impl PowerOffAttemptDecision {
-    /// Decides what to do after trying to power off the sled in `cubby`,
-    /// which was located as `provenance` says.
+    /// Decides what to do after trying to power off the sled in `cubby`.
+    /// `provenance` indicates how the sled's location was determined.
     pub fn for_outcome(
         cubby: SledExpungeRecordedCubby,
         provenance: SledExpungeCubbyProvenance,
@@ -55,19 +55,19 @@ impl PowerOffAttemptDecision {
 /// The sled expunge state machine decision after conducting a rack-wide check.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RackCheckDecision {
-    /// Advance the state machine to the `expunging` state without condcting a
+    /// Advance the state machine to the `expunging` state without conducting a
     /// power-off.
     ///
     /// This is returned when we positively know the sled isn't running in any
-    /// of the rack's cubbies.
+    /// cubby in the rack.
     Advance {
         check_reason: SledExpungeRackCheckReason,
         absence: SledExpungeRackAbsence,
     },
     /// Wait until the next activation of the background task.
     ///
-    /// We were unable to establish that the sled isn't running in any of the
-    /// rack's cubbies.
+    /// We were unable to establish that the sled isn't running in any
+    /// cubby in the rack.
     Wait(SledExpungePowerOffWait),
     /// Record the cubby that the sled was found in, and proceed to power it
     /// off if that is required by `power`.
@@ -82,13 +82,13 @@ impl RackCheckDecision {
     /// Decides what to do after conducting a rack-wide check.
     pub fn for_check(
         check_reason: SledExpungeRackCheckReason,
-        presence: SledExpungeLivePresence,
+        presence: SledExpungeScanPresence,
     ) -> Self {
         match presence {
-            SledExpungeLivePresence::Absent { absence } => {
+            SledExpungeScanPresence::Absent { absence } => {
                 RackCheckDecision::Advance { check_reason, absence }
             }
-            SledExpungeLivePresence::Unidentified { cubbies } => {
+            SledExpungeScanPresence::Unidentified { cubbies } => {
                 RackCheckDecision::Wait(
                     SledExpungePowerOffWait::CubbiesUnidentified {
                         check_reason,
@@ -96,7 +96,7 @@ impl RackCheckDecision {
                     },
                 )
             }
-            SledExpungeLivePresence::InCubby {
+            SledExpungeScanPresence::InCubby {
                 slot,
                 power,
                 scan_read_failures,
@@ -302,7 +302,7 @@ mod tests {
     struct RackCheckCase {
         description: &'static str,
         check_reason: SledExpungeRackCheckReason,
-        presence: SledExpungeLivePresence,
+        presence: SledExpungeScanPresence,
         expected: RackCheckDecision,
     }
 
@@ -351,7 +351,7 @@ mod tests {
             RackCheckCase {
                 description: "a sled absent from the rack settles",
                 check_reason: SledExpungeRackCheckReason::AbsentAtCreation,
-                presence: SledExpungeLivePresence::Absent {
+                presence: SledExpungeScanPresence::Absent {
                     absence: absence.clone(),
                 },
                 expected: RackCheckDecision::Advance {
@@ -362,7 +362,7 @@ mod tests {
             RackCheckCase {
                 description: "unidentified cubbies wait",
                 check_reason: SledExpungeRackCheckReason::AbsentAtCreation,
-                presence: SledExpungeLivePresence::Unidentified {
+                presence: SledExpungeScanPresence::Unidentified {
                     cubbies: cubbies.clone(),
                 },
                 expected: RackCheckDecision::Wait(
@@ -377,7 +377,7 @@ mod tests {
                 description: "a sled absent at creation and found now records \
                               its cubby",
                 check_reason: SledExpungeRackCheckReason::AbsentAtCreation,
-                presence: SledExpungeLivePresence::InCubby {
+                presence: SledExpungeScanPresence::InCubby {
                     slot: FOUND_SLOT,
                     power: FOUND_POWER,
                     scan_read_failures: scan_read_failures.clone(),

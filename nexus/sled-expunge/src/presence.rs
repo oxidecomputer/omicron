@@ -5,7 +5,6 @@
 use gateway_types::component::SpType;
 use gateway_types::ignition::SpIgnition;
 use gateway_types::ignition::SpIgnitionInfo;
-use gateway_types::ignition::SpIgnitionSystemType;
 use iddqd::IdOrdItem;
 use iddqd::IdOrdMap;
 use iddqd::id_upcast;
@@ -42,35 +41,22 @@ impl SledExpungeCubbiesToIdentify {
             };
             match &info.details {
                 SpIgnition::Absent => {}
-                SpIgnition::Present {
-                    id:
-                        system_type @ (SpIgnitionSystemType::Sidecar
-                        | SpIgnitionSystemType::Psc
-                        | SpIgnitionSystemType::Unknown { .. }),
-                    ..
-                } => {
+                SpIgnition::Present { id, power, .. } if id.is_sled() => {
+                    if *power {
+                        slots_to_read.insert(slot);
+                    }
+                }
+                SpIgnition::Present { id, .. } => {
                     let reason =
                         RackScanCubbyUnidentifiedReason::UnexpectedSystemType {
-                            system_type: *system_type,
+                            system_type: *id,
                         };
                     unidentifiable
                         .insert_unique(SledCubbyIdentityEntry {
                             slot,
                             identity: SledCubbyIdentity::Unidentified(reason),
                         })
-                        .expect(
-                            "the ignition map holds each SP identifier once",
-                        );
-                }
-                SpIgnition::Present {
-                    id:
-                        SpIgnitionSystemType::Gimlet | SpIgnitionSystemType::Cosmo,
-                    power,
-                    ..
-                } => {
-                    if *power {
-                        slots_to_read.insert(slot);
-                    }
+                        .expect("the ignition map is keyed by SP identifier");
                 }
             }
         }
@@ -139,7 +125,7 @@ pub struct SledPowerReading {
 /// Where a sled is in the rack, according to one scan of the rack's sled
 /// cubbies.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SledExpungeLivePresence {
+pub enum SledExpungeScanPresence {
     InCubby {
         slot: u16,
         power: SledPowerReading,
@@ -153,7 +139,7 @@ pub enum SledExpungeLivePresence {
     },
 }
 
-impl SledExpungeLivePresence {
+impl SledExpungeScanPresence {
     /// Decides where the sled with baseboard `target` is.
     ///
     /// The rules are:
@@ -226,6 +212,7 @@ impl SledExpungeLivePresence {
 mod tests {
     use super::*;
     use gateway_types::component::SpIdentifier;
+    use gateway_types::ignition::SpIgnitionSystemType;
     use iddqd::id_ord_map;
     use nexus_types::sled_expunge::CubbyUnidentifiedReason;
     use std::net::Ipv6Addr;
@@ -314,7 +301,7 @@ mod tests {
         );
     }
 
-    // --- Live presence ---
+    // --- Scan presence ---
 
     const EXAMPLE_MGS: SocketAddrV6 = SocketAddrV6::new(
         Ipv6Addr::new(0xfd00, 0x1122, 0x3344, 0x101, 0, 0, 0, 2),
@@ -332,7 +319,7 @@ mod tests {
         SledPowerReading { mgs: EXAMPLE_MGS, power_state: PowerState::A0 };
 
     #[test]
-    fn test_sled_expunge_live_presence_for_scan() {
+    fn test_sled_expunge_scan_presence_for_scan() {
         let [ours, other, another] =
             ["ours", "other", "another"].map(|serial| BaseboardId {
                 part_number: "913-0000019".to_string(),
@@ -376,7 +363,7 @@ mod tests {
             (
                 "a scan with no cubby to identify means the sled is absent",
                 IdOrdMap::new(),
-                SledExpungeLivePresence::Absent {
+                SledExpungeScanPresence::Absent {
                     absence: SledExpungeRackAbsence {
                         mgs: EXAMPLE_MGS,
                         prior_failures: ignition_failures.clone(),
@@ -405,7 +392,7 @@ mod tests {
                         },
                     },
                 },
-                SledExpungeLivePresence::Absent {
+                SledExpungeScanPresence::Absent {
                     absence: SledExpungeRackAbsence {
                         mgs: EXAMPLE_MGS,
                         prior_failures: ignition_failures.clone(),
@@ -449,7 +436,7 @@ mod tests {
                         ),
                     },
                 },
-                SledExpungeLivePresence::InCubby {
+                SledExpungeScanPresence::InCubby {
                     slot: 5,
                     power: POWERED_ON,
                     scan_read_failures: read_failures.clone(),
@@ -479,7 +466,7 @@ mod tests {
                         ),
                     },
                 },
-                SledExpungeLivePresence::Unidentified {
+                SledExpungeScanPresence::Unidentified {
                     cubbies: SledExpungeUnidentifiedCubbies::new(id_ord_map! {
                         UnidentifiedCubby { slot: 3, reason: unreachable },
                         UnidentifiedCubby { slot: 4, reason: mgs_failed },
@@ -490,7 +477,7 @@ mod tests {
         ];
         for (description, identities, expected) in cases {
             assert_eq!(
-                SledExpungeLivePresence::for_scan(
+                SledExpungeScanPresence::for_scan(
                     &ours,
                     EXAMPLE_MGS,
                     &ignition_failures,

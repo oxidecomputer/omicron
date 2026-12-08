@@ -3290,20 +3290,25 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                     if absence.other_baseboards.is_empty() {
                         writeln!(f, "ignition shows no sled powered on")?;
                     } else {
-                        write!(
+                        writeln!(
                             f,
-                            "ignition shows only other sleds powered on ("
+                            "ignition shows only other sleds powered on ({})",
+                            absence.other_baseboards.len(),
                         )?;
-                        let mut sep = "";
                         for baseboard in &absence.other_baseboards {
-                            write!(
+                            writeln!(
                                 f,
-                                "{sep}cubby {}: {}",
+                                "            cubby {}: {}",
                                 baseboard.slot, baseboard.baseboard_id,
                             )?;
-                            sep = ", ";
+                            for failure in &baseboard.prior_failures {
+                                writeln!(
+                                    f,
+                                    "                earlier read via {}: {}",
+                                    failure.mgs, failure.reason,
+                                )?;
+                            }
                         }
-                        writeln!(f, ")")?;
                     }
                     for failure in &absence.prior_failures {
                         writeln!(
@@ -3311,15 +3316,6 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                             "            earlier ignition via {}: {}",
                             failure.mgs, failure.error,
                         )?;
-                    }
-                    for baseboard in &absence.other_baseboards {
-                        for failure in &baseboard.prior_failures {
-                            writeln!(
-                                f,
-                                "            cubby {}: earlier read via {}: {}",
-                                baseboard.slot, failure.mgs, failure.reason,
-                            )?;
-                        }
                     }
                 }
                 Some(SledExpungePowerCheck::Waiting { wait }) => match wait {

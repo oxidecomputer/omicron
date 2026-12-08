@@ -186,9 +186,9 @@ fn write_power_off_wait(
         } => {
             write_rack_check_reason(f, check_reason)?;
             if cubbies.len() == 1 {
-                f.write_str(": the baseboard in sled cubby ")?;
+                f.write_str(": the baseboard of the sled in cubby ")?;
             } else {
-                f.write_str(": the baseboards in sled cubbies ")?;
+                f.write_str(": the baseboards of the sleds in cubbies ")?;
             }
             let mut sep = "";
             for cubby in cubbies.iter() {
@@ -197,13 +197,13 @@ fn write_power_off_wait(
             }
             if cubbies.len() == 1 {
                 f.write_str(
-                    " could not be identified, so the sled may still be \
-                     running in it.",
+                    " could not be identified, so the expunged sled may still \
+                     be running in that cubby.",
                 )?;
             } else {
                 f.write_str(
-                    " could not be identified, so the sled may still be \
-                     running in one of them.",
+                    " could not be identified, so the expunged sled may still \
+                     be running in one of those cubbies.",
                 )?;
             }
             write!(f, " {KEEPS_RETRYING}")
@@ -400,7 +400,8 @@ mod tests {
                 ),
             ),
             (
-                "a sled absent at creation, with no ignition list",
+                "a sled absent at creation, and the Ignition list could not be \
+                 obtained",
                 NeedsAttention::PowerOff(
                     SledExpungePowerOffWait::IgnitionUnavailable {
                         check_reason:

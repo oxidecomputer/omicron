@@ -942,6 +942,9 @@ impl fmt::Display for RackScanCubbyUnidentifiedReason {
             }
             Self::UnexpectedSystemType { system_type } => {
                 f.write_str("ignition reports ")?;
+                // Types for which `SpIgnitionSystemType::is_sled` is true
+                // aren't reachable here, but we don't want to introduce even
+                // more types given the multitude we already have.
                 match system_type {
                     SpIgnitionSystemType::Gimlet => f.write_str("a gimlet")?,
                     SpIgnitionSystemType::Cosmo => f.write_str("a cosmo")?,
