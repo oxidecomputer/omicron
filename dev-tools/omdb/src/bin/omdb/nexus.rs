@@ -5135,6 +5135,8 @@ fn write_problem_rendezvous_status(
     f: &mut fmt::Formatter<'_>,
     status: &fm_rendezvous::ProblemStatus,
 ) -> fmt::Result {
+    use fm_rendezvous::ProblemRecord;
+
     let fm_rendezvous::ProblemStatus {
         problem_id,
         record,
@@ -5144,66 +5146,73 @@ fn write_problem_rendezvous_status(
         revisions_made_current,
         alert_links_created,
         support_bundle_links_created,
-        links_to_missing_revisions,
+        records_for_missing_revisions,
         published,
     } = status;
-    const RECORD: &str = "problem record:";
-    const PUBLISHED: &str = "published:";
     const CURRENT: &str = "current revision:";
+    const LATEST: &str = "latest requested revision:";
     const REVISIONS: &str = "revisions created:";
     const MADE_CURRENT: &str = "revisions made current:";
     const ALERT_LINKS: &str = "alert links created:";
     const BUNDLE_LINKS: &str = "support bundle links created:";
-    const MISSING_REVISIONS: &str = "links to missing revisions:";
+    const MISSING_REVISIONS: &str = "records for missing revisions:";
     const WIDTH: usize = const_max_len(&[
-        RECORD,
-        PUBLISHED,
         CURRENT,
+        LATEST,
         REVISIONS,
         MADE_CURRENT,
         ALERT_LINKS,
         BUNDLE_LINKS,
         MISSING_REVISIONS,
     ]) + 1;
-    const NUM_WIDTH: usize = 4;
+
     let record = match record {
-        fm_rendezvous::ProblemRecord::Created => "created",
-        fm_rendezvous::ProblemRecord::AlreadyCreated => "already created",
-        fm_rendezvous::ProblemRecord::Deleted => "deleted",
-        fm_rendezvous::ProblemRecord::Unknown => "unknown (see errors)",
+        ProblemRecord::Created => "created",
+        ProblemRecord::AlreadyCreated => "already created",
+        ProblemRecord::Deleted => "deleted",
+        ProblemRecord::Unknown => "unknown (see errors)",
     };
-    // If the problem's current revision is behind the latest revision in the
-    // sitrep, we didn't finish publishing it, so warn about that.
-    let (current_icon, current) = match current_revision {
-        Some(current) => (
-            if current < latest_revision { ERRICON } else { "   " },
-            format!("{current} of {latest_revision}"),
-        ),
-        None => ("   ", format!("unknown (latest: {latest_revision})")),
-    };
-    let published_icon = if *published { "   " } else { ERRICON };
-    writeln!(f, "      problem {problem_id}:")?;
-    writeln!(f, "        {RECORD:<WIDTH$}{record}")?;
-    writeln!(f, "{published_icon}     {PUBLISHED:<WIDTH$}{published}")?;
-    writeln!(f, "{current_icon}     {CURRENT:<WIDTH$}{current}")?;
-    writeln!(f, "        {REVISIONS:<WIDTH$}{revisions_created:>NUM_WIDTH$}")?;
-    writeln!(
-        f,
-        "        {MADE_CURRENT:<WIDTH$}{revisions_made_current:>NUM_WIDTH$}"
-    )?;
-    writeln!(
-        f,
-        "        {ALERT_LINKS:<WIDTH$}{alert_links_created:>NUM_WIDTH$}"
-    )?;
-    writeln!(
-        f,
-        "        {BUNDLE_LINKS:<WIDTH$}{support_bundle_links_created:>NUM_WIDTH$}"
-    )?;
-    writeln!(
-        f,
-        "{}     {MISSING_REVISIONS:<WIDTH$}{links_to_missing_revisions:>NUM_WIDTH$}",
-        warn_if_nonzero(*links_to_missing_revisions),
-    )
+    writeln!(f, "      problem {problem_id}: {record}")?;
+
+    if !published {
+        writeln!(f, "{ERRICON}     not yet published successfully!")?;
+    }
+
+    // The current revision isn't known if the problem has been deleted, or if
+    // we couldn't create or fetch it.
+    if let Some(current) = current_revision {
+        // If the problem's current revision is behind the latest revision in
+        // the sitrep, we weren't able to create all its revisions successfully.
+        let icon = if current < latest_revision { ERRICON } else { "   " };
+        writeln!(f, "{icon}     {CURRENT:<WIDTH$}{current}")?;
+        if current != latest_revision {
+            writeln!(f, "        {LATEST:<WIDTH$}{latest_revision}")?;
+        }
+    }
+
+    fn write_count(
+        f: &mut fmt::Formatter<'_>,
+        label: &str,
+        count: usize,
+    ) -> fmt::Result {
+        if count > 0 {
+            writeln!(f, "        {label:<WIDTH$}{count}")?;
+        }
+        Ok(())
+    }
+    write_count(f, REVISIONS, *revisions_created)?;
+    write_count(f, MADE_CURRENT, *revisions_made_current)?;
+    write_count(f, ALERT_LINKS, *alert_links_created)?;
+    write_count(f, BUNDLE_LINKS, *support_bundle_links_created)?;
+
+    if *records_for_missing_revisions > 0 {
+        writeln!(
+            f,
+            "{ERRICON}     {MISSING_REVISIONS:<WIDTH$}\
+            {records_for_missing_revisions}"
+        )?;
+    }
+    Ok(())
 }
 
 fn print_marker_gc_details(
@@ -7513,117 +7522,125 @@ mod tests {
         use fm_rendezvous::ProblemRecord;
         use fm_rendezvous::ProblemStatus;
 
-        let rev = ProblemRevNum::from_u32;
-        let problem_id = |n: u128| ProblemUuid::from_u128(n);
         // Each problem below shows a different outcome of rendezvous.
         let problems = [
             // Created in this activation, and fully published.
             ProblemStatus {
                 record: ProblemRecord::Created,
-                latest_revision: rev(1),
-                current_revision: Some(rev(1)),
+                latest_revision: ProblemRevNum::from_u32(1),
+                current_revision: Some(ProblemRevNum::from_u32(1)),
                 revisions_created: 1,
                 revisions_made_current: 1,
                 alert_links_created: 2,
                 support_bundle_links_created: 1,
                 published: true,
-                ..ProblemStatus::new(problem_id(1))
+                ..ProblemStatus::new(ProblemUuid::from_u128(1))
             },
             // Already fully published by an earlier activation, so there was
             // nothing to do.
             ProblemStatus {
                 record: ProblemRecord::AlreadyCreated,
-                latest_revision: rev(2),
-                current_revision: Some(rev(2)),
+                latest_revision: ProblemRevNum::from_u32(2),
+                current_revision: Some(ProblemRevNum::from_u32(2)),
                 published: true,
-                ..ProblemStatus::new(problem_id(2))
+                ..ProblemStatus::new(ProblemUuid::from_u128(2))
             },
             // Several new revisions in one activation, all of which were made
             // current in turn.
             ProblemStatus {
                 record: ProblemRecord::AlreadyCreated,
-                latest_revision: rev(5),
-                current_revision: Some(rev(5)),
+                latest_revision: ProblemRevNum::from_u32(5),
+                current_revision: Some(ProblemRevNum::from_u32(5)),
                 revisions_created: 3,
                 revisions_made_current: 3,
                 alert_links_created: 1,
                 published: true,
-                ..ProblemStatus::new(problem_id(3))
+                ..ProblemStatus::new(ProblemUuid::from_u128(3))
             },
             // Publishing stopped partway through, leaving the problem behind
             // the latest revision in the sitrep.
             ProblemStatus {
                 record: ProblemRecord::AlreadyCreated,
-                latest_revision: rev(4),
-                current_revision: Some(rev(2)),
+                latest_revision: ProblemRevNum::from_u32(4),
+                current_revision: Some(ProblemRevNum::from_u32(2)),
                 revisions_created: 2,
                 revisions_made_current: 1,
                 published: true,
-                ..ProblemStatus::new(problem_id(4))
+                ..ProblemStatus::new(ProblemUuid::from_u128(4))
             },
             // Created, but its first revision could not be published, so it
             // isn't visible yet.
             ProblemStatus {
                 record: ProblemRecord::Created,
-                latest_revision: rev(1),
-                current_revision: Some(rev(0)),
-                ..ProblemStatus::new(problem_id(5))
+                latest_revision: ProblemRevNum::from_u32(1),
+                current_revision: Some(ProblemRevNum::ZERO),
+                ..ProblemStatus::new(ProblemUuid::from_u128(5))
             },
             // Deleted by an operator after it was resolved.
             ProblemStatus {
                 record: ProblemRecord::Deleted,
-                latest_revision: rev(3),
+                latest_revision: ProblemRevNum::from_u32(3),
                 current_revision: None,
                 published: true,
-                ..ProblemStatus::new(problem_id(6))
+                ..ProblemStatus::new(ProblemUuid::from_u128(6))
+            },
+            // Deleted partway through this activation, after we'd created one
+            // of its revisions.
+            ProblemStatus {
+                record: ProblemRecord::Deleted,
+                latest_revision: ProblemRevNum::from_u32(3),
+                current_revision: None,
+                revisions_created: 1,
+                published: true,
+                ..ProblemStatus::new(ProblemUuid::from_u128(9))
             },
             // We couldn't even create or fetch the problem record.
             ProblemStatus {
                 record: ProblemRecord::Unknown,
-                latest_revision: rev(1),
+                latest_revision: ProblemRevNum::from_u32(1),
                 current_revision: None,
-                ..ProblemStatus::new(problem_id(7))
+                ..ProblemStatus::new(ProblemUuid::from_u128(7))
             },
             // Published, but the sitrep links an alert and a support bundle
             // at revisions it doesn't contain.
             ProblemStatus {
                 record: ProblemRecord::AlreadyCreated,
-                latest_revision: rev(2),
-                current_revision: Some(rev(2)),
+                latest_revision: ProblemRevNum::from_u32(2),
+                current_revision: Some(ProblemRevNum::from_u32(2)),
                 revisions_created: 1,
                 revisions_made_current: 1,
-                links_to_missing_revisions: 2,
+                records_for_missing_revisions: 2,
                 published: true,
-                ..ProblemStatus::new(problem_id(8))
+                ..ProblemStatus::new(ProblemUuid::from_u128(8))
             },
         ];
         let errors = [
             format!(
                 "problem {}: making revision 3 current: Internal Error: \
                  unexpected database error: connection reset",
-                problem_id(4),
+                ProblemUuid::from_u128(4),
             ),
             format!(
                 "problem {}: the sitrep contains revision 0, which is not a \
                  valid revision number",
-                problem_id(5),
+                ProblemUuid::from_u128(5),
             ),
             format!(
                 "problem {}: failed to create problem: Internal Error: \
                  unexpected database error: connection reset",
-                problem_id(7),
+                ProblemUuid::from_u128(7),
             ),
             format!(
                 "problem {}: alert {} is attached to this problem at \
                  revision 3, but no such revision is requested in the sitrep",
-                problem_id(8),
+                ProblemUuid::from_u128(8),
                 AlertUuid::from_u128(81),
             ),
             format!(
                 "problem {}: support bundle {} is attached to this problem \
                  at revision 4, but no such revision is requested in the \
                  sitrep",
-                problem_id(8),
+                ProblemUuid::from_u128(8),
                 SupportBundleUuid::from_u128(82),
             ),
         ];

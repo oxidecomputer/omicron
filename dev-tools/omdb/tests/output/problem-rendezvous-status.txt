@@ -1,10 +1,10 @@
-      problems requested:              8
+      problems requested:              9
         requested in this sitrep:      2
         created in this activation:    2
         already created:               4
-        deleted:                       1
-        published:                     6
-      revisions created:               7
+        deleted:                       2
+        published:                     7
+      revisions created:               8
       revisions made current:          6
       alert links created:             3
       support bundle links created:    1
@@ -14,75 +14,35 @@
         > problem 00000000-0000-0000-0000-000000000007: failed to create problem: Internal Error: unexpected database error: connection reset
         > problem 00000000-0000-0000-0000-000000000008: alert 00000000-0000-0000-0000-000000000051 is attached to this problem at revision 3, but no such revision is requested in the sitrep
         > problem 00000000-0000-0000-0000-000000000008: support bundle 00000000-0000-0000-0000-000000000052 is attached to this problem at revision 4, but no such revision is requested in the sitrep
-      problem 00000000-0000-0000-0000-000000000001:
-        problem record:               created
-        published:                    true
-        current revision:             1 of 1
-        revisions created:               1
-        revisions made current:          1
-        alert links created:             2
-        support bundle links created:    1
-        links to missing revisions:      0
-      problem 00000000-0000-0000-0000-000000000002:
-        problem record:               already created
-        published:                    true
-        current revision:             2 of 2
-        revisions created:               0
-        revisions made current:          0
-        alert links created:             0
-        support bundle links created:    0
-        links to missing revisions:      0
-      problem 00000000-0000-0000-0000-000000000003:
-        problem record:               already created
-        published:                    true
-        current revision:             5 of 5
-        revisions created:               3
-        revisions made current:          3
-        alert links created:             1
-        support bundle links created:    0
-        links to missing revisions:      0
-      problem 00000000-0000-0000-0000-000000000004:
-        problem record:               already created
-        published:                    true
-/!\     current revision:             2 of 4
-        revisions created:               2
-        revisions made current:          1
-        alert links created:             0
-        support bundle links created:    0
-        links to missing revisions:      0
-      problem 00000000-0000-0000-0000-000000000005:
-        problem record:               created
-/!\     published:                    false
-/!\     current revision:             0 of 1
-        revisions created:               0
-        revisions made current:          0
-        alert links created:             0
-        support bundle links created:    0
-        links to missing revisions:      0
-      problem 00000000-0000-0000-0000-000000000006:
-        problem record:               deleted
-        published:                    true
-        current revision:             unknown (latest: 3)
-        revisions created:               0
-        revisions made current:          0
-        alert links created:             0
-        support bundle links created:    0
-        links to missing revisions:      0
-      problem 00000000-0000-0000-0000-000000000007:
-        problem record:               unknown (see errors)
-/!\     published:                    false
-        current revision:             unknown (latest: 1)
-        revisions created:               0
-        revisions made current:          0
-        alert links created:             0
-        support bundle links created:    0
-        links to missing revisions:      0
-      problem 00000000-0000-0000-0000-000000000008:
-        problem record:               already created
-        published:                    true
-        current revision:             2 of 2
-        revisions created:               1
-        revisions made current:          1
-        alert links created:             0
-        support bundle links created:    0
-/!\     links to missing revisions:      2
+      problem 00000000-0000-0000-0000-000000000001: created
+        current revision:              1
+        revisions created:             1
+        revisions made current:        1
+        alert links created:           2
+        support bundle links created:  1
+      problem 00000000-0000-0000-0000-000000000002: already created
+        current revision:              2
+      problem 00000000-0000-0000-0000-000000000003: already created
+        current revision:              5
+        revisions created:             3
+        revisions made current:        3
+        alert links created:           1
+      problem 00000000-0000-0000-0000-000000000004: already created
+/!\     current revision:              2
+        latest requested revision:     4
+        revisions created:             2
+        revisions made current:        1
+      problem 00000000-0000-0000-0000-000000000005: created
+/!\     not yet published successfully!
+/!\     current revision:              0
+        latest requested revision:     1
+      problem 00000000-0000-0000-0000-000000000006: deleted
+      problem 00000000-0000-0000-0000-000000000007: unknown (see errors)
+/!\     not yet published successfully!
+      problem 00000000-0000-0000-0000-000000000008: already created
+        current revision:              2
+        revisions created:             1
+        revisions made current:        1
+/!\     records for missing revisions: 2
+      problem 00000000-0000-0000-0000-000000000009: deleted
+        revisions created:             1
