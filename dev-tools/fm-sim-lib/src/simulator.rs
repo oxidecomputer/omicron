@@ -151,6 +151,17 @@ pub enum SimOpKind {
         /// operation, whereas a [`Direction::Redo`] step can *only* apply to an
         /// undo operation.
         direction: Direction,
+        /// The operation that this step undid or redid, which is what the
+        /// user sees in messages about it.
+        ///
+        /// For an undo, this is its subject as defined below (see documentation
+        /// for [`Self::Step::target`]): the operation being undone. For a redo
+        /// it isn't quite that. A redo's subject is the undo operation being
+        /// reversed, which isn't the operation the user really cares about.
+        /// What they actually want to see is the operation they got back, so we
+        /// lie a bit and store that operation here instead: the one that undo
+        /// had undone.
+        subject: SimOpId,
         /// The "target" of a step is the operation that it returns to.
         ///
         /// To determine the target for a step:
@@ -434,16 +445,16 @@ impl Simulator {
     /// see [`SimOpKind::Step::target`] for how the subject and target are
     /// chosen.
     ///
-    /// Returns the target, or [`SessionError::NothingToUndo`] if there's no
-    /// operation left to undo.
+    /// Returns the operation that was undone, or
+    /// [`SessionError::NothingToUndo`] if there's no operation left to undo.
     pub fn undo(&mut self) -> Result<SimOpId, SessionError> {
         let subject = self.follow(Direction::Undo, self.last_op_id());
         let target = self.follow(
             Direction::Undo,
             subject.preceding().ok_or(SessionError::NothingToUndo)?,
         );
-        self.push_step(Direction::Undo, target);
-        Ok(target)
+        self.push_step(Direction::Undo, subject, target);
+        Ok(subject)
     }
 
     /// Redoes an operation that was previously undone, making the state that
@@ -455,12 +466,15 @@ impl Simulator {
     /// see [`SimOpKind::Step::target`] for how the subject and target are
     /// chosen.
     ///
-    /// Returns the target, or [`SessionError::NothingToRedo`] if there's no
-    /// undo left to redo.
+    /// Returns the operation that was redone, or
+    /// [`SessionError::NothingToRedo`] if there's no undo left to redo.
     pub fn redo(&mut self) -> Result<SimOpId, SessionError> {
         let subject = self.follow(Direction::Redo, self.last_op_id());
-        let SimOpKind::Step { direction: Direction::Undo, .. } =
-            self.at(subject).kind
+        // The subject of a redo has to be an undo. The operation that the
+        // original undo undid is the operation we report as being redone.
+        let SimOpKind::Step {
+            direction: Direction::Undo, subject: redone, ..
+        } = self.at(subject).kind
         else {
             return Err(SessionError::NothingToRedo);
         };
@@ -468,8 +482,8 @@ impl Simulator {
             Direction::Redo,
             subject.preceding().expect("an undo is never the first operation"),
         );
-        self.push_step(Direction::Redo, target);
-        Ok(target)
+        self.push_step(Direction::Redo, redone, target);
+        Ok(redone)
     }
 
     /// Makes the state that was current after the given `target` operation
@@ -504,17 +518,23 @@ impl Simulator {
     /// See the documentation for [`SimOpKind::Step::target`] for more details.
     fn follow(&self, direction: Direction, id: SimOpId) -> SimOpId {
         match self.at(id).kind {
-            SimOpKind::Step { direction: d, target } if d == direction => {
+            SimOpKind::Step { direction: d, target, .. } if d == direction => {
                 target
             }
             _ => id,
         }
     }
 
-    /// Appends a step in the given direction that returns to `target`.
-    fn push_step(&mut self, direction: Direction, target: SimOpId) {
+    /// Appends a step in the given direction that returns to `target`, and
+    /// records `subject` as the operation it undid or redid.
+    fn push_step(
+        &mut self,
+        direction: Direction,
+        subject: SimOpId,
+        target: SimOpId,
+    ) {
         let current = self.at(target).current;
-        self.push_op(SimOpKind::Step { direction, target }, current);
+        self.push_op(SimOpKind::Step { direction, subject, target }, current);
     }
 
     /// Appends an operation that makes `current` the current state.
@@ -564,17 +584,26 @@ mod tests {
         SimOp { kind: SimOpKind::StateSwitch, current: SimStateId(current) }
     }
 
-    fn step(direction: Direction, target: usize, current: usize) -> SimOp {
-        let kind = SimOpKind::Step { direction, target: SimOpId(target) };
+    fn step(
+        direction: Direction,
+        subject: usize,
+        target: usize,
+        current: usize,
+    ) -> SimOp {
+        let kind = SimOpKind::Step {
+            direction,
+            subject: SimOpId(subject),
+            target: SimOpId(target),
+        };
         SimOp { kind, current: SimStateId(current) }
     }
 
-    fn undo(target: usize, current: usize) -> SimOp {
-        step(Direction::Undo, target, current)
+    fn undo(subject: usize, target: usize, current: usize) -> SimOp {
+        step(Direction::Undo, subject, target, current)
     }
 
-    fn redo(target: usize, current: usize) -> SimOp {
-        step(Direction::Redo, target, current)
+    fn redo(subject: usize, target: usize, current: usize) -> SimOp {
+        step(Direction::Redo, subject, target, current)
     }
 
     fn restore(target: usize, current: usize) -> SimOp {
@@ -773,7 +802,7 @@ mod tests {
         // Case A: the subject is the last operation (op 1), and the target is
         // the operation preceding it (op 0).
         run_ok(&mut sim, "op undo");
-        assert_eq!(sim.ops, nonempty![start(), add(1), undo(0, 0)]);
+        assert_eq!(sim.ops, nonempty![start(), add(1), undo(1, 0, 0)]);
     }
 
     #[test]
@@ -788,7 +817,7 @@ mod tests {
         run_ok(&mut sim, "op undo");
         assert_eq!(
             sim.ops,
-            nonempty![start(), add(1), undo(0, 0), add(2), undo(0, 0)]
+            nonempty![start(), add(1), undo(1, 0, 0), add(2), undo(3, 0, 0)]
         );
     }
 
@@ -805,7 +834,7 @@ mod tests {
         run_ok(&mut sim, "op undo");
         assert_eq!(
             sim.ops,
-            nonempty![start(), add(1), add(2), undo(1, 1), undo(0, 0)]
+            nonempty![start(), add(1), add(2), undo(2, 1, 1), undo(1, 0, 0)]
         );
     }
 
@@ -827,11 +856,11 @@ mod tests {
             nonempty![
                 start(),
                 add(1),
-                undo(0, 0),
-                redo(1, 1),
+                undo(1, 0, 0),
+                redo(1, 1, 1),
                 add(2),
-                undo(3, 1),
-                undo(0, 0),
+                undo(4, 3, 1),
+                undo(3, 0, 0)
             ]
         );
     }
@@ -844,7 +873,7 @@ mod tests {
 
         let error = run_err(&mut sim, "op undo");
         assert_matches!(error, Error::Session(SessionError::NothingToUndo));
-        assert_eq!(sim.ops, nonempty![start(), add(1), undo(0, 0)]);
+        assert_eq!(sim.ops, nonempty![start(), add(1), undo(1, 0, 0)]);
     }
 
     #[test]
@@ -864,11 +893,11 @@ mod tests {
                 start(),
                 add(1),
                 add(2),
-                undo(1, 1),
-                undo(0, 0),
-                redo(3, 1),
-                redo(2, 2),
-                undo(5, 1),
+                undo(2, 1, 1),
+                undo(1, 0, 0),
+                redo(1, 3, 1),
+                redo(2, 2, 2),
+                undo(6, 5, 1)
             ]
         );
     }
@@ -900,7 +929,10 @@ mod tests {
         // Case A: the subject is the last operation, the undo in op 2, and
         // the target is the operation preceding it (op 1).
         run_ok(&mut sim, "op redo");
-        assert_eq!(sim.ops, nonempty![start(), add(1), undo(0, 0), redo(1, 1)]);
+        assert_eq!(
+            sim.ops,
+            nonempty![start(), add(1), undo(1, 0, 0), redo(1, 1, 1)]
+        );
     }
 
     #[test]
@@ -920,10 +952,10 @@ mod tests {
             nonempty![
                 start(),
                 add(1),
-                undo(0, 0),
-                redo(1, 1),
-                undo(0, 0),
-                redo(1, 1),
+                undo(1, 0, 0),
+                redo(1, 1, 1),
+                undo(3, 0, 0),
+                redo(3, 1, 1)
             ]
         );
     }
@@ -947,10 +979,10 @@ mod tests {
                 start(),
                 add(1),
                 add(2),
-                undo(1, 1),
-                undo(0, 0),
-                redo(3, 1),
-                redo(2, 2),
+                undo(2, 1, 1),
+                undo(1, 0, 0),
+                redo(1, 3, 1),
+                redo(2, 2, 2)
             ]
         );
     }
@@ -976,12 +1008,12 @@ mod tests {
                 start(),
                 add(1),
                 add(2),
-                undo(1, 1),
-                redo(2, 2),
-                undo(1, 1),
-                undo(0, 0),
-                redo(5, 1),
-                redo(2, 2),
+                undo(2, 1, 1),
+                redo(2, 2, 2),
+                undo(4, 1, 1),
+                undo(1, 0, 0),
+                redo(1, 5, 1),
+                redo(4, 2, 2)
             ]
         );
     }
@@ -995,7 +1027,10 @@ mod tests {
 
         let error = run_err(&mut sim, "op redo");
         assert_matches!(error, Error::Session(SessionError::NothingToRedo));
-        assert_eq!(sim.ops, nonempty![start(), add(1), undo(0, 0), redo(1, 1)]);
+        assert_eq!(
+            sim.ops,
+            nonempty![start(), add(1), undo(1, 0, 0), redo(1, 1, 1)]
+        );
     }
 
     #[test]
@@ -1020,7 +1055,10 @@ mod tests {
         // A query appends no operation, so the undo is still the last one.
         run_ok(&mut sim, "time show");
         run_ok(&mut sim, "op redo");
-        assert_eq!(sim.ops, nonempty![start(), add(1), undo(0, 0), redo(1, 1)]);
+        assert_eq!(
+            sim.ops,
+            nonempty![start(), add(1), undo(1, 0, 0), redo(1, 1, 1)]
+        );
     }
 
     #[test]
@@ -1053,7 +1091,7 @@ mod tests {
         run_ok(&mut sim, "op restore 2");
         assert_eq!(
             sim.ops,
-            nonempty![start(), add(1), undo(0, 0), switch(1), restore(2, 0)]
+            nonempty![start(), add(1), undo(1, 0, 0), switch(1), restore(2, 0)]
         );
     }
 

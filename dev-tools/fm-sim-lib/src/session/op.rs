@@ -54,16 +54,19 @@ pub(crate) fn run(sim: &mut Simulator, cmd: OpCmd) -> Result<String, Error> {
     match cmd {
         OpCmd::Log => Ok(log(sim)?),
         OpCmd::Undo => {
-            let target = sim.undo()?;
-            Ok(format!("undid to op {target} (state {})", sim.current_id()))
+            let undone = sim.undo()?;
+            Ok(format!("undid op {undone}, now at state {}", sim.current_id()))
         }
         OpCmd::Redo => {
-            let target = sim.redo()?;
-            Ok(format!("redid to op {target} (state {})", sim.current_id()))
+            let redone = sim.redo()?;
+            Ok(format!("redid op {redone}, now at state {}", sim.current_id()))
         }
         OpCmd::Restore { op } => {
             sim.restore(op)?;
-            Ok(format!("restored to op {op} (state {})", sim.current_id()))
+            Ok(format!(
+                "restored to op {op}, now at state {}",
+                sim.current_id()
+            ))
         }
     }
 }
@@ -80,11 +83,11 @@ fn describe(sim: &Simulator, op: &SimOp) -> Result<String, SessionError> {
             }
         },
         SimOpKind::StateSwitch => format!("switch to state {current}"),
-        SimOpKind::Step { direction, target } => {
-            format!("{direction} to op {target} (state {current})")
+        SimOpKind::Step { direction, subject, .. } => {
+            format!("{direction} op {subject}, to state {current}")
         }
         SimOpKind::Restore { target } => {
-            format!("restore to op {target} (state {current})")
+            format!("restore op {target}, to state {current}")
         }
     };
     Ok(description)

@@ -101,7 +101,7 @@ switched to state 2
 
 > # Undo goes back to the state before the latest operation.
 > op undo
-undid to op 4 (state 3)
+undid op 5, now at state 3
 
 > time show
 1970-01-01T00:06:00Z
@@ -109,16 +109,16 @@ undid to op 4 (state 3)
 
 > # Repeated undos walk back through the log, and stop at the first operation.
 > op undo
-undid to op 3 (state 1)
+undid op 4, now at state 1
 
 > op undo
-undid to op 2 (state 2)
+undid op 3, now at state 2
 
 > op undo
-undid to op 1 (state 1)
+undid op 2, now at state 1
 
 > op undo
-undid to op 0 (state 0)
+undid op 1, now at state 0
 
 > op undo
 error: nothing to undo
@@ -129,19 +129,19 @@ error: nothing to undo
 
 > # Redo retraces the undos, and stops when there are none left.
 > op redo
-redid to op 9 (state 1)
+redid op 1, now at state 1
 
 > op redo
-redid to op 8 (state 2)
+redid op 2, now at state 2
 
 > op redo
-redid to op 7 (state 1)
+redid op 3, now at state 1
 
 > op redo
-redid to op 6 (state 3)
+redid op 4, now at state 3
 
 > op redo
-redid to op 5 (state 2)
+redid op 5, now at state 2
 
 > op redo
 error: nothing to redo
@@ -150,16 +150,16 @@ error: nothing to redo
 1970-01-01T00:03:00Z
 
 > op log
-15  redo to op 5 (state 2)
-14  redo to op 6 (state 3)
-13  redo to op 7 (state 1)
-12  redo to op 8 (state 2)
-11  redo to op 9 (state 1)
-10  undo to op 0 (state 0)
- 9  undo to op 1 (state 1)
- 8  undo to op 2 (state 2)
- 7  undo to op 3 (state 1)
- 6  undo to op 4 (state 3)
+15  redo op 5, to state 2
+14  redo op 4, to state 3
+13  redo op 3, to state 1
+12  redo op 2, to state 2
+11  redo op 1, to state 1
+10  undo op 1, to state 0
+ 9  undo op 2, to state 1
+ 8  undo op 3, to state 2
+ 7  undo op 4, to state 1
+ 6  undo op 5, to state 3
  5  switch to state 2
  4  add state 3: time advance 5m
  3  switch to state 1
@@ -170,7 +170,7 @@ error: nothing to redo
 
 > # A change after an undo builds on the state the undo returned to.
 > op undo
-undid to op 14 (state 3)
+undid op 15, now at state 3
 
 > time advance 10m
 advanced time by 10m to 1970-01-01T00:16:00Z
@@ -189,7 +189,7 @@ advanced time by 10m to 1970-01-01T00:16:00Z
 
 > # Restore returns to where things stood after any earlier operation.
 > op restore 4
-restored to op 4 (state 3)
+restored to op 4, now at state 3
 
 > time show
 1970-01-01T00:06:00Z
@@ -208,19 +208,19 @@ restored to op 4 (state 3)
 
 > # A restore can be undone like any other operation, and the undo redone.
 > op undo
-undid to op 17 (state 4)
+undid op 18, now at state 4
 
 > time show
 1970-01-01T00:16:00Z
 
 > op redo
-redid to op 18 (state 3)
+redid op 18, now at state 3
 
 > op undo
-undid to op 17 (state 4)
+undid op 20, now at state 4
 
 > op redo
-redid to op 18 (state 3)
+redid op 20, now at state 3
 
 > time show
 1970-01-01T00:06:00Z
@@ -232,23 +232,23 @@ switched to state 3
 
 > op log
 23  switch to state 3
-22  redo to op 18 (state 3)
-21  undo to op 17 (state 4)
-20  redo to op 18 (state 3)
-19  undo to op 17 (state 4)
-18  restore to op 4 (state 3)
+22  redo op 20, to state 3
+21  undo op 20, to state 4
+20  redo op 18, to state 3
+19  undo op 18, to state 4
+18  restore op 4, to state 3
 17  add state 4: time advance 10m
-16  undo to op 14 (state 3)
-15  redo to op 5 (state 2)
-14  redo to op 6 (state 3)
-13  redo to op 7 (state 1)
-12  redo to op 8 (state 2)
-11  redo to op 9 (state 1)
-10  undo to op 0 (state 0)
- 9  undo to op 1 (state 1)
- 8  undo to op 2 (state 2)
- 7  undo to op 3 (state 1)
- 6  undo to op 4 (state 3)
+16  undo op 15, to state 3
+15  redo op 5, to state 2
+14  redo op 4, to state 3
+13  redo op 3, to state 1
+12  redo op 2, to state 2
+11  redo op 1, to state 1
+10  undo op 1, to state 0
+ 9  undo op 2, to state 1
+ 8  undo op 3, to state 2
+ 7  undo op 4, to state 1
+ 6  undo op 5, to state 3
  5  switch to state 2
  4  add state 3: time advance 5m
  3  switch to state 1
