@@ -8,7 +8,7 @@
 #: target = "helios-3.0-16c64gb"
 #: rust_toolchain = true
 #: output_rules = [
-#:	"=/work/package.tar.gz",
+#:	"=/work/package.tar.zst",
 #: ]
 #:
 
@@ -21,6 +21,7 @@ source .github/buildomat/ci-env.sh
 
 cargo --version
 rustc --version
+zstd --version
 
 WORK=/work
 pfexec mkdir -p $WORK && pfexec chown $USER $WORK
@@ -66,4 +67,4 @@ files=(
 	tools/opte_version
 	tools/opte_version_override
 )
-ptime -m tar cvzf $WORK/package.tar.gz "${files[@]}" "${packages[@]}"
+tar cvf - "${files[@]}" "${packages[@]}" | ptime -m zstd -T0 -q -o $WORK/package.tar.zst
