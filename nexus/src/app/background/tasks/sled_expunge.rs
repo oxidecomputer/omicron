@@ -841,7 +841,7 @@ impl SledExpunge {
         //    request and writes `last_error`, which moves the row to
         //    generation N+1.
         // 3. This Nexus's advance to `expunging`, a compare-and-swap on
-        //    generation N, comes back stal.
+        //    generation N, comes back stale.
         //
         // If the row is exactly one generation ahead and still `powering_off`
         // with the same recorded cubby, only `last_error` changed, retry the
