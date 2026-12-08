@@ -2706,7 +2706,7 @@ name = "ddm-admin-client"
 version = "0.1.0"
 source = "git+https://github.com/oxidecomputer/maghemite?rev=6fee306970763d27025c408cbbf690d6e30a9593#6fee306970763d27025c408cbbf690d6e30a9593"
 dependencies = [
- "ddm-api-types-versions",
+ "ddm-api-types-versions 0.1.0 (git+https://github.com/oxidecomputer/maghemite?rev=6fee306970763d27025c408cbbf690d6e30a9593)",
  "oxnet",
  "progenitor 0.15.1",
  "progenitor-extras 0.3.0",
@@ -2719,9 +2719,9 @@ dependencies = [
 [[package]]
 name = "ddm-api-types"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/maghemite?rev=6fee306970763d27025c408cbbf690d6e30a9593#6fee306970763d27025c408cbbf690d6e30a9593"
+source = "git+https://github.com/oxidecomputer/maghemite?rev=ae5d8bf6f5deb1980a13ba1b49dd080f8f5b987e#ae5d8bf6f5deb1980a13ba1b49dd080f8f5b987e"
 dependencies = [
- "ddm-api-types-versions",
+ "ddm-api-types-versions 0.1.0 (git+https://github.com/oxidecomputer/maghemite?rev=ae5d8bf6f5deb1980a13ba1b49dd080f8f5b987e)",
 ]
 
 [[package]]
@@ -2729,7 +2729,19 @@ name = "ddm-api-types-versions"
 version = "0.1.0"
 source = "git+https://github.com/oxidecomputer/maghemite?rev=6fee306970763d27025c408cbbf690d6e30a9593#6fee306970763d27025c408cbbf690d6e30a9593"
 dependencies = [
- "ddm-protocol",
+ "ddm-protocol 0.1.0 (git+https://github.com/oxidecomputer/maghemite?rev=6fee306970763d27025c408cbbf690d6e30a9593)",
+ "schemars 0.8.22",
+ "serde",
+ "serde_repr",
+ "uuid",
+]
+
+[[package]]
+name = "ddm-api-types-versions"
+version = "0.1.0"
+source = "git+https://github.com/oxidecomputer/maghemite?rev=ae5d8bf6f5deb1980a13ba1b49dd080f8f5b987e#ae5d8bf6f5deb1980a13ba1b49dd080f8f5b987e"
+dependencies = [
+ "ddm-protocol 0.1.0 (git+https://github.com/oxidecomputer/maghemite?rev=ae5d8bf6f5deb1980a13ba1b49dd080f8f5b987e)",
  "schemars 0.8.22",
  "serde",
  "serde_repr",
@@ -2740,6 +2752,16 @@ dependencies = [
 name = "ddm-protocol"
 version = "0.1.0"
 source = "git+https://github.com/oxidecomputer/maghemite?rev=6fee306970763d27025c408cbbf690d6e30a9593#6fee306970763d27025c408cbbf690d6e30a9593"
+dependencies = [
+ "oxnet",
+ "schemars 0.8.22",
+ "serde",
+]
+
+[[package]]
+name = "ddm-protocol"
+version = "0.1.0"
+source = "git+https://github.com/oxidecomputer/maghemite?rev=ae5d8bf6f5deb1980a13ba1b49dd080f8f5b987e#ae5d8bf6f5deb1980a13ba1b49dd080f8f5b987e"
 dependencies = [
  "oxnet",
  "schemars 0.8.22",
