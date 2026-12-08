@@ -14,7 +14,7 @@ use nexus_networking::SpReading;
 use nexus_sled_expunge::RackCubbyScan;
 use nexus_sled_expunge::SledCubbyIdentity;
 use nexus_sled_expunge::SledCubbyIdentityEntry;
-use nexus_sled_expunge::SledExpungeCubbiesToIdentify;
+use nexus_sled_expunge::SledExpungeCubbiesToScan;
 use nexus_sled_expunge::SledPowerReading;
 use nexus_sled_expunge::SpReadingDecision;
 use nexus_types::internal_api::background::MgsPowerOffSuccess;
@@ -84,9 +84,9 @@ impl RackMgs {
                 Err(failure) => failure,
             };
 
-            // Positive evidence of a different baseboard in the cubby means
-            // we don't try any more MGSes, because we know for sure that our
-            // sled is not in that cubby.
+            // If a different baseboard is found in the cubby, we don't try any
+            // more MGSes, because we know for sure that our sled is not in that
+            // cubby.
             let found_other_baseboard = match failure {
                 MgsPowerOffFailure::OtherBaseboardPresent { found: _ } => true,
                 MgsPowerOffFailure::Unidentified { reason: _ }
@@ -99,7 +99,7 @@ impl RackMgs {
                     mgs: mgs.addr,
                     failure,
                 })
-                .expect("GatewaysByRack holds each MGS address once");
+                .expect("GatewaysByRack is keyed by MGS address");
             if found_other_baseboard {
                 break;
             }
@@ -117,6 +117,11 @@ impl RackMgs {
         slot: u16,
         power: SledPowerReading,
     ) -> PowerOffAtSlotOutcome {
+        // You might notice that this looks very similar to
+        // `Self::power_off_sled_at_slot`. And it is! But because the power
+        // reading is already known, this function is different enough that
+        // attempting to deduplicate it further will most likely hurt
+        // readability.
         match power.power_state {
             PowerState::A2 => {
                 info!(
@@ -154,7 +159,7 @@ impl RackMgs {
                             mgs: mgs.addr,
                             failure,
                         })
-                        .expect("GatewaysByRack holds each MGS address once");
+                        .expect("GatewaysByRack is keyed by MGS address");
                 }
             }
         }
@@ -202,7 +207,7 @@ impl RackMgs {
                             mgs: mgs.addr,
                             error,
                         })
-                        .expect("GatewaysByRack holds each MGS address once");
+                        .expect("GatewaysByRack is keyed by MGS address");
                     continue;
                 }
             };
@@ -211,9 +216,9 @@ impl RackMgs {
                 "fetched the rack's ignition state";
                 "mgs_addr" => %mgs.addr,
             );
-            let to_identify = SledExpungeCubbiesToIdentify::new(&ignition);
+            let to_scan = SledExpungeCubbiesToScan::new(&ignition);
             return self
-                .identify_cubbies(log, mgs, failed_attempts, to_identify)
+                .identify_cubbies(log, mgs, failed_attempts, to_scan)
                 .await;
         }
         RackCubbyScan::IgnitionUnavailable { failed_attempts }
@@ -225,21 +230,21 @@ impl RackMgs {
         log: &Logger,
         listing_mgs: &GatewayClient,
         prior_failures: IdOrdMap<SledExpungeMgsFailure>,
-        to_identify: SledExpungeCubbiesToIdentify,
+        to_scan: SledExpungeCubbiesToScan,
     ) -> RackCubbyScan {
         // We scan all cubbies in parallel since there are at most 32 cubbies in
         // a rack.
         let identified = join_all(
-            to_identify
+            to_scan
                 .slots_to_read()
                 .iter()
                 .map(|slot| self.identify_cubby(log, listing_mgs, *slot)),
         )
         .await;
-        let mut identities = to_identify.into_unidentifiable();
+        let mut identities = to_scan.into_unidentifiable();
         for entry in identified {
             identities.insert_unique(entry).expect(
-                "SledExpungeCubbiesToIdentify puts each cubby in one of its \
+                "SledExpungeCubbiesToScan puts each cubby in one of its \
                  two sets",
             );
         }
@@ -287,7 +292,7 @@ impl RackMgs {
                             mgs: mgs.addr,
                             reason,
                         })
-                        .expect("GatewaysByRack holds each MGS address once");
+                        .expect("GatewaysByRack is keyed by MGS address");
                 }
             }
         }

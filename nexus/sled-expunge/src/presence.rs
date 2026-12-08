@@ -20,17 +20,18 @@ use sled_hardware_types::BaseboardId;
 use std::collections::BTreeSet;
 use std::net::SocketAddrV6;
 
-/// The sled cubbies whose baseboard must be identified for us to positively
-/// ascertain that a sled is not running in the rack.
+/// The sled cubbies a scan must account for, either by reading their baseboard
+/// or by counting them as unidentified, for us to ascertain that a sled is not
+/// running in the rack.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SledExpungeCubbiesToIdentify {
-    /// The cubbies to identify.
+pub struct SledExpungeCubbiesToScan {
+    /// The cubbies to read.
     slots_to_read: BTreeSet<u16>,
     /// The cubbies that cannot be identified.
     unidentifiable: IdOrdMap<SledCubbyIdentityEntry>,
 }
 
-impl SledExpungeCubbiesToIdentify {
+impl SledExpungeCubbiesToScan {
     pub fn new(ignition: &IdOrdMap<SpIgnitionInfo>) -> Self {
         let mut slots_to_read = BTreeSet::new();
         let mut unidentifiable = IdOrdMap::new();
@@ -142,15 +143,15 @@ pub enum SledExpungeScanPresence {
 impl SledExpungeScanPresence {
     /// Decides where the sled with baseboard `target` is.
     ///
-    /// The rules are:
+    /// The conditions are:
     ///
     /// * If a cubby contains our baseboard, the sled is in that cubby. (This is
     ///   true even if other cubbies are unidentified, because a baseboard can
     ///   only be in one cubby.)
     /// * Otherwise, if any cubby is unidentified, the sled could be in it, so
     ///   the result is `Unidentified`.
-    /// * The sled is `Absent` only if every cubby the scan had to identify holds
-    ///   some other baseboard.
+    /// * The sled is `Absent` only if every sled cubby that Ignition shows as
+    ///   powered on contains some other baseboard.
     pub fn for_scan(
         target: &BaseboardId,
         mgs: SocketAddrV6,
@@ -217,7 +218,7 @@ mod tests {
     use nexus_types::sled_expunge::CubbyUnidentifiedReason;
     use std::net::Ipv6Addr;
 
-    // --- Cubbies to identify ---
+    // --- Cubbies to scan ---
 
     fn ignition_present(id: SpIgnitionSystemType, power: bool) -> SpIgnition {
         SpIgnition::Present {
@@ -233,7 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn test_sled_expunge_cubbies_to_identify_new() {
+    fn test_sled_expunge_cubbies_to_scan_new() {
         let ignition_sled = |slot, details| SpIgnitionInfo {
             id: SpIdentifier { typ: SpType::Sled, slot },
             details,
@@ -259,8 +260,8 @@ mod tests {
             },
         };
         assert_eq!(
-            SledExpungeCubbiesToIdentify::new(&list),
-            SledExpungeCubbiesToIdentify {
+            SledExpungeCubbiesToScan::new(&list),
+            SledExpungeCubbiesToScan {
                 slots_to_read: BTreeSet::from([2, 3]),
                 unidentifiable: id_ord_map! {
                     SledCubbyIdentityEntry {
@@ -293,8 +294,8 @@ mod tests {
             },
         );
         assert_eq!(
-            SledExpungeCubbiesToIdentify::new(&IdOrdMap::new()),
-            SledExpungeCubbiesToIdentify {
+            SledExpungeCubbiesToScan::new(&IdOrdMap::new()),
+            SledExpungeCubbiesToScan {
                 slots_to_read: BTreeSet::new(),
                 unidentifiable: IdOrdMap::new(),
             },

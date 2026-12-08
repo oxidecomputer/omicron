@@ -15,18 +15,21 @@ use nexus_types::sled_expunge::SledExpungeRecordedCubby;
 use nexus_types::sled_expunge::SledExpungeSpSlotSource;
 use sled_hardware_types::BaseboardId;
 
-/// The sled expunge state machine decision after trying to power off the sled
-/// in its recorded cubby.
+/// What to do with the result of trying to power off the sled in its
+/// recorded cubby.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum PowerOffStepDecision {
-    /// Attempt to power off the sled in its recorded cubby.
-    ApplyAttempt(PowerOffAttemptDecision),
-    /// Perform a rack-wide check to look for the baseboard.
+pub enum PowerOffRecordedCubbyDecision {
+    /// Some MGS saw our baseboard in the recorded cubby, so advance if the sled
+    /// was powered down or already off, or wait if it wasn't.
+    AdvanceOrWait(PowerOffAttemptDecision),
+    /// No MGS saw our baseboard in the recorded cubby, so the sled may have
+    /// been moved. Look for it with a rack-wide check.
     CheckRack(SledExpungeRackCheckReason),
 }
 
-impl PowerOffStepDecision {
-    /// Decides what to do based on the provided inputs.
+impl PowerOffRecordedCubbyDecision {
+    /// Decides what to do with the result of the attempt at the recorded
+    /// cubby.
     pub fn for_outcome(
         cubby: SledExpungeRecordedCubby,
         outcome: PowerOffAtSlotOutcome,
@@ -35,7 +38,7 @@ impl PowerOffStepDecision {
             SledExpungeCubbyProvenance::Recorded { source: cubby.source };
         let failed_attempts = match outcome {
             PowerOffAtSlotOutcome::PoweredDown(_) => {
-                return Self::ApplyAttempt(
+                return Self::AdvanceOrWait(
                     PowerOffAttemptDecision::for_outcome(
                         cubby, provenance, outcome,
                     ),
@@ -49,9 +52,9 @@ impl PowerOffStepDecision {
             .iter()
             .any(|attempt| attempt.failure.verified_target_baseboard())
         {
-            // We positively know that the cubby has the baseboard we're trying
-            // to power off, but that failed.
-            Self::ApplyAttempt(PowerOffAttemptDecision::for_outcome(
+            // We know that the cubby has the baseboard we're trying to power
+            // off, but that failed.
+            Self::AdvanceOrWait(PowerOffAttemptDecision::for_outcome(
                 cubby,
                 provenance,
                 PowerOffAtSlotOutcome::NotPoweredOff { failed_attempts },
@@ -72,11 +75,11 @@ impl PowerOffStepDecision {
 /// The sled expunge state machine decision after trying to power off the sled
 /// in its cubby (which can be recorded, or found after a rack-wide scan).
 ///
-/// The difference between [`PowerOffStepDecision`] and this is that the former
-/// also encapsulates the idea that a sled might not be in the recorded cubby.
-/// Or, in other words, a [`PowerOffStepDecision`] can lead to either this
-/// directly (if it is found in the recorded cubby), or this after a rack-wide
-/// scan.
+/// The difference between [`PowerOffRecordedCubbyDecision`] and this is that
+/// the former also encapsulates the idea that a sled might not be in the
+/// recorded cubby. Or, in other words, a [`PowerOffRecordedCubbyDecision`] can
+/// lead to either this directly (if it is found in the recorded cubby), or this
+/// after a rack-wide scan.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PowerOffAttemptDecision {
     /// Advance the state machine to the next state.
@@ -118,8 +121,8 @@ pub enum RackCheckDecision {
     /// Advance the state machine to the `expunging` state without conducting a
     /// power-off.
     ///
-    /// This is returned when we positively know the sled isn't running in any
-    /// cubby in the rack.
+    /// This is returned when we know the sled isn't running in any cubby in the
+    /// rack.
     Advance {
         check_reason: SledExpungeRackCheckReason,
         absence: SledExpungeRackAbsence,
@@ -199,8 +202,10 @@ impl RackCheckDecision {
                             power,
                         }
                     } else {
-                        // The sled moved to another cubby, so record that cubby
-                        // and power the sled off there.
+                        // The operator moved the sled to another cubby. If the
+                        // move happened before removal from TQ, we still need
+                        // to power the sled off. Record that cubby and power
+                        // the sled off there.
                         RackCheckDecision::RecordCubbyAndPowerOff {
                             cubby: SledExpungeRecordedCubby {
                                 slot,
@@ -276,16 +281,16 @@ mod tests {
     const RECORDED_PROVENANCE: SledExpungeCubbyProvenance =
         SledExpungeCubbyProvenance::Recorded { source: SOURCE };
 
-    // --- Power-off step ---
+    // --- Power-off at the recorded cubby ---
 
-    struct PowerOffStepCase {
+    struct PowerOffRecordedCubbyCase {
         description: &'static str,
         outcome: PowerOffAtSlotOutcome,
-        expected: PowerOffStepDecision,
+        expected: PowerOffRecordedCubbyDecision,
     }
 
     #[test]
-    fn test_power_off_step_decision_for_outcome() {
+    fn test_power_off_recorded_cubby_decision_for_outcome() {
         let success = MgsPowerOffSuccess {
             mgs: MGS0,
             kind: MgsPowerOffSuccessKind::PoweredOff,
@@ -329,11 +334,11 @@ mod tests {
             },
         };
         let cases = [
-            PowerOffStepCase {
+            PowerOffRecordedCubbyCase {
                 description: "a sled powered down in its recorded cubby \
                               advances",
                 outcome: PowerOffAtSlotOutcome::PoweredDown(success.clone()),
-                expected: PowerOffStepDecision::ApplyAttempt(
+                expected: PowerOffRecordedCubbyDecision::AdvanceOrWait(
                     PowerOffAttemptDecision::Advance {
                         cubby: RECORDED,
                         provenance: RECORDED_PROVENANCE,
@@ -341,13 +346,13 @@ mod tests {
                     },
                 ),
             },
-            PowerOffStepCase {
+            PowerOffRecordedCubbyCase {
                 description: "a sled read in its recorded cubby but not \
                               powered off waits there",
                 outcome: PowerOffAtSlotOutcome::NotPoweredOff {
                     failed_attempts: unreachable_and_power_off_failed.clone(),
                 },
-                expected: PowerOffStepDecision::ApplyAttempt(
+                expected: PowerOffRecordedCubbyDecision::AdvanceOrWait(
                     PowerOffAttemptDecision::Wait(
                         SledExpungePowerOffWait::NotPoweredOff {
                             slot: RECORDED_SLOT,
@@ -357,13 +362,13 @@ mod tests {
                     ),
                 ),
             },
-            PowerOffStepCase {
+            PowerOffRecordedCubbyCase {
                 description: "another baseboard in the recorded cubby checks \
                               the rack",
                 outcome: PowerOffAtSlotOutcome::NotPoweredOff {
                     failed_attempts: unreachable_and_other_baseboard.clone(),
                 },
-                expected: PowerOffStepDecision::CheckRack(
+                expected: PowerOffRecordedCubbyDecision::CheckRack(
                     SledExpungeRackCheckReason::NotSeenInRecordedCubby {
                         slot: RECORDED_SLOT,
                         source: SOURCE,
@@ -373,9 +378,11 @@ mod tests {
             },
         ];
 
-        for PowerOffStepCase { description, outcome, expected } in cases {
+        for PowerOffRecordedCubbyCase { description, outcome, expected } in
+            cases
+        {
             assert_eq!(
-                PowerOffStepDecision::for_outcome(RECORDED, outcome),
+                PowerOffRecordedCubbyDecision::for_outcome(RECORDED, outcome),
                 expected,
                 "{description}",
             );

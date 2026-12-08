@@ -26,7 +26,7 @@ use nexus_networking::UnknownGateway;
 use nexus_sled_expunge::InvariantViolationReason;
 use nexus_sled_expunge::NeedsAttention;
 use nexus_sled_expunge::PowerOffAttemptDecision;
-use nexus_sled_expunge::PowerOffStepDecision;
+use nexus_sled_expunge::PowerOffRecordedCubbyDecision;
 use nexus_sled_expunge::RackCheckDecision;
 use nexus_sled_expunge::RackCubbyScan;
 use nexus_sled_expunge::SledExpungeScanPresence;
@@ -590,8 +590,8 @@ impl SledExpunge {
         progress.operation = SledExpungeTaskOperation::SendingPowerOff;
         let outcome =
             rack_mgs.power_off_sled_at_slot(log, target, cubby.slot).await;
-        match PowerOffStepDecision::for_outcome(cubby, outcome) {
-            PowerOffStepDecision::ApplyAttempt(decision) => {
+        match PowerOffRecordedCubbyDecision::for_outcome(cubby, outcome) {
+            PowerOffRecordedCubbyDecision::AdvanceOrWait(decision) => {
                 // The attempt at the recorded cubby settled things, so the
                 // request advances or waits as per the decision made.
                 self.apply_power_off_attempt(
@@ -599,7 +599,7 @@ impl SledExpunge {
                 )
                 .await
             }
-            PowerOffStepDecision::CheckRack(check_reason) => {
+            PowerOffRecordedCubbyDecision::CheckRack(check_reason) => {
                 // We don't know where the baseboard is, so we have to do a
                 // rack-wide scan.
                 info!(
@@ -668,8 +668,8 @@ impl SledExpunge {
         let decision = RackCheckDecision::for_check(check_reason, presence);
         match decision {
             RackCheckDecision::Advance { check_reason, absence } => {
-                // We've positively determined that the sled isn't running. The
-                // request can move on to `expunging`.
+                // We've determined that the sled isn't running. The request can
+                // move on to `expunging`.
                 info!(
                     log,
                     "sled not found powered on in any sled cubby, advancing \
