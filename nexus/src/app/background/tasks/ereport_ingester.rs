@@ -189,17 +189,18 @@ impl SpEreportIngester {
         let sps = {
             let mut gateways = mgs_clients.iter();
             loop {
-                let Some(GatewayClient { addr, client }) = gateways.next()
-                else {
+                let Some(mgs) = gateways.next() else {
                     const MSG: &str = "no MGS successfully returned SP ID list";
                     error!(opctx.log, "{MSG}"; "rack_id" => %rack_id);
                     status.errors.push(format!("rack {rack_id}: {MSG}"));
                     return;
                 };
-                match client.ignition_list().await {
-                    Ok(ids) => break ids.into_inner(),
+                match mgs.ignition_list().await {
+                    Ok(ids) => break ids,
                     Err(err) => {
                         const MSG: &str = "failed to list SP IDs from MGS";
+                        let addr = mgs.addr;
+                        let err = InlineErrorChain::new(&err);
                         warn!(
                             opctx.log,
                             "{MSG}";
