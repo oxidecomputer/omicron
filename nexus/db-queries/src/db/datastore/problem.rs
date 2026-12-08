@@ -15,29 +15,30 @@
 //! they are created and deleted, and when they become visible in the external
 //! API.
 //!
-//! First, of course, each problem has a record in the `problem` table, with the
+//! First, of course, each problem has a record in the [`problem`] table, with the
 //! problem's UUID as its primary key. These records are created by FM
 //! rendezvous when the problem is first requested by the sitrep, and exist as
 //! long as the problem exists.
 //!
 //! The actual state of the problem, however, is represented by a record in the
-//! `problem_revision` table. Changes to the problem (i.e. updating its
+//! [`problem_revision`] table. Changes to the problem (i.e. updating its
 //! description or action required texts, and so on) are represented not by
-//! mutating fields on the `problem` record, but by creating new
-//! `problem_revision` records. This is done so that the full revision history
+//! mutating fields on the [`problem`] record, but by creating new
+//! [`problem_revision`] records. This is done so that the full revision history
 //! of the problem and its changes over time are preserved for later export. The
-//! primary key for the revision table is the tuple of `(problem_id,
-//! revision_number)`, where the `revision_number` is an integer that's
-//! incremented each time a new revision is created. The `problem` record has a
-//! `current_revision` field that stores the latest revision number.
+//! primary key for the revision table is the tuple of `(problem_id, revision)`,
+//! where the `revision` is an integer that's incremented each time a new
+//! revision is created. The [`problem`] record has a `current_revision` field
+//! that stores the revision number of the most recent reveision of that problem
+//! that has been fully created in the database.
 //!
 //! When an external API caller views a problem, the
 //! [`DataStore::problem_fetch_current_revision`] function returns its state *as
 //! of the revision referenced by its `current_revision`* field. Note that,
 //! importantly, this is *not* necessarily the highest revision number in the
-//! `problem_revision` table for that problem's ID. New revisions are inserted
+//! [`problem_revision`] table for that problem's ID. New revisions are inserted
 //! by [`DataStore::problem_revision_insert`] during FM rendezvous. This
-//! operation does *not* change the value of the `problem` record's
+//! operation does *not* change the value of the [`problem`] record's
 //! `current_revision` field. Instead, a subsequent call to
 //! [`DataStore::problem_set_current_revision`] makes a revision the current
 //! one, *provided that it exists and the problem has not already advanced to a
@@ -48,12 +49,14 @@
 //! entries for alerts and support bundles attached to a problem, and entries in
 //! the problem's impact list. Such records are all also tagged with the
 //! revision number at which they were created, and are considered logically
-//! part of that revision. These child recordsdiffer from other datastore
-//! "collections" because these records are all logically considered *part* of
-//! the problem API resource, rather than independent API resources attached to
-//! it. While child resources attached to other API collections *prevent* the
-//! collection from being deleted, child records attached to a problem are
-//! *owned* by the problem and are therefore deleted along with it.
+//! part of that revision: the revision is not considered fully inserted until
+//! all records requested by the sitrep with that revision number have been
+//! inserted. These child records differ from other datastore "collections"
+//! because these records are all logically considered *part* of the problem API
+//! resource, rather than independent API resources attached to it. While child
+//! resources attached to other API collections *prevent* the collection from
+//! being deleted, child records attached to a problem are *owned* by the
+//! problem and are therefore deleted along with it.
 //!
 //! Finally, note that the problem's state (whether it is `active` or
 //! `resolved`) is determined by its current revision. Once a problem has had a
@@ -66,7 +69,7 @@
 //! which is operating on an out-of-date sitrep does not re-create the problem.
 //!
 //! Taking all of this into consideration, along with the knowledge that problem
-//! records are only performed in FM rendezvous, we can piece together the
+//! records are only inserted in FM rendezvous, we can piece together the
 //! constraints on the various queries that insert these records. In particular:
 //!
 //! - Inserting a revision may create multiple records (the revision itself, plus
@@ -81,6 +84,9 @@
 //!   inserted.
 //! - However, for the same reason, inserting these records *does* need to be
 //!   idempotent, because multiple rendezvous tasks will attempt to create them.
+//! - Rendezvous tasks always attempt to insert revision records in order by
+//!   revision number, which means earlier revisions are created before later
+//!   ones.
 //! - The creation of child records must be conditional on the problem still
 //!   existing, to prevent a rendezvous task executing an old sitrep from
 //!   re-creating records associated with a resolved problem that has been
@@ -88,27 +94,32 @@
 //!   API, they would be leaked forever without some mechanism to
 //!   garbage-collect them. Making their insertion conditional on the problem's
 //!   existence avoids needing a separate GC mechanism.
-//! - A caller who wishes to delete a problem, however, cannot race with the
-//!   creation of child records. This is because the problem can only be deleted
-//!   once its current revision marks it as `resolved`, and that revision will
-//!   not be made the current one until all its child records have been
-//!   inserted. This property must be upheld by the fault management rendezvous
-//!   task.
+//! - A caller who wishes to delete a problem, however, does not need to worry
+//!   about racing with the concurrent creation of child records. This is
+//!   because the problem can only be deleted once its current revision marks it
+//!   as `resolved`, and that revision will not be made the current one until
+//!   all its child records have been inserted. This property must be upheld by
+//!   the fault management rendezvous task.
 //!
-//! Therefore, rather than using the `CollectionInsert` mechanism, this module
+//! Therefore, rather than using the [`collection_insert`] mechanism, this module
 //! provides its own [`InsertProblemChild`] combinator. This combinator performs
 //! a CTE that checks that the problem record still exists when inserting a
 //! child record, but does not increment an `rcgen` generation counter on the
-//! problem itself like `CollectionInsert` does.
+//! problem itself like [`collection_insert`] does.
 //!
 //! Code that deletes problems must ensure that the `problem` record is deleted
 //! either before, or in the same transaction as, the child records owned by
-//! that problem. Because the `InsertProblemChild` CTE reads the problem record
-//! before inserting the child record(s), it is ordered correctly relative to
-//! anything that writes to (or deletes) that record. If child records were
-//! deleted before deleting the problem itself, a race where an attempt to
-//! re-create those records occurs before the problem record is deleted could
-//! re-create the records, which would be leaked permanently. So don't do that.
+//! that problem. Because the [`InsertProblemChild`] CTE reads the problem
+//! record before inserting the child record(s), it is ordered correctly
+//! relative to anything that writes to (or deletes) that record. If child
+//! records were deleted before deleting the problem itself, a race where an
+//! attempt to re-create those records occurs before the problem record is
+//! deleted could re-create the records, which would be leaked permanently. So
+//! don't do that.
+//!
+//! [`problem`]: crate::db::model::Problem
+//! [`problem_revision`]: crate::db::model::ProblemRevision
+//! [`collection_insert`]: crate::db::collection_insert
 //
 // TODO(eliza): when we actually implement the delete query, remember it should
 // be the one transaction involved in all of this, due to the above requirement.
@@ -673,7 +684,7 @@ where
     I: QueryFragment<Pg>,
 {
     fn walk_ast<'b>(&'b self, mut out: AstPass<'_, 'b, Pg>) -> QueryResult<()> {
-        // Note that `MATERIALIZED` is required here to avoide CRDB optimizing
+        // Note that `MATERIALIZED` is required here to avoid CRDB optimizing
         // out the `SELECT`, since the inserted rows don't actually use anything
         // returned by the `SELECT`.
         out.push_sql("WITH problem_exists AS MATERIALIZED (SELECT ");
