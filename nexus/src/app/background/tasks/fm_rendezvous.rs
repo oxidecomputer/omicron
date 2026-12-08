@@ -3860,11 +3860,13 @@ mod tests {
         logctx.cleanup_successful();
     }
 
-    /// Tests the behavior of problem rendezvous when encountering revision child records
+    /// Tests the behavior of problem rendezvous when encountering revision
+    /// child records (i.e. alert/support bundle attachments) that reference
+    /// revisions that don't exist.
     #[tokio::test]
-    async fn test_problem_links_to_missing_revisions() {
+    async fn test_problem_records_for_missing_revisions() {
         let logctx =
-            dev::test_setup_log("test_problem_links_to_missing_revisions");
+            dev::test_setup_log("test_problem_records_for_missing_revisions");
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
         let (mut task, sitrep_tx, _activators) = problem_task(datastore);
