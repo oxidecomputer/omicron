@@ -689,9 +689,11 @@ where
 mod test {
     use super::*;
     use crate::db::datastore::test_utils::problem::create_with_revisions;
+    use crate::db::datastore::test_utils::problem::hard_delete;
     use crate::db::datastore::test_utils::problem::insert_current_sitrep;
     use crate::db::datastore::test_utils::problem::make_revision;
     use crate::db::datastore::test_utils::problem::rev;
+    use crate::db::datastore::test_utils::problem::soft_delete;
     use crate::db::pub_test_utils::TestDatabase;
     use crate::db::raw_query_builder::expectorate_query_contents;
     use assert_matches::assert_matches;
@@ -1223,12 +1225,7 @@ mod test {
         // new revision may be inserted.
         let (soft_deleted, revisions) =
             create_with_revisions(opctx, datastore, 1).await;
-        diesel::update(problem_dsl::problem)
-            .filter(problem_dsl::id.eq(soft_deleted.id().into_untyped_uuid()))
-            .set(problem_dsl::time_deleted.eq(Utc::now()))
-            .execute_async(&*conn)
-            .await
-            .expect("soft-deleting the problem should succeed");
+        soft_delete(datastore, &soft_deleted).await;
         let err = datastore
             .problem_revision_insert(
                 opctx,
@@ -1259,11 +1256,7 @@ mod test {
         // A hard-deleted problem.
         let (hard_deleted, _) =
             create_with_revisions(opctx, datastore, 0).await;
-        diesel::delete(problem_dsl::problem)
-            .filter(problem_dsl::id.eq(hard_deleted.id().into_untyped_uuid()))
-            .execute_async(&*conn)
-            .await
-            .expect("hard-deleting the problem should succeed");
+        hard_delete(datastore, &hard_deleted).await;
         let err = datastore
             .problem_revision_insert(
                 opctx,

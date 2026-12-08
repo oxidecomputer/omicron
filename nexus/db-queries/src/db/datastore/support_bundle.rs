@@ -564,7 +564,7 @@ impl DataStore {
 
     /// Returns the query run by [`Self::problem_attach_support_bundles`],
     /// which inserts `records` if and only if the problem exists and has not
-    /// been soft-deleted. See [`ProblemGuardedInsert`] for details.
+    /// been soft-deleted. See [`InsertProblemChild`] for details.
     ///
     /// Every record in `records` must be for `authz_problem`, which
     /// `problem_attach_support_bundles` ensures by construction.
