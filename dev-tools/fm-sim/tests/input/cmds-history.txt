@@ -1,15 +1,22 @@
-# A new session has one state, the root.
+# A new session has one state, the root, and one operation.
 state log
+op log
+
+# There is nothing to undo or redo yet.
+op undo
+op redo
 
 # Each command that changes the simulation adds a state.
 time advance 1m
 time advance 2m
 state log
+op log
 
 # A command that only reads adds nothing, and neither does one that fails.
 time show
 time advance 1000000years
 state log
+op log
 
 # `state switch` makes an earlier state current again. The next change then
 # grows a branch beside the old one.
@@ -17,12 +24,58 @@ state switch 1
 time show
 time advance 5m
 state log
+op log
 
 # Every state stays reachable.
 state switch 2
 time show
 state log
 
-# States that don't exist.
+# Undo goes back to the state before the latest operation.
+op undo
+time show
+
+# Repeated undos walk back through the log, and stop at the first operation.
+op undo
+op undo
+op undo
+op undo
+op undo
+time show
+
+# Redo retraces the undos, and stops when there are none left.
+op redo
+op redo
+op redo
+op redo
+op redo
+op redo
+time show
+op log
+
+# A change after an undo builds on the state the undo returned to.
+op undo
+time advance 10m
+state log
+
+# Restore returns to where things stood after any earlier operation.
+op restore 4
+time show
+state log
+
+# A restore can be undone like any other operation, and the undo redone.
+op undo
+time show
+op redo
+op undo
+op redo
+time show
+
+# Switching to the state that is already current is an operation too.
+state switch 3
+op log
+
+# States and operations that don't exist.
 state switch 9
+op restore 99
 state switch latest
