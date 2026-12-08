@@ -755,7 +755,7 @@ impl FmRendezvous {
                 }
             }
 
-            Self::report_links_to_missing_revisions(
+            Self::report_records_for_missing_revisions(
                 &opctx,
                 problem,
                 &mut problem_status,
@@ -1076,7 +1076,7 @@ impl FmRendezvous {
     /// Reports any alert or support bundle links in `problem` that are
     /// associated with revisions not requested in the current sitrep. Any such
     /// links will not be created.
-    fn report_links_to_missing_revisions(
+    fn report_records_for_missing_revisions(
         opctx: &OpContext,
         problem: &SitrepProblem,
         status: &mut ProblemStatus,
@@ -1110,7 +1110,7 @@ impl FmRendezvous {
                  at revision {revision}, but no such revision is requested in \
                  the sitrep"
             ));
-            status.links_to_missing_revisions += 1;
+            status.records_for_missing_revisions += 1;
         }
     }
 
@@ -3205,7 +3205,7 @@ mod tests {
                     revisions_made_current: 1,
                     alert_links_created: 1,
                     support_bundle_links_created: 1,
-                    links_to_missing_revisions: 0,
+                    records_for_missing_revisions: 0,
                     published: true,
                 }]
                 .into_iter()
@@ -3260,7 +3260,7 @@ mod tests {
                     revisions_made_current: 1,
                     alert_links_created: 0,
                     support_bundle_links_created: 0,
-                    links_to_missing_revisions: 0,
+                    records_for_missing_revisions: 0,
                     published: true,
                 }]
                 .into_iter()
@@ -3496,7 +3496,7 @@ mod tests {
                     revisions_made_current: 0,
                     alert_links_created: 0,
                     support_bundle_links_created: 0,
-                    links_to_missing_revisions: 0,
+                    records_for_missing_revisions: 0,
                     published: false,
                 }]
                 .into_iter()
@@ -3628,7 +3628,7 @@ mod tests {
                     revisions_made_current: 0,
                     alert_links_created: 0,
                     support_bundle_links_created: 0,
-                    links_to_missing_revisions: 0,
+                    records_for_missing_revisions: 0,
                     published: true,
                 }]
                 .into_iter()
@@ -3736,7 +3736,7 @@ mod tests {
                 revisions_made_current: 3,
                 alert_links_created: 2,
                 support_bundle_links_created: 1,
-                links_to_missing_revisions: 0,
+                records_for_missing_revisions: 0,
                 published: true,
             }),
         );
@@ -3915,7 +3915,7 @@ mod tests {
                 revisions_made_current: 2,
                 alert_links_created: 1,
                 support_bundle_links_created: 0,
-                links_to_missing_revisions: 2,
+                records_for_missing_revisions: 2,
                 published: true,
             }),
         );
