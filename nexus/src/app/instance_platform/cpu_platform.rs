@@ -1257,7 +1257,6 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     // A Zen 5 L3 is 16-way associative. Leaf 8000_0006's value says to look
     // here, rather than us having to make the two match.
     const VM_L3_NUM_WAYS: u32 = 16;
-    const CACHE_LINE_SIZE: u32 = 64;
     // Limiting by VCPU_PER_CCD is unfortunate, and not without issue, but
     // hopefully less troublesome than Turin V2. The theory comment above gets
     // into why.
