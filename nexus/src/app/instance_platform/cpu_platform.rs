@@ -1057,8 +1057,9 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         .set_extended_feature_identification_2(Some(ext_features_2))
         .expect("can set leaf 8000_0021h");
 
+    //
     // Set up extended cache hierarchy info (leaf 8000_001Dh)
-    let mut levels = Vec::new();
+    //
 
     // The following enums and builders are as defined in the APM under
     // > Function 8000_001Dh—Cache Topology Information
@@ -1075,7 +1076,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         L3 = 0b011,
     }
 
-    #[allow(dead_code, reason = "included for completeness")]
+    #[expect(dead_code, reason = "included for completeness")]
     enum CacheType {
         Null = 0x00,
         Data = 0x01,
@@ -1214,8 +1215,9 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         }
         .encode(),
         ecx: CachePropertiesEcx {
-            // In accordance with the cache size above:
-            // 64 * 16 * 0x400 == 1024KiB (aka 0x400 KiB) of L2.
+            // The product of this value, `cache_num_ways`, and
+            // `cache_line_size` must match `set_l2cache_size` in `turin_v2`:
+            // 0x40 * 0x10 * 0x400 == 0x100000 == 1024KiB (aka 0x400 KiB) of L2.
             cache_num_sets: 0x400,
         }
         .encode(),
@@ -1528,8 +1530,9 @@ mod test {
         dump_to_cpuid_entries, milan_rfd314, turin_v1, turin_v2, turin_v3,
     };
     use raw_cpuid::{
-        CpuId, CpuIdReader, CpuIdResult, CpuIdWriter, L1CacheTlbInfo,
-        L2And3CacheTlbInfo, Tlb1gbPageInfo,
+        CacheParametersIter, CacheType, CpuId, CpuIdDump, CpuIdReader,
+        CpuIdResult, CpuIdWriter, L1CacheTlbInfo, L2And3CacheTlbInfo,
+        Tlb1gbPageInfo,
     };
     use sled_agent_client::types::CpuidEntry;
 
@@ -1783,6 +1786,134 @@ mod test {
         cpuid_leaf!(0x80000021, 0x411DCC47, 0x00000000, 0x00000000, 0x00000000),
     ];
 
+    #[derive(PartialEq, Debug)]
+    struct CacheInfo {
+        l1i_size_bytes: Option<usize>,
+        l1d_size_bytes: Option<usize>,
+        l2_size_bytes: Option<usize>,
+        l3_size_bytes: Option<usize>,
+    }
+
+    fn read_ext5_ext6_cache_info(
+        reader: &CpuId<CpuIdDump>,
+    ) -> Option<CacheInfo> {
+        let Some(l1_cache_params) = reader.get_l1_cache_and_tlb_info() else {
+            return None;
+        };
+
+        let l2_l3_cache_params = reader
+            .get_l2_l3_cache_and_tlb_info()
+            .expect("leaf 8000_0006h is defined if 8000_0005h is");
+
+        Some(CacheInfo {
+            l1i_size_bytes: Some(
+                usize::from(l1_cache_params.icache_size()) * 1024,
+            ),
+            l1d_size_bytes: Some(
+                usize::from(l1_cache_params.dcache_size()) * 1024,
+            ),
+            l2_size_bytes: Some(
+                usize::from(l2_l3_cache_params.l2cache_size()) * 1024,
+            ),
+            l3_size_bytes: Some(
+                usize::from(l2_l3_cache_params.l3cache_size()) * 512 * 1024,
+            ),
+        })
+    }
+
+    fn read_ext1d_cache_info(reader: &CpuId<CpuIdDump>) -> Option<CacheInfo> {
+        let Some(ext1d_info) = reader.get_cache_parameters() else {
+            return None;
+        };
+
+        #[derive(Debug)]
+        struct CacheIdent {
+            ty: CacheType,
+            level: u8,
+        }
+        fn ext1d_cache_size(
+            cache_leaves: CacheParametersIter<CpuIdDump>,
+            ident: CacheIdent,
+        ) -> Option<usize> {
+            let selected = cache_leaves
+                .filter(|subleaf| {
+                    subleaf.cache_type() == ident.ty
+                        && subleaf.level() == ident.level
+                })
+                .collect::<Vec<_>>();
+
+            let params = match selected.as_slice() {
+                &[] => {
+                    // No leaves matching `ident`.
+                    return None;
+                }
+                &[subleaf] => {
+                    // Exactly one leaf matching `ident`, we can proceed.
+                    subleaf
+                }
+                other => {
+                    // >1 leaf matching `ident`. Bogus leaves?
+                    panic!(
+                        "There should only be one cache parameters leaf \
+                        per cache type. Found {} leaves for {:?}",
+                        other.len(),
+                        ident
+                    );
+                }
+            };
+
+            Some(
+                params.coherency_line_size()
+                    * params.associativity()
+                    * params.sets()
+                    * params.physical_line_partitions(),
+            )
+        }
+
+        let l1i_size_bytes = ext1d_cache_size(
+            ext1d_info.clone(),
+            CacheIdent { ty: CacheType::Instruction, level: 1 },
+        );
+
+        let l1d_size_bytes = ext1d_cache_size(
+            ext1d_info.clone(),
+            CacheIdent { ty: CacheType::Data, level: 1 },
+        );
+
+        let l2_size_bytes = ext1d_cache_size(
+            ext1d_info.clone(),
+            CacheIdent { ty: CacheType::Unified, level: 2 },
+        );
+
+        let l3_size_bytes = ext1d_cache_size(
+            ext1d_info.clone(),
+            CacheIdent { ty: CacheType::Unified, level: 3 },
+        );
+
+        Some(CacheInfo {
+            l1i_size_bytes,
+            l1d_size_bytes,
+            l2_size_bytes,
+            l3_size_bytes,
+        })
+    }
+
+    // For CPUID leaves that indicate cache layout, check that they all report
+    // the same cache layout.
+    //
+    // Note this is not used to test `milan_rfd314` because its cache
+    // descriptions are not consistent.
+    fn check_caches_consistent(reader: &CpuId<CpuIdDump>) {
+        let ext5_ext6_cache_info = read_ext5_ext6_cache_info(&reader);
+        let ext1d_cache_info = read_ext1d_cache_info(&reader);
+
+        if let (Some(ext5_ext6), Some(ext1d)) =
+            (ext5_ext6_cache_info, ext1d_cache_info)
+        {
+            assert_eq!(ext5_ext6, ext1d);
+        }
+    }
+
     // Test that Turin V3 matches the predetermined CPUID leaves written above
     // (e.g. that the collection of builders behind `turin_v3` produce this
     // profile as used for testing and elsewhere).
@@ -1810,11 +1941,26 @@ mod test {
         // building on.
         for i in 0..=u16::MAX {
             let res = turin_v3(i);
-            if i != 0 && i < 4096 {
-                assert!(res.is_ok());
-            } else {
-                assert!(res.is_err());
-            }
+
+            let cpuid = match res {
+                Ok(cpuid) => cpuid,
+                Err(err) => {
+                    if i == 0 || i >= 4096 {
+                        // Expected to not be able to instantiate CPUID for
+                        // these vCPU numbers.
+                        continue;
+                    }
+
+                    panic!(
+                        "should be able to instantiate CPUID \
+                        for {i} vCPUs: {err:?}"
+                    );
+                }
+            };
+
+            let reader = CpuId::with_cpuid_reader(cpuid);
+
+            check_caches_consistent(&reader);
         }
     }
 
