@@ -16,7 +16,6 @@ use nexus_db_queries::db::DataStore;
 use nexus_db_queries::db::datastore::MarkerGcResult;
 use nexus_db_queries::db::datastore::SupportBundleCreateParams;
 use nexus_db_queries::db::datastore::problem::SetCurrentRevisionOutcome;
-use nexus_db_queries::db::model::Problem;
 use nexus_db_queries::db::model::ProblemIdentity;
 use nexus_db_queries::db::model::ProblemRevision;
 use nexus_db_queries::db::sitrep_guard::SitrepGuardedInsertOutcome;
@@ -709,9 +708,9 @@ impl FmRendezvous {
             let problem_id = problem.id;
             let mut problem_status = ProblemStatus::new(problem_id);
 
-            // Ensure that the problem exists, either by creating it, fetching
-            // it, or returning an error if we are operating on an out of date
-            // sitrep.
+            // Attempt to create or fetch the problem, and publish any of its
+            // revisions that aren't already published. On success or failure,
+            // `ensure_problem` records what it did in `problem_status`.
             let ensured = self
                 .ensure_problem(
                     &opctx,
@@ -720,7 +719,9 @@ impl FmRendezvous {
                     &mut problem_status,
                 )
                 .await;
-            let ensured = match ensured {
+            match ensured {
+                Ok(()) => {}
+
                 // The current sitrep in the database has moved past ours. Abort
                 // the rest of this activation! An activation with a newer
                 // sitrep will pick up where we left off.
@@ -733,48 +734,27 @@ impl FmRendezvous {
                             %expected_problem_generation,
                     );
                     result = OpResult::StaleSitrep;
+                    // Since ntohing was created, we needn't record a
                     break;
                 }
-                Ok(x) => Ok(x),
-                Err(EnsureProblemError::Other(e)) => Err(e),
-            };
-            let mut problem_status =
-                status.problems.entry(&problem_id).or_insert(problem_status);
-            let (authz_problem, current_revision) = match ensured {
-                Ok((authz_problem, db_problem)) => {
-                    (authz_problem, db_problem.current_revision())
-                }
-                // The problem has been deleted. That's fine, it can be
-                // considered published, but we have no remaining work to do
-                // here.
-                Err(Error::ObjectNotFound { .. }) => {
-                    slog::debug!(
-                        opctx.log,
-                        "problem has been deleted";
-                        "problem_id" => %problem_id,
-                    );
-                    problem_status.record = ProblemRecord::Deleted;
-                    continue;
-                }
 
-                // Another error occurred. We don't know whether or not this
-                // problem exists, so don't try to update it, but continue to
-                // try other problems.
-                Err(e) => {
+                // Other errors do not indicate that nothing was created ---
+                // and, indeed, we may have created several revisions
+                // successfully! --- so we will still record the problem's
+                // status.
+                Err(EnsureProblemError::Other(e)) => {
                     let error = InlineErrorChain::new(&e);
                     slog::warn!(
                         opctx.log,
                         "failed to ensure requested problem";
                         "problem_id" => %problem_id,
+                        "published" => problem_status.published,
                         &error,
                     );
                     errors.push(format!("problem {problem_id}: {error}"));
-                    continue;
                 }
-            };
+            }
 
-            n_created +=
-                usize::from(problem_status.record == ProblemRecord::Created);
             Self::report_links_to_missing_revisions(
                 &opctx,
                 problem,
@@ -782,69 +762,14 @@ impl FmRendezvous {
                 &mut errors,
             );
 
-            // Okay, now attempt to create the problem's revisions.
-            let revisions_ensured = self
-                .ensure_problem_revisions(
-                    &opctx,
-                    &authz_problem,
-                    problem,
-                    current_revision,
-                    &mut problem_status,
-                )
-                .await;
-            // Determine whether the problem is considered "published" enough
-            // for any alerts attached to it to also be published. A problem is
-            // considered "published" if it is visible in the external API, or
-            // if it *has* been visible in the external API, was resolved, and
-            // has since been deleted by an operator.
-            //
-            // Alerts linked to a problem that has not been published are
-            // skipped, since they could refer to a problem UUID that would 404
-            // when looked up. On the other hand, if the problem was deleted
-            // explicitly, 404ing is the expected behavior.
-            let published = match revisions_ensured {
-                Ok(()) => true,
-
-                // We can treat a deleted problem as published. A problem can't
-                // be deleted until it has been resolved, and we only resolve a
-                // problem by publishing its final revision. Thus, if it's been
-                // deleted, any records we would have needed to create for it
-                // have, by construction, already been created.
-                Err(Error::ObjectNotFound { .. }) => {
-                    slog::debug!(
-                        opctx.log,
-                        "problem has been deleted";
-                        "problem_id" => %problem_id,
-                    );
-                    problem_status.record = ProblemRecord::Deleted;
-                    problem_status.current_revision = None;
-                    true
-                }
-
-                // Some revisions could not be created. However, we may still
-                // have created *some* of them. The problem can be considered
-                // published if it has any revisions.
-                Err(e) => {
-                    let published = problem_status
-                        .current_revision
-                        .is_some_and(|r| r > ProblemRevNum::ZERO);
-
-                    let error = InlineErrorChain::new(&e);
-                    slog::warn!(
-                        opctx.log,
-                        "failed to ensure requested problem's revisions";
-                        "problem_id" => %problem_id,
-                        "published" => published,
-                        &error,
-                    );
-                    errors.push(format!("problem {problem_id}: {error}"));
-                    published
-                }
-            };
-
-            problem_status.published = published;
-            n_published += usize::from(published);
+            n_created +=
+                usize::from(problem_status.record == ProblemRecord::Created);
+            n_published += usize::from(problem_status.published);
             n_revs_made_current += problem_status.revisions_made_current;
+            status
+                .problems
+                .insert_unique(problem_status)
+                .expect("problem IDs in the sitrep are unique");
         }
 
         let n_errors = errors.len();
@@ -886,16 +811,35 @@ impl FmRendezvous {
         OpOutput { details: Arc::new(status), errors, result }
     }
 
-    /// Ensures that a problem requested by the current sitrep exists in the
-    /// datastore, either by creating it or by fetching the existing problem and
-    /// its current revision.
+    /// Ensures that a problem requested by the current sitrep exists, and
+    /// publishes any of its revisions that haven't already been published.
+    ///
+    /// The problem is created if it doesn't exist, as long as the sitrep is not
+    /// stale (i.e., we are sure that the reason it doesn't exist is *not* that
+    /// it was created and then deleted later). If an earlier activationalready
+    /// created the problem, this function fetches it to find out how many of
+    /// its revisions are already published, and then publishes any requested
+    /// revisions that do not yet exist with [`Self::ensure_problem_revisions`].
+    ///
+    /// Whether this succeeds or fails, `status` describes any records that were
+    /// created, including whether the problem is published. If the problem
+    /// turns out to have been deleted at any point, it's marked as deleted, and
+    /// this function returns `Ok`.
+    ///
+    /// # Errors
+    ///
+    /// - [`EnsureProblemError::StaleSitrep`] if the sitrep is out of date. In
+    ///   that case, nothing was done for this problem.
+    /// - [`EnsureProblemError::Other`] if any other error occurred. Some of
+    ///   the problem's revisions may still have been published before the
+    ///   error, and this is indicated by `status`.
     async fn ensure_problem(
         &self,
         opctx: &OpContext,
         problem: &SitrepProblem,
         expected_problem_generation: SitrepProblemGeneration,
         status: &mut ProblemStatus,
-    ) -> Result<(authz::Problem, Problem), EnsureProblemError> {
+    ) -> Result<(), EnsureProblemError> {
         let problem_id = problem.id;
         status.latest_revision = problem.current_revision().number;
 
@@ -908,29 +852,90 @@ impl FmRendezvous {
             )
             .await
             .map_err(|e| e.internal_context("failed to create problem"))?;
-        match outcome {
+        let created = match outcome {
             SitrepGuardedInsertOutcome::Created(created) => {
                 status.record = ProblemRecord::Created;
-                let authz_problem = authz::Problem::new(
-                    authz::FLEET,
-                    problem_id,
-                    LookupType::ById(problem_id.into_untyped_uuid()),
-                );
-                Ok((authz_problem, created))
+                Some(created)
             }
             SitrepGuardedInsertOutcome::AlreadyCreated => {
                 status.record = ProblemRecord::AlreadyCreated;
-                LookupPath::new(opctx, &*self.datastore)
+                None
+            }
+            SitrepGuardedInsertOutcome::StaleSitrep => {
+                return Err(EnsureProblemError::StaleSitrep);
+            }
+        };
+
+        // Okay, the problem itself is either newly-created or already existed.
+        // Now, publish its revisions.
+        //
+        // Every operation in here fails with `ObjectNotFound` if the problem
+        // has been soft-deleted or does not exist, so that's handled in one
+        // place below.
+        let result = async {
+            let (authz_problem, db_problem) = match created {
+                Some(created) => {
+                    let authz_problem = authz::Problem::new(
+                        authz::FLEET,
+                        problem_id,
+                        LookupType::ById(problem_id.into_untyped_uuid()),
+                    );
+                    (authz_problem, created)
+                }
+                None => LookupPath::new(opctx, &*self.datastore)
                     .problem_id(problem_id)
                     .fetch()
                     .await
                     .map_err(|e| {
-                        e.internal_context("fetching problem record").into()
-                    })
+                        e.internal_context("fetching problem record")
+                    })?,
+            };
+            self.ensure_problem_revisions(
+                opctx,
+                &authz_problem,
+                problem,
+                db_problem.current_revision(),
+                status,
+            )
+            .await
+        }
+        .await;
+
+        // Determine whether the problem is considered "published" enough
+        // for any alerts attached to it to also be published. A problem is
+        // considered "published" if it is visible in the external API, or
+        // if it *has* been visible in the external API, was resolved, and
+        // has since been deleted by an operator.
+        //
+        // Alerts linked to a problem that has not been published are
+        // skipped, since they could refer to a problem UUID that would 404
+        // when looked up. On the other hand, if the problem was deleted
+        // explicitly, 404ing is the expected behavior.
+        //
+        // If we failed partway through publishing the problem's revisions, we
+        // may still have published *some* of them, so the problem is visible
+        // if it has any current revision.
+        status.published =
+            status.current_revision.is_some_and(|r| r > ProblemRevNum::ZERO);
+        match result {
+            Ok(()) => Ok(()),
+            // We can treat a deleted problem as published. A problem can't be
+            // deleted until it has been resolved, and we only resolve a
+            // problem by publishing its final revision. Thus, if it's been
+            // deleted, any records we would have needed to create for it have,
+            // by construction, already been created.
+            Err(Error::ObjectNotFound { .. }) => {
+                slog::debug!(
+                    opctx.log,
+                    "problem has been deleted";
+                    "problem_id" => %problem_id,
+                );
+                status.record = ProblemRecord::Deleted;
+                status.current_revision = None;
+                status.published = true;
+                Ok(())
             }
-            SitrepGuardedInsertOutcome::StaleSitrep => {
-                Err(EnsureProblemError::StaleSitrep)
-            }
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -962,6 +967,16 @@ impl FmRendezvous {
     ) -> Result<(), Error> {
         status.current_revision = Some(current_revision);
 
+        // Zero is not a real revision number, and the database will not accept
+        // it. If we didn't check here, we'd silently skip it below, since every
+        // problem's current revision is at least zero.
+        if problem.revisions.contains_key(&ProblemRevNum::ZERO) {
+            return Err(Error::internal_error(
+                "the sitrep contains revision 0, which is not a valid \
+                 revision number",
+            ));
+        }
+
         // TODO(eliza): according to Rain, `IdOrdMap` will eventually gain a way
         // to iterate starting at a given key and returning all elements greater
         // than that key. It would be nice to use that here instead of starting
@@ -971,19 +986,9 @@ impl FmRendezvous {
             .iter()
             .skip_while(|r| r.number <= current_revision);
 
+        let problem_id = problem.id;
         for revision in revisions_to_create {
-            let problem_id = problem.id;
             let number = revision.number;
-
-            // Zero is not a real revision number, and the database will not accept
-            // it. If we didn't check, we'd silently skip it below, since every
-            // problem's current revision is at least zero.
-            if number == ProblemRevNum::ZERO {
-                return Err(Error::internal_error(
-                    "the sitrep contains revision 0, which is not a valid \
-                     revision number",
-                ));
-            }
 
             // Although we have already advanced the iterator to the current
             // revision we saw when we first loaded the problem, we may have
@@ -995,7 +1000,7 @@ impl FmRendezvous {
 
             let record = ProblemRevision::from_sitrep(
                 problem_id,
-                &revision,
+                revision,
                 omicron_common::now_db_precision(),
             );
             let inserted = self
@@ -1007,12 +1012,12 @@ impl FmRendezvous {
                 })?;
             status.revisions_created += usize::from(inserted);
 
-            // Create all alert links that exist at or before this revision.
+            // Create the alert links associated with this revision.
             let alerts_to_attach =
                 problem.alerts.iter().filter(|link| link.revision == number);
             status.alert_links_created += self
                 .datastore
-                .problem_attach_alerts(opctx, &authz_problem, alerts_to_attach)
+                .problem_attach_alerts(opctx, authz_problem, alerts_to_attach)
                 .await
                 .map_err(|e| {
                     e.internal_context(format!(
@@ -1020,8 +1025,7 @@ impl FmRendezvous {
                     ))
                 })?;
 
-            // Create all support bundle links that exist at or before this
-            // revision.
+            // Create the support bundle links associated with this revision.
             let support_bundles_to_attach = problem
                 .support_bundles
                 .iter()
@@ -1030,7 +1034,7 @@ impl FmRendezvous {
                 .datastore
                 .problem_attach_support_bundles(
                     opctx,
-                    &authz_problem,
+                    authz_problem,
                     support_bundles_to_attach,
                 )
                 .await
@@ -1042,7 +1046,7 @@ impl FmRendezvous {
 
             let outcome = self
                 .datastore
-                .problem_set_current_revision(opctx, &authz_problem, number)
+                .problem_set_current_revision(opctx, authz_problem, number)
                 .await
                 .map_err(|e| {
                     e.internal_context(format!(
