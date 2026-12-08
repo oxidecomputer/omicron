@@ -39,7 +39,7 @@ use crate::v2026_11_30_00::instance::StopTimeoutSeconds;
 /// may prevent an instance from starting (if the hosts that could run it are
 /// full but there is capacity on other incompatible hosts).
 ///
-/// If an instance does not specify a required CPU platform, the a host is
+/// If an instance does not specify a required CPU platform, then a host is
 /// chosen in accordance with any other placement constraints. Until that
 /// instance is stopped, it runs as if requiring the "minimum" CPU platform
 /// supported by that host. This maximizes the number of hosts that can run the
@@ -92,16 +92,6 @@ pub enum InstanceCpuPlatform {
     /// reserved. See
     /// [Propolis#1258](https://github.com/oxidecomputer/propolis/issues/1258)
     /// for some known-affected software and versions.
-    ///
-    /// Additionally, L3 caches as presented in `amd_turin_v2` imply much larger
-    /// L3 caches than are actually available to any core. Software which uses
-    /// L3 cache size to determine non-temporal memory operation thresholds
-    /// therefore chooses much higher thresholds than are appropriate. For some
-    /// bulk memory operations this can result in excessive memory bandwidth for
-    /// the operation, and more L3 cache eviction than otherwise expected. The
-    /// impact is only known to be degraded performance for some workloads.
-    /// `amd_turin_v3` presents a more restricted description of L3 caches to
-    /// better advise guests about non-temporal instruction thresholds.
     ///
     /// Finally, L2 cache associativity is presented incorrectly in this CPU
     /// version, and L2 TLB sizes are scaled by 32 without the corresponding
