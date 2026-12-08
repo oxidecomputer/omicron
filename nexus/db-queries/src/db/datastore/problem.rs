@@ -579,7 +579,7 @@ const PROBLEM_NOT_FOUND: &str = "problem-not-found";
 /// if, and only if, the problem exists and has not been soft-deleted.
 ///
 /// This combinator should be used any time records which are logically of a
-/// problem are inserted. See ["Problem Lifecycle"](super#problem-lifecycle) for
+/// problem are inserted. See ["Problem Lifecycle"](self#problem-lifecycle) for
 /// more details. This query will check that the problem still exists and create
 /// the inserted rows in a single atomic operation. If the problem does not
 /// exist or has been soft-deleted, the query returns an `ObjectNotFound` error.
