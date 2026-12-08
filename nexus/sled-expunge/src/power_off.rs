@@ -605,7 +605,7 @@ mod tests {
                 description: "a sled not seen in its recorded cubby, with \
                               unidentified cubbies, waits",
                 check_reason: not_seen_in_recorded_cubby.clone(),
-                presence: SledExpungeScanPresence::Unidentified {
+                presence: SledExpungeScanPresence::Unknown {
                     cubbies: cubbies.clone(),
                 },
                 expected: RackCheckDecision::Wait(
