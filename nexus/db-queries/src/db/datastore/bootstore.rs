@@ -9,10 +9,12 @@ use async_bb8_diesel::AsyncRunQueryDsl;
 use diesel::ExpressionMethods;
 use diesel::SelectableHelper;
 use diesel::prelude::*;
+use futures::FutureExt;
 use nexus_db_errors::{ErrorHandler, public_error_from_diesel};
 use nexus_db_lookup::DbConnection;
 use nexus_db_model::{BootstoreConfig, BootstoreKeys};
 use omicron_common::api::external::{CreateResult, Error, LookupResult};
+use omicron_uuid_kinds::BlueprintUuid;
 use omicron_uuid_kinds::RackUuid;
 
 /// Outcome of [`DataStore::try_bump_bootstore_generation`].
@@ -26,7 +28,8 @@ pub enum BootstoreGenerationBump {
 
 impl DataStore {
     /// Bump `rack_id`'s bootstore generation for `key` conditionally on the
-    /// current gen number being `expected`.
+    /// current gen number being `expected`. Fails if `blueprint_id` isn't the
+    /// target blueprint.
     ///
     /// Returns [`BootstoreGenerationBump::Bumped`] with the new generation, or
     /// [`BootstoreGenerationBump::UnexpectedGeneration`] if the generation
@@ -38,6 +41,8 @@ impl DataStore {
     /// they use to read the config from the DB they wish to write.
     /// - Writers only write if they receive the new gen from calling this
     /// function.
+    /// - Writers pass the blueprint they used for the config they wish to
+    /// write.
     ///
     /// This also relies on sled agent's bootstore rejecting writes with a lower
     /// generation (`StaleNetworkConfig`), so a really slow write with a lower
@@ -48,27 +53,42 @@ impl DataStore {
         rack_id: RackUuid,
         key: String,
         expected: i64,
+        blueprint_id: BlueprintUuid,
     ) -> Result<BootstoreGenerationBump, Error> {
         use nexus_db_schema::schema::bootstore_keys::dsl;
 
         let conn = self.pool_connection_authorized(opctx).await?;
 
-        let new_generation = diesel::update(dsl::bootstore_keys)
-            .filter(dsl::rack_id.eq(to_db_typed_uuid(rack_id)))
-            .filter(dsl::key.eq(key))
-            // Only bump if the generation is still `expected`.
-            .filter(dsl::generation.eq(expected))
-            .set(dsl::generation.eq(dsl::generation + 1))
-            .returning(dsl::generation)
-            .get_result_async::<i64>(&*conn)
-            .await
-            .optional()
-            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
+        self.transaction_if_current_blueprint_is(
+            &conn,
+            "try_bump_bootstore_generation",
+            opctx,
+            blueprint_id,
+            |conn| {
+                let key = key.clone();
+                async move {
+                    let new_generation = diesel::update(dsl::bootstore_keys)
+                        .filter(dsl::rack_id.eq(to_db_typed_uuid(rack_id)))
+                        .filter(dsl::key.eq(key))
+                        // Only bump if the generation is still `expected`.
+                        .filter(dsl::generation.eq(expected))
+                        .set(dsl::generation.eq(dsl::generation + 1))
+                        .returning(dsl::generation)
+                        .get_result_async::<i64>(conn)
+                        .await
+                        .optional()?;
 
-        Ok(match new_generation {
-            Some(generation) => BootstoreGenerationBump::Bumped(generation),
-            None => BootstoreGenerationBump::UnexpectedGeneration,
-        })
+                    Ok(match new_generation {
+                        Some(generation) => {
+                            BootstoreGenerationBump::Bumped(generation)
+                        }
+                        None => BootstoreGenerationBump::UnexpectedGeneration,
+                    })
+                }
+                .boxed()
+            },
+        )
+        .await
     }
 
     /// Inserts `rack_id`'s bootstore `generation` for `key`, unless it already
@@ -147,8 +167,10 @@ impl DataStore {
 mod test {
     use super::BootstoreGenerationBump::{Bumped, UnexpectedGeneration};
     use crate::db::datastore::DataStore;
+    use crate::db::datastore::test::bp_insert_and_make_target;
     use crate::db::pub_test_utils::TestDatabase;
     use nexus_db_model::NETWORK_KEY;
+    use nexus_reconfigurator_planning::blueprint_builder::BlueprintBuilder;
     use omicron_test_utils::dev;
     use omicron_uuid_kinds::RackUuid;
 
@@ -159,12 +181,16 @@ mod test {
         let (opctx, datastore) = (db.opctx(), db.datastore());
         let conn = datastore.pool_connection_for_tests().await.unwrap();
 
+        let blueprint = BlueprintBuilder::build_empty("test");
+        bp_insert_and_make_target(opctx, datastore, &blueprint).await;
+
         let bump = |rack_id, expected| {
             datastore.try_bump_bootstore_generation(
                 opctx,
                 rack_id,
                 NETWORK_KEY.into(),
                 expected,
+                blueprint.id,
             )
         };
         let insert = |rack_id, generation| {
@@ -195,6 +221,49 @@ mod test {
 
         // The other rack's generation didn't change.
         assert_eq!(bump(rack2, 2).await.unwrap(), Bumped(3));
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    #[tokio::test]
+    async fn test_try_bump_bootstore_generation_blueprint_not_target() {
+        let logctx = dev::test_setup_log(
+            "test_try_bump_bootstore_generation_blueprint_not_target",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+
+        let rack_id = RackUuid::new_v4();
+        DataStore::bootstore_keys_insert_conn(
+            &conn,
+            rack_id,
+            NETWORK_KEY.into(),
+            2,
+        )
+        .await
+        .unwrap();
+
+        let former = BlueprintBuilder::build_empty("test");
+        bp_insert_and_make_target(opctx, datastore, &former).await;
+        let mut current = BlueprintBuilder::build_empty("test");
+        current.parent_blueprint_id = Some(former.id);
+        bp_insert_and_make_target(opctx, datastore, &current).await;
+
+        let bump = |blueprint_id| {
+            datastore.try_bump_bootstore_generation(
+                opctx,
+                rack_id,
+                NETWORK_KEY.into(),
+                2,
+                blueprint_id,
+            )
+        };
+
+        // Only a caller with the current blueprint can bump.
+        assert!(bump(former.id).await.is_err());
+        assert_eq!(bump(current.id).await.unwrap(), Bumped(3));
 
         db.terminate().await;
         logctx.cleanup_successful();

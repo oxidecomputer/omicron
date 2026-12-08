@@ -1241,6 +1241,7 @@ mod test {
     use crate::db::datastore::Discoverability;
     use crate::db::datastore::SledBpAvailabilityUpsertOutcome;
     use crate::db::datastore::SledBpAvailabilityWriteOutcome;
+    use crate::db::datastore::test::bp_insert_and_make_target;
     use crate::db::model::ExternalIp;
     use crate::db::model::IpKind;
     use crate::db::model::IpPoolRange;
@@ -1443,6 +1444,9 @@ mod test {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
+        let blueprint = BlueprintBuilder::build_empty("test");
+        bp_insert_and_make_target(&opctx, &datastore, &blueprint).await;
+
         let rack = Rack::new(RackUuid::new_v4());
         let bump = |expected| {
             datastore.try_bump_bootstore_generation(
@@ -1450,6 +1454,7 @@ mod test {
                 rack.id(),
                 NETWORK_KEY.into(),
                 expected,
+                blueprint.id,
             )
         };
 
@@ -1578,12 +1583,14 @@ mod test {
         // The rack's last bootstore generation is `RSS_FINAL`.
         let rack_id = rack_init.rack_id;
         let rss_final = RSS_FINAL as i64;
+        let blueprint_id = rack_init.blueprint.id;
         let bump = |expected| {
             datastore.try_bump_bootstore_generation(
                 &opctx,
                 rack_id,
                 NETWORK_KEY.into(),
                 expected,
+                blueprint_id,
             )
         };
         assert_eq!(
