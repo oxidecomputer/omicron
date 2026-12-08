@@ -89,7 +89,7 @@ impl SledExpungeCubbiesToScan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RackCubbyScan {
     /// We successfully obtained the list of Ignition targets from MGS.
-    Scanned {
+    Completed {
         mgs: SocketAddrV6,
         /// Information about MGS instances that failed to return the Ignition
         /// list before the MGS at `mgs` successfully returned it.
@@ -104,7 +104,7 @@ pub enum RackCubbyScan {
 
 /// A slot number plus a [`SledCubbyIdentity`].
 ///
-/// Part of [`RackCubbyScan::Scanned`].
+/// Part of [`RackCubbyScan::Completed`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SledCubbyIdentityEntry {
     pub slot: u16,

@@ -254,7 +254,7 @@ impl RackMgs {
                  two sets",
             );
         }
-        RackCubbyScan::Scanned {
+        RackCubbyScan::Completed {
             mgs: listing_mgs.addr,
             prior_failures,
             identities,
