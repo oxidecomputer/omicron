@@ -63,13 +63,9 @@ impl From<omicron_common::api::external::Disk> for Disk {
     }
 }
 
-impl TryFrom<crate::v2025_11_20_00::disk::Disk> for Disk {
-    type Error = dropshot::HttpError;
-
-    fn try_from(
-        old: crate::v2025_11_20_00::disk::Disk,
-    ) -> Result<Self, Self::Error> {
-        Ok(Disk {
+impl From<crate::v2025_11_20_00::disk::Disk> for Disk {
+    fn from(old: crate::v2025_11_20_00::disk::Disk) -> Self {
+        Disk {
             identity: old.identity,
             project_id: old.project_id,
             snapshot_id: old.snapshot_id,
@@ -83,6 +79,6 @@ impl TryFrom<crate::v2025_11_20_00::disk::Disk> for Disk {
                     DiskType::Distributed
                 }
             },
-        })
+        }
     }
 }

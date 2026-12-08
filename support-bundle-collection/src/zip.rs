@@ -47,7 +47,12 @@ use slog::Logger;
 use slog::warn;
 use slog_error_chain::InlineErrorChain;
 use std::collections::BTreeSet;
+use std::io::BufReader;
+use std::io::BufWriter;
 use std::io::Write;
+
+/// Buffer size for bulk I/O while writing a bundle zip.
+const COPY_BUF_BYTES: usize = 64 * 1024;
 
 /// Suffix of a file, within a collected bundle directory, whose zip entries
 /// are merged into the bundle.
@@ -68,7 +73,11 @@ pub fn bundle_to_writer<W: Write + std::io::Seek>(
     dir: &Utf8TempDir,
     writer: W,
 ) -> Result<()> {
-    write_zip(dir, ZipWriter::new(writer), RemoveSources::No)
+    write_zip(
+        dir,
+        ZipWriter::new(BufWriter::with_capacity(COPY_BUF_BYTES, writer)),
+        RemoveSources::No,
+    )
 }
 
 /// Write a bundle zip into a non-seekable destination. The resulting
@@ -78,7 +87,11 @@ pub fn bundle_to_writer<W: Write + std::io::Seek>(
 /// See the [module documentation](self#bundle-contents) for how `dir` maps to
 /// the zip's entries.
 pub fn bundle_to_stream<W: Write>(dir: &Utf8TempDir, writer: W) -> Result<()> {
-    write_zip(dir, ZipWriter::new_stream(writer), RemoveSources::No)
+    write_zip(
+        dir,
+        ZipWriter::new_stream(BufWriter::with_capacity(COPY_BUF_BYTES, writer)),
+        RemoveSources::No,
+    )
 }
 
 /// Zip the contents of `dir` into a tempfile under `tempdir` and return
@@ -97,7 +110,11 @@ pub fn bundle_to_zipfile(
     log: &Logger,
 ) -> Result<std::fs::File> {
     let mut tempfile = tempfile_in(tempdir)?;
-    write_zip(&dir, ZipWriter::new(&mut tempfile), RemoveSources::Yes(log))?;
+    write_zip(
+        &dir,
+        ZipWriter::new(BufWriter::with_capacity(COPY_BUF_BYTES, &mut tempfile)),
+        RemoveSources::Yes(log),
+    )?;
     let dir_path = dir.path().to_owned();
     if let Err(err) = dir.close() {
         warn!(
@@ -230,8 +247,9 @@ impl<'a, W: Write + std::io::Seek> BundleZip<'a, W> {
             .large_file(true);
 
         self.zip.start_file(name, opts)?;
-        let mut file = std::fs::File::open(&src)?;
-        std::io::copy(&mut file, &mut self.zip)?;
+        let file = std::fs::File::open(&src)?;
+        let mut reader = BufReader::with_capacity(COPY_BUF_BYTES, file);
+        std::io::copy(&mut reader, &mut self.zip)?;
         Ok(())
     }
 
@@ -259,7 +277,8 @@ impl<'a, W: Write + std::io::Seek> BundleZip<'a, W> {
     }
 
     fn finish(self) -> Result<()> {
-        self.zip.finish()?;
+        let mut writer = self.zip.finish()?;
+        writer.flush()?;
         Ok(())
     }
 }
@@ -387,10 +406,13 @@ fn merge_zip_entries<W: Write + std::io::Seek>(
 /// Opens the zip at `path`, returning it along with its length in bytes.
 fn open_zip(
     path: &Utf8Path,
-) -> Result<(::zip::ZipArchive<std::fs::File>, u64)> {
+) -> Result<(::zip::ZipArchive<BufReader<std::fs::File>>, u64)> {
     let file = std::fs::File::open(path).context("failed to open zip")?;
     let len = file.metadata().context("failed to read zip metadata")?.len();
-    let archive = ::zip::ZipArchive::new(file).context("failed to read zip")?;
+    let cap = len.min(COPY_BUF_BYTES as u64).max(1) as usize;
+    let reader = BufReader::with_capacity(cap, file);
+    let archive =
+        ::zip::ZipArchive::new(reader).context("failed to read zip")?;
     Ok((archive, len))
 }
 

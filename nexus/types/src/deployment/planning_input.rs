@@ -46,6 +46,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
 use sled_agent_types::disk::DiskIdentity;
+use sled_agent_types::inventory::WicketSshAuth;
 use sled_agent_types_versions::latest::inventory::SourceNatConfigError;
 use sled_agent_types_versions::latest::inventory::ZoneKind;
 use sled_hardware_types::BaseboardId;
@@ -278,6 +279,10 @@ impl PlanningInput {
 
     pub fn oximeter_single_node_read_enabled(&self) -> bool {
         self.policy.oximeter_read_policy.mode.single_node_enabled()
+    }
+
+    pub fn wicket_ssh_auth(&self) -> &WicketSshAuth {
+        &self.policy.wicket_ssh_auth
     }
 
     /// ID of the currently running Nexus zones
@@ -1183,6 +1188,9 @@ pub struct Policy {
     /// their image sources. See RFD 565 §9.
     pub old_repo: TufRepoPolicy,
 
+    /// Operator-controlled configuration for wicket SSH authentication.
+    pub wicket_ssh_auth: WicketSshAuth,
+
     /// Runtime configuration (feature flags) to control planner behavior.
     pub planner_config: PlannerConfig,
 }
@@ -1389,7 +1397,7 @@ impl ExternalIpPolicyBuilder {
             if existing_range.overlaps(&new_range) {
                 return Err(ExternalIpPolicyError::OverlappingRanges {
                     new_range: new_range.into(),
-                    existing_range: new_range.into(),
+                    existing_range: existing_range.into(),
                 });
             }
         }
@@ -1412,7 +1420,7 @@ impl ExternalIpPolicyBuilder {
             if existing_range.overlaps(&new_range) {
                 return Err(ExternalIpPolicyError::OverlappingRanges {
                     new_range: new_range.into(),
-                    existing_range: new_range.into(),
+                    existing_range: existing_range.into(),
                 });
             }
         }
@@ -1569,10 +1577,19 @@ pub struct OximeterReadPolicy {
 
 impl OximeterReadPolicy {
     pub fn new(version: u32) -> Self {
+        Self::new_with_timestamp(version, Utc::now())
+    }
+
+    /// Like [`Self::new`], but the caller supplies the time the policy was
+    /// created.
+    pub fn new_with_timestamp(
+        version: u32,
+        time_created: DateTime<Utc>,
+    ) -> Self {
         OximeterReadPolicy {
             version,
             mode: OximeterReadMode::SingleNode,
-            time_created: Utc::now(),
+            time_created,
         }
     }
 }

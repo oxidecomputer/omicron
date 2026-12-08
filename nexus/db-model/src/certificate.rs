@@ -62,11 +62,18 @@ impl Certificate {
             possible_dns_names,
         )?;
 
-        Ok(Self::new_unvalidated(silo_id, id, service, params))
+        Ok(Self {
+            identity: CertificateIdentity::new(id, params.identity),
+            silo_id: silo_id.into(),
+            service,
+            cert: params.cert.into_bytes(),
+            key: params.key.into_bytes(),
+        })
     }
 
     // For testing only: allow creation of certificates that would otherwise not
     // be allowed (e.g., expired)
+    #[cfg(feature = "testing")]
     pub fn new_unvalidated(
         silo_id: SiloUuid,
         id: Uuid,

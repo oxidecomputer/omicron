@@ -49,7 +49,7 @@ use nexus_types::external_api::{
     internet_gateway, ip_pool, metrics, multicast, multirack, networking, oxql,
     path_params, policy, probe, problem, project, rack, scim, silo, sled,
     snapshot, ssh_key, subnet_pool, support_bundle, switch, system,
-    system_networking, timeseries, update, user, vpc,
+    system_networking, timeseries, update, user, vpc, wicket_ssh_auth,
 };
 // Type imports for API implementations (per RFD 619)
 use nexus_types::external_api::bfd::BfdStatus;
@@ -138,7 +138,7 @@ impl NexusExternalApi for NexusExternalApiImpl {
     ) -> Result<HttpResponseOk<system::SystemVersion>, HttpError> {
         Ok(HttpResponseOk(system::SystemVersion {
             api_version: latest_version(),
-            system_version: env!("SYSTEM_RELEASE_NUMBER").to_string(),
+            system_version: SYSTEM_RELEASE_NUMBER.to_string(),
         }))
     }
 
@@ -6734,6 +6734,18 @@ impl NexusExternalApi for NexusExternalApiImpl {
             .await
     }
 
+    async fn rack_adopt(
+        rqctx: RequestContext<Self::Context>,
+        req: TypedBody<rack::RackToAdopt>,
+    ) -> Result<HttpResponseCreated<Rack>, HttpError> {
+        audit_and_time(&rqctx, |opctx, nexus| async move {
+            let rack_id = req.into_inner().rack_id;
+            let rack_info = nexus.rack_adopt(&opctx, rack_id).await?;
+            Ok(HttpResponseCreated(rack_info.into()))
+        })
+        .await
+    }
+
     async fn rack_view(
         rqctx: RequestContext<ApiContext>,
         path_params: Path<path_params::RackPath>,
@@ -9268,7 +9280,11 @@ impl NexusExternalApi for NexusExternalApiImpl {
             let problem_lookup =
                 nexus.problem_lookup(&opctx, path_params.into_inner())?;
             let bundles = nexus
-                .problem_support_bundles_list(&problem_lookup, &pag_params)
+                .problem_support_bundles_list(
+                    &opctx,
+                    &problem_lookup,
+                    &pag_params,
+                )
                 .await?;
             Ok(HttpResponseOk(ScanByTimeAndId::results_page(
                 &query,
@@ -9302,6 +9318,7 @@ impl NexusExternalApi for NexusExternalApiImpl {
                 nexus.problem_lookup(&opctx, path_params.into_inner())?;
             let alerts = nexus
                 .problem_alert_list(
+                    &opctx,
                     &problem_lookup,
                     &scan_params.selector,
                     &pag_params,
@@ -9685,5 +9702,68 @@ impl NexusExternalApi for NexusExternalApiImpl {
             }))
         })
         .await
+    }
+
+    async fn wicket_ssh_auth_create(
+        rqctx: RequestContext<Self::Context>,
+        params: TypedBody<wicket_ssh_auth::WicketSshAuthCreate>,
+    ) -> Result<HttpResponseCreated<wicket_ssh_auth::WicketSshAuth>, HttpError>
+    {
+        audit_and_time(&rqctx, |opctx, nexus| async move {
+            let params = params.into_inner();
+            let wicket_ssh_auth =
+                nexus.wicket_ssh_auth_insert(&opctx, params).await?;
+            Ok(HttpResponseCreated(wicket_ssh_auth))
+        })
+        .await
+    }
+
+    async fn wicket_ssh_auth_view(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<wicket_ssh_auth::WicketSshAuthGenerationSelector>,
+    ) -> Result<HttpResponseOk<wicket_ssh_auth::WicketSshAuth>, HttpError> {
+        let apictx = rqctx.context();
+        let handler = async {
+            let nexus = &apictx.context.nexus;
+            let opctx =
+                crate::context::op_context_for_external_api(&rqctx).await?;
+
+            let wicket_ssh_auth::WicketSshAuthGenerationSelector { generation } =
+                query_params.into_inner();
+
+            let wicket_ssh_auth = match generation {
+                Some(generation) => {
+                    nexus.wicket_ssh_auth_view(&opctx, generation).await?
+                }
+                None => nexus.wicket_ssh_auth_view_latest(&opctx).await?,
+            };
+
+            Ok(HttpResponseOk(wicket_ssh_auth))
+        };
+        apictx
+            .context
+            .external_latencies
+            .instrument_dropshot_handler(&rqctx, handler)
+            .await
+    }
+
+    async fn wicket_ssh_auth_status(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<HttpResponseOk<wicket_ssh_auth::WicketSshAuthStatus>, HttpError>
+    {
+        let apictx = rqctx.context();
+        let handler = async {
+            let nexus = &apictx.context.nexus;
+            let opctx =
+                crate::context::op_context_for_external_api(&rqctx).await?;
+
+            let wicket_ssh_auth = nexus.wicket_ssh_auth_status(&opctx).await?;
+            Ok(HttpResponseOk(wicket_ssh_auth))
+        };
+        apictx
+            .context
+            .external_latencies
+            .instrument_dropshot_handler(&rqctx, handler)
+            .await
     }
 }

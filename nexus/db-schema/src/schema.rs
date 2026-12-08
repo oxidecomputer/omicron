@@ -1925,6 +1925,7 @@ table! {
 
         rack_subnet -> Inet,
         join_service_ip -> Inet,
+        join_service_port -> Int4,
     }
 }
 
@@ -1986,6 +1987,9 @@ table! {
         instance_manager_num_registered_vmms -> Int8,
 
         rack_id -> Uuid,
+
+        wicket_ssh_auth_effective_gen -> Nullable<Int8>,
+        wicket_ssh_auth_last_error -> Nullable<Text>,
     }
 }
 
@@ -2214,6 +2218,7 @@ table! {
         host_phase_2_desired_slot_b -> Nullable<Text>,
         measurements -> Nullable<Array<Text>>,
         update_disposition -> crate::enums::InvSledUpdateDispositionEnum,
+        wicket_ssh_auth_generation -> Int8,
     }
 }
 
@@ -2417,6 +2422,7 @@ table! {
         update_disposition_generation -> Int8,
         update_availability -> crate::enums::SledUpdateAvailabilityEnum,
         update_disruption_policy -> Nullable<crate::enums::ReconfiguratorDisruptionPolicyEnum>,
+        wicket_ssh_auth_generation -> Int8,
     }
 }
 
@@ -3737,6 +3743,32 @@ allow_tables_to_appear_in_same_query!(problem, problem_revision);
 joinable!(problem_revision -> problem (problem_id));
 
 table! {
+    problem_alert (problem_id, alert_id) {
+        problem_id -> Uuid,
+        alert_id -> Uuid,
+        revision -> Int8,
+    }
+}
+
+allow_tables_to_appear_in_same_query!(alert, problem_alert);
+allow_tables_to_appear_in_same_query!(rendezvous_alert_created, problem_alert);
+allow_tables_to_appear_in_same_query!(problem, problem_alert);
+allow_tables_to_appear_in_same_query!(alert, problem);
+allow_tables_to_appear_in_same_query!(rendezvous_alert_created, problem);
+
+table! {
+    problem_support_bundle (problem_id, support_bundle_id) {
+        problem_id -> Uuid,
+        support_bundle_id -> Uuid,
+        revision -> Int8,
+    }
+}
+
+allow_tables_to_appear_in_same_query!(support_bundle, problem_support_bundle);
+allow_tables_to_appear_in_same_query!(problem, problem_support_bundle);
+allow_tables_to_appear_in_same_query!(support_bundle, problem);
+
+table! {
     trust_quorum_configuration (rack_id, epoch) {
         rack_id -> Uuid,
         epoch -> Int8,
@@ -3770,6 +3802,23 @@ table! {
 allow_tables_to_appear_in_same_query!(trust_quorum_member, hw_baseboard_id);
 joinable!(trust_quorum_member -> hw_baseboard_id(hw_baseboard_id));
 
+table! {
+    wicket_ssh_auth (generation) {
+        generation -> Int8,
+        time_created -> Timestamptz,
+        description -> Text,
+        allow_support_keys -> Nullable<Bool>,
+    }
+}
+
+table! {
+    wicket_ssh_auth_key (generation, authorized_key) {
+        generation -> Int8,
+        authorized_key -> Text,
+        description -> Text,
+    }
+}
+
 // Declared as separate pairs rather than one three-table invocation, which
 // would re-emit the `trust_quorum_member`/`hw_baseboard_id` impls above.
 allow_tables_to_appear_in_same_query!(sled, hw_baseboard_id);
@@ -3782,3 +3831,23 @@ allow_columns_to_appear_in_same_group_by_clause!(
     physical_disk::serial,
     region::read_only,
 );
+
+table! {
+    sled_expunge_request (id) {
+        id -> Uuid,
+        time_created -> Timestamptz,
+        time_modified -> Timestamptz,
+        generation -> Int8,
+        rack_id -> Uuid,
+        sled_id -> Uuid,
+        hw_baseboard_id -> Uuid,
+        sp_slot -> Nullable<Int4>,
+        sp_slot_source -> Nullable<crate::enums::SledExpungeSpSlotSourceEnum>,
+        tq_epoch -> Int8,
+        state -> crate::enums::SledExpungeRequestStateEnum,
+        time_state_updated -> Timestamptz,
+        power_off_outcome -> Nullable<crate::enums::SledExpungePowerOffOutcomeEnum>,
+        last_error -> Nullable<Text>,
+        stop_reason -> Nullable<Text>,
+    }
+}

@@ -16,6 +16,7 @@
 //! - `SwitchPortSettings` updated to use the new `BgpPeer`
 //! - `SwitchPortSettingsCreate` updated to use the new `BgpPeerConfig`.
 
+use crate::Unrepresentable;
 use crate::v2025_11_20_00::networking::SwitchInterfaceConfig;
 use crate::v2025_11_20_00::networking::SwitchPortAddressView;
 use crate::v2025_11_20_00::networking::SwitchPortConfig;
@@ -26,7 +27,7 @@ use crate::v2025_11_20_00::networking::SwitchVlanInterfaceConfig;
 use crate::v2025_12_12_00::networking::BgpPeerState;
 use api_identity::ObjectIdentity;
 use omicron_common::api::external::{
-    self, IdentityMetadata, IdentityMetadataCreateParams, Name, NameOrId,
+    IdentityMetadata, IdentityMetadataCreateParams, Name, NameOrId,
     ObjectIdentity,
 };
 use schemars::JsonSchema;
@@ -216,16 +217,12 @@ impl From<crate::v2025_11_20_00::networking::BgpPeer> for BgpPeer {
 }
 
 impl TryFrom<BgpPeer> for crate::v2025_11_20_00::networking::BgpPeer {
-    type Error = external::Error;
+    type Error = Unrepresentable;
 
     fn try_from(new: BgpPeer) -> Result<Self, Self::Error> {
-        let addr = new.addr.ok_or_else(|| {
-            external::Error::invalid_request(
-                "BGP peer has no address configured, but the API version \
-                 in use requires an address. Update your client to use \
-                 BGP unnumbered peers.",
-            )
-        })?;
+        let addr = new
+            .addr
+            .ok_or(Unrepresentable { what: "an unnumbered BGP peer" })?;
         Ok(Self {
             bgp_config: new.bgp_config,
             interface_name: new.interface_name,
@@ -348,7 +345,7 @@ pub struct SwitchPortSettings {
 impl TryFrom<SwitchPortSettings>
     for crate::v2025_11_20_00::networking::SwitchPortSettings
 {
-    type Error = external::Error;
+    type Error = Unrepresentable;
 
     fn try_from(new: SwitchPortSettings) -> Result<Self, Self::Error> {
         Ok(Self {

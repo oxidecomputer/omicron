@@ -10,7 +10,7 @@ use dropshot::{
     WebsocketUpgrade,
 };
 use dropshot_api_manager_types::api_versions;
-use gateway_types_versions::{latest, v1};
+use gateway_types_versions::{latest, v1, v2};
 
 api_versions!([
     // WHEN CHANGING THE API (part 1 of 2):
@@ -24,6 +24,7 @@ api_versions!([
     // |  example for the next person.
     // v
     // (next_int, IDENT),
+    (9, IGNITION_LIST_ID_ORD_MAP),
     (8, REJECT_LOCAL_SWITCH_RESETS),
     (7, BYTE_WRAPPER_0_2_BUMP),
     (6, ARTIFACT_HASH_SCHEMA),
@@ -436,11 +437,31 @@ pub trait GatewayApi {
     #[endpoint {
         method = GET,
         path = "/ignition",
-        versions = VERSION_COSMO..
+        versions = VERSION_IGNITION_LIST_ID_ORD_MAP..
     }]
     async fn ignition_list(
         rqctx: RequestContext<Self::Context>,
-    ) -> Result<HttpResponseOk<Vec<latest::ignition::SpIgnitionInfo>>, HttpError>;
+    ) -> Result<HttpResponseOk<latest::ignition::IgnitionList>, HttpError>;
+
+    /// List SPs via Ignition
+    ///
+    /// Retreive information for all SPs via the Ignition controller. This is
+    /// lower latency and has fewer possible failure modes than querying the SP
+    /// over the management network.
+    #[endpoint {
+        method = GET,
+        path = "/ignition",
+        operation_id = "ignition_list",
+        versions = VERSION_COSMO..VERSION_IGNITION_LIST_ID_ORD_MAP
+    }]
+    async fn ignition_list_v2(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<HttpResponseOk<Vec<v2::ignition::SpIgnitionInfo>>, HttpError>
+    {
+        Ok(Self::ignition_list(rqctx)
+            .await?
+            .map(|ignition| ignition.0.into_iter().collect()))
+    }
 
     /// List SPs via Ignition
     ///
@@ -457,7 +478,7 @@ pub trait GatewayApi {
         rqctx: RequestContext<Self::Context>,
     ) -> Result<HttpResponseOk<Vec<v1::ignition::SpIgnitionInfo>>, HttpError>
     {
-        Ok(Self::ignition_list(rqctx)
+        Ok(Self::ignition_list_v2(rqctx)
             .await?
             .map(|v| v.into_iter().map(Into::into).collect()))
     }

@@ -21,19 +21,22 @@ use nexus_db_model::saga_types::Saga;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::{datastore::SQL_BATCH_SIZE, pagination::Paginator};
 use nexus_types::deployment::Blueprint;
+use nexus_types::deployment::OperatorStatus;
+use nexus_types::deployment::OperatorStatusDescription;
+use nexus_types::deployment::QuiesceInfo;
 use nexus_types::deployment::SledFilter;
 use nexus_types::deployment::TargetReleaseDescription;
 use nexus_types::external_api::update;
 use nexus_types::external_api::update::TargetRelease;
 use nexus_types::external_api::update::TufSignedRootRole;
 use nexus_types::identity::Asset;
+use nexus_types::internal_api::background::BlueprintPlannerLatest;
 use nexus_types::internal_api::views as internal_views;
 use nexus_types::inventory::Collection;
 use nexus_types::inventory::Zpool;
 use nexus_types::inventory::is_propolis_zone;
 use nexus_types::tuf_repo::TufRepoDescription;
 use omicron_common::api::external::InternalContext;
-use omicron_common::api::external::Nullable;
 use omicron_common::api::external::{DataPageParams, Error};
 use omicron_uuid_kinds::{GenericUuid, SledUuid, TufTrustRootUuid};
 use semver::Version;
@@ -87,13 +90,23 @@ const STUCK_UPDATE_THRESHOLD: TimeDelta = TimeDelta::minutes(20);
 #[derive(Clone)]
 pub struct UpdateStatusHandle {
     latest_blueprint: watch::Receiver<Option<LoadedTargetBlueprint>>,
+    latest_planner: watch::Receiver<BlueprintPlannerLatest>,
 }
 
 impl UpdateStatusHandle {
     pub fn new(
         latest_blueprint: watch::Receiver<Option<LoadedTargetBlueprint>>,
+        latest_planner: watch::Receiver<BlueprintPlannerLatest>,
     ) -> Self {
-        Self { latest_blueprint }
+        Self { latest_blueprint, latest_planner }
+    }
+
+    /// Returns the outcome of this Nexus's most recent planner activation
+    pub(crate) fn latest_planner(&self) -> BlueprintPlannerLatest {
+        // Return a clone so that callers don't have to deal with the watch
+        // channel's borrowed item's lifetime, nor the fact that the lock is
+        // held while the value remains borrowed.
+        self.latest_planner.borrow().clone()
     }
 }
 
@@ -597,6 +610,19 @@ impl super::Nexus {
             .map_err(HttpError::from)
     }
 
+    /// Get the currently-loaded blueprint.
+    ///
+    /// This is a cached value, and may be behind the current target blueprint.
+    pub(crate) fn blueprint_current_loaded(
+        &self,
+    ) -> Result<LoadedTargetBlueprint, Error> {
+        self.update_status
+            .latest_blueprint
+            .borrow()
+            .clone()
+            .ok_or_else(|| Error::unavail("Target blueprint not yet loaded"))
+    }
+
     /// Get external update status with aggregated component counts
     pub async fn update_status_external(
         &self,
@@ -638,17 +664,7 @@ impl super::Nexus {
         let components_by_release_version =
             component_version_counts(&internal_status).await?;
 
-        let blueprint_target = self
-            .update_status
-            .latest_blueprint
-            .borrow()
-            .clone() // drop read lock held by outstanding borrow
-            .ok_or_else(|| {
-                Error::internal_error(
-                    "Tried to get update status before \
-                     target blueprint is loaded",
-                )
-            })?;
+        let blueprint_target = self.blueprint_current_loaded()?;
 
         let time_last_step_planned = blueprint_target.target.time_made_target;
 
@@ -669,13 +685,41 @@ impl super::Nexus {
             )
             .await?;
 
+        let notes = self.operator_notes();
+
         Ok(update::UpdateStatus {
-            target_release: Nullable(target_release),
+            target_release,
             components_by_release_version,
             time_last_step_planned,
             suspended,
             contact_support,
+            notes,
         })
+    }
+
+    /// Returns operator notes based on this Nexus's most recent planner
+    /// activation
+    fn operator_notes(&self) -> update::OperatorNotes {
+        let quiesce_state = self.quiesce.state();
+        let (time_updated, status) = {
+            // We borrow from the watch channel within this small block because
+            // the lock is held until this value is dropped.
+            let latest = self.update_status.latest_planner.borrow();
+            let time_updated = latest.time_updated();
+            let status = OperatorStatus::from_planner(
+                &latest,
+                QuiesceInfo::Known(&quiesce_state),
+            );
+            (time_updated, status)
+        };
+        let OperatorStatusDescription { summary, support_details } =
+            status.describe();
+        update::OperatorNotes {
+            time_updated,
+            status: update::OperatorStatus::from(&status),
+            status_summary: summary,
+            status_support_details: support_details,
+        }
     }
 
     /// Identify known reasons why we would want a customer to call support
@@ -886,6 +930,7 @@ mod test {
     use nexus_db_model::saga_types::Saga;
     use nexus_db_model::saga_types::SecId;
     use nexus_inventory::CollectionBuilder;
+    use nexus_inventory::now_db_precision;
     use nexus_reconfigurator_planning::example::example;
     use nexus_test_utils::RACK_UUID;
     use nexus_test_utils_macros::nexus_test;
@@ -1092,11 +1137,30 @@ mod test {
         zpools: Vec<InventoryZpool>,
         smf_services: SvcsEnabledNotOnlineResult,
     ) -> Collection {
+        fake_collection_builder(sled_id, zpools, smf_services).build()
+    }
+
+    // Like `fake_collection_with_ids`, but returns the builder so that the
+    // caller can choose when the collection finished.
+    //
+    // The sled's data is collected at the epoch, so that tests can assert
+    // against the zpools exactly.
+    fn fake_collection_builder(
+        sled_id: SledUuid,
+        zpools: Vec<InventoryZpool>,
+        smf_services: SvcsEnabledNotOnlineResult,
+    ) -> CollectionBuilder {
         let mut inv = fake_sled_inventory(zpools, smf_services);
         inv.sled_id = sled_id;
         let mut builder = CollectionBuilder::new("test");
-        builder.found_sled_inventory("test", inv).unwrap();
-        builder.build()
+        builder
+            .found_sled_inventory_with_timestamp(
+                "test",
+                inv,
+                DateTime::<Utc>::UNIX_EPOCH,
+            )
+            .unwrap();
+        builder
     }
 
     // Build a blueprint for tests targeting `version`.
@@ -1168,20 +1232,6 @@ mod test {
 
     fn saga_id() -> SagaId {
         SagaId::from_u128(0xCCCC)
-    }
-
-    // `Zpool.time_collected` is stamped by `CollectionBuilder::build` with the
-    // current time and isn't predictable. Replace it with the epoch so we can
-    // assert against the rest of the zpool fields exactly.
-    fn normalise_zpool_times(
-        mut problems: UpdateStatusProblems,
-    ) -> UpdateStatusProblems {
-        for zpools in problems.unhealthy_zpools_by_sled.values_mut() {
-            for z in zpools {
-                z.time_collected = DateTime::<Utc>::UNIX_EPOCH;
-            }
-        }
-        problems
     }
 
     // Build an empty `internal_views::UpdateStatus` for tests that don't care
@@ -2193,14 +2243,15 @@ mod test {
             Utc::now(),
             false,
         );
-        let mut collection = fake_collection_with_ids(
+        let collection_time_done = now_db_precision()
+            - STALE_INVENTORY_THRESHOLD
+            - TimeDelta::seconds(10);
+        let collection = fake_collection_builder(
             sled_id(),
             healthy_zpools(),
             healthy_services(),
-        );
-        let collection_time_done =
-            Utc::now() - STALE_INVENTORY_THRESHOLD - TimeDelta::seconds(10);
-        collection.time_done = collection_time_done;
+        )
+        .build_with_timestamp(collection_time_done);
 
         let checks = UpdateContactSupportChecksInput {
             inventory: Arc::new(collection),
@@ -2266,7 +2317,7 @@ mod test {
             )]),
             ..Default::default()
         };
-        assert_eq!(normalise_zpool_times(checks.problems()), expected);
+        assert_eq!(checks.problems(), expected);
 
         logctx.cleanup_successful();
     }
@@ -2625,7 +2676,7 @@ mod test {
             )]),
             ..Default::default()
         };
-        assert_eq!(normalise_zpool_times(checks.problems()), expected);
+        assert_eq!(checks.problems(), expected);
 
         logctx.cleanup_successful();
     }
@@ -2647,7 +2698,10 @@ mod test {
             StuckSaga { id: saga.id, name: saga.name.clone() };
 
         let services = unhealthy_services();
-        let mut collection = fake_collection_with_ids(
+        let collection_time_done = now_db_precision()
+            - STALE_INVENTORY_THRESHOLD
+            - TimeDelta::seconds(10);
+        let collection = fake_collection_builder(
             sled_id,
             vec![InventoryZpool {
                 id: zpool_id(),
@@ -2655,10 +2709,8 @@ mod test {
                 health: ZpoolHealth::Degraded,
             }],
             services.clone(),
-        );
-        let collection_time_done =
-            Utc::now() - STALE_INVENTORY_THRESHOLD - TimeDelta::seconds(10);
-        collection.time_done = collection_time_done;
+        )
+        .build_with_timestamp(collection_time_done);
 
         let missing_sled_id = SledUuid::new_v4();
         let checks = UpdateContactSupportChecksInput {
@@ -2712,7 +2764,7 @@ mod test {
             )]),
             missing_sleds: BTreeSet::from([missing_sled_id]),
         };
-        assert_eq!(normalise_zpool_times(checks.problems()), expected);
+        assert_eq!(checks.problems(), expected);
 
         logctx.cleanup_successful();
     }

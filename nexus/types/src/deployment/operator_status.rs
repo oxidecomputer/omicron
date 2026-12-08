@@ -3,9 +3,17 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Summary of what the system is doing, intended for operators
+//!
+//! These types carry more detail than the external API exposes.  The external
+//! API includes only the top-level kind of status (see
+//! [`crate::external_api::update::OperatorStatus`]) plus the summary and
+//! support details produced by [`OperatorStatus::describe()`].
 
 use crate::deployment::MgsUpdateComponent;
 use crate::deployment::planning_report::WaitingOnSledEvacuationDetails;
+use crate::external_api::update as external_api_update;
+use crate::internal_api::background::BlueprintPlannerLatest;
+use crate::internal_api::background::PlannerFailure;
 use crate::internal_api::views::QuiesceState;
 use itertools::Itertools;
 use omicron_uuid_kinds::SledUuid;
@@ -35,6 +43,27 @@ pub enum OperatorStatus {
 }
 
 impl OperatorStatus {
+    /// Returns the status implied by this Nexus's most recent planner
+    /// activation
+    pub fn from_planner(
+        latest: &BlueprintPlannerLatest,
+        quiesce: QuiesceInfo<'_>,
+    ) -> OperatorStatus {
+        match latest {
+            BlueprintPlannerLatest::NotYetRun { .. } => {
+                OperatorStatus::Unknown(UnknownReason::PlannerNotYetRun)
+            }
+            BlueprintPlannerLatest::Succeeded { report, .. } => {
+                report.operator_status(quiesce)
+            }
+            BlueprintPlannerLatest::Failed { reason, .. } => {
+                OperatorStatus::Unknown(UnknownReason::PlannerFailed(
+                    reason.clone(),
+                ))
+            }
+        }
+    }
+
     /// Returns a human-readable description of this status
     pub fn describe(&self) -> OperatorStatusDescription {
         match self {
@@ -50,13 +79,13 @@ impl OperatorStatus {
                 )
             }
             OperatorStatus::WaitingForUpdate(UpdateWait::ServiceRecovery {
-                service,
-            }) => OperatorStatusDescription::summary_with_details(
-                "Waiting for internal services to recover after recent changes",
-                format!(
-                    "Internal service awaiting recovery: {}",
-                    service.report_str()
-                ),
+                services,
+            }) => describe_zone_kinds(
+                "Waiting for internal services to recover after recent \
+                 changes",
+                "Internal service",
+                "awaiting recovery",
+                services,
             ),
             OperatorStatus::WaitingForUpdate(UpdateWait::SledEvacuation {
                 sled_id,
@@ -67,8 +96,8 @@ impl OperatorStatus {
                 sled_id,
                 baseboard_id,
             }) => OperatorStatusDescription::summary(format!(
-                "Waiting for sled to be returned to service after update \
-                 (sled {sled_id}, baseboard {baseboard_id})",
+                "Waiting for sled {sled_id} (baseboard {baseboard_id}) to be \
+                 returned to service after update",
             )),
             OperatorStatus::WaitingForUpdate(UpdateWait::Mgs {
                 baseboard_id,
@@ -77,19 +106,12 @@ impl OperatorStatus {
                 "Waiting for update of {component} on {baseboard_id}"
             )),
             OperatorStatus::WaitingForUpdate(UpdateWait::Zones { kinds }) => {
-                let summary = "Waiting for a control plane zone to start";
-                if kinds.is_empty() {
-                    OperatorStatusDescription::summary(summary)
-                } else {
-                    let s = if kinds.len() == 1 { "" } else { "s" };
-                    let kinds = kinds.iter().map(|k| k.report_str()).join(", ");
-                    OperatorStatusDescription::summary_with_details(
-                        summary,
-                        format!(
-                            "Control plane service{s} being started: {kinds}"
-                        ),
-                    )
-                }
+                describe_zone_kinds(
+                    "Waiting for one or more control plane zones to start",
+                    "Control plane service",
+                    "being started",
+                    kinds,
+                )
             }
             OperatorStatus::WaitingForUpdate(UpdateWait::HandoffSagas) => {
                 OperatorStatusDescription::summary(
@@ -108,12 +130,47 @@ impl OperatorStatus {
                     "Unknown: the system is determining next steps",
                 )
             }
-            OperatorStatus::Unknown(UnknownReason::PlannerFailed { error }) => {
-                OperatorStatusDescription::summary_with_details(
-                    "Unknown: planner error",
-                    format!("planner error: {error}"),
-                )
+            OperatorStatus::Unknown(UnknownReason::PlannerFailed(
+                PlannerFailure::Disabled,
+            )) => OperatorStatusDescription::summary_with_details(
+                "Unknown: automatic system changes are disabled",
+                "blueprint planning is disabled",
+            ),
+            OperatorStatus::Unknown(UnknownReason::PlannerFailed(
+                PlannerFailure::ConfigNotYetLoaded,
+            )) => OperatorStatusDescription::summary_with_details(
+                "Unknown: the system is determining next steps",
+                "reconfigurator config not yet loaded",
+            ),
+            OperatorStatus::Unknown(UnknownReason::PlannerFailed(
+                PlannerFailure::LimitReached { limit },
+            )) => OperatorStatusDescription::summary_with_details(
+                "Unknown: automatic system changes have stopped",
+                format!(
+                    "blueprint planning stopped because the system has \
+                     reached its limit of {limit} blueprints"
+                ),
+            ),
+            OperatorStatus::Unknown(UnknownReason::PlannerFailed(
+                PlannerFailure::Error(error),
+            )) => OperatorStatusDescription::summary_with_details(
+                "Unknown: error determining next steps",
+                format!("planner error: {error}"),
+            ),
+        }
+    }
+}
+
+impl From<&OperatorStatus> for external_api_update::OperatorStatus {
+    fn from(status: &OperatorStatus) -> Self {
+        match status {
+            OperatorStatus::AtRest => Self::AtRest,
+            OperatorStatus::Busy => Self::Busy,
+            OperatorStatus::WaitingForMupdateResolution => {
+                Self::WaitingForMupdateResolution
             }
+            OperatorStatus::WaitingForUpdate(_) => Self::WaitingForUpdate,
+            OperatorStatus::Unknown(_) => Self::Unknown,
         }
     }
 }
@@ -156,6 +213,30 @@ impl OperatorStatusDescription {
     }
 }
 
+/// Returns the description of a status waiting on services provided by zones
+/// of the given kinds
+///
+/// The support details list the kinds, as in "{noun}s {verb}: {kinds}" (with
+/// the plural only when there's more than one kind).  If there are no kinds,
+/// then there are no support details.
+fn describe_zone_kinds(
+    summary: &str,
+    noun: &str,
+    verb: &str,
+    kinds: &BTreeSet<ZoneKind>,
+) -> OperatorStatusDescription {
+    if kinds.is_empty() {
+        return OperatorStatusDescription::summary(summary);
+    }
+
+    let s = if kinds.len() == 1 { "" } else { "s" };
+    let kinds = kinds.iter().map(|k| k.report_str()).join(", ");
+    OperatorStatusDescription::summary_with_details(
+        summary,
+        format!("{noun}{s} {verb}: {kinds}"),
+    )
+}
+
 /// Returns the description of a status waiting for a sled to be evacuated
 fn describe_sled_evacuation(
     sled_id: &SledUuid,
@@ -165,8 +246,8 @@ fn describe_sled_evacuation(
     use WaitingOnSledEvacuationDetails as Details;
 
     let summary = format!(
-        "Evacuating instances from sled in preparation for update \
-         (sled {sled_id}, baseboard {baseboard_id})"
+        "Evacuating instances from sled {sled_id} (baseboard {baseboard_id}) \
+         in preparation for update"
     );
     match progress {
         SledEvacuationProgress::Starting => {
@@ -219,11 +300,8 @@ pub enum QuiesceInfo<'a> {
 pub enum UnknownReason {
     /// The planner has not yet run
     PlannerNotYetRun,
-    /// The planner has run, but it has never succeeded
-    PlannerFailed {
-        /// Error from the most recent planning run
-        error: String,
-    },
+    /// The most recent planning run did not produce a usable plan
+    PlannerFailed(PlannerFailure),
 }
 
 /// What an automated software update is waiting for
@@ -237,8 +315,8 @@ pub enum UpdateWait {
     /// The system is waiting for internal services to recover before proceeding
     /// with next steps
     ServiceRecovery {
-        /// kind of zone providing the service
-        service: ZoneKind,
+        /// kinds of the zones providing the services (may be empty if unknown)
+        services: BTreeSet<ZoneKind>,
     },
     /// The system is waiting for a sled to be evacuated so it can be updated
     SledEvacuation {
@@ -266,6 +344,14 @@ impl UpdateWait {
     pub fn for_zones(kinds: impl IntoIterator<Item = ZoneKind>) -> Self {
         UpdateWait::Zones { kinds: kinds.into_iter().collect() }
     }
+
+    /// Returns an `UpdateWait::ServiceRecovery` for services provided by zones
+    /// of the given kinds
+    pub fn for_service_recovery(
+        kinds: impl IntoIterator<Item = ZoneKind>,
+    ) -> Self {
+        UpdateWait::ServiceRecovery { services: kinds.into_iter().collect() }
+    }
 }
 
 /// How far along a sled's evacuation is, as far as the planner knows
@@ -289,6 +375,7 @@ pub enum SledEvacuationProgress {
 mod test {
     use super::*;
     use crate::deployment::planning_report::WaitingOnSledEvacuationDetailsDiscriminants;
+    use crate::internal_api::background::PlannerFailureDiscriminants;
     use expectorate::assert_contents;
     use omicron_generation_kinds::SledConfigGeneration;
     use omicron_uuid_kinds::GenericUuid;
@@ -336,35 +423,56 @@ mod test {
             }
             OperatorStatusDiscriminants::Unknown => {
                 UnknownReasonDiscriminants::iter()
-                    .map(unknown_reason_example)
+                    .flat_map(unknown_reason_examples)
                     .map(OperatorStatus::Unknown)
                     .collect()
             }
         }
     }
 
-    fn unknown_reason_example(
+    fn unknown_reason_examples(
         kind: UnknownReasonDiscriminants,
-    ) -> UnknownReason {
+    ) -> Vec<UnknownReason> {
         match kind {
             UnknownReasonDiscriminants::PlannerNotYetRun => {
-                UnknownReason::PlannerNotYetRun
+                vec![UnknownReason::PlannerNotYetRun]
             }
             UnknownReasonDiscriminants::PlannerFailed => {
-                UnknownReason::PlannerFailed {
-                    error: String::from("blueprint planning is disabled"),
-                }
+                PlannerFailureDiscriminants::iter()
+                    .map(planner_failure_example)
+                    .map(UnknownReason::PlannerFailed)
+                    .collect()
             }
+        }
+    }
+
+    fn planner_failure_example(
+        kind: PlannerFailureDiscriminants,
+    ) -> PlannerFailure {
+        match kind {
+            PlannerFailureDiscriminants::Disabled => PlannerFailure::Disabled,
+            PlannerFailureDiscriminants::ConfigNotYetLoaded => {
+                PlannerFailure::ConfigNotYetLoaded
+            }
+            PlannerFailureDiscriminants::LimitReached => {
+                PlannerFailure::LimitReached { limit: 20000 }
+            }
+            PlannerFailureDiscriminants::Error => PlannerFailure::Error(
+                String::from("failed to assemble planning input"),
+            ),
         }
     }
 
     fn update_wait_examples(kind: UpdateWaitDiscriminants) -> Vec<UpdateWait> {
         match kind {
-            UpdateWaitDiscriminants::ServiceRecovery => {
-                vec![UpdateWait::ServiceRecovery {
-                    service: ZoneKind::InternalDns,
-                }]
-            }
+            UpdateWaitDiscriminants::ServiceRecovery => vec![
+                UpdateWait::for_service_recovery([]),
+                UpdateWait::for_service_recovery([ZoneKind::InternalDns]),
+                UpdateWait::for_service_recovery([
+                    ZoneKind::CockroachDb,
+                    ZoneKind::InternalDns,
+                ]),
+            ],
             UpdateWaitDiscriminants::SledEvacuation => {
                 SledEvacuationProgressDiscriminants::iter()
                     .flat_map(sled_evacuation_progress_examples)

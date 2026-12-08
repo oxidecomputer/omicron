@@ -198,6 +198,7 @@ mod db_metadata;
 mod ereport;
 mod saga;
 mod sitrep;
+mod sled_expunge_requests;
 mod target_release;
 mod user_data_export;
 mod whatis;
@@ -418,6 +419,8 @@ enum DbCommands {
     Sleds(SledsArgs),
     /// Show instances grouped by the sled they are running on
     SledInstances(SledInstancesArgs),
+    #[command(about = "Print information about sled expunge requests")]
+    SledExpungeRequests(sled_expunge_requests::SledExpungeRequestsArgs),
     /// Print the current target release and the update date
     TargetRelease(target_release::TargetReleaseArgs),
     /// Print information about customer instances.
@@ -1468,6 +1471,14 @@ impl DbArgs {
                     }
                     DbCommands::SledInstances(args) => {
                         cmd_db_sled_instances(
+                            &opctx,
+                            &datastore,
+                            args,
+                        )
+                        .await
+                    }
+                    DbCommands::SledExpungeRequests(args) => {
+                        sled_expunge_requests::cmd_db_sled_expunge_requests(
                             &opctx,
                             &datastore,
                             args,
@@ -6797,7 +6808,8 @@ async fn cmd_db_validate_regions(
 
         let dataset_addr = dataset.address();
         let url = format!("http://{}", dataset_addr);
-        let client = CrucibleAgentClient::new(&url);
+        let client =
+            CrucibleAgentClient::new(&url).expect("crucible agent client");
 
         let actual_region =
             match client.region_get(&RegionId(region.id().to_string())).await {
@@ -6914,7 +6926,8 @@ async fn cmd_db_validate_regions(
 
         let dataset_addr = dataset.address();
         let url = format!("http://{}", dataset_addr);
-        let client = CrucibleAgentClient::new(&url);
+        let client =
+            CrucibleAgentClient::new(&url).expect("crucible agent client");
 
         let actual_regions = match client.region_list().await {
             Ok(v) => v.into_inner(),
@@ -7064,7 +7077,8 @@ async fn cmd_db_validate_region_snapshots(
 
         let dataset_addr = dataset.address();
         let url = format!("http://{}", dataset_addr);
-        let client = CrucibleAgentClient::new(&url);
+        let client =
+            CrucibleAgentClient::new(&url).expect("crucible agent client");
 
         let actual_region_snapshots = match client
             .region_get_snapshots(&RegionId(
@@ -7260,7 +7274,8 @@ async fn cmd_db_validate_region_snapshots(
 
         let dataset_addr = dataset.address();
         let url = format!("http://{}", dataset_addr);
-        let client = CrucibleAgentClient::new(&url);
+        let client =
+            CrucibleAgentClient::new(&url).expect("crucible agent client");
 
         let actual_region_snapshots = match client
             .region_get_snapshots(&RegionId(region.id().to_string()))
@@ -7364,7 +7379,8 @@ async fn cmd_db_validate_artifact_replication(
         if let Some(output) = task_set
             .spawn(async move {
                 let url = format!("http://{}", sled.address());
-                let client = sled_agent_client::Client::new(&url, log);
+                let client = sled_agent_client::Client::new(&url, log)
+                    .expect("sled agent client");
                 let sled_config = client
                     .artifact_config_get()
                     .await

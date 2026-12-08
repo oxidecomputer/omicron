@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "2026113000.0.0"
+    "version": "2026120700.0.0"
   },
   "paths": {
     "/device/auth": {
@@ -8084,6 +8084,41 @@
         "x-dropshot-pagination": {
           "required": []
         }
+      },
+      "post": {
+        "tags": [
+          "system/hardware"
+        ],
+        "summary": "Add an unadopted rack to the regional cluster",
+        "operationId": "rack_adopt",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RackToAdopt"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "successful creation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rack"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/v1/system/hardware/racks/{rack_id}": {
@@ -14589,6 +14624,111 @@
         }
       }
     },
+    "/v1/system/wicket/ssh-auth": {
+      "get": {
+        "tags": [
+          "system/wicket"
+        ],
+        "summary": "View the details of a `wicket` SSH setting",
+        "description": "This endpoint returns the most-recently-created setting by default. It can also return a setting specified by generation number; e.g., if the `wicket` SSH auth status endpoint indicates an older generation is still in effect.",
+        "operationId": "wicket_ssh_auth_view",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "generation",
+            "description": "Generation of the `wicket` SSH authentication setting\n\nIf not provided, treated as a request for the latest setting.",
+            "schema": {
+              "nullable": true,
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WicketSshAuth"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "system/wicket"
+        ],
+        "summary": "Add an SSH authentication setting for access to `wicket`",
+        "description": "This setting is applied system-wide to SSH connections to `wicket` via the technician port. Application of the requested setting happens asynchronously in the background. Use the `wicket` SSH auth status endpoint to view the setting in effect on all sleds.",
+        "operationId": "wicket_ssh_auth_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WicketSshAuthCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "successful creation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WicketSshAuth"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/system/wicket/ssh-auth/status": {
+      "get": {
+        "tags": [
+          "system/wicket"
+        ],
+        "summary": "View the status of `wicket` SSH authentication across the system",
+        "description": "When a new `wicket` SSH authentication setting is created, the Oxide control plane asynchronously distributes that setting to all sleds. This endpoint reports the progress of that distribution. When `effective_generation` matches `target_generation`, then the latest setting is in effect. The response also includes details about the progress of distribution to each sled in the system.",
+        "operationId": "wicket_ssh_auth_status",
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WicketSshAuthStatus"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/v1/timeseries/query": {
       "post": {
         "tags": [
@@ -20062,6 +20202,22 @@
           "items"
         ]
       },
+      "ControlPlanePrecheck": {
+        "description": "Result of the check that the control plane has finished recovering from previous expungements\n\nThis check passes when the system has accounted for all expunged sleds and physical disks, has finished deploying replacements for any control plane components that were lost, and those replacements are working.\n\nThis check may report risks while the system deploys control plane components for reasons other than repair, such as to a newly added sled or physical disk or as part of a self-service update.",
+        "type": "object",
+        "properties": {
+          "risks": {
+            "description": "Human-readable descriptions of risks found by this check\n\nIf this list is empty, this check passed.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "risks"
+        ]
+      },
       "Cumulativedouble": {
         "description": "A cumulative or counter data type.",
         "type": "object",
@@ -21584,6 +21740,14 @@
         "description": "Result of checking whether it'd be dangerous to expunge a working sled or physical disk\n\nIf `ok` is `true`, no check found any risks. Otherwise, each check lists the risks that it found.",
         "type": "object",
         "properties": {
+          "control_plane": {
+            "description": "Whether the control plane has finished recovering from previous expungements",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ControlPlanePrecheck"
+              }
+            ]
+          },
           "distributed_storage": {
             "description": "Whether data in distributed storage that was stored on expunged physical disks has been fully re-replicated",
             "allOf": [
@@ -21598,6 +21762,7 @@
           }
         },
         "required": [
+          "control_plane",
           "distributed_storage",
           "ok"
         ]
@@ -26727,6 +26892,79 @@
           }
         ]
       },
+      "OperatorNotes": {
+        "description": "Summary of what the system is doing, intended for operators\n\nThis is a best-effort debugging aid that may be incomplete or even misleading. (It should not be incorrect. However, the system is often waiting for multiple things to happen and the one reported here may not always be the most salient.)",
+        "type": "object",
+        "properties": {
+          "status": {
+            "description": "What the system is doing at a high level",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OperatorStatus"
+              }
+            ]
+          },
+          "status_summary": {
+            "description": "Human-readable summary of what the system is doing",
+            "type": "string"
+          },
+          "status_support_details": {
+            "nullable": true,
+            "description": "Additional details about `status` that may refer to undocumented system internals\n\nThis information is not expected to be useful for most operators aside from passing it along to Oxide support, but it may be useful for those familiar with system internals.",
+            "type": "string"
+          },
+          "time_updated": {
+            "description": "Time when these notes were last updated\n\nThe system updates these notes periodically, even when nothing has changed. By contrast, `time_last_step_planned` in `UpdateStatus` only changes when the system decides to take a new step.",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "status",
+          "status_summary",
+          "time_updated"
+        ]
+      },
+      "OperatorStatus": {
+        "description": "What the system is doing at a high level, as summarized for operators\n\nThe `status_summary` and `status_support_details` fields of `OperatorNotes` describe the status in more detail.",
+        "oneOf": [
+          {
+            "description": "The system is at rest because no changes are required",
+            "type": "string",
+            "enum": [
+              "at_rest"
+            ]
+          },
+          {
+            "description": "The system is busy with reconfigurations that don't have a more specific description",
+            "type": "string",
+            "enum": [
+              "busy"
+            ]
+          },
+          {
+            "description": "The system is waiting for resolution after having detected MUPdates",
+            "type": "string",
+            "enum": [
+              "waiting_for_mupdate_resolution"
+            ]
+          },
+          {
+            "description": "The system is working on an automated software update",
+            "type": "string",
+            "enum": [
+              "waiting_for_update"
+            ]
+          },
+          {
+            "description": "Unable to determine the current status",
+            "type": "string",
+            "enum": [
+              "unknown"
+            ]
+          }
+        ]
+      },
       "OxqlQueryResult": {
         "description": "The result of a successful OxQL query.",
         "type": "object",
@@ -28204,6 +28442,32 @@
         "required": [
           "items"
         ]
+      },
+      "RackToAdopt": {
+        "description": "Unadopted rack to add to the regional cluster.",
+        "type": "object",
+        "properties": {
+          "rack_id": {
+            "description": "ID of the unadopted rack to add",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RackUuid"
+              }
+            ]
+          }
+        },
+        "required": [
+          "rack_id"
+        ]
+      },
+      "RackUuid": {
+        "x-rust-type": {
+          "crate": "omicron-uuid-kinds",
+          "path": "omicron_uuid_kinds::RackUuid",
+          "version": "*"
+        },
+        "type": "string",
+        "format": "uuid"
       },
       "RelatedProblem": {
         "description": "A problem that is a cause or consequence of another problem",
@@ -31914,6 +32178,14 @@
             "description": "If true, the system has detected one or more known conditions that require Oxide support to resolve\n\nYou should contact support to resolve these issues before proceeding with an update, or after one has completed. The checks underlying this field are not exhaustive, so this being `false` does not mean the entire system is completely healthy.",
             "type": "boolean"
           },
+          "notes": {
+            "description": "Summary of what system is doing related to updates and repairs",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OperatorNotes"
+              }
+            ]
+          },
           "suspended": {
             "description": "Whether automatic update is suspended due to manual update activity\n\nAfter a manual support procedure that changes the system software, automatic update activity is suspended to avoid undoing the change. To resume automatic update, first upload the TUF repository matching the manually applied update, then set that as the target release.",
             "type": "boolean"
@@ -31936,8 +32208,8 @@
         "required": [
           "components_by_release_version",
           "contact_support",
+          "notes",
           "suspended",
-          "target_release",
           "time_last_step_planned"
         ]
       },
@@ -33734,6 +34006,300 @@
           "secrets"
         ]
       },
+      "WicketSshAuth": {
+        "description": "Description of a `wicket` SSH authentication setting",
+        "type": "object",
+        "properties": {
+          "description": {
+            "description": "Human-readable free-form text for this setting",
+            "type": "string"
+          },
+          "generation": {
+            "description": "Generation that uniquely identifies this setting",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "kind": {
+            "description": "The kind of authentication applied to SSH into `wicket`",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WicketSshAuthKind"
+              }
+            ]
+          },
+          "time_created": {
+            "description": "Time the setting was created",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "description",
+          "generation",
+          "kind",
+          "time_created"
+        ]
+      },
+      "WicketSshAuthCreate": {
+        "description": "Specification of how SSH access to `wicket` on the rack technician port is authenticated",
+        "type": "object",
+        "properties": {
+          "description": {
+            "description": "Human-readable free-form text for this setting",
+            "type": "string"
+          },
+          "kind": {
+            "description": "The kind of authentication to be applied",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WicketSshAuthKind"
+              }
+            ]
+          }
+        },
+        "required": [
+          "description",
+          "kind"
+        ]
+      },
+      "WicketSshAuthKind": {
+        "description": "All supported kinds of `wicket` SSH authentication",
+        "oneOf": [
+          {
+            "description": "`wicket` is accessible without any particular key",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "unauthenticated"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "description": "`wicket` is only accessible to clients supplying one of the specified SSH keys",
+            "type": "object",
+            "properties": {
+              "allow_support_keys": {
+                "description": "Whether to allow the built-in Oxide support keys shipped with the release to access `wicket`\n\nThis setting only controls the support keys' access to `wicket`; even if this is false, the support keys can still be used for general support operations (support access is strictly more powerful than access to `wicket`; we recommend leaving this set to `true`).",
+                "type": "boolean"
+              },
+              "authorized_keys": {
+                "description": "Set of operator-specified keys allowed to access `wicket`\n\nThis set may be empty. If it is empty and `allow_support_keys` is `false`, no SSH connections to `wicket` will succeed.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WicketSshKey"
+                },
+                "maxItems": 32
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "public_keys"
+                ]
+              }
+            },
+            "required": [
+              "allow_support_keys",
+              "authorized_keys",
+              "type"
+            ]
+          }
+        ]
+      },
+      "WicketSshAuthStatus": {
+        "description": "Overall status of `wicket` SSH authentication on this system",
+        "type": "object",
+        "properties": {
+          "effective_generation": {
+            "description": "Generation of the setting that is currently in effect\n\nThis should generally match `target_generation`, except when a new setting has recently been created and is still in the process of being applied.\n\nIgnores any sleds that are powered-off otherwise unable to report their status, so this may falsely report an effective generation based on only the sleds that are currently available. In cases where a precise answer is required, inspect the details of `sleds`, which includes the status of each individual sled (including noting which sleds are currently unknown).",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "sleds": {
+            "description": "Detailed status collected from each sled",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WicketSshAuthStatusSled"
+            }
+          },
+          "target_generation": {
+            "description": "Generation of the setting that the control plane is trying to apply\n\nThe setting identified by this generation may not yet be in effect; to confirm the in-effect setting, compare this against the `effective_generation` field.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "time_collection_done": {
+            "description": "Time at which the status finished being collected from each sled",
+            "type": "string",
+            "format": "date-time"
+          },
+          "time_collection_started": {
+            "description": "Time at which the status began being collected from each sled",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "effective_generation",
+          "sleds",
+          "target_generation",
+          "time_collection_done",
+          "time_collection_started"
+        ]
+      },
+      "WicketSshAuthStatusSled": {
+        "description": "Status of `wicket` SSH authentication for a single sled",
+        "type": "object",
+        "properties": {
+          "configured_generation": {
+            "description": "The generation that the control plane has configured for this sled\n\nThis generation may be behind the target generation if the control plane has not yet acted on a recently-created `wicket` SSH setting.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "latest": {
+            "description": "The status collected from the sled",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WicketSshAuthStatusSledLatest"
+              }
+            ]
+          },
+          "sled_id": {
+            "description": "ID of this sled",
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "configured_generation",
+          "latest",
+          "sled_id"
+        ]
+      },
+      "WicketSshAuthStatusSledLatest": {
+        "description": "Status of `wicket` SSH authentication collected from a single sled",
+        "oneOf": [
+          {
+            "description": "Status could not be collected from this sled",
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "unknown"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "description": "Status collected from this sled",
+            "type": "object",
+            "properties": {
+              "persisted_generation": {
+                "nullable": true,
+                "description": "The generation that this sled has written to its internal storage\n\nThis generation will be applied to `wicket` if this sled were to reboot while attached to a switch. It may be behind the `configured_generation` of this sled if the control plane has not yet distributed the configured generation.\n\nIf not present, this sled has not yet persisted any configuration.",
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "known"
+                ]
+              },
+              "switch_zone_status": {
+                "description": "Status of the switch zone on this sled",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/WicketSshAuthSwitchZoneStatus"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "status",
+              "switch_zone_status"
+            ]
+          }
+        ]
+      },
+      "WicketSshAuthSwitchZoneStatus": {
+        "description": "Status of `wicket`'s SSH auth settings in a sled's switch zone, if it has one",
+        "oneOf": [
+          {
+            "description": "This sled has no active switch zone",
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "no_switch_zone"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "description": "This sled has an active switch zone",
+            "type": "object",
+            "properties": {
+              "effective_generation": {
+                "description": "The current auth generation setting in effect in this sled's switch zone\n\nThis generation may be behind the `persisted_generation` generation of this sled if the sled started the switch zone with an older generation and has not yet successfully reconfigured it with the newer generation.",
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "last_error": {
+                "nullable": true,
+                "description": "If the most recent attempt to apply a new generation failed, contains the error",
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "switch_zone"
+                ]
+              }
+            },
+            "required": [
+              "effective_generation",
+              "status"
+            ]
+          }
+        ]
+      },
+      "WicketSshKey": {
+        "description": "A single SSH key that allows access to `wicket`",
+        "type": "object",
+        "properties": {
+          "description": {
+            "description": "Human-readable free-form text for this key\n\nThis is separate from any comment embedded in the key itself (e.g., the associated account name).",
+            "type": "string"
+          },
+          "public_key": {
+            "description": "The public key\n\nThis is a single line of an OpenSSH `authorized_keys` file. Options are not allowed. Supported key algorithms are: `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`, `ssh-ed25519`, `ssh-rsa`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "description",
+          "public_key"
+        ]
+      },
       "NameOrIdSortMode": {
         "description": "Supported set of sort modes for scanning by name or id",
         "oneOf": [
@@ -34068,6 +34634,13 @@
       "description": "Upload and manage system updates",
       "externalDocs": {
         "url": "http://docs.oxide.computer/api/system-update"
+      }
+    },
+    {
+      "name": "system/wicket",
+      "description": "Control and status of access to `wicket` on the technican port.",
+      "externalDocs": {
+        "url": "http://docs.oxide.computer/api/system-wicket"
       }
     },
     {
