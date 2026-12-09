@@ -10536,11 +10536,29 @@
         "minimum": 0
       },
       "TrustQuorumAbortKind": {
-        "type": "string",
-        "enum": [
-          "unknown",
-          "operator",
-          "coordinator_not_in_service"
+        "description": "Who or what aborted a trust quorum configuration.",
+        "oneOf": [
+          {
+            "description": "The configuration was aborted before the kind was recorded. This is a legacy value — new rows do not have this kind.",
+            "type": "string",
+            "enum": [
+              "unknown"
+            ]
+          },
+          {
+            "description": "An operator aborted the configuration through the `rack_membership_abort` endpoint.",
+            "type": "string",
+            "enum": [
+              "operator"
+            ]
+          },
+          {
+            "description": "The trust quorum background task aborted the configuration because its coordinator was no longer an in-service sled.",
+            "type": "string",
+            "enum": [
+              "coordinator_not_in_service"
+            ]
+          }
         ]
       },
       "TrustQuorumConfig": {
