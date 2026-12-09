@@ -10,10 +10,10 @@ use futures::future::BoxFuture;
 use nexus_background_task_interface::Activator;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
-use nexus_db_queries::db::datastore::FmRendezvousAlertCreateError;
-use nexus_db_queries::db::datastore::FmSupportBundleCreateError;
+
 use nexus_db_queries::db::datastore::MarkerGcResult;
 use nexus_db_queries::db::datastore::SupportBundleCreateParams;
+use nexus_db_queries::db::sitrep_guard::SitrepGuardedInsertOutcome;
 use nexus_types::fm;
 use nexus_types::fm::CurrentSitrep;
 use nexus_types::fm::case::AlertRequest;
@@ -134,16 +134,24 @@ impl FmRendezvous {
 
         let status = Status {
             sitrep_id: Some(sitrep.1.id()),
-            alerts: alerts.await.expect(TASKS_SHOULDNT_FAIL),
-            support_bundles: support_bundles.await.expect(TASKS_SHOULDNT_FAIL),
-            ereport_marking: marking.await.expect(TASKS_SHOULDNT_FAIL),
-            alert_marker_gc: alert_marker_gc.await.expect(TASKS_SHOULDNT_FAIL),
+            alerts: alerts.await.expect(TASKS_SHOULDNT_FAIL).into(),
+            support_bundles: support_bundles
+                .await
+                .expect(TASKS_SHOULDNT_FAIL)
+                .into(),
+            ereport_marking: marking.await.expect(TASKS_SHOULDNT_FAIL).into(),
+            alert_marker_gc: alert_marker_gc
+                .await
+                .expect(TASKS_SHOULDNT_FAIL)
+                .into(),
             support_bundle_marker_gc: support_bundle_marker_gc
                 .await
-                .expect(TASKS_SHOULDNT_FAIL),
+                .expect(TASKS_SHOULDNT_FAIL)
+                .into(),
             problem_marker_gc: problem_marker_gc
                 .await
-                .expect(TASKS_SHOULDNT_FAIL),
+                .expect(TASKS_SHOULDNT_FAIL)
+                .into(),
         };
 
         // If a guarded-create op observed that our sitrep is stale, the db
@@ -158,16 +166,18 @@ impl FmRendezvous {
         status
     }
 
-    fn spawn_op<F>(
+    /// Spawns a rendezvous op in its own task, and records its timing and
+    /// outcome in an [`ExecutedOpStatus`].
+    fn spawn_op<T, F>(
         &self,
         sitrep: &CurrentSitrep,
         opctx: &OpContext,
         opname: impl ToString,
-        op: impl Fn(Self, CurrentSitrep, OpContext) -> F,
-    ) -> tokio::task::JoinHandle<OpStatus<F::Output>>
+        op: impl FnOnce(Self, CurrentSitrep, OpContext) -> F,
+    ) -> tokio::task::JoinHandle<ExecutedOpStatus<T>>
     where
-        F: Future + Send + 'static,
-        F::Output: Send + 'static,
+        F: Future<Output = OpOutput<T>> + Send + 'static,
+        T: Send + 'static,
     {
         let this = self.clone();
         let sitrep = sitrep.clone();
@@ -182,9 +192,9 @@ impl FmRendezvous {
         let op = op(this, sitrep, opctx);
         tokio::task::spawn(async move {
             let start = chrono::Utc::now();
-            let details = op.await;
+            let OpOutput { details, errors, result } = op.await;
             let end = chrono::Utc::now();
-            OpStatus { result: OpResult::Executed { start, end }, details }
+            ExecutedOpStatus { start, end, result, details, errors }
         })
     }
 
@@ -192,9 +202,10 @@ impl FmRendezvous {
         self,
         sitrep: CurrentSitrep,
         opctx: OpContext,
-    ) -> AlertCreationStatus {
+    ) -> OpOutput<AlertCreationStatus> {
         let (_, ref sitrep) = *sitrep;
         let mut status = AlertCreationStatus::default();
+        let mut errors = Vec::new();
         let expected_alert_generation = sitrep.metadata.alert_generation;
 
         // Count the request set up front, so the totals describe the sitrep
@@ -206,6 +217,7 @@ impl FmRendezvous {
             .filter(|(_, req)| req.requested_sitrep_id == sitrep.id())
             .count();
 
+        let mut result = OpResult::Completed;
         // XXX(eliza): is it better to allocate all of these into a big array
         // and do a single `INSERT INTO` query, or iterate over them one by one
         // (not allocating) but insert one at a time? Note that a batched insert
@@ -222,13 +234,13 @@ impl FmRendezvous {
                 )
                 .await
             {
-                Ok(_) => {
+                Ok(SitrepGuardedInsertOutcome::Created(_)) => {
                     status.alerts_created += 1;
                 }
-                Err(FmRendezvousAlertCreateError::AlreadyCreated) => {
+                Ok(SitrepGuardedInsertOutcome::AlreadyCreated) => {
                     status.alerts_already_existed += 1;
                 }
-                Err(FmRendezvousAlertCreateError::StaleSitrep) => {
+                Ok(SitrepGuardedInsertOutcome::StaleSitrep) => {
                     // The current sitrep in the database has moved past ours.
                     // Abort the rest of this activation; a fresher one will
                     // pick up where we left off.
@@ -240,10 +252,10 @@ impl FmRendezvous {
                         "alert_class" => %class,
                         "expected_alert_generation" => expected_alert_generation,
                     );
-                    status.stale_sitrep = true;
+                    result = OpResult::StaleSitrep;
                     break;
                 }
-                Err(FmRendezvousAlertCreateError::Database(e)) => {
+                Err(e) => {
                     slog::warn!(
                         opctx.log,
                         "failed to create requested alert";
@@ -252,15 +264,13 @@ impl FmRendezvous {
                         "alert_class" => %class,
                         "error" => %e,
                     );
-                    status
-                        .errors
-                        .push(format!("alert {id} (class: {class}): {e}"));
+                    errors.push(format!("alert {id} (class: {class}): {e}"));
                 }
             }
         }
 
-        let n_errors = status.errors.len();
-        if status.stale_sitrep {
+        let n_errors = errors.len();
+        if result == OpResult::StaleSitrep {
             slog::info!(
                 opctx.log,
                 "alert rendezvous aborted: sitrep stale relative to current";
@@ -316,14 +326,14 @@ impl FmRendezvous {
             self.alert_dispatcher.activate();
         }
 
-        status
+        OpOutput { details: status, errors, result }
     }
 
     async fn mark_ereports_seen(
         self,
         sitrep: CurrentSitrep,
         opctx: OpContext,
-    ) -> EreportMarkingStatus {
+    ) -> OpOutput<EreportMarkingStatus> {
         const BATCH_SIZE: usize = 1000;
 
         let (_, ref sitrep) = *sitrep;
@@ -332,6 +342,7 @@ impl FmRendezvous {
             total_ereports_in_sitrep: sitrep.ereports_by_id.len(),
             ..EreportMarkingStatus::default()
         };
+        let mut errors = Vec::new();
 
         let mut ereport_ids = sitrep
             .ereports_by_id
@@ -385,22 +396,23 @@ impl FmRendezvous {
                         "failed to mark {n_unmarked} ereports as seen";
                         &err
                     );
-                    status.errors.push(InlineErrorChain::new(&err).to_string());
+                    errors.push(InlineErrorChain::new(&err).to_string());
                 }
             }
             status.ereports_not_marked_in_sitrep += n_unmarked;
         }
 
-        status
+        OpOutput { details: status, errors, result: OpResult::Completed }
     }
 
     async fn create_requested_support_bundles(
         self,
         sitrep: CurrentSitrep,
         opctx: OpContext,
-    ) -> SupportBundleCreationStatus {
+    ) -> OpOutput<SupportBundleCreationStatus> {
         let (_, ref sitrep) = *sitrep;
         let mut status = SupportBundleCreationStatus::default();
+        let mut errors = Vec::new();
 
         let expected_support_bundle_generation =
             sitrep.metadata.support_bundle_generation;
@@ -415,6 +427,7 @@ impl FmRendezvous {
             .filter(|(_, req)| req.requested_sitrep_id == sitrep.id())
             .count();
 
+        let mut result = OpResult::Completed;
         // Like alert creation (see `create_requested_alerts`), we iterate all
         // bundle requests in the sitrep, not just new ones.
         // `SitrepGuardedInsert` makes each insert idempotent and short-circuits
@@ -462,16 +475,16 @@ impl FmRendezvous {
                 )
                 .await
             {
-                Ok(_) => {
+                Ok(SitrepGuardedInsertOutcome::Created(_)) => {
                     status.bundles_created += 1;
                 }
-                Err(FmSupportBundleCreateError::AlreadyCreated) => {
+                Ok(SitrepGuardedInsertOutcome::AlreadyCreated) => {
                     // A prior activation already created this support bundle.
                     // The marker row in `rendezvous_support_bundle_created`
                     // prevents resurrection.
                     status.bundles_already_existed += 1;
                 }
-                Err(FmSupportBundleCreateError::StaleSitrep) => {
+                Ok(SitrepGuardedInsertOutcome::StaleSitrep) => {
                     // The current sitrep in the database has moved past ours.
                     // Abort the rest of this activation; a fresher one will
                     // pick up where we left off.
@@ -483,13 +496,10 @@ impl FmRendezvous {
                         "expected_support_bundle_generation" =>
                             expected_support_bundle_generation,
                     );
-                    status.stale_sitrep = true;
+                    result = OpResult::StaleSitrep;
                     break;
                 }
-                Err(
-                    e @ (FmSupportBundleCreateError::TooManyBundles
-                    | FmSupportBundleCreateError::Other(_)),
-                ) => {
+                Err(e) => {
                     slog::warn!(
                         opctx.log,
                         "failed to create requested support bundle";
@@ -497,15 +507,15 @@ impl FmRendezvous {
                         "bundle_id" => %bundle_id,
                         "error" => %e,
                     );
-                    status.errors.push(format!(
+                    errors.push(format!(
                         "support bundle {bundle_id} for case {case_id}: {e}",
                     ));
                 }
             }
         }
 
-        let n_errors = status.errors.len();
-        if status.stale_sitrep {
+        let n_errors = errors.len();
+        if result == OpResult::StaleSitrep {
             slog::warn!(
                 opctx.log,
                 "support bundle rendezvous aborted: sitrep stale relative to \
@@ -564,7 +574,7 @@ impl FmRendezvous {
             self.support_bundle_collector.activate();
         }
 
-        status
+        OpOutput { details: status, errors, result }
     }
 
     /// Sweep the `rendezvous_alert_created` marker table, using this
@@ -573,7 +583,7 @@ impl FmRendezvous {
         self,
         sitrep: CurrentSitrep,
         opctx: OpContext,
-    ) -> MarkerGcStatus {
+    ) -> OpOutput<MarkerGcStatus> {
         let (_, ref sitrep) = *sitrep;
         let result = self
             .datastore
@@ -583,7 +593,7 @@ impl FmRendezvous {
                 sitrep.metadata.alert_generation,
             )
             .await;
-        Self::marker_gc_status(&opctx.log, result)
+        Self::marker_gc_output(&opctx.log, result)
     }
 
     /// Sweep the `rendezvous_support_bundle_created` marker table, using this
@@ -592,7 +602,7 @@ impl FmRendezvous {
         self,
         sitrep: CurrentSitrep,
         opctx: OpContext,
-    ) -> MarkerGcStatus {
+    ) -> OpOutput<MarkerGcStatus> {
         let (_, ref sitrep) = *sitrep;
         let result = self
             .datastore
@@ -602,7 +612,7 @@ impl FmRendezvous {
                 sitrep.metadata.support_bundle_generation,
             )
             .await;
-        Self::marker_gc_status(&opctx.log, result)
+        Self::marker_gc_output(&opctx.log, result)
     }
 
     /// Sweep the `rendezvous_problem_created` marker table, using this
@@ -611,7 +621,7 @@ impl FmRendezvous {
         self,
         sitrep: CurrentSitrep,
         opctx: OpContext,
-    ) -> MarkerGcStatus {
+    ) -> OpOutput<MarkerGcStatus> {
         let (_, ref sitrep) = *sitrep;
         let result = self
             .datastore
@@ -621,21 +631,25 @@ impl FmRendezvous {
                 sitrep.metadata.problem_generation,
             )
             .await;
-        Self::marker_gc_status(&opctx.log, result)
+        Self::marker_gc_output(&opctx.log, result)
     }
 
-    /// Map the outcome of a `rendezvous_*_created` GC sweep into a
-    /// [`MarkerGcStatus`].
-    fn marker_gc_status(
+    /// Map the outcome of a `rendezvous_*_created` GC sweep into an
+    /// [`OpOutput`].
+    fn marker_gc_output(
         log: &slog::Logger,
         result: Result<MarkerGcResult, Error>,
-    ) -> MarkerGcStatus {
+    ) -> OpOutput<MarkerGcStatus> {
         match result {
             Ok(MarkerGcResult { rows_deleted, batches }) => {
                 if rows_deleted > 0 {
                     slog::debug!(log, "GC swept {rows_deleted} marker row(s)",);
                 }
-                MarkerGcStatus { rows_deleted, batches, errors: Vec::new() }
+                OpOutput {
+                    details: MarkerGcStatus { rows_deleted, batches },
+                    errors: Vec::new(),
+                    result: OpResult::Completed,
+                }
             }
             Err(e) => {
                 slog::warn!(
@@ -643,14 +657,27 @@ impl FmRendezvous {
                     "marker GC failed";
                     "error" => InlineErrorChain::new(&e),
                 );
-                MarkerGcStatus {
-                    rows_deleted: 0,
-                    batches: 0,
+                OpOutput {
+                    details: MarkerGcStatus::default(),
                     errors: vec![InlineErrorChain::new(&e).to_string()],
+                    result: OpResult::Completed,
                 }
             }
         }
     }
+}
+
+/// What a rendezvous op returns to [`FmRendezvous::spawn_op`].
+struct OpOutput<T> {
+    /// What the op did, reported as [`ExecutedOpStatus::details`].
+    details: T,
+    /// Failures of individual items, reported as [`ExecutedOpStatus::errors`].
+    /// These do not stop the op.
+    errors: Vec<String>,
+    /// Whether the op ran to completion, or stopped early because a
+    /// `SitrepGuardedInsert` found its sitrep to be stale. If it stopped,
+    /// `details` and `errors` still describe the work it did before stopping.
+    result: OpResult,
 }
 
 #[cfg(test)]
@@ -701,6 +728,17 @@ mod tests {
         activators.support_bundle_collector_activator.mark_wired_up().unwrap();
         activators.sitrep_loader_activator.mark_wired_up().unwrap();
         activators
+    }
+
+    /// Returns the status of a rendezvous op, panicking if it was skipped.
+    #[track_caller]
+    fn executed<T>(op: &OpStatus<T>) -> &ExecutedOpStatus<T> {
+        match op {
+            OpStatus::Executed(status) => status,
+            OpStatus::Skipped => {
+                panic!("expected the op to have executed, but it was skipped")
+            }
+        }
     }
 
     async fn fetch_alert(
@@ -817,6 +855,8 @@ mod tests {
 
         let Status { sitrep_id, alerts, alert_marker_gc, .. } =
             dbg!(task.actually_activate(opctx).await);
+        let alerts = executed(&alerts);
+        let alert_marker_gc = executed(&alert_marker_gc);
         assert_eq!(sitrep_id, Some(sitrep1_id));
         assert_eq!(
             alerts.details,
@@ -825,10 +865,10 @@ mod tests {
                 current_sitrep_alerts_requested: 1,
                 alerts_created: 1,
                 alerts_already_existed: 0,
-                stale_sitrep: false,
-                errors: Vec::new(),
             }
         );
+        assert_matches!(alerts.result, OpResult::Completed);
+        assert!(alerts.errors.is_empty());
         // The single `rendezvous_alert_created` marker row we just
         // inserted for `alert1` was stamped with the current sitrep's
         // `alert_generation`, so its `created_at_generation` *equals* the
@@ -838,7 +878,7 @@ mod tests {
         // The marker table holds far fewer rows than `SQL_BATCH_SIZE`, so the
         // sweep is always a single partial page.
         assert_eq!(alert_marker_gc.details.batches, 1);
-        assert!(alert_marker_gc.details.errors.is_empty());
+        assert!(alert_marker_gc.errors.is_empty());
         let db_alert1 = fetch_alert(&datastore, alert1_id)
             .await
             .expect("alert1 must have been created");
@@ -934,6 +974,8 @@ mod tests {
 
         let status = dbg!(task.actually_activate(opctx).await);
         let Status { sitrep_id, alerts, alert_marker_gc, .. } = status;
+        let alerts = executed(&alerts);
+        let alert_marker_gc = executed(&alert_marker_gc);
         assert_eq!(sitrep_id, Some(sitrep2_id));
         assert_eq!(
             alerts.details,
@@ -942,16 +984,16 @@ mod tests {
                 current_sitrep_alerts_requested: 2,
                 alerts_created: 2,
                 alerts_already_existed: 1,
-                stale_sitrep: false,
-                errors: Vec::new(),
             }
         );
+        assert_matches!(alerts.result, OpResult::Completed);
+        assert!(alerts.errors.is_empty());
         // As above: sitrep1 and sitrep2 carry the same alert_generation, so
         // every marker's `created_at_generation` equals it and nothing is
         // swept, in a single partial page.
         assert_eq!(alert_marker_gc.details.rows_deleted, 0);
         assert_eq!(alert_marker_gc.details.batches, 1);
-        assert!(alert_marker_gc.details.errors.is_empty());
+        assert!(alert_marker_gc.errors.is_empty());
 
         let db_alert1 = fetch_alert(&datastore, alert1_id)
             .await
@@ -995,8 +1037,8 @@ mod tests {
     /// A stale activation (one whose sitrep's `alert_generation` is behind the
     /// latest sitrep in `fm_sitrep_history`) should be rejected in
     /// `fm_rendezvous_alert_create`. The rendezvous task is responsible for
-    /// translating that `Conflict` into `stale_sitrep = true`, breaking out of
-    /// the alert loop without interrupting anything else.
+    /// reporting that as `OpResult::StaleSitrep`, breaking out of the alert
+    /// loop without interrupting anything else.
     #[tokio::test]
     async fn test_alert_requests_aborted_when_sitrep_is_stale() {
         let logctx = dev::test_setup_log(
@@ -1129,8 +1171,9 @@ mod tests {
 
         let status = dbg!(task.actually_activate(opctx).await);
         assert_eq!(status.sitrep_id, Some(stale_sitrep_id));
+        let alerts = executed(&status.alerts);
         assert_eq!(
-            status.alerts.details,
+            alerts.details,
             AlertCreationStatus {
                 // The totals count the sitrep's request set, not loop
                 // progress: both requests are reported even though the loop
@@ -1139,10 +1182,10 @@ mod tests {
                 current_sitrep_alerts_requested: 2,
                 alerts_created: 0,
                 alerts_already_existed: 0,
-                stale_sitrep: true,
-                errors: Vec::new(),
             }
         );
+        assert_matches!(alerts.result, OpResult::StaleSitrep);
+        assert!(alerts.errors.is_empty());
         // Neither alert row may have been inserted: the sitrep-guard fired
         // before the first request's inner INSERT could run, and the abort
         // skipped the second request entirely.
@@ -1155,8 +1198,8 @@ mod tests {
         // Support bundle processing should still have run: the stale-sitrep
         // outcome aborts only the alert loop, not the whole activation.
         assert_matches!(
-            status.support_bundles.result,
-            OpResult::Executed { .. }
+            executed(&status.support_bundles).result,
+            OpResult::Completed
         );
         // Detecting a stale sitrep should poke the sitrep loader so the
         // newer sitrep is picked up promptly.
@@ -1171,7 +1214,7 @@ mod tests {
     /// A stale activation whose sitrep's `support_bundle_generation`
     /// is behind the latest sitrep should be rejected by the sitrep-guard
     /// combinator inside `fm_rendezvous_support_bundle_create`. The rendezvous
-    /// task translates that `StaleSitrep` error into `stale_sitrep = true`,
+    /// task reports that `StaleSitrep` error as `OpResult::StaleSitrep`,
     /// breaks out of the bundle loop without inserting any rows, and still
     /// runs the alert op.
     #[tokio::test]
@@ -1296,9 +1339,9 @@ mod tests {
 
         // Hand the stale sitrep to the rendezvous task. Its first support
         // bundle request should trip the sitrep-guard combinator and surface
-        // as a `Conflict`, which the task translates into `stale_sitrep = true`
-        // and breaks out of the bundle loop before the second request is
-        // attempted.
+        // as a `StaleSitrep` error, which the task reports as
+        // `OpResult::StaleSitrep`, breaking out of the bundle loop before the
+        // second request is attempted.
         sitrep_tx
             .send(Some(Arc::new((
                 fm::SitrepVersion {
@@ -1312,8 +1355,9 @@ mod tests {
 
         let status = dbg!(task.actually_activate(opctx).await);
         assert_eq!(status.sitrep_id, Some(stale_sitrep_id));
+        let support_bundles = executed(&status.support_bundles);
         assert_eq!(
-            status.support_bundles.details,
+            support_bundles.details,
             SupportBundleCreationStatus {
                 // The totals count the sitrep's request set, not loop
                 // progress: both requests are reported even though the loop
@@ -1322,10 +1366,10 @@ mod tests {
                 current_sitrep_bundles_requested: 2,
                 bundles_created: 0,
                 bundles_already_existed: 0,
-                stale_sitrep: true,
-                errors: Vec::new(),
             }
         );
+        assert_matches!(support_bundles.result, OpResult::StaleSitrep);
+        assert!(support_bundles.errors.is_empty());
         // Neither bundle row may have been inserted: the sitrep-guard fired
         // before the first request's inner INSERT could run, and the abort
         // skipped the second request entirely.
@@ -1337,7 +1381,7 @@ mod tests {
         }
         // Alert processing should still have run: the stale-sitrep outcome
         // aborts only the bundle loop, not the whole activation.
-        assert_matches!(status.alerts.result, OpResult::Executed { .. });
+        assert_matches!(executed(&status.alerts).result, OpResult::Completed);
         // Detecting a stale sitrep should poke the sitrep loader so the
         // newer sitrep is picked up promptly.
         sitrep_loader_activator.assert_activated(
@@ -1600,6 +1644,7 @@ mod tests {
         // First activation should mark ereport1 and ereport2 as seen
         let Status { sitrep_id, ereport_marking, .. } =
             dbg!(task.actually_activate(opctx).await);
+        let ereport_marking = executed(&ereport_marking);
         assert_eq!(sitrep_id, Some(sitrep1_id));
         assert_eq!(
             ereport_marking.details.total_ereports_in_sitrep, 2,
@@ -1610,9 +1655,9 @@ mod tests {
             "both ereports should have been newly marked as seen"
         );
         assert!(
-            ereport_marking.details.errors.is_empty(),
+            ereport_marking.errors.is_empty(),
             "there should be no errors: {:?}",
-            ereport_marking.details.errors
+            ereport_marking.errors
         );
 
         // Verify the database records: ereport1 and ereport2 should have
@@ -1631,6 +1676,7 @@ mod tests {
         // seen in the sitrep, so they should NOT be marked again
         let Status { sitrep_id, ereport_marking, .. } =
             dbg!(task.actually_activate(opctx).await);
+        let ereport_marking = executed(&ereport_marking);
         assert_eq!(sitrep_id, Some(sitrep1_id));
 
         assert_eq!(
@@ -1643,9 +1689,9 @@ mod tests {
              because both were already marked seen"
         );
         assert!(
-            ereport_marking.details.errors.is_empty(),
+            ereport_marking.errors.is_empty(),
             "there should be no errors on re-activation: {:?}",
-            ereport_marking.details.errors
+            ereport_marking.errors
         );
 
         // Verify the database records haven't changed: ereport1 and ereport2
@@ -1817,6 +1863,7 @@ mod tests {
         // Activate with sitrep 1 --- should mark only ereport1.
         let Status { ereport_marking, .. } =
             dbg!(task.actually_activate(opctx).await);
+        let ereport_marking = executed(&ereport_marking);
         assert_eq!(ereport_marking.details.ereports_marked_seen, 1);
 
         // Verify DB state after sitrep 1.
@@ -1935,6 +1982,7 @@ mod tests {
         // the query).
         let Status { ereport_marking, .. } =
             dbg!(task.actually_activate(opctx).await);
+        let ereport_marking = executed(&ereport_marking);
         assert_eq!(
             ereport_marking.details.total_ereports_in_sitrep, 3,
             "sitrep2 contains all 3 ereports"
@@ -1943,7 +1991,7 @@ mod tests {
             ereport_marking.details.ereports_marked_seen, 2,
             "only ereport2 and ereport3 should be newly marked"
         );
-        assert!(ereport_marking.details.errors.is_empty());
+        assert!(ereport_marking.errors.is_empty());
         assert_ereports_seen_in(&datastore, opctx, &[ereport1_id], sitrep1_id)
             .await;
         assert_ereports_seen_in(
@@ -2145,26 +2193,29 @@ mod tests {
         // First activation: should create the support bundle.
         let status = dbg!(task.actually_activate(opctx).await);
         assert_eq!(status.sitrep_id, Some(sitrep1_id));
+        let support_bundles = executed(&status.support_bundles);
         assert_eq!(
-            status.support_bundles.details,
+            support_bundles.details,
             SupportBundleCreationStatus {
                 total_bundles_requested: 1,
                 current_sitrep_bundles_requested: 1,
                 bundles_created: 1,
                 bundles_already_existed: 0,
-                stale_sitrep: false,
-                errors: Vec::new(),
             }
         );
+        assert_matches!(support_bundles.result, OpResult::Completed);
+        assert!(support_bundles.errors.is_empty());
 
         // The bundle-side GC op ran against the real
         // `rendezvous_support_bundle_created` / `fm_support_bundle_request`
         // tables; an error here would mean the identifiers the generic query
         // splices for `SupportBundle` don't match the real schema.
+        let support_bundle_marker_gc =
+            executed(&status.support_bundle_marker_gc);
         assert!(
-            status.support_bundle_marker_gc.details.errors.is_empty(),
+            support_bundle_marker_gc.errors.is_empty(),
             "support bundle marker GC should not have failed: {:?}",
-            status.support_bundle_marker_gc.details.errors,
+            support_bundle_marker_gc.errors,
         );
 
         // The bundle should exist in the database in Collecting state.
@@ -2257,17 +2308,18 @@ mod tests {
         // carried-forward request is satisfied by its marker, so it counts as
         // already-existed rather than created.
         let status = dbg!(task.actually_activate(opctx).await);
+        let support_bundles = executed(&status.support_bundles);
         assert_eq!(
-            status.support_bundles.details,
+            support_bundles.details,
             SupportBundleCreationStatus {
                 total_bundles_requested: 2,
                 current_sitrep_bundles_requested: 1,
                 bundles_created: 1,
                 bundles_already_existed: 1,
-                stale_sitrep: false,
-                errors: Vec::new(),
             }
         );
+        assert_matches!(support_bundles.result, OpResult::Completed);
+        assert!(support_bundles.errors.is_empty());
 
         // Verify the second bundle exists.
         let db_bundle2 = fetch_support_bundle(&datastore, bundle2_id)
@@ -2375,8 +2427,10 @@ mod tests {
             .unwrap();
 
         let status = dbg!(task.actually_activate(opctx).await);
-        let support_bundles = &status.support_bundles.details;
+        let support_bundles = executed(&status.support_bundles);
         assert_eq!(support_bundles.errors.len(), 1);
+        assert_matches!(support_bundles.result, OpResult::Completed);
+        let support_bundles = &support_bundles.details;
         assert_eq!(support_bundles.bundles_created, 0);
         assert_eq!(support_bundles.total_bundles_requested, 1);
 

@@ -5,9 +5,12 @@
 use crate::deployment::PlanningReport;
 use crate::external_api::alert;
 use crate::sled_expunge::MgsPowerOffFailure;
+use crate::sled_expunge::SledCubbyBaseboard;
+use crate::sled_expunge::SledExpungeMgsReadFailure;
 use crate::sled_expunge::SledExpungeRequest;
 use crate::sled_expunge::SledExpungeRequestStateKind;
 use crate::sled_expunge::SledExpungeSpSlotSource;
+use crate::sled_expunge::SledExpungeUnidentifiedCubbies;
 use chrono::DateTime;
 use chrono::Utc;
 use gateway_types::component::SpType;
@@ -1702,12 +1705,24 @@ pub struct FmRendezvousStatus {
 impl FmRendezvousStatus {
     /// Returns `true` if any operation in this activation observed that the
     /// task's sitrep is older than the current sitrep in the database.
-    ///
-    /// If a new operation that uses `SitrepGuardedInsert` is added to the
-    /// rendezvous task, its stale-sitrep flag should be included here.
     pub fn stale_sitrep_detected(&self) -> bool {
-        self.alerts.details.stale_sitrep
-            || self.support_bundles.details.stale_sitrep
+        // Destructured exhaustively so that adding an op to this struct fails
+        // to compile until it is explicitly handled here.
+        let Self {
+            sitrep_id: _,
+            alerts,
+            support_bundles,
+            ereport_marking,
+            alert_marker_gc,
+            support_bundle_marker_gc,
+            problem_marker_gc,
+        } = self;
+        alerts.is_stale_sitrep()
+            || support_bundles.is_stale_sitrep()
+            || ereport_marking.is_stale_sitrep()
+            || alert_marker_gc.is_stale_sitrep()
+            || support_bundle_marker_gc.is_stale_sitrep()
+            || problem_marker_gc.is_stale_sitrep()
     }
 }
 
@@ -1715,19 +1730,67 @@ pub mod fm_rendezvous {
     use super::*;
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-    pub struct OpStatus<T> {
-        pub result: OpResult,
-        pub details: T,
-    }
-
-    #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-    pub enum OpResult {
+    pub enum OpStatus<T> {
+        /// The operation was not started (typically because no current sitrep
+        /// was loaded).
         #[default]
         Skipped,
-        Executed {
-            start: DateTime<Utc>,
-            end: DateTime<Utc>,
-        },
+        /// The operation was started. See [`ExecutedOpStatus::result`] for
+        /// whether it ran to completion, and [`ExecutedOpStatus::errors`] for
+        /// failures of individual items.
+        Executed(ExecutedOpStatus<T>),
+    }
+
+    impl<T> OpStatus<T> {
+        /// Returns `true` if this operation was aborted due to discovering that
+        /// the sitrep it was executing was out of date.
+        pub fn is_stale_sitrep(&self) -> bool {
+            match self {
+                OpStatus::Skipped => false,
+                OpStatus::Executed(status) => {
+                    status.result == OpResult::StaleSitrep
+                }
+            }
+        }
+    }
+
+    impl<T> From<ExecutedOpStatus<T>> for OpStatus<T> {
+        fn from(status: ExecutedOpStatus<T>) -> Self {
+            OpStatus::Executed(status)
+        }
+    }
+
+    #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+    pub struct ExecutedOpStatus<T> {
+        /// When the operation's task started executing it.
+        pub start: DateTime<Utc>,
+        /// When the operation finished, either by completing or by stopping
+        /// early on a stale sitrep.
+        pub end: DateTime<Utc>,
+        pub result: OpResult,
+        pub details: T,
+
+        /// Errors that occurred during this operation.
+        ///
+        /// An error here does not indicate that the entire operation was
+        /// stopped. These errors may be specific to one or more individual
+        /// resources created by this operation.
+        pub errors: Vec<String>,
+    }
+
+    #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+    pub enum OpResult {
+        /// The operation ran to completion without encountering a stale sitrep.
+        ///
+        /// Some individual tasks within the operation may have failed. Check
+        /// the `errors` field to determine if any errors occurred.
+        Completed,
+        /// The operation stopped early because a `SitrepGuardedInsert`
+        /// determined that the rendezvous task's sitrep is older than the
+        /// current sitrep in the database. Any work remaining at the time this
+        /// was observed was skipped. A subsequent activation with a
+        /// fresher sitrep will perform the remaining work.
+        StaleSitrep,
     }
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1742,14 +1805,6 @@ pub mod fm_rendezvous {
         /// activation (the `SitrepGuardedInsert` short-circuited on the
         /// `rendezvous_alert_created` marker).
         pub alerts_already_existed: usize,
-        /// If `true`, the activation aborted early because the
-        /// `SitrepGuardedInsert` guard detected that the rendezvous task's
-        /// sitrep is older than the current sitrep in the database. The
-        /// remaining alert requests for this activation were skipped; a
-        /// fresher activation will retry them.
-        pub stale_sitrep: bool,
-        /// Errors that occurred during this activation.
-        pub errors: Vec<String>,
     }
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1765,14 +1820,6 @@ pub mod fm_rendezvous {
         /// earlier activation (the `SitrepGuardedInsert` short-circuited on
         /// the `rendezvous_support_bundle_created` marker).
         pub bundles_already_existed: usize,
-        /// If `true`, the activation aborted early because the
-        /// `SitrepGuardedInsert` guard detected that the rendezvous task's
-        /// sitrep is older than the current sitrep in the database. The
-        /// remaining bundle requests for this activation were skipped; a
-        /// fresher activation will retry them.
-        pub stale_sitrep: bool,
-        /// Errors that occurred during this activation.
-        pub errors: Vec<String>,
     }
 
     /// Per-activation statistics for a `rendezvous_*_created` marker-table
@@ -1786,8 +1833,6 @@ pub mod fm_rendezvous {
         pub rows_deleted: usize,
         /// Number of pages the sweep executed.
         pub batches: usize,
-        /// Errors from this activation's sweep.
-        pub errors: Vec<String>,
     }
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1805,8 +1850,6 @@ pub mod fm_rendezvous {
         /// marked as seen by other activations of this task since the ereports were
         /// loaded from the database.
         pub ereports_marked_seen: usize,
-        /// Errors that occurred during this activation.
-        pub errors: Vec<String>,
     }
 }
 
@@ -2110,6 +2153,10 @@ pub enum SledExpungePowerCheck {
         provenance: SledExpungeCubbyProvenance,
         success: MgsPowerOffSuccess,
     },
+    Absent {
+        check_reason: SledExpungeRackCheckReason,
+        absence: SledExpungeRackAbsence,
+    },
     Waiting {
         wait: SledExpungePowerOffWait,
     },
@@ -2117,11 +2164,23 @@ pub enum SledExpungePowerCheck {
 
 /// For the sled expunge background task's power-off step, how the cubby that
 /// the power-off request was sent to was chosen.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SledExpungeCubbyProvenance {
     /// This is the request's recorded cubby.
     Recorded { source: SledExpungeSpSlotSource },
+    /// The sled was not found at creation, but was later found in this cubby
+    /// through a rack-wide scan.
+    FoundAfterAbsent {
+        /// Details about MGS instances that failed during the rack-wide scan.
+        scan_read_failures: IdOrdMap<SledExpungeMgsReadFailure>,
+    },
+    /// The sled wasn't in `recorded_slot`, so a rack-wide check was performed.
+    /// As a result of it, it was found in this cubby instead.
+    Relocated {
+        recorded_slot: u16,
+        scan_read_failures: IdOrdMap<SledExpungeMgsReadFailure>,
+    },
 }
 
 /// For the sled expunge background task's power-off step, how one MGS's
@@ -2146,6 +2205,27 @@ pub enum MgsPowerOffSuccessKind {
     AlreadyOff,
 }
 
+/// The evidence behind a decision that a sled can't be running in any cubby in
+/// the rack.
+///
+/// This is the result of a rack-wide scan in which every sled cubby that
+/// Ignition showed as powered on:
+///
+/// * had its baseboard read; and
+/// * contained a baseboard other than the one being expunged.
+///
+/// Together, these imply that the sled we're trying to expunge isn't running in
+/// any cubby in the rack.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SledExpungeRackAbsence {
+    /// The MGS instance from which the Ignition list was obtained.
+    pub mgs: SocketAddrV6,
+    /// Failures querying the Ignition list from other MGS instances.
+    pub prior_failures: IdOrdMap<SledExpungeMgsFailure>,
+    /// Other baseboards found in powered cubbies.
+    pub other_baseboards: IdOrdMap<SledCubbyBaseboard>,
+}
+
 /// For the sled expunge background task's power-off step, the reason it is
 /// still waiting.
 ///
@@ -2159,7 +2239,39 @@ pub enum SledExpungePowerOffWait {
         provenance: SledExpungeCubbyProvenance,
         failed_attempts: IdOrdMap<SledExpungeMgsPowerOffFailure>,
     },
+    /// The list of Ignition targets was unavailable, so we couldn't determine
+    /// that the sled isn't currently running.
+    IgnitionUnavailable {
+        check_reason: SledExpungeRackCheckReason,
+        failed_attempts: IdOrdMap<SledExpungeMgsFailure>,
+    },
+    /// One or more powered cubbies could not be unidentified.
+    CubbiesUnidentified {
+        check_reason: SledExpungeRackCheckReason,
+        cubbies: SledExpungeUnidentifiedCubbies,
+    },
+}
+
+/// The reason why a rack-wide scan to look for a baseboard ran.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungeRackCheckReason {
+    /// The cubby was not found at the time the sled expunge request was
+    /// created.
     AbsentAtCreation,
+    /// The baseboard was not seen in the recorded cubby.
+    ///
+    /// This can happen because:
+    ///
+    /// * There is a different baseboard in the cubby.
+    /// * The SP is unreachable (for example, the sled was already powered off
+    ///   through Ignition by a different Nexus.)
+    /// * The request to MGS failed.
+    NotSeenInRecordedCubby {
+        slot: u16,
+        source: SledExpungeSpSlotSource,
+        failed_attempts: IdOrdMap<SledExpungeMgsPowerOffFailure>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -2186,6 +2298,8 @@ pub enum SledExpungeTaskOperation {
     FindingMgs,
     ReReadingRequest,
     SendingPowerOff,
+    CheckingRack,
+    RecordingSpSlot,
     AdvancingToPoweringOff,
     AdvancingToExpunging,
     Completing,
@@ -2208,6 +2322,8 @@ impl SledExpungeTaskOperation {
                 "re-reading the request before powering off"
             }
             Self::SendingPowerOff => "sending the power-off",
+            Self::CheckingRack => "checking the whole rack for the sled",
+            Self::RecordingSpSlot => "recording the sled's cubby",
             Self::AdvancingToPoweringOff => "advancing to powering_off",
             Self::AdvancingToExpunging => "advancing to expunging",
             Self::Completing => "completing the request",
