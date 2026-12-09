@@ -74,6 +74,8 @@
 //! - **DB failures**: Operations retried in subsequent reconciler passes
 //! - **Partial cleanup**: "Deleting" state preserved until complete cleanup
 
+use std::net::IpAddr;
+
 use anyhow::Context;
 use chrono::Utc;
 use futures::stream::{self, StreamExt};
@@ -252,7 +254,7 @@ impl MulticastGroupReconciler {
                 .ensure_underlay_multicast_group(
                     opctx,
                     group.clone(),
-                    underlay_ip.into(),
+                    IpAddr::V6(underlay_ip).into(),
                 )
                 .await;
 
