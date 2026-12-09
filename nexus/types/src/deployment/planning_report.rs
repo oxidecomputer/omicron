@@ -1294,7 +1294,7 @@ impl PlanningMgsUpdatesStepReport {
     /// that the planner has verified that all MGS-driven updates are finished.
     pub fn has_outstanding_updates(&self) -> bool {
         // The exhaustive destructuring catches newly-added fields that require
-        // an update to this function.
+        // an update to this function.  `actions` is covered by the two helpers.
         let Self { pending_mgs_updates, actions: _ } = self;
         !pending_mgs_updates.is_empty()
             || self.has_blocked_mgs_updates()
@@ -1451,13 +1451,20 @@ impl PlanningMgsUpdatesStepReport {
 impl fmt::Display for PlanningMgsUpdatesStepReport {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let Self { pending_mgs_updates, actions } = self;
-        if let MgsUpdatesStepActions::Skipped { waiting_on } = actions {
-            writeln!(
-                f,
-                "* processing of MGS updates is blocked on {}",
-                waiting_on.as_str()
-            )?;
-        }
+        let processed = match actions {
+            MgsUpdatesStepActions::Skipped { waiting_on } => {
+                writeln!(
+                    f,
+                    "* processing of MGS updates is blocked on {}",
+                    waiting_on.as_str()
+                )?;
+                None
+            }
+            MgsUpdatesStepActions::Processed {
+                blocked_mgs_updates,
+                update_disposition_changes,
+            } => Some((blocked_mgs_updates, update_disposition_changes)),
+        };
 
         if !pending_mgs_updates.is_empty() {
             let n = pending_mgs_updates.len();
@@ -1472,10 +1479,7 @@ impl fmt::Display for PlanningMgsUpdatesStepReport {
             }
         }
 
-        let MgsUpdatesStepActions::Processed {
-            blocked_mgs_updates,
-            update_disposition_changes,
-        } = actions
+        let Some((blocked_mgs_updates, update_disposition_changes)) = processed
         else {
             return Ok(());
         };
