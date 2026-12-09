@@ -782,8 +782,8 @@ only_for_targets.image = "standard"
 # the other `source.*` keys.
 source.type = "prebuilt"
 source.repo = "dendrite"
-source.commit = "5207e2f616c1f0c7375afa2d9eaa50c5512afa96"
-source.sha256 = "999027596c71ca779c7e72ca413dc70c57e71de6a7158012f931cc24ce0cd4d5"
+source.commit = "ec3d83e5c6b59a8938efc0835be51e88fb6cc406"
+source.sha256 = "0c4e3f24a979f882bd4317b50e9ae72ff73d00d844142308fa38fd0d576cb257"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -809,8 +809,8 @@ only_for_targets.image = "standard"
 # the other `source.*` keys.
 source.type = "prebuilt"
 source.repo = "dendrite"
-source.commit = "5207e2f616c1f0c7375afa2d9eaa50c5512afa96"
-source.sha256 = "f11d4bb6fe66a15a01b70574fb05b5e3acf07e8eeefd291841af0fa417e0653f"
+source.commit = "ec3d83e5c6b59a8938efc0835be51e88fb6cc406"
+source.sha256 = "d8fcd60bb598714015c84e6d0ba48bd6d6bab67673dd80ce08c88d2f494f74da"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -829,8 +829,8 @@ only_for_targets.image = "standard"
 # the other `source.*` keys.
 source.type = "prebuilt"
 source.repo = "dendrite"
-source.commit = "5207e2f616c1f0c7375afa2d9eaa50c5512afa96"
-source.sha256 = "dafa4aea2a412890e9992340aa1bf4f97e8f044dcab7c5d5d9fe4df76a8b75d8"
+source.commit = "ec3d83e5c6b59a8938efc0835be51e88fb6cc406"
+source.sha256 = "f0e1c792c209c0723249a68935079848f07de040980891114299bcc7f20337db"
 output.type = "zone"
 output.intermediate_only = true
 

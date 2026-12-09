@@ -877,10 +877,12 @@ impl MulticastGroupReconciler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::network_conversions::VniType;
 
     use std::collections::BTreeSet;
     use std::net::IpAddr;
 
+    use dpd_client::types::ExternalNatTarget;
     use uuid::Uuid;
 
     use nexus_db_model::{
@@ -888,6 +890,7 @@ mod tests {
         MulticastGroupState, Vni,
     };
     use omicron_common::api::external::IdentityMetadataCreateParams;
+    use omicron_common::api::external::Vni as OmicronVni;
 
     fn create_dpd_group(
         sources: Option<Vec<dpd_client::types::IpSrc>>,
@@ -900,9 +903,16 @@ mod tests {
             external_forwarding: dpd_client::types::ExternalForwarding {
                 vlan_id: None,
             },
-            internal_forwarding: dpd_client::types::InternalForwarding {
-                nat_target: None,
-            },
+            internal_forwarding:
+                dpd_client::types::ExternalInternalForwarding {
+                    nat_target: ExternalNatTarget {
+                        inner_mac: dpd_client::types::MacAddr {
+                            a: [0x33, 0x33, 0, 0, 0, 1],
+                        },
+                        internal_ip: "ff04::1".parse().unwrap(),
+                        vni: OmicronVni::DEFAULT_MULTICAST_VNI.into_vni(),
+                    },
+                },
         }
     }
 
@@ -917,7 +927,7 @@ mod tests {
             ),
             ip_pool_id: Uuid::new_v4(),
             ip_pool_range_id: Uuid::new_v4(),
-            vni: Vni(omicron_common::api::external::Vni::DEFAULT_MULTICAST_VNI),
+            vni: Vni(OmicronVni::DEFAULT_MULTICAST_VNI),
             multicast_ip: multicast_ip.parse().unwrap(),
             underlay_group_id: None,
             underlay_salt: None,

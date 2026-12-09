@@ -286,10 +286,20 @@ async fn create_nat_entry(
     client: &Client,
     entry: &NatEntry,
 ) -> Result<(), DpdClientError> {
+    let vni = {
+        const _: () = assert!(
+            omicron_common::api::external::Vni::MAX_VNI
+                == dpd_client::Vni::MAX_VNI
+        );
+        // Both VNI newtypes have identical guaranteed bounds.
+        dpd_client::Vni::new(entry.vni.as_u32())
+            .expect("VNIs must not exceed 24 bits")
+    };
+
     let nat_target = dpd_client::types::NatTarget {
         inner_mac: dpd_client::types::MacAddr { a: entry.nic_mac.into_array() },
         internal_ip: entry.sled_underlay_ip,
-        vni: entry.vni.as_u32().into(),
+        vni,
     };
     match entry.target_ip {
         IpAddr::V4(ip) => client
@@ -360,8 +370,8 @@ impl TryFrom<dpd_client::types::Ipv4Nat> for NatEntry {
     fn try_from(
         value: dpd_client::types::Ipv4Nat,
     ) -> Result<Self, Self::Error> {
-        let vni = Vni::try_from(value.target.vni.0)
-            .map_err(|_| BadVni(value.target.vni.0))?;
+        let vni = Vni::try_from(value.target.vni.as_u32())
+            .map_err(|_| BadVni(value.target.vni.as_u32()))?;
         Ok(Self {
             sled_underlay_ip: value.target.internal_ip,
             target_ip: value.external.into(),
@@ -379,8 +389,8 @@ impl TryFrom<dpd_client::types::Ipv6Nat> for NatEntry {
     fn try_from(
         value: dpd_client::types::Ipv6Nat,
     ) -> Result<Self, Self::Error> {
-        let vni = Vni::try_from(value.target.vni.0)
-            .map_err(|_| BadVni(value.target.vni.0))?;
+        let vni = Vni::try_from(value.target.vni.as_u32())
+            .map_err(|_| BadVni(value.target.vni.as_u32()))?;
         Ok(Self {
             sled_underlay_ip: value.target.internal_ip,
             target_ip: value.external.into(),
