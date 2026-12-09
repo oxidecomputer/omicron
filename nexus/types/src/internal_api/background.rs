@@ -5,9 +5,12 @@
 use crate::deployment::PlanningReport;
 use crate::external_api::alert;
 use crate::sled_expunge::MgsPowerOffFailure;
+use crate::sled_expunge::SledCubbyBaseboard;
+use crate::sled_expunge::SledExpungeMgsReadFailure;
 use crate::sled_expunge::SledExpungeRequest;
 use crate::sled_expunge::SledExpungeRequestStateKind;
 use crate::sled_expunge::SledExpungeSpSlotSource;
+use crate::sled_expunge::SledExpungeUnidentifiedCubbies;
 use chrono::DateTime;
 use chrono::Utc;
 use gateway_types::component::SpType;
@@ -2150,6 +2153,10 @@ pub enum SledExpungePowerCheck {
         provenance: SledExpungeCubbyProvenance,
         success: MgsPowerOffSuccess,
     },
+    Absent {
+        check_reason: SledExpungeRackCheckReason,
+        absence: SledExpungeRackAbsence,
+    },
     Waiting {
         wait: SledExpungePowerOffWait,
     },
@@ -2157,11 +2164,23 @@ pub enum SledExpungePowerCheck {
 
 /// For the sled expunge background task's power-off step, how the cubby that
 /// the power-off request was sent to was chosen.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SledExpungeCubbyProvenance {
     /// This is the request's recorded cubby.
     Recorded { source: SledExpungeSpSlotSource },
+    /// The sled was not found at creation, but was later found in this cubby
+    /// through a rack-wide scan.
+    FoundAfterAbsent {
+        /// Details about MGS instances that failed during the rack-wide scan.
+        scan_read_failures: IdOrdMap<SledExpungeMgsReadFailure>,
+    },
+    /// The sled wasn't in `recorded_slot`, so a rack-wide check was performed.
+    /// As a result of it, it was found in this cubby instead.
+    Relocated {
+        recorded_slot: u16,
+        scan_read_failures: IdOrdMap<SledExpungeMgsReadFailure>,
+    },
 }
 
 /// For the sled expunge background task's power-off step, how one MGS's
@@ -2186,6 +2205,27 @@ pub enum MgsPowerOffSuccessKind {
     AlreadyOff,
 }
 
+/// The evidence behind a decision that a sled can't be running in any cubby in
+/// the rack.
+///
+/// This is the result of a rack-wide scan in which every sled cubby that
+/// Ignition showed as powered on:
+///
+/// * had its baseboard read; and
+/// * contained a baseboard other than the one being expunged.
+///
+/// Together, these imply that the sled we're trying to expunge isn't running in
+/// any cubby in the rack.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SledExpungeRackAbsence {
+    /// The MGS instance from which the Ignition list was obtained.
+    pub mgs: SocketAddrV6,
+    /// Failures querying the Ignition list from other MGS instances.
+    pub prior_failures: IdOrdMap<SledExpungeMgsFailure>,
+    /// Other baseboards found in powered cubbies.
+    pub other_baseboards: IdOrdMap<SledCubbyBaseboard>,
+}
+
 /// For the sled expunge background task's power-off step, the reason it is
 /// still waiting.
 ///
@@ -2199,7 +2239,39 @@ pub enum SledExpungePowerOffWait {
         provenance: SledExpungeCubbyProvenance,
         failed_attempts: IdOrdMap<SledExpungeMgsPowerOffFailure>,
     },
+    /// The list of Ignition targets was unavailable, so we couldn't determine
+    /// that the sled isn't currently running.
+    IgnitionUnavailable {
+        check_reason: SledExpungeRackCheckReason,
+        failed_attempts: IdOrdMap<SledExpungeMgsFailure>,
+    },
+    /// One or more powered cubbies could not be unidentified.
+    CubbiesUnidentified {
+        check_reason: SledExpungeRackCheckReason,
+        cubbies: SledExpungeUnidentifiedCubbies,
+    },
+}
+
+/// The reason why a rack-wide scan to look for a baseboard ran.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungeRackCheckReason {
+    /// The cubby was not found at the time the sled expunge request was
+    /// created.
     AbsentAtCreation,
+    /// The baseboard was not seen in the recorded cubby.
+    ///
+    /// This can happen because:
+    ///
+    /// * There is a different baseboard in the cubby.
+    /// * The SP is unreachable (for example, the sled was already powered off
+    ///   through Ignition by a different Nexus.)
+    /// * The request to MGS failed.
+    NotSeenInRecordedCubby {
+        slot: u16,
+        source: SledExpungeSpSlotSource,
+        failed_attempts: IdOrdMap<SledExpungeMgsPowerOffFailure>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -2226,6 +2298,8 @@ pub enum SledExpungeTaskOperation {
     FindingMgs,
     ReReadingRequest,
     SendingPowerOff,
+    CheckingRack,
+    RecordingSpSlot,
     AdvancingToPoweringOff,
     AdvancingToExpunging,
     Completing,
@@ -2248,6 +2322,8 @@ impl SledExpungeTaskOperation {
                 "re-reading the request before powering off"
             }
             Self::SendingPowerOff => "sending the power-off",
+            Self::CheckingRack => "checking the whole rack for the sled",
+            Self::RecordingSpSlot => "recording the sled's cubby",
             Self::AdvancingToPoweringOff => "advancing to powering_off",
             Self::AdvancingToExpunging => "advancing to expunging",
             Self::Completing => "completing the request",

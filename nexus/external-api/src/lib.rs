@@ -106,6 +106,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_08_00, SLED_EXPUNGE_REQUESTS),
     (2026_12_07_00, EXPUNGE_PRECHECK_CONTROL_PLANE),
     (2026_12_02_01, WICKET_SSH_AUTH),
     (2026_12_02_00, ADD_OPERATOR_NOTES_TO_UPDATE_STATUS),
@@ -8324,6 +8325,70 @@ pub trait NexusExternalApi {
         HttpResponseOk<latest::sled::SledProvisionPolicyResponse>,
         HttpError,
     >;
+
+    /// Expunge sled
+    ///
+    /// Instructs the system to permanently stop using the specified sled and
+    /// its physical disks, and to begin recovery. Use this operation if the
+    /// sled has failed, or if it needs to be removed from the system for some
+    /// other reason. A sled can be expunged whether or not it has already been
+    /// physically removed from the rack. Expunging a sled can't be undone. To
+    /// use the sled again, it must be wiped and added as a new sled.
+    ///
+    /// The expunge is carried out asynchronously, through a sled expunge
+    /// request that this call creates and returns. To follow the request, poll
+    /// `sled_expunge_request_view` until its state is `done`, `aborted` or
+    /// `failed`. The request can be aborted with `rack_membership_abort`, but
+    /// only until the rack membership change that removes the sled starts
+    /// committing.
+    ///
+    /// Each expunged sled counts as one failure until recovery finishes, so
+    /// check `expunge_precheck_view` before expunging a sled that may still be
+    /// working. The effects on disks and control plane services are described
+    /// in the operator documentation.
+    #[endpoint {
+        method = POST,
+        path = "/v1/system/hardware/sleds/{sled_id}/expunge",
+        tags = ["system/hardware"],
+        versions = VERSION_SLED_EXPUNGE_REQUESTS..,
+    }]
+    async fn sled_expunge(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<latest::path_params::SledPath>,
+        params: TypedBody<latest::sled::SledExpungeParams>,
+    ) -> Result<
+        HttpResponseAccepted<latest::sled::SledExpungeResponse>,
+        HttpError,
+    >;
+
+    /// List sled expunge requests
+    ///
+    /// Requests in every state are listed, oldest first by default.
+    #[endpoint {
+        method = GET,
+        path = "/v1/system/hardware/sled-expunge-requests",
+        tags = ["system/hardware"],
+        versions = VERSION_SLED_EXPUNGE_REQUESTS..,
+    }]
+    async fn sled_expunge_request_list(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<PaginatedByTimeAndId>,
+    ) -> Result<
+        HttpResponseOk<ResultsPage<latest::sled::SledExpungeRequest>>,
+        HttpError,
+    >;
+
+    /// Fetch sled expunge request
+    #[endpoint {
+        method = GET,
+        path = "/v1/system/hardware/sled-expunge-requests/{sled_expunge_request_id}",
+        tags = ["system/hardware"],
+        versions = VERSION_SLED_EXPUNGE_REQUESTS..,
+    }]
+    async fn sled_expunge_request_view(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<latest::path_params::SledExpungeRequestPath>,
+    ) -> Result<HttpResponseOk<latest::sled::SledExpungeRequest>, HttpError>;
 
     /// List instances running on given sled
     #[endpoint {
