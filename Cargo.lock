@@ -1933,6 +1933,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
 
 [[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "convert_case"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9658,7 +9667,7 @@ dependencies = [
  "toml 0.8.23",
  "tufaceous-artifact 0.2.0",
  "uuid",
- "zip 4.6.1",
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -9964,7 +9973,7 @@ dependencies = [
  "url",
  "usdt 0.5.0",
  "uuid",
- "zip 4.6.1",
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -10115,7 +10124,7 @@ dependencies = [
  "unicode-width 0.1.14",
  "url",
  "uuid",
- "zip 4.6.1",
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -10452,7 +10461,7 @@ dependencies = [
  "x509-cert",
  "zeroize",
  "zfs-test-harness",
- "zip 4.6.1",
+ "zip 9.9.0",
  "zone",
 ]
 
@@ -10618,7 +10627,6 @@ dependencies = [
  "gateway-messages",
  "generic-array 0.14.7",
  "getrandom 0.2.17",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "group 0.13.0",
  "group 0.14.0",
@@ -10771,6 +10779,7 @@ dependencies = [
  "zerovec",
  "zip 4.6.1",
  "zip 8.6.0",
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -15591,7 +15600,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "zfs-test-harness",
- "zip 4.6.1",
+ "zip 9.9.0",
  "zstd",
 ]
 
@@ -16449,7 +16458,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
- "zip 4.6.1",
+ "zip 9.9.0",
  "zstd",
 ]
 
@@ -16843,7 +16852,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.4",
  "windows-sys 0.61.2",
@@ -18115,7 +18124,7 @@ version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 dependencies = [
- "rand 0.9.2",
+ "rand 0.10.4",
 ]
 
 [[package]]
@@ -18129,6 +18138,12 @@ name = "typed-path"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8e28f89b80c87b8fb0cf04ab448d5dd0dd0ade2f8891bae878de66a75a28600e"
+
+[[package]]
+name = "typed-path"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
 name = "typed-rng"
@@ -19990,7 +20005,6 @@ dependencies = [
  "crc32fast",
  "flate2",
  "indexmap 2.14.0",
- "jiff",
  "memchr",
  "zopfli",
 ]
@@ -20007,6 +20021,28 @@ dependencies = [
  "indexmap 2.14.0",
  "memchr",
  "typed-path 0.12.3",
+ "zopfli",
+]
+
+[[package]]
+name = "zip"
+version = "9.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
+dependencies = [
+ "bzip2 0.6.1",
+ "constant_time_eq 0.6.2",
+ "crc32fast",
+ "flate2",
+ "getrandom 0.4.3",
+ "indexmap 2.14.0",
+ "jiff",
+ "libc",
+ "memchr",
+ "nix 0.31.2",
+ "typed-path 0.13.0",
+ "windows-sys 0.61.2",
+ "zeroize",
  "zopfli",
 ]
 
