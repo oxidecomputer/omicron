@@ -58,6 +58,23 @@ impl TrustQuorumConfigState {
     }
 }
 
+/// Who or what aborted a trust quorum configuration.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustQuorumAbortKind {
+    /// The configuration was aborted before the kind was recorded. This is a
+    /// legacy value — new rows do not have this kind.
+    Unknown,
+    /// An operator aborted the configuration through the
+    /// `rack_membership_abort` endpoint.
+    Operator,
+    /// The trust quorum background task aborted the configuration because its
+    /// coordinator was no longer an in-service sled.
+    CoordinatorNotInService,
+}
+
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema,
 )]
@@ -111,6 +128,7 @@ pub struct TrustQuorumConfig {
     pub time_committed: Option<DateTime<Utc>>,
     pub time_aborted: Option<DateTime<Utc>>,
     pub abort_reason: Option<String>,
+    pub abort_kind: Option<TrustQuorumAbortKind>,
 }
 
 impl TryFrom<&TrustQuorumConfig>
@@ -181,6 +199,7 @@ impl TrustQuorumConfig {
             time_committed: None,
             time_aborted: None,
             abort_reason: None,
+            abort_kind: None,
         }
     }
 
@@ -220,6 +239,7 @@ impl TrustQuorumConfig {
             time_committed: Some(now),
             time_aborted: None,
             abort_reason: None,
+            abort_kind: None,
         }
     }
 
@@ -455,7 +475,7 @@ pub fn check_trust_quorum_allows_expunge(
 #[must_use]
 pub enum SledTqRemovalStatus {
     RemovalPreparing(SledTqRemovalPreparing),
-    RemovalAborted { reason: String },
+    RemovalAborted { kind: TrustQuorumAbortKind, reason: String },
     SledRemoved,
 }
 
@@ -527,7 +547,14 @@ impl SledTqRemovalStatus {
                             removal_config.rack_id, removal_config.epoch,
                         ))
                     })?;
-                Self::RemovalAborted { reason }
+                let kind = removal_config.abort_kind.ok_or_else(|| {
+                    Error::internal_error(format!(
+                        "trust quorum config for rack {} at epoch {} is \
+                         aborted but has no abort kind",
+                        removal_config.rack_id, removal_config.epoch,
+                    ))
+                })?;
+                Self::RemovalAborted { kind, reason }
             }
         })
     }

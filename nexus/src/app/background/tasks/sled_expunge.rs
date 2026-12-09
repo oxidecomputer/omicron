@@ -210,7 +210,11 @@ impl SledExpunge {
                     });
                 }
                 SledExpungeRequestState::Done { power_off: _ }
-                | SledExpungeRequestState::Aborted { cubby: _, reason: _ }
+                | SledExpungeRequestState::Aborted {
+                    cubby: _,
+                    kind: _,
+                    reason: _,
+                }
                 | SledExpungeRequestState::InvariantViolation {
                     power_off: _,
                     reason: _,
@@ -403,11 +407,16 @@ impl SledExpunge {
                 )
                 .await
             }
-            TqDecision::Abort { reason } => {
+            TqDecision::Abort { kind, reason } => {
                 progress.operation = SledExpungeTaskOperation::Aborting;
                 let result = self
                     .datastore
-                    .sled_expunge_request_abort(opctx, request, reason.clone())
+                    .sled_expunge_request_abort(
+                        opctx,
+                        request,
+                        kind,
+                        reason.clone(),
+                    )
                     .await;
                 match WriteOutcome::new(log, progress, result) {
                     WriteOutcome::Updated(_) => {
@@ -415,12 +424,33 @@ impl SledExpunge {
                             log,
                             "the rack membership change to remove this sled \
                              was aborted, aborting the sled expunge request";
+                            "kind" => kind.label(),
                             "reason" => &reason,
                         );
-                        SledExpungeRequestActivity::Aborted { reason }
+                        SledExpungeRequestActivity::Aborted {
+                            abort_kind: kind,
+                            reason,
+                        }
                     }
                     WriteOutcome::Stopped(activity) => activity,
                 }
+            }
+            TqDecision::AbortKindUnknown => {
+                error!(
+                    log,
+                    "the rack membership change to remove this sled was \
+                     aborted with an unknown abort kind"
+                );
+                self.record_invariant_violation(
+                    opctx,
+                    log,
+                    request,
+                    InvariantViolationReason::TqRemovalAbortKindUnknown {
+                        tq_epoch: request.tq_epoch,
+                    },
+                    progress,
+                )
+                .await
             }
         };
         WaitingForTrustQuorumOutcome::Stopped(activity)
@@ -1452,6 +1482,7 @@ mod tests {
     use nexus_types::sled_expunge::PowerOffAtSlotOutcome;
     use nexus_types::sled_expunge::RackScanCubbyUnidentifiedReason;
     use nexus_types::sled_expunge::SledCubbyBaseboard;
+    use nexus_types::sled_expunge::SledExpungeAbortKind;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
     use nexus_types::sled_expunge::SledExpungeMgsReadFailure;
     use nexus_types::sled_expunge::SledExpungePowerOffProgress;
@@ -1659,6 +1690,7 @@ mod tests {
             SledExpungeRequest {
                 state: SledExpungeRequestState::Aborted {
                     cubby: last_read.state.recorded_cubby(),
+                    kind: SledExpungeAbortKind::Operator,
                     reason: TEST_TQ_ABORT_REASON.to_string(),
                 },
                 time_modified: aborted.time_modified,
@@ -1959,6 +1991,7 @@ mod tests {
                     SledExpungeRequestStatus::new(
                         &stuck,
                         SledExpungeRequestActivity::Aborted {
+                            abort_kind: SledExpungeAbortKind::Operator,
                             reason: TEST_TQ_ABORT_REASON.to_string(),
                         },
                     ),

@@ -42,8 +42,8 @@ SerialMismatch { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), acknowled
 
 NotTrustQuorumMember { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), baseboard_id: BaseboardId { part_number: "913-0000019", serial_number: "BRM42220001" }, rack_id: 9f3c5e30-2d80-4165-9c5d-3b2f7a8e9ca3 (rack), epoch: Epoch(4) }
   status: 400
-  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: its baseboard 913-0000019:BRM42220001 is not a member of the last committed trust quorum configuration for rack 9f3c5e30-2d80-4165-9c5d-3b2f7a8e9ca3 (epoch 4). This API only expunges sleds that are trust quorum members. If this sled has already left the trust quorum, contact Oxide support to expunge it.
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: its baseboard 913-0000019:BRM42220001 is not a member of the current rack membership for rack 9f3c5e30-2d80-4165-9c5d-3b2f7a8e9ca3 (version 4). This API only expunges sleds that are rack members. If this sled has already left the rack membership, contact Oxide support to expunge it.
 
 TooFewTrustQuorumMembers { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), rack_id: 9f3c5e30-2d80-4165-9c5d-3b2f7a8e9ca3 (rack), num_members: 3 }
   status: 409
-  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: the trust quorum for rack 9f3c5e30-2d80-4165-9c5d-3b2f7a8e9ca3 has 3 sleds and must keep at least 3, so this sled can't be removed from it. Contact Oxide support.
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: the rack membership for rack 9f3c5e30-2d80-4165-9c5d-3b2f7a8e9ca3 has 3 sleds and must keep at least 3, so this sled can't be removed from it. Contact Oxide support.

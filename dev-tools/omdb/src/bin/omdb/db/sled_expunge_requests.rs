@@ -12,6 +12,7 @@ use clap::Args;
 use clap::Subcommand;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
+use nexus_types::sled_expunge::SledExpungeAbortKind;
 use nexus_types::sled_expunge::SledExpungePowerOff;
 use nexus_types::sled_expunge::SledExpungePowerOffProgress;
 use nexus_types::sled_expunge::SledExpungeRequest;
@@ -121,7 +122,7 @@ impl fmt::Display for RecordedCubbyDisplay<'_> {
 }
 
 enum StopReason<'a> {
-    Abort(&'a str),
+    Abort { kind: SledExpungeAbortKind, reason: &'a str },
     InvariantViolation(&'a str),
 }
 
@@ -160,11 +161,16 @@ impl<'a> StateFields<'a> {
                 last_error: None,
                 stop_reason: None,
             },
-            SledExpungeRequestState::Aborted { cubby: _, reason } => Self {
-                power_off: None,
-                last_error: None,
-                stop_reason: Some(StopReason::Abort(reason)),
-            },
+            SledExpungeRequestState::Aborted { cubby: _, kind, reason } => {
+                Self {
+                    power_off: None,
+                    last_error: None,
+                    stop_reason: Some(StopReason::Abort {
+                        kind: *kind,
+                        reason,
+                    }),
+                }
+            }
             SledExpungeRequestState::InvariantViolation {
                 power_off,
                 reason,
@@ -307,10 +313,21 @@ impl fmt::Display for SledExpungeRequestShowDisplay<'_> {
         writeln!(f, "    {PART_NUMBER:>WIDTH$}: {part_number}")?;
         writeln!(f, "    {SERIAL_NUMBER:>WIDTH$}: {serial_number}")?;
         writeln!(f, "    {SP_SLOT:>WIDTH$}: {sp_slot}")?;
-        writeln!(f, "    {STATE:>WIDTH$}: {state}")?;
+        let abort_kind = match stop_reason {
+            Some(StopReason::Abort {
+                kind: SledExpungeAbortKind::Operator,
+                reason: _,
+            }) => " (by operator)",
+            Some(StopReason::Abort {
+                kind: SledExpungeAbortKind::CoordinatorNotInService,
+                reason: _,
+            }) => " (coordinating sled not in service)",
+            Some(StopReason::InvariantViolation(_)) | None => "",
+        };
+        writeln!(f, "    {STATE:>WIDTH$}: {state}{abort_kind}")?;
         match stop_reason {
             None => {}
-            Some(StopReason::Abort(reason)) => {
+            Some(StopReason::Abort { kind: _, reason }) => {
                 writeln!(f, "    {ABORT_REASON:>WIDTH$}: {reason}")?;
             }
             Some(StopReason::InvariantViolation(reason)) => {
@@ -519,6 +536,7 @@ mod tests {
                         slot: 10,
                         source: Source::AtCreation(Creation::Inventory),
                     }),
+                    kind: SledExpungeAbortKind::Operator,
                     reason: String::from(
                         "test abort reason: the removal configuration was \
                          aborted",

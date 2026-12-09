@@ -8,6 +8,7 @@ use omicron_uuid_kinds::{RackUuid, SledExpungeRequestUuid, SledUuid};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sled_hardware_types::BaseboardId;
+use strum::EnumDiscriminants;
 
 /// Parameters for expunging a sled
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -25,7 +26,7 @@ pub struct SledExpungeResponse {
     /// The sled's expunge request
     pub request: SledExpungeRequest,
     /// Whether this call created the request or found an existing one
-    pub disposition: SledExpungeRequestDisposition,
+    pub outcome: SledExpungeResponseOutcome,
 }
 
 /// Whether a call to expunge a sled created a request or found an existing one
@@ -33,7 +34,7 @@ pub struct SledExpungeResponse {
     Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq,
 )]
 #[serde(rename_all = "snake_case")]
-pub enum SledExpungeRequestDisposition {
+pub enum SledExpungeResponseOutcome {
     /// This call created a new request, and proposed the rack membership change
     /// that removes the sled.
     Created,
@@ -75,19 +76,34 @@ pub struct SledExpungeRequest {
 
 /// State of a sled expunge request, with the details specific to that state
 ///
-/// A request starts in `waiting_for_trust_quorum`, and then moves through
-/// `powering_off` and `expunging` to `done`. A request can instead end as
-/// `aborted` or `failed`. The `done`, `aborted` and `failed` states are final.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+/// A request starts in `waiting_for_rack_membership_change`, and then moves
+/// through `powering_off` and `expunging` to `done`. A request can instead end
+/// as `aborted` or `failed`. The `done`, `aborted` and `failed` states are
+/// final.
+#[derive(
+    Clone,
+    Debug,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    PartialEq,
+    Eq,
+    EnumDiscriminants,
+)]
 #[serde(tag = "state", rename_all = "snake_case")]
+#[strum_discriminants(
+    name(SledExpungeRequestStateKind),
+    derive(strum::Display),
+    strum(serialize_all = "snake_case")
+)]
 pub enum SledExpungeRequestState {
     /// The request is waiting for the rack membership change that removes the
-    /// sled from the rack's trust quorum to start committing.
+    /// sled to start committing.
     ///
     /// The sled has not been powered off or expunged yet. Aborting the rack
     /// membership change while the request is in this state also aborts the
     /// request.
-    WaitingForTrustQuorum {
+    WaitingForRackMembershipChange {
         /// Cubby where the sled's service processor was found when the request
         /// was created
         ///
@@ -156,7 +172,7 @@ pub enum SledExpungeRequestState {
         /// This is absent if the sled was not found at that time.
         cubby: Option<SledExpungeCubby>,
         /// Why the rack membership change that removes the sled was aborted
-        abort_reason: String,
+        abort_reason: SledExpungeAbortReason,
         /// Timestamp when the request moved to `aborted`
         ///
         /// This can be later than when the rack membership change was aborted.
@@ -182,6 +198,21 @@ pub enum SledExpungeRequestState {
         /// Timestamp when the request failed
         time_completed: DateTime<Utc>,
     },
+}
+
+/// Why the rack membership change that removes the sled of an aborted expunge
+/// request was aborted
+#[derive(
+    Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SledExpungeAbortReason {
+    /// An operator aborted the rack membership change with
+    /// `rack_membership_abort`.
+    Operator,
+    /// The system aborted the rack membership change because the sled
+    /// coordinating it was no longer in service.
+    CoordinatingSledNotInService,
 }
 
 /// For a failed request, whether the power-off step finished before the request
@@ -257,17 +288,13 @@ pub enum SledExpungePowerOffOutcome {
     },
 }
 
-/// Cubby the sled of an expunge request was last known to be in, and how the
+/// Cubby where the sled being expunged was last known to be, and how the
 /// system learned that
 #[derive(
     Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq,
 )]
 pub struct SledExpungeCubby {
-    /// Cubby number
-    ///
-    /// This uses the same numbering as the `slot` of a sled. Both are the slot
-    /// number that the management gateway reports for the sled's service
-    /// processor.
+    /// Physical slot in the rack
     pub slot: u16,
     /// How the system learned that the sled is in this cubby
     pub source: SledExpungeCubbySource,

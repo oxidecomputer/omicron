@@ -94,7 +94,7 @@ ID                                   RACK_ID                              SLED_I
                            baseboard part number: 913-0000019
                          baseboard serial number: SimGimlet10
                                 last known cubby: cubby 10 (source: inventory)
-                                           state: aborted
+                                           state: aborted (by operator)
                                     abort reason: test abort reason: the removal configuration was aborted
     trust quorum epoch (rack membership version): 11
                                       created at: 2027-01-15T08:16:40.000Z

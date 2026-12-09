@@ -9786,6 +9786,14 @@ CREATE TYPE IF NOT EXISTS omicron.public.trust_quorum_configuration_state AS ENU
     'aborted'
 );
 
+-- See `TrustQuorumAbortKind` in nexus-types.
+CREATE TYPE IF NOT EXISTS omicron.public.trust_quorum_abort_kind AS ENUM (
+    -- Legacy kind for rows before we started recording the kind.
+    'unknown',
+    'operator',
+    'coordinator_not_in_service'
+);
+
 -- Information for tracking trust quorum memberships over time
 CREATE TABLE IF NOT EXISTS omicron.public.trust_quorum_configuration (
     -- Foreign key into the rack table
@@ -9841,6 +9849,9 @@ CREATE TABLE IF NOT EXISTS omicron.public.trust_quorum_configuration (
     time_aborted TIMESTAMPTZ,
     abort_reason TEXT,
 
+    -- For an aborted configuration, who or what aborted it.
+    abort_kind omicron.public.trust_quorum_abort_kind,
+
     CONSTRAINT encrypted_rack_secrets_both_or_neither_null CHECK (
         (encrypted_rack_secrets_salt IS NULL
             AND encrypted_rack_secrets IS NULL)
@@ -9869,6 +9880,10 @@ CREATE TABLE IF NOT EXISTS omicron.public.trust_quorum_configuration (
        (time_aborted IS NULL AND abort_reason IS NULL AND state != 'aborted')
        OR
        (time_aborted IS NOT NULL AND abort_reason IS NOT NULL AND state = 'aborted')
+    ),
+
+    CONSTRAINT abort_kind_iff_aborted CHECK (
+        (state = 'aborted') = (abort_kind IS NOT NULL)
     ),
 
     -- Each rack has its own trust quorum
@@ -10500,7 +10515,6 @@ CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_power_off_outcome AS ENUM 
 -- for information on what each variant means.
 CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_sp_slot_source AS ENUM (
     'inventory',
-    'live_scan',
     'found_after_absent',
     'relocated'
 );
@@ -10555,9 +10569,23 @@ CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
     last_error TEXT,
     stop_reason TEXT,
 
+    -- For an aborted request, who or what aborted the rack membership change
+    -- that removes the sled.
+    --
+    -- See `SledExpungeAbortKind` in nexus-types.
+    abort_kind omicron.public.trust_quorum_abort_kind,
+
     CONSTRAINT stop_reason_iff_aborted_or_invariant_violation CHECK (
         (state IN ('aborted', 'invariant_violation'))
         = (stop_reason IS NOT NULL)
+    ),
+
+    CONSTRAINT abort_kind_iff_aborted CHECK (
+        (state = 'aborted') = (abort_kind IS NOT NULL)
+    ),
+
+    CONSTRAINT abort_kind_is_known CHECK (
+        abort_kind != 'unknown'
     ),
 
     -- An `invariant_violation` request may or may not have an outcome, because
@@ -10652,7 +10680,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '331.0.0', NULL)
+    (TRUE, NOW(), NOW(), '332.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;

@@ -3,8 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use chrono::TimeDelta;
+use nexus_types::sled_expunge::SledExpungeAbortKind;
 use nexus_types::trust_quorum::SledTqRemovalPreparing;
 use nexus_types::trust_quorum::SledTqRemovalStatus;
+use nexus_types::trust_quorum::TrustQuorumAbortKind;
 
 /// How long a removal may stay preparing before we indicate to the operator
 /// (via `last_error`) that it is stuck.
@@ -18,7 +20,15 @@ pub enum TqDecision {
     AdvanceToPoweringOff,
     Wait,
     Stuck(SledTqRemovalPreparing),
-    Abort { reason: String },
+    Abort {
+        kind: SledExpungeAbortKind,
+        reason: String,
+    },
+    /// The removal was aborted with the `Unknown` kind.
+    /// 
+    /// This can only exists for rows added before sled expunge requests were
+    /// introduced, so the presence of these is an invariant violation.
+    AbortKindUnknown,
 }
 
 impl TqDecision {
@@ -35,8 +45,22 @@ impl TqDecision {
                     TqDecision::Stuck(preparing)
                 }
             }
-            SledTqRemovalStatus::RemovalAborted { reason } => {
-                TqDecision::Abort { reason }
+            SledTqRemovalStatus::RemovalAborted { kind, reason } => {
+                match kind {
+                    TrustQuorumAbortKind::Operator => TqDecision::Abort {
+                        kind: SledExpungeAbortKind::Operator,
+                        reason,
+                    },
+                    TrustQuorumAbortKind::CoordinatorNotInService => {
+                        TqDecision::Abort {
+                            kind: SledExpungeAbortKind::CoordinatorNotInService,
+                            reason,
+                        }
+                    }
+                    TrustQuorumAbortKind::Unknown => {
+                        TqDecision::AbortKindUnknown
+                    }
+                }
             }
         }
     }
@@ -87,12 +111,28 @@ mod tests {
                 expected: TqDecision::AdvanceToPoweringOff,
             },
             TqCase {
-                description: "an aborted removal aborts with its reason",
+                description: "an operator-aborted removal aborts with its \
+                              kind and reason",
                 status: SledTqRemovalStatus::RemovalAborted {
+                    kind: TrustQuorumAbortKind::Operator,
+                    reason: "operator gave up".to_string(),
+                },
+                age: TimeDelta::zero(),
+                expected: TqDecision::Abort {
+                    kind: SledExpungeAbortKind::Operator,
+                    reason: "operator gave up".to_string(),
+                },
+            },
+            TqCase {
+                description: "a removal aborted because the coordinator is \
+                              not in service aborts with its kind and reason",
+                status: SledTqRemovalStatus::RemovalAborted {
+                    kind: TrustQuorumAbortKind::CoordinatorNotInService,
                     reason: "coordinator gave up".to_string(),
                 },
                 age: TimeDelta::zero(),
                 expected: TqDecision::Abort {
+                    kind: SledExpungeAbortKind::CoordinatorNotInService,
                     reason: "coordinator gave up".to_string(),
                 },
             },
@@ -100,12 +140,24 @@ mod tests {
                 description: "an aborted removal aborts even past the \
                               threshold",
                 status: SledTqRemovalStatus::RemovalAborted {
+                    kind: TrustQuorumAbortKind::CoordinatorNotInService,
                     reason: "coordinator gave up".to_string(),
                 },
                 age: REMOVAL_PREPARING_ATTENTION_THRESHOLD,
                 expected: TqDecision::Abort {
+                    kind: SledExpungeAbortKind::CoordinatorNotInService,
                     reason: "coordinator gave up".to_string(),
                 },
+            },
+            TqCase {
+                description: "a removal aborted with an unknown kind is an \
+                              invariant violation",
+                status: SledTqRemovalStatus::RemovalAborted {
+                    kind: TrustQuorumAbortKind::Unknown,
+                    reason: "aborted long ago".to_string(),
+                },
+                age: TimeDelta::zero(),
+                expected: TqDecision::AbortKindUnknown,
             },
             TqCase {
                 description: "a preparing removal one second before the \

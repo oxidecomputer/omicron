@@ -69,7 +69,7 @@ impl super::Nexus {
                 self.background_tasks.task_sled_expunge.activate();
                 return Ok(sled::SledExpungeResponse {
                     request: request.into(),
-                    disposition: sled::SledExpungeRequestDisposition::Existing,
+                    outcome: sled::SledExpungeResponseOutcome::Existing,
                 });
             }
             SledExpungeRequestCreateOutcome::Created {
@@ -86,7 +86,8 @@ impl super::Nexus {
         // threshold has passed, to tell the operator to abort and resubmit.
         // Sorry.
         //
-        // TODO: There are several different ways to make this better:
+        // TODO: There are several different ways to make this better (see
+        // https://github.com/oxidecomputer/omicron/issues/12064):
         //
         // * Consider making TQ reconfiguration level-triggered, retrying if
         //   we want it to be in Preparing but the coordinator has lost its state
@@ -113,7 +114,7 @@ impl super::Nexus {
 
         Ok(sled::SledExpungeResponse {
             request: request.into(),
-            disposition: sled::SledExpungeRequestDisposition::Created,
+            outcome: sled::SledExpungeResponseOutcome::Created,
         })
     }
 

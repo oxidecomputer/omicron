@@ -9,7 +9,7 @@
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          waiting_for_trust_quorum
         state after:           aborted
-        activity:              aborted (the removal was aborted)
+        activity:              aborted (the removal was aborted: operator)
         reason:                aborted by an operator
     request 00000000-0000-0000-0000-00005ab00002
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)

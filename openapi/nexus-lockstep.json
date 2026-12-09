@@ -10535,9 +10535,25 @@
         "format": "uint64",
         "minimum": 0
       },
+      "TrustQuorumAbortKind": {
+        "type": "string",
+        "enum": [
+          "unknown",
+          "operator",
+          "coordinator_not_in_service"
+        ]
+      },
       "TrustQuorumConfig": {
         "type": "object",
         "properties": {
+          "abort_kind": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TrustQuorumAbortKind"
+              }
+            ]
+          },
           "abort_reason": {
             "nullable": true,
             "type": "string"

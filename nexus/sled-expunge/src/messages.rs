@@ -70,6 +70,14 @@ pub enum InvariantViolationReason {
     TqRemovalConfigMissing {
         tq_epoch: Epoch,
     },
+    /// The removal was aborted, but trust quorum recorded the
+    /// `Unknown` abort kind.
+    ///
+    /// Only configurations aborted before sled expunge requests were added can
+    /// have the `Unknown` kind.
+    TqRemovalAbortKindUnknown {
+        tq_epoch: Epoch,
+    },
     /// The sled had already been expunged outside this request.
     ///
     /// We expunge the sled and progress past this state in the same
@@ -95,6 +103,17 @@ impl fmt::Display for InvariantViolationReason {
                     "This request's rack membership change (version {tq_epoch}) \
                      could not be found, so the sled was not expunged. \
                      Contact Oxide support."
+                )
+            }
+            InvariantViolationReason::TqRemovalAbortKindUnknown {
+                tq_epoch,
+            } => {
+                write!(
+                    f,
+                    "This request's rack membership change (version {tq_epoch}) \
+                     was aborted, but the system could not determine how it \
+                     was aborted. The sled was not expunged. Contact Oxide \
+                     support."
                 )
             }
             InvariantViolationReason::SledAlreadyExpunged {
@@ -558,6 +577,12 @@ mod tests {
             (
                 "a missing removal configuration",
                 InvariantViolationReason::TqRemovalConfigMissing { tq_epoch },
+            ),
+            (
+                "a removal configuration aborted with an unknown kind",
+                InvariantViolationReason::TqRemovalAbortKindUnknown {
+                    tq_epoch,
+                },
             ),
             (
                 "a sled expunged elsewhere after Nexus powered it off",

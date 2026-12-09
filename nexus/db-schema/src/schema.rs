@@ -3783,6 +3783,7 @@ table! {
         time_committed -> Nullable<Timestamptz>,
         time_aborted -> Nullable<Timestamptz>,
         abort_reason -> Nullable<Text>,
+        abort_kind -> Nullable<crate::enums::TrustQuorumAbortKindEnum>,
     }
 }
 
@@ -3848,5 +3849,6 @@ table! {
         power_off_outcome -> Nullable<crate::enums::SledExpungePowerOffOutcomeEnum>,
         last_error -> Nullable<Text>,
         stop_reason -> Nullable<Text>,
+        abort_kind -> Nullable<crate::enums::TrustQuorumAbortKindEnum>,
     }
 }

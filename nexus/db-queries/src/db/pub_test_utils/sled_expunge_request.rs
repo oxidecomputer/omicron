@@ -10,11 +10,13 @@ use chrono::TimeDelta;
 use diesel::prelude::*;
 use iddqd::id_ord_map;
 use nexus_db_model::DbSledExpungePowerOffOutcome;
+use nexus_db_model::DbTrustQuorumAbortKind;
 use nexus_db_model::HwBaseboardId;
 use nexus_db_model::SledExpungeRequest as DbSledExpungeRequest;
 use nexus_db_model::SledExpungeRequestChanges;
 use nexus_db_model::SledExpungeRequestIdentity;
 use nexus_db_schema::schema::sled_expunge_request::dsl;
+use nexus_types::sled_expunge::SledExpungeAbortKind;
 use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
 use nexus_types::sled_expunge::SledExpungeRecordedCubby;
 use nexus_types::sled_expunge::SledExpungeRequest;
@@ -27,6 +29,8 @@ use omicron_uuid_kinds::SledUuid;
 use sled_hardware_types::BaseboardId;
 use trust_quorum_types::types::Epoch;
 
+pub const TEST_ABORT_KIND: SledExpungeAbortKind =
+    SledExpungeAbortKind::Operator;
 pub const TEST_ABORT_REASON: &str = "test abort";
 pub const TEST_INVARIANT_VIOLATION_REASON: &str = "test invariant violation";
 pub const TEST_SP_SLOT: u16 = 0;
@@ -64,6 +68,16 @@ fn sled_expunge_request_with_state(
             Some(TEST_INVARIANT_VIOLATION_REASON.to_string())
         }
     };
+    let abort_kind = match state {
+        SledExpungeRequestStateKind::WaitingForTrustQuorum
+        | SledExpungeRequestStateKind::PoweringOff
+        | SledExpungeRequestStateKind::Expunging
+        | SledExpungeRequestStateKind::Done
+        | SledExpungeRequestStateKind::InvariantViolation => None,
+        SledExpungeRequestStateKind::Aborted => {
+            Some(DbTrustQuorumAbortKind::from(TEST_ABORT_KIND))
+        }
+    };
     let finished = state.is_finished();
     DbSledExpungeRequest {
         identity: SledExpungeRequestIdentity {
@@ -74,6 +88,7 @@ fn sled_expunge_request_with_state(
         time_state_updated: now,
         power_off_outcome,
         stop_reason,
+        abort_kind,
         last_error: if finished { None } else { request.last_error },
         ..request
     }

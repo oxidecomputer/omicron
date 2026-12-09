@@ -11,7 +11,7 @@ use nexus_networking::sled_client_by_baseboard_id_and_rack_id_if_in_service_ext;
 use nexus_types::external_api::rack::SledAddPrecheckOverrides;
 use nexus_types::trust_quorum::{
     AddSledsError, LrtqUpgradeError, ProposedTrustQuorumConfig,
-    RemoveSledError, TrustQuorumConfig,
+    RemoveSledError, TrustQuorumAbortKind, TrustQuorumConfig,
 };
 use omicron_common::api::external::Error;
 use omicron_common::http_client::internal_http_client_builder;
@@ -157,6 +157,7 @@ impl super::Nexus {
                 opctx,
                 authz_tq,
                 epoch,
+                TrustQuorumAbortKind::Operator,
                 API_ABORT_REASON.to_string(),
             )
             .await?;

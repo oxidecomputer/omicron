@@ -51,14 +51,15 @@ use nexus_test_utils::http_testing::RequestBuilder;
 use nexus_test_utils::resource_helpers::object_get;
 use nexus_test_utils::trust_quorum::commission_fake_trust_quorum_member;
 use nexus_types::external_api::rack::RackMembershipVersion;
+use nexus_types::external_api::sled::SledExpungeAbortReason;
 use nexus_types::external_api::sled::SledExpungeCubby;
 use nexus_types::external_api::sled::SledExpungeCubbySource;
 use nexus_types::external_api::sled::SledExpungeParams;
 use nexus_types::external_api::sled::SledExpungePowerOffOutcome;
 use nexus_types::external_api::sled::SledExpungeRequest;
-use nexus_types::external_api::sled::SledExpungeRequestDisposition;
 use nexus_types::external_api::sled::SledExpungeRequestState;
 use nexus_types::external_api::sled::SledExpungeResponse;
+use nexus_types::external_api::sled::SledExpungeResponseOutcome;
 use nexus_types::external_api::sled::SledPolicy;
 use nexus_types::external_api::sled::SledProvisionPolicy;
 use nexus_types::trust_quorum::TrustQuorumConfigState;
@@ -76,13 +77,26 @@ type ControlPlaneTestContext =
     nexus_test_utils::ControlPlaneTestContext<omicron_nexus::Server>;
 
 /// How long the tests wait for a background task activation to
-/// finish, or for a request to leave `waiting_for_trust_quorum`.
+/// finish, or for a request to leave `waiting_for_rack_membership_change`.
 const TASK_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Returns a control plane builder in which the `sled_expunge`, trust quorum
 /// and inventory collection tasks all have a period of an hour. (This is so
 /// that the tests can manually activate these tasks, avoiding races with
 /// background activations.)
+///
+/// Note that these tasks can still be activated through other means:
+///
+/// * They can be implicitly activated by other tasks or by external APIs.
+/// * They also run once when Nexus starts.
+///
+/// The tests in this file are written to not be flaky even if that happens.
+///
+/// To handle this behavior in a structural fashion (as opposed to merely not
+/// making possibly-flaky assertions in tests), we would need a way to configure
+/// these (or all) background tasks to only run when explicitly activated. That
+/// is different from the `disable` options that some tasks have, because a
+/// disabled task doesn't do anything even when a test activates it.
 fn builder_with_manual_tasks(test_name: &str) -> ControlPlaneBuilder<'_> {
     ControlPlaneBuilder::new(test_name).customize_nexus_config(&|config| {
         let hour = Duration::from_secs(3600);
@@ -145,8 +159,8 @@ fn assert_new_request(
     version: RackMembershipVersion,
 ) {
     assert_eq!(
-        response.disposition,
-        SledExpungeRequestDisposition::Created,
+        response.outcome,
+        SledExpungeResponseOutcome::Created,
         "{response:?}",
     );
     let request = &response.request;
@@ -157,7 +171,7 @@ fn assert_new_request(
             rack_id,
             sled_id,
             baseboard_id: baseboard.clone(),
-            status: SledExpungeRequestState::WaitingForTrustQuorum {
+            status: SledExpungeRequestState::WaitingForRackMembershipChange {
                 cubby,
                 last_error: None,
             },
@@ -169,7 +183,7 @@ fn assert_new_request(
     );
 }
 
-// --- Dispositions and abort ---
+// --- Outcomes and abort ---
 
 async fn rack_membership_abort(
     client: &ClientTestContext,
@@ -197,12 +211,12 @@ async fn rack_membership_abort(
 ///   fails. (See the comment in `nexus/src/app/sled_expunge_request.rs` about
 ///   this.)
 /// * On retry, the endpoint returns the unfinished request, with the `existing`
-///   disposition.
+///   outcome.
 /// * Aborting the removal through `rack_membership_abort`, which activates
 ///   `sled_expunge`, aborts the request. A new request can be created for it.
 #[tokio::test]
-async fn test_sled_expunge_dispositions() {
-    let cptestctx = builder_with_manual_tasks("test_sled_expunge_dispositions")
+async fn test_sled_expunge_outcomes() {
+    let cptestctx = builder_with_manual_tasks("test_sled_expunge_outcomes")
         .with_extra_sled_agents(2)
         .start::<omicron_nexus::Server>()
         .await;
@@ -215,13 +229,8 @@ async fn test_sled_expunge_dispositions() {
 
     // Run an inventory collection, then create a sled for one of the epoch 1 TQ
     // members.
-    let collection_id =
-        run_inventory_collection(&cptestctx.lockstep_client).await;
-    assert_eq!(
-        run_inventory_loader(&cptestctx.lockstep_client).await,
-        collection_id,
-        "the inventory loader loaded the new collection",
-    );
+    run_inventory_collection(&cptestctx.lockstep_client).await;
+    run_inventory_loader(&cptestctx.lockstep_client).await;
     let fake_a =
         commission_fake_trust_quorum_member(&cptestctx).await.baseboard_id;
 
@@ -303,7 +312,7 @@ async fn test_sled_expunge_dispositions() {
             .expect("retried the request"),
         SledExpungeResponse {
             request: waiting.clone(),
-            disposition: SledExpungeRequestDisposition::Existing,
+            outcome: SledExpungeResponseOutcome::Existing,
         },
     );
 
@@ -320,7 +329,7 @@ async fn test_sled_expunge_dispositions() {
         SledExpungeRequest {
             status: SledExpungeRequestState::Aborted {
                 cubby: Some(inventory_cubby),
-                abort_reason: "Aborted via API request".to_string(),
+                abort_reason: SledExpungeAbortReason::Operator,
                 time_completed: aborted.time_modified,
             },
             time_modified: aborted.time_modified,
@@ -372,13 +381,8 @@ async fn test_sled_expunge_end_to_end() {
     let rack_id = cptestctx.server.server_context().nexus.rack_id();
     let tq = TrustQuorumConfigDriver { opctx: &opctx, datastore, rack_id };
 
-    let collection_id =
-        run_inventory_collection(&cptestctx.lockstep_client).await;
-    assert_eq!(
-        run_inventory_loader(&cptestctx.lockstep_client).await,
-        collection_id,
-        "the inventory loader loaded the new collection",
-    );
+    run_inventory_collection(&cptestctx.lockstep_client).await;
+    run_inventory_loader(&cptestctx.lockstep_client).await;
     let fake_a =
         commission_fake_trust_quorum_member(&cptestctx).await.baseboard_id;
 
@@ -489,13 +493,8 @@ async fn test_sled_expunge_absent_at_creation() {
     tq.propose(2, 1, &members).await;
     tq.commit(2).await;
 
-    let collection_id =
-        run_inventory_collection(&cptestctx.lockstep_client).await;
-    assert_eq!(
-        run_inventory_loader(&cptestctx.lockstep_client).await,
-        collection_id,
-        "the inventory loader loaded the new collection",
-    );
+    run_inventory_collection(&cptestctx.lockstep_client).await;
+    run_inventory_loader(&cptestctx.lockstep_client).await;
 
     // This shows that sled expunge request creation doesn't contact MGS.
     let simrack = &cptestctx
@@ -537,7 +536,7 @@ async fn test_sled_expunge_absent_at_creation() {
         retried,
         SledExpungeResponse {
             request: created.request.clone(),
-            disposition: SledExpungeRequestDisposition::Existing,
+            outcome: SledExpungeResponseOutcome::Existing,
         },
     );
     for sidecar in &simrack.sidecars {

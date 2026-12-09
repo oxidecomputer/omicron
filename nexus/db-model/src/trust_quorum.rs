@@ -12,7 +12,7 @@ use nexus_db_schema::schema::{
     trust_quorum_configuration, trust_quorum_member,
 };
 use nexus_types::trust_quorum::{
-    TrustQuorumConfigState, TrustQuorumMemberState,
+    TrustQuorumAbortKind, TrustQuorumConfigState, TrustQuorumMemberState,
 };
 use omicron_uuid_kinds::DbBaseboardKind;
 use omicron_uuid_kinds::DbBaseboardUuid;
@@ -69,6 +69,53 @@ impl From<TrustQuorumConfigState> for DbTrustQuorumConfigurationState {
 }
 
 impl_enum_type!(
+    TrustQuorumAbortKindEnum:
+
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        AsExpression,
+        FromSqlRow,
+        Serialize,
+        Deserialize,
+        PartialEq,
+        Eq,
+        strum::VariantArray,
+    )]
+    pub enum DbTrustQuorumAbortKind;
+
+    // Enum values
+    Unknown => b"unknown"
+    Operator => b"operator"
+    CoordinatorNotInService => b"coordinator_not_in_service"
+);
+
+impl From<DbTrustQuorumAbortKind> for TrustQuorumAbortKind {
+    fn from(value: DbTrustQuorumAbortKind) -> Self {
+        match value {
+            DbTrustQuorumAbortKind::Unknown => Self::Unknown,
+            DbTrustQuorumAbortKind::Operator => Self::Operator,
+            DbTrustQuorumAbortKind::CoordinatorNotInService => {
+                Self::CoordinatorNotInService
+            }
+        }
+    }
+}
+
+impl From<TrustQuorumAbortKind> for DbTrustQuorumAbortKind {
+    fn from(value: TrustQuorumAbortKind) -> Self {
+        match value {
+            TrustQuorumAbortKind::Unknown => Self::Unknown,
+            TrustQuorumAbortKind::Operator => Self::Operator,
+            TrustQuorumAbortKind::CoordinatorNotInService => {
+                Self::CoordinatorNotInService
+            }
+        }
+    }
+}
+
+impl_enum_type!(
     TrustQuorumMemberStateEnum:
 
     #[derive(Clone, Copy, Debug, AsExpression, FromSqlRow, Serialize, Deserialize, PartialEq)]
@@ -117,6 +164,7 @@ pub struct TrustQuorumConfiguration {
     pub time_committed: Option<DateTime<Utc>>,
     pub time_aborted: Option<DateTime<Utc>>,
     pub abort_reason: Option<String>,
+    pub abort_kind: Option<DbTrustQuorumAbortKind>,
 }
 
 impl TrustQuorumConfiguration {

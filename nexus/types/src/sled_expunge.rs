@@ -118,7 +118,10 @@ impl SledExpungeRefusal {
                  sled_expunge_request_view to follow its progress; its \
                  last_error says what, if anything, needs attention. If it is \
                  not making progress, contact Oxide support.",
-                baseboard_id, request_id, request_sled_id, request_state,
+                baseboard_id,
+                request_id,
+                request_sled_id,
+                sled::SledExpungeRequestStateKind::from(request_state),
             )),
             Self::NotExpungeable {
                 sled_id,
@@ -183,17 +186,17 @@ impl SledExpungeRefusal {
                 epoch,
             } => Error::invalid_request(format!(
                 "Cannot expunge sled {sled_id}: its baseboard {sled} is not a \
-                 member of the last committed trust quorum configuration for \
-                 rack {rack_id} (epoch {epoch}). This API only expunges sleds \
-                 that are trust quorum members. If this sled has already left \
-                 the trust quorum, contact Oxide support to expunge it.",
+                 member of the current rack membership for rack {rack_id} \
+                 (version {epoch}). This API only expunges sleds that are rack \
+                 members. If this sled has already left the rack membership, \
+                 contact Oxide support to expunge it.",
             )),
             Self::TooFewTrustQuorumMembers {
                 sled_id,
                 rack_id,
                 num_members,
             } => Error::conflict(format!(
-                "Cannot expunge sled {sled_id}: the trust quorum for rack \
+                "Cannot expunge sled {sled_id}: the rack membership for rack \
                  {rack_id} has {num_members} sleds and must keep at least \
                  {TRUST_QUORUM_MIN_MEMBERS}, so this sled can't be removed \
                  from it. Contact Oxide support."
@@ -449,8 +452,8 @@ impl From<SledExpungeRequest> for sled::SledExpungeRequest {
 /// describes a problem that the background task is retrying, if there is one.
 /// It is cleared when the request moves to its next state.
 ///
-/// `last_error` and the `reason` of `Aborted` and `InvariantViolation` are
-/// shown to operators as is, so they must not contain raw MGS or SQL errors.
+/// `last_error` and the `reason` of `InvariantViolation` are shown to operators
+/// as is, so they must not contain raw MGS or SQL errors.
 #[derive(Clone, Debug, PartialEq, Eq, strum::EnumDiscriminants)]
 #[strum_discriminants(name(SledExpungeRequestStateKind))]
 #[strum_discriminants(derive(
@@ -487,7 +490,14 @@ pub enum SledExpungeRequestState {
     /// Currently, this can only occur due to a trust quorum reconfiguration
     /// being cancelled at the Preparing state. Once trust quorum has moved past
     /// that state, sled expungement is irrevocable.
-    Aborted { cubby: Option<SledExpungeRecordedCubby>, reason: String },
+    Aborted {
+        cubby: Option<SledExpungeRecordedCubby>,
+        kind: SledExpungeAbortKind,
+        /// The trust quorum configuration's free-form abort reason.
+        ///
+        /// This is only visible through omdb.
+        reason: String,
+    },
     /// An invariant was broken while the request was being carried out.
     ///
     /// This can only occur due to:
@@ -514,7 +524,7 @@ impl SledExpungeRequestState {
         match self {
             Self::WaitingForTrustQuorum { cubby, last_error: _ }
             | Self::PoweringOff { cubby, last_error: _ }
-            | Self::Aborted { cubby, reason: _ } => *cubby,
+            | Self::Aborted { cubby, kind: _, reason: _ } => *cubby,
             Self::Expunging { power_off, last_error: _ }
             | Self::Done { power_off } => power_off.cubby(),
             Self::InvariantViolation { power_off, reason: _ } => {
@@ -531,7 +541,7 @@ impl SledExpungeRequestState {
                 last_error.as_deref()
             }
             Self::Done { power_off: _ }
-            | Self::Aborted { cubby: _, reason: _ }
+            | Self::Aborted { cubby: _, kind: _, reason: _ }
             | Self::InvariantViolation { power_off: _, reason: _ } => None,
         }
     }
@@ -540,7 +550,7 @@ impl SledExpungeRequestState {
         match self {
             Self::WaitingForTrustQuorum { cubby: _, last_error: _ }
             | Self::PoweringOff { cubby: _, last_error: _ }
-            | Self::Aborted { cubby: _, reason: _ }
+            | Self::Aborted { cubby: _, kind: _, reason: _ }
             | Self::InvariantViolation {
                 power_off: SledExpungePowerOffProgress::Pending { cubby: _ },
                 reason: _,
@@ -561,7 +571,7 @@ impl SledExpungeRequestState {
     ) -> sled::SledExpungeRequestState {
         match self {
             Self::WaitingForTrustQuorum { cubby, last_error } => {
-                sled::SledExpungeRequestState::WaitingForTrustQuorum {
+                sled::SledExpungeRequestState::WaitingForRackMembershipChange {
                     cubby: cubby.map(sled::SledExpungeCubby::from),
                     last_error,
                 }
@@ -582,10 +592,10 @@ impl SledExpungeRequestState {
                 power_off: power_off.into(),
                 time_completed: time_state_updated,
             },
-            Self::Aborted { cubby, reason } => {
+            Self::Aborted { cubby, kind, reason: _ } => {
                 sled::SledExpungeRequestState::Aborted {
                     cubby: cubby.map(sled::SledExpungeCubby::from),
-                    abort_reason: reason,
+                    abort_reason: kind.into(),
                     time_completed: time_state_updated,
                 }
             }
@@ -645,6 +655,21 @@ impl SledExpungeRequestStateKind {
 
     pub fn label(&self) -> &'static str {
         self.into()
+    }
+}
+
+impl From<SledExpungeRequestStateKind> for sled::SledExpungeRequestStateKind {
+    fn from(kind: SledExpungeRequestStateKind) -> Self {
+        match kind {
+            SledExpungeRequestStateKind::WaitingForTrustQuorum => {
+                Self::WaitingForRackMembershipChange
+            }
+            SledExpungeRequestStateKind::PoweringOff => Self::PoweringOff,
+            SledExpungeRequestStateKind::Expunging => Self::Expunging,
+            SledExpungeRequestStateKind::Done => Self::Done,
+            SledExpungeRequestStateKind::Aborted => Self::Aborted,
+            SledExpungeRequestStateKind::InvariantViolation => Self::Failed,
+        }
     }
 }
 
@@ -902,6 +927,43 @@ impl SledExpungePowerOffOutcome {
     }
 }
 
+/// Who or what aborted the rack membership change corresponding to a sled
+/// expungement.
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Deserialize,
+    Serialize,
+    strum::VariantArray,
+    strum::IntoStaticStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum SledExpungeAbortKind {
+    Operator,
+    CoordinatorNotInService,
+}
+
+impl SledExpungeAbortKind {
+    pub fn label(&self) -> &'static str {
+        self.into()
+    }
+}
+
+impl From<SledExpungeAbortKind> for sled::SledExpungeAbortReason {
+    fn from(kind: SledExpungeAbortKind) -> Self {
+        match kind {
+            SledExpungeAbortKind::Operator => Self::Operator,
+            SledExpungeAbortKind::CoordinatorNotInService => {
+                Self::CoordinatingSledNotInService
+            }
+        }
+    }
+}
+
 /// A change of a sled expunge request's state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SledExpungeRequestTransition {
@@ -918,7 +980,7 @@ pub enum SledExpungeRequestTransition {
     /// Abort the request.
     ///
     /// This is only valid if the current state is `waiting_for_trust_quorum`.
-    Abort { reason: String },
+    Abort { kind: SledExpungeAbortKind, reason: String },
     /// Record an invariant violation.
     ///
     /// This is valid from any unfinished state.
@@ -937,7 +999,7 @@ impl SledExpungeRequestTransition {
                 kind == SledExpungeRequestStateKind::PoweringOff
             }
             Self::Done => kind == SledExpungeRequestStateKind::Expunging,
-            Self::Abort { reason: _ } => {
+            Self::Abort { kind: _, reason: _ } => {
                 kind == SledExpungeRequestStateKind::WaitingForTrustQuorum
             }
             Self::InvariantViolation { reason: _ } => !kind.is_finished(),
@@ -952,7 +1014,9 @@ impl SledExpungeRequestTransition {
                 SledExpungeRequestStateKind::Expunging
             }
             Self::Done => SledExpungeRequestStateKind::Done,
-            Self::Abort { reason: _ } => SledExpungeRequestStateKind::Aborted,
+            Self::Abort { kind: _, reason: _ } => {
+                SledExpungeRequestStateKind::Aborted
+            }
             Self::InvariantViolation { reason: _ } => {
                 SledExpungeRequestStateKind::InvariantViolation
             }
@@ -1266,6 +1330,7 @@ mod tests {
             },
             SledExpungeRequestState::Aborted {
                 cubby: None,
+                kind: SledExpungeAbortKind::Operator,
                 reason: "reason".to_string(),
             },
             SledExpungeRequestState::InvariantViolation {
@@ -1290,6 +1355,7 @@ mod tests {
             ),
             (
                 SledExpungeRequestTransition::Abort {
+                    kind: SledExpungeAbortKind::Operator,
                     reason: "reason".to_string(),
                 },
                 vec![SledExpungeRequestStateKind::WaitingForTrustQuorum],
@@ -1361,22 +1427,25 @@ mod tests {
             (
                 SledExpungeRequestState::Aborted {
                     cubby: Some(cubby),
+                    kind: SledExpungeAbortKind::Operator,
                     reason: ABORT_REASON.to_string(),
                 },
                 sled::SledExpungeRequestState::Aborted {
                     cubby: Some(cubby_view),
-                    abort_reason: ABORT_REASON.to_string(),
+                    abort_reason: sled::SledExpungeAbortReason::Operator,
                     time_completed,
                 },
             ),
             (
                 SledExpungeRequestState::Aborted {
                     cubby: None,
+                    kind: SledExpungeAbortKind::CoordinatorNotInService,
                     reason: ABORT_REASON.to_string(),
                 },
                 sled::SledExpungeRequestState::Aborted {
                     cubby: None,
-                    abort_reason: ABORT_REASON.to_string(),
+                    abort_reason:
+                        sled::SledExpungeAbortReason::CoordinatingSledNotInService,
                     time_completed,
                 },
             ),

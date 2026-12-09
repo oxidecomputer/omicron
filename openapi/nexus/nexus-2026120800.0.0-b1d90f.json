@@ -30104,12 +30104,31 @@
           }
         }
       },
+      "SledExpungeAbortReason": {
+        "description": "Why the rack membership change that removes the sled of an aborted expunge request was aborted",
+        "oneOf": [
+          {
+            "description": "An operator aborted the rack membership change with `rack_membership_abort`.",
+            "type": "string",
+            "enum": [
+              "operator"
+            ]
+          },
+          {
+            "description": "The system aborted the rack membership change because the sled coordinating it was no longer in service.",
+            "type": "string",
+            "enum": [
+              "coordinating_sled_not_in_service"
+            ]
+          }
+        ]
+      },
       "SledExpungeCubby": {
-        "description": "Cubby the sled of an expunge request was last known to be in, and how the system learned that",
+        "description": "Cubby where the sled being expunged was last known to be, and how the system learned that",
         "type": "object",
         "properties": {
           "slot": {
-            "description": "Cubby number\n\nThis uses the same numbering as the `slot` of a sled. Both are the slot number that the management gateway reports for the sled's service processor.",
+            "description": "Physical slot in the rack",
             "type": "integer",
             "format": "uint16",
             "minimum": 0
@@ -30377,25 +30396,6 @@
           "time_state_updated"
         ]
       },
-      "SledExpungeRequestDisposition": {
-        "description": "Whether a call to expunge a sled created a request or found an existing one",
-        "oneOf": [
-          {
-            "description": "This call created a new request, and proposed the rack membership change that removes the sled.",
-            "type": "string",
-            "enum": [
-              "created"
-            ]
-          },
-          {
-            "description": "The sled already had an unfinished request, which is returned unchanged.",
-            "type": "string",
-            "enum": [
-              "existing"
-            ]
-          }
-        ]
-      },
       "SledExpungeRequestResultsPage": {
         "description": "A single page of results",
         "type": "object",
@@ -30418,10 +30418,10 @@
         ]
       },
       "SledExpungeRequestState": {
-        "description": "State of a sled expunge request, with the details specific to that state\n\nA request starts in `waiting_for_trust_quorum`, and then moves through `powering_off` and `expunging` to `done`. A request can instead end as `aborted` or `failed`. The `done`, `aborted` and `failed` states are final.",
+        "description": "State of a sled expunge request, with the details specific to that state\n\nA request starts in `waiting_for_rack_membership_change`, and then moves through `powering_off` and `expunging` to `done`. A request can instead end as `aborted` or `failed`. The `done`, `aborted` and `failed` states are final.",
         "oneOf": [
           {
-            "description": "The request is waiting for the rack membership change that removes the sled from the rack's trust quorum to start committing.\n\nThe sled has not been powered off or expunged yet. Aborting the rack membership change while the request is in this state also aborts the request.",
+            "description": "The request is waiting for the rack membership change that removes the sled to start committing.\n\nThe sled has not been powered off or expunged yet. Aborting the rack membership change while the request is in this state also aborts the request.",
             "type": "object",
             "properties": {
               "cubby": {
@@ -30441,7 +30441,7 @@
               "state": {
                 "type": "string",
                 "enum": [
-                  "waiting_for_trust_quorum"
+                  "waiting_for_rack_membership_change"
                 ]
               }
             },
@@ -30543,7 +30543,11 @@
             "properties": {
               "abort_reason": {
                 "description": "Why the rack membership change that removes the sled was aborted",
-                "type": "string"
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SledExpungeAbortReason"
+                  }
+                ]
               },
               "cubby": {
                 "nullable": true,
@@ -30622,11 +30626,11 @@
         "description": "Response to a call to expunge a sled",
         "type": "object",
         "properties": {
-          "disposition": {
+          "outcome": {
             "description": "Whether this call created the request or found an existing one",
             "allOf": [
               {
-                "$ref": "#/components/schemas/SledExpungeRequestDisposition"
+                "$ref": "#/components/schemas/SledExpungeResponseOutcome"
               }
             ]
           },
@@ -30640,8 +30644,27 @@
           }
         },
         "required": [
-          "disposition",
+          "outcome",
           "request"
+        ]
+      },
+      "SledExpungeResponseOutcome": {
+        "description": "Whether a call to expunge a sled created a request or found an existing one",
+        "oneOf": [
+          {
+            "description": "This call created a new request, and proposed the rack membership change that removes the sled.",
+            "type": "string",
+            "enum": [
+              "created"
+            ]
+          },
+          {
+            "description": "The sled already had an unfinished request, which is returned unchanged.",
+            "type": "string",
+            "enum": [
+              "existing"
+            ]
+          }
         ]
       },
       "SledInstance": {
