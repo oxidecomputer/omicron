@@ -6,6 +6,7 @@
 
 use super::DataStore;
 use super::RunnableQuery;
+use super::problem::InsertProblemChild;
 use crate::authz;
 use crate::context::OpContext;
 use crate::db::model;
@@ -45,28 +46,6 @@ use omicron_uuid_kinds::CaseKind;
 use omicron_uuid_kinds::{AlertUuid, CaseUuid, GenericUuid};
 use std::collections::HashSet;
 use uuid::Uuid;
-
-/// Error returned by [`DataStore::fm_rendezvous_alert_create`].
-///
-/// Note that the non-FM [`DataStore::alert_create`] just returns an external
-/// [`Error`] as it's intended to be called from the API and doesn't have or
-/// need any of FM's sitrep-guarded insert machinery. In contrast, this error
-/// type signals what fm_rendezvous needs for its control flow and metrics.
-#[derive(Debug, thiserror::Error)]
-pub enum FmRendezvousAlertCreateError {
-    /// An alert with this id was already created by an earlier rendezvous
-    /// activation; the `rendezvous_alert_created` marker short-circuited the
-    /// insert.
-    #[error("alert was already created by a previous rendezvous activation")]
-    AlreadyCreated,
-    /// The sitrep being executed is stale: its `alert_generation` is behind the
-    /// current sitrep in the database, so no alert was created.
-    #[error("cannot create alert for a stale sitrep")]
-    StaleSitrep,
-    /// An error occurred while accessing the database.
-    #[error(transparent)]
-    Database(#[from] Error),
-}
 
 #[derive(Debug, Default)]
 pub struct AlertFilters {
@@ -306,7 +285,7 @@ impl DataStore {
     /// [`Error::ObjectAlreadyExists`]. This is expected: multiple Nexus
     /// instances may race to insert the same alert, so the operation must be
     /// idempotent. We surface this as distinct from a successful
-    /// [`CreateResult`] so the caller can increment the "already existed"
+    /// [`CreateResult`] so the caller can increment the "already created"
     /// counter rather than the "created" counter.
     pub async fn alert_create(
         &self,
@@ -348,14 +327,15 @@ impl DataStore {
     /// it is gated on the executing sitrep still being current. If the latest
     /// sitrep's `alert_generation` has advanced past `expected_alert_generation`,
     /// the sitrep being executed is stale and this returns
-    /// [`FmRendezvousAlertCreateError::StaleSitrep`].
+    /// [`SitrepGuardedInsertOutcome::StaleSitrep`]. If the alert was already
+    /// created, this returns [`SitrepGuardedInsertOutcome::AlreadyCreated`].
     pub async fn fm_rendezvous_alert_create(
         &self,
         opctx: &OpContext,
         request: &AlertRequest,
         case_id: CaseUuid,
         expected_alert_generation: SitrepAlertGeneration,
-    ) -> Result<Alert, FmRendezvousAlertCreateError> {
+    ) -> CreateResult<SitrepGuardedInsertOutcome<Alert>> {
         let conn = self.pool_connection_authorized(opctx).await?;
         let alert = Alert::for_fm_alert_request(request, case_id);
 
@@ -365,29 +345,21 @@ impl DataStore {
             Self::alert_insert_query(alert),
         );
 
-        let alert =
-            match guarded.execute_async(&conn).await.map_err(|e| {
-                public_error_from_diesel(e, ErrorHandler::Server)
-            })? {
-                SitrepGuardedInsertOutcome::Created(row) => row,
-                SitrepGuardedInsertOutcome::AlreadyExists => {
-                    return Err(FmRendezvousAlertCreateError::AlreadyCreated);
-                }
-                SitrepGuardedInsertOutcome::StaleSitrep => {
-                    return Err(FmRendezvousAlertCreateError::StaleSitrep);
-                }
-            };
-
-        slog::debug!(
-            &opctx.log,
-            "published alert for FM alert request";
-            "alert_id" => ?alert.id(),
-            "alert_class" => %alert.class,
-            "alert_case_id" => ?alert.case_id,
-            "time_created" => ?alert.identity.time_created,
-        );
-
-        Ok(alert)
+        let outcome = guarded
+            .execute_async(&conn)
+            .await
+            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
+        if let SitrepGuardedInsertOutcome::Created(ref alert) = outcome {
+            slog::debug!(
+                &opctx.log,
+                "published alert for FM alert request";
+                "alert_id" => ?alert.id(),
+                "alert_class" => %alert.class,
+                "alert_case_id" => ?alert.case_id,
+                "time_created" => ?alert.identity.time_created,
+            );
+        }
+        Ok(outcome)
     }
 
     fn alert_insert_query(
@@ -658,6 +630,15 @@ impl DataStore {
     /// alert record with the provided ID exists. If such an alert is never
     /// created, its attachment record remains, but is never visible.
     ///
+    /// # Errors
+    ///
+    /// Returns a not-found error for `authz_problem` if the problem does not
+    /// exist or has been soft-deleted. If this is the case, no alerts are
+    /// attached.
+    ///
+    /// If `links` is empty, this method returns `Ok(0)` without checking for
+    /// the problem's existence.
+    ///
     /// [`SitrepProblem::alerts`]: nexus_types::fm::problem::SitrepProblem::alerts
     pub async fn problem_attach_alerts(
         &self,
@@ -676,16 +657,35 @@ impl DataStore {
         }
 
         let conn = self.pool_connection_authorized(opctx).await?;
-        diesel::insert_into(problem_alert_dsl::problem_alert)
+        Self::problem_attach_alerts_query(authz_problem, records)
+            .execute_async(&conn)
+            .await
+    }
+
+    /// Returns the query run by [`Self::problem_attach_alerts`], which inserts
+    /// `records` if and only if the problem exists and has not been
+    /// soft-deleted. See [`InsertProblemChild`] for details.
+    ///
+    /// Every record in `records` must be for `authz_problem`, which
+    /// `problem_attach_alerts` ensures by construction.
+    ///
+    /// The SQL generated by this query is output to
+    /// `tests/output/problem_attach_alerts.sql`.
+    fn problem_attach_alerts_query(
+        authz_problem: &authz::Problem,
+        records: Vec<model::ProblemAlert>,
+    ) -> InsertProblemChild<
+        impl diesel::query_builder::QueryFragment<Pg> + Send + 'static,
+    > {
+        let insert = diesel::insert_into(problem_alert_dsl::problem_alert)
             .values(records)
             .on_conflict((
                 problem_alert_dsl::problem_id,
                 problem_alert_dsl::alert_id,
             ))
             .do_nothing()
-            .execute_async(&*conn)
-            .await
-            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
+            .returning(problem_alert_dsl::alert_id);
+        InsertProblemChild::new(authz_problem, insert)
     }
 }
 
@@ -696,6 +696,7 @@ mod tests {
     use crate::db::explain::ExplainableAsync;
     use crate::db::pagination::Paginator;
     use crate::db::pub_test_utils::TestDatabase;
+    use crate::db::raw_query_builder::expectorate_query_contents;
     use assert_matches::assert_matches;
     use chrono::Utc;
     use dropshot::PaginationOrder;
@@ -993,7 +994,7 @@ mod tests {
 
         let alert_id = AlertUuid::new_v4();
         let case_id = CaseUuid::new_v4();
-        let inserted = datastore
+        let outcome = datastore
             .fm_rendezvous_alert_create(
                 opctx,
                 &make_alert_request(alert_id),
@@ -1002,6 +1003,9 @@ mod tests {
             )
             .await
             .unwrap();
+        let SitrepGuardedInsertOutcome::Created(inserted) = outcome else {
+            panic!("expected the alert to be created, got {outcome:?}");
+        };
         assert_eq!(inserted.id(), alert_id);
         assert_eq!(inserted.case_id.map(Into::into), Some(case_id));
 
@@ -1048,7 +1052,7 @@ mod tests {
             .await
             .unwrap();
 
-        let err = datastore
+        let outcome = datastore
             .fm_rendezvous_alert_create(
                 opctx,
                 &make_alert_request(alert_id),
@@ -1056,8 +1060,8 @@ mod tests {
                 SitrepAlertGeneration::from_u32(1),
             )
             .await
-            .unwrap_err();
-        assert_matches!(err, FmRendezvousAlertCreateError::AlreadyCreated);
+            .unwrap();
+        assert_matches!(outcome, SitrepGuardedInsertOutcome::AlreadyCreated);
 
         // No marker may have been written: the `new_marker` CTE is gated
         // by `WHERE EXISTS (SELECT 1 FROM new_resource)`.
@@ -1090,7 +1094,7 @@ mod tests {
             .await
             .unwrap();
 
-        let err = datastore
+        let outcome = datastore
             .fm_rendezvous_alert_create(
                 opctx,
                 &make_alert_request(AlertUuid::new_v4()),
@@ -1098,8 +1102,8 @@ mod tests {
                 SitrepAlertGeneration::new(),
             )
             .await
-            .unwrap_err();
-        assert_matches!(err, FmRendezvousAlertCreateError::StaleSitrep);
+            .unwrap();
+        assert_matches!(outcome, SitrepGuardedInsertOutcome::StaleSitrep);
 
         db.terminate().await;
         logctx.cleanup_successful();
@@ -1403,6 +1407,134 @@ mod tests {
             BTreeSet::from([first, second]),
             "re-attaching an alert at a different revision should not \
              modify the existing attachment",
+        );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    #[tokio::test]
+    async fn expectorate_problem_attach_alerts() {
+        let problem_id: ProblemUuid =
+            "e2c7ba5e-2b1d-4c62-9d0b-6a2f8f4c1e01".parse().unwrap();
+        let alert_id: AlertUuid =
+            "0b9e64a4-56a5-4f53-9a3e-0f0d3b4f7c02".parse().unwrap();
+        let records = vec![model::ProblemAlert::from_sitrep(
+            problem_id,
+            &alert_link_request(alert_id, 1),
+        )];
+        let query = DataStore::problem_attach_alerts_query(
+            &authz_problem_from_id(problem_id),
+            records,
+        );
+        expectorate_query_contents(
+            &query,
+            "tests/output/problem_attach_alerts.sql",
+        )
+        .await;
+    }
+
+    /// Counts every `problem_alert` record for the problem `id`.
+    ///
+    /// Unlike [`list_attached_alerts`], this does not go through the problem
+    /// record, so it also counts records that would be orphaned if the problem
+    /// were deleted.
+    async fn count_alert_attachments(
+        datastore: &DataStore,
+        id: ProblemUuid,
+    ) -> i64 {
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        problem_alert_dsl::problem_alert
+            .filter(problem_alert_dsl::problem_id.eq(id.into_untyped_uuid()))
+            .count()
+            .get_result_async(&*conn)
+            .await
+            .expect("counting alert attachments should succeed")
+    }
+
+    /// Alerts cannot be attached to a problem that was never created, has
+    /// been soft-deleted, or has been hard-deleted.
+    #[tokio::test]
+    async fn test_problem_attach_alerts_deleted_or_missing() {
+        let logctx = dev::test_setup_log(
+            "test_problem_attach_alerts_deleted_or_missing",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        problem::insert_current_sitrep(
+            opctx,
+            datastore,
+            SitrepProblemGeneration::new(),
+        )
+        .await;
+        // Attachments don't require the alert to exist, so we needn't create
+        // any alerts here.
+        let first = AlertUuid::new_v4();
+        let second = AlertUuid::new_v4();
+
+        // A problem that was never created.
+        let missing = authz_problem_from_id(ProblemUuid::new_v4());
+        let err = datastore
+            .problem_attach_alerts(
+                opctx,
+                &missing,
+                &[alert_link_request(first, 1)],
+            )
+            .await
+            .expect_err("attaching an alert to a missing problem should fail");
+        assert_matches!(err, Error::ObjectNotFound { .. });
+        assert_eq!(count_alert_attachments(datastore, missing.id()).await, 0);
+
+        // A soft-deleted problem. Its existing attachment is left alone, and
+        // no new attachment may be inserted.
+        let (soft_deleted, _) =
+            problem::create_with_revisions(opctx, datastore, 1).await;
+        let attached = datastore
+            .problem_attach_alerts(
+                opctx,
+                &soft_deleted,
+                &[alert_link_request(first, 1)],
+            )
+            .await
+            .expect("attaching an alert to a live problem should succeed");
+        assert_eq!(attached, 1);
+        problem::soft_delete(datastore, &soft_deleted).await;
+        let err = datastore
+            .problem_attach_alerts(
+                opctx,
+                &soft_deleted,
+                &[alert_link_request(first, 1), alert_link_request(second, 1)],
+            )
+            .await
+            .expect_err(
+                "attaching alerts to a soft-deleted problem should fail",
+            );
+        assert_matches!(err, Error::ObjectNotFound { .. });
+        assert_eq!(
+            count_alert_attachments(datastore, soft_deleted.id()).await,
+            1,
+            "only the attachment from before the problem was deleted should \
+             exist",
+        );
+
+        // A hard-deleted problem.
+        let (hard_deleted, _) =
+            problem::create_with_revisions(opctx, datastore, 0).await;
+        problem::hard_delete(datastore, &hard_deleted).await;
+        let err = datastore
+            .problem_attach_alerts(
+                opctx,
+                &hard_deleted,
+                &[alert_link_request(first, 1)],
+            )
+            .await
+            .expect_err(
+                "attaching an alert to a hard-deleted problem should fail",
+            );
+        assert_matches!(err, Error::ObjectNotFound { .. });
+        assert_eq!(
+            count_alert_attachments(datastore, hard_deleted.id()).await,
+            0
         );
 
         db.terminate().await;

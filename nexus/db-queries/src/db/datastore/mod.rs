@@ -164,7 +164,6 @@ mod zpool;
 
 pub use address_lot::AddressLotCreateResult;
 pub use alert::AlertFilters;
-pub use alert::FmRendezvousAlertCreateError;
 pub use bootstore::BootstoreGenerationBump;
 pub use db_metadata::DatastoreSetupAction;
 pub use db_metadata::ValidatedDatastoreSetupAction;
@@ -223,7 +222,6 @@ pub use sled_expunge_request::SledExpungeRequestUpdateOutcome;
 pub use sled_expunge_request::SledTqRemovalStatusOutcome;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use sled_expunge_request::update_at_generation_read;
-pub use support_bundle::FmSupportBundleCreateError;
 pub use support_bundle::SupportBundleCreateParams;
 pub use support_bundle::SupportBundleExpungementReport;
 pub use switch_port::SwitchConfigData;
