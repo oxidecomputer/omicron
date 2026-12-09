@@ -50,35 +50,42 @@ use omicron_uuid_kinds::PhysicalDiskUuid;
 use omicron_uuid_kinds::SledUuid;
 use uuid::Uuid;
 
-/// Counts of Crucible resources (regions and region snapshots) stored on
-/// expunged physical disks
+/// Counts of Crucible resources (regions and region snapshots) stored on some
+/// set of physical disks
 ///
 /// When a physical disk is expunged, automation replaces the regions and region
 /// snapshots stored on that disk with new copies elsewhere in the system.  Once
 /// each region or region snapshot is fully replaced, the original one on the
-/// expunged disk is removed.
+/// expunged disk is removed.  So the resources on a disk are the ones that
+/// must be repaired if that disk is expunged, or that have not yet been
+/// repaired if it has already been expunged.
 ///
-/// This structure tracks regions and region snapshots still currently present
-/// on expunged physical disks.
+/// Only physical disks that hold at least one resource are included.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ExpungedPhysicalDiskResourcesMap {
-    by_disk: IdOrdMap<ExpungedPhysicalDiskResources>,
+pub struct PhysicalDiskCrucibleResourcesMap {
+    by_disk: IdOrdMap<PhysicalDiskCrucibleResources>,
 }
 
-impl ExpungedPhysicalDiskResourcesMap {
-    /// Returns the number of expunged physical disks that hold resources.
+impl PhysicalDiskCrucibleResourcesMap {
+    /// Returns the number of physical disks that hold resources.
     pub fn len(&self) -> usize {
         self.by_disk.len()
     }
 
-    /// Returns whether no expunged physical disks hold resources.
+    /// Returns whether no physical disks hold resources.
     pub fn is_empty(&self) -> bool {
         self.by_disk.is_empty()
     }
 
-    /// Iterates over the resources on each expunged physical disk.
-    pub fn iter(&self) -> impl Iterator<Item = &ExpungedPhysicalDiskResources> {
+    /// Iterates over the resources on each physical disk.
+    pub fn iter(&self) -> impl Iterator<Item = &PhysicalDiskCrucibleResources> {
         self.by_disk.iter()
+    }
+
+    /// Returns the total number of resources of all kinds on all physical
+    /// disks.
+    pub fn total(&self) -> u64 {
+        self.by_disk.iter().map(|r| r.total()).sum()
     }
 
     /// Records `count` read/write regions on the given physical disk.
@@ -112,9 +119,9 @@ impl ExpungedPhysicalDiskResourcesMap {
     }
 
     /// Adds all of the resources in `other` to `self`.
-    pub fn merge(&mut self, other: ExpungedPhysicalDiskResourcesMap) {
+    pub fn merge(&mut self, other: PhysicalDiskCrucibleResourcesMap) {
         for disk in other.by_disk {
-            let ExpungedPhysicalDiskResources {
+            let PhysicalDiskCrucibleResources {
                 disk_id,
                 disk_serial,
                 num_read_write_regions,
@@ -134,9 +141,9 @@ impl ExpungedPhysicalDiskResourcesMap {
         &mut self,
         disk_id: PhysicalDiskUuid,
         disk_serial: String,
-    ) -> iddqd::id_ord_map::RefMut<'_, ExpungedPhysicalDiskResources> {
+    ) -> iddqd::id_ord_map::RefMut<'_, PhysicalDiskCrucibleResources> {
         self.by_disk.entry(disk_id).or_insert_with(|| {
-            ExpungedPhysicalDiskResources {
+            PhysicalDiskCrucibleResources {
                 disk_id,
                 disk_serial,
                 num_read_write_regions: 0,
@@ -147,9 +154,9 @@ impl ExpungedPhysicalDiskResourcesMap {
     }
 }
 
-/// Crucible resources that remain on one expunged physical disk
+/// Crucible resources stored on one physical disk
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExpungedPhysicalDiskResources {
+pub struct PhysicalDiskCrucibleResources {
     pub disk_id: PhysicalDiskUuid,
     pub disk_serial: String,
     pub num_read_write_regions: u64,
@@ -157,7 +164,22 @@ pub struct ExpungedPhysicalDiskResources {
     pub num_region_snapshots: u64,
 }
 
-impl IdOrdItem for ExpungedPhysicalDiskResources {
+impl PhysicalDiskCrucibleResources {
+    /// Returns the total number of resources of all kinds on this physical
+    /// disk.
+    pub fn total(&self) -> u64 {
+        let PhysicalDiskCrucibleResources {
+            disk_id: _,
+            disk_serial: _,
+            num_read_write_regions,
+            num_read_only_regions,
+            num_region_snapshots,
+        } = self;
+        num_read_write_regions + num_read_only_regions + num_region_snapshots
+    }
+}
+
+impl IdOrdItem for PhysicalDiskCrucibleResources {
     type Key<'a> = PhysicalDiskUuid;
 
     fn key(&self) -> Self::Key<'_> {
@@ -171,12 +193,44 @@ impl IdOrdItem for ExpungedPhysicalDiskResources {
     id_upcast!();
 }
 
+/// Selects the physical disks whose Crucible resources should be counted
+#[derive(Clone, Copy, Debug)]
+pub(super) enum PhysicalDiskSelection {
+    /// all expunged physical disks
+    Expunged,
+    /// the in-service physical disks associated with a particular sled
+    InServiceOnSled(SledUuid),
+}
+
+impl PhysicalDiskSelection {
+    /// Returns a query that selects the ids of the selected physical disks.
+    pub(super) fn disk_ids_query(
+        self,
+    ) -> nexus_db_schema::schema::physical_disk::BoxedQuery<
+        'static,
+        diesel::pg::Pg,
+        diesel::sql_types::Uuid,
+    > {
+        use nexus_db_schema::schema::physical_disk::dsl;
+
+        let query = dsl::physical_disk.select(dsl::id).into_boxed();
+        match self {
+            PhysicalDiskSelection::Expunged => {
+                query.filter(dsl::disk_policy.eq(PhysicalDiskPolicy::Expunged))
+            }
+            PhysicalDiskSelection::InServiceOnSled(sled_id) => query
+                .filter(dsl::sled_id.eq(to_db_typed_uuid(sled_id)))
+                .filter(dsl::disk_policy.eq(PhysicalDiskPolicy::InService)),
+        }
+    }
+}
+
 impl DataStore {
     /// Returns the Crucible resources that remain on each expunged physical
     /// disk.
     ///
-    /// Only physical disks that still hold at least one resource are
-    /// included.  This uses the same criteria as
+    /// These are the resources that have not yet been repaired after earlier
+    /// expungements.  This uses the same criteria as
     /// `find_read_write_regions_on_expunged_physical_disks()`,
     /// `find_read_only_regions_on_expunged_physical_disks()`, and
     /// `find_region_snapshots_on_expunged_physical_disks()`, but it returns
@@ -184,12 +238,42 @@ impl DataStore {
     pub async fn crucible_resources_on_expunged_physical_disks(
         &self,
         opctx: &OpContext,
-    ) -> Result<ExpungedPhysicalDiskResourcesMap, Error> {
-        let mut rv =
-            self.count_regions_on_expunged_physical_disks(opctx).await?;
+    ) -> Result<PhysicalDiskCrucibleResourcesMap, Error> {
+        self.crucible_resources_on_physical_disks(
+            opctx,
+            PhysicalDiskSelection::Expunged,
+        )
+        .await
+    }
+
+    /// Returns the Crucible resources on each in-service physical disk
+    /// associated with the given sled.
+    ///
+    /// These are the resources that would need to be repaired if the sled
+    /// were expunged.  Disks on the sled that are already expunged are not
+    /// included.  Their resources are reported by
+    /// `crucible_resources_on_expunged_physical_disks()`.
+    pub async fn crucible_resources_on_sled_disks(
+        &self,
+        opctx: &OpContext,
+        sled_id: SledUuid,
+    ) -> Result<PhysicalDiskCrucibleResourcesMap, Error> {
+        self.crucible_resources_on_physical_disks(
+            opctx,
+            PhysicalDiskSelection::InServiceOnSled(sled_id),
+        )
+        .await
+    }
+
+    /// Returns the Crucible resources on each of the selected physical disks.
+    async fn crucible_resources_on_physical_disks(
+        &self,
+        opctx: &OpContext,
+        disks: PhysicalDiskSelection,
+    ) -> Result<PhysicalDiskCrucibleResourcesMap, Error> {
+        let mut rv = self.count_regions_on_physical_disks(opctx, disks).await?;
         rv.merge(
-            self.count_region_snapshots_on_expunged_physical_disks(opctx)
-                .await?,
+            self.count_region_snapshots_on_physical_disks(opctx, disks).await?,
         );
         Ok(rv)
     }
@@ -944,6 +1028,9 @@ impl DataStore {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::db::model::CrucibleDataset;
+    use crate::db::model::Region;
+    use crate::db::model::RegionSnapshot;
     use crate::db::model::{PhysicalDiskKind, Sled};
     use crate::db::pub_test_utils::TestDatabase;
     use crate::db::pub_test_utils::helpers::SledUpdateBuilder;
@@ -954,6 +1041,8 @@ mod test {
     use nexus_types::identity::Asset;
     use omicron_common::api::external::ByteCount;
     use omicron_test_utils::dev;
+    use omicron_uuid_kinds::DatasetUuid;
+    use omicron_uuid_kinds::VolumeUuid;
     use omicron_uuid_kinds::ZpoolUuid;
     use sled_agent_types::disk::DiskIdentity;
     use sled_agent_types::disk::DiskVariant;
@@ -964,6 +1053,8 @@ mod test {
         WicketSshAuthStatus,
     };
     use std::collections::BTreeMap;
+    use std::net::Ipv6Addr;
+    use std::net::SocketAddrV6;
     use std::num::NonZeroU32;
 
     async fn create_test_sled(db: &DataStore) -> Sled {
@@ -980,14 +1071,14 @@ mod test {
     }
 
     #[test]
-    fn test_expunged_physical_disk_resources_map() {
+    fn test_physical_disk_crucible_resources_map() {
         let disk1 = PhysicalDiskUuid::new_v4();
         let disk2 = PhysicalDiskUuid::new_v4();
         let serial1 = String::from("serial1");
         let serial2 = String::from("serial2");
         let serial3 = String::from("serial3");
 
-        let mut map = ExpungedPhysicalDiskResourcesMap::default();
+        let mut map = PhysicalDiskCrucibleResourcesMap::default();
         assert!(map.is_empty());
         assert_eq!(map.len(), 0);
 
@@ -999,7 +1090,7 @@ mod test {
 
         // Merging adds counts for disks that are already present and adds
         // disks that are not.
-        let mut other = ExpungedPhysicalDiskResourcesMap::default();
+        let mut other = PhysicalDiskCrucibleResourcesMap::default();
         other.add_read_write_regions(disk1, serial1.clone(), 10);
         other.add_read_only_regions(disk1, serial1.clone(), 20);
         other.add_region_snapshots(disk2, serial2.clone(), 30);
@@ -1019,7 +1110,7 @@ mod test {
             map.iter().map(|r| (r.disk_id, r.clone())).collect();
         assert_eq!(
             by_id[&disk1],
-            ExpungedPhysicalDiskResources {
+            PhysicalDiskCrucibleResources {
                 disk_id: disk1,
                 disk_serial: serial1.clone(),
                 num_read_write_regions: 13,
@@ -1029,7 +1120,7 @@ mod test {
         );
         assert_eq!(
             by_id[&disk2],
-            ExpungedPhysicalDiskResources {
+            PhysicalDiskCrucibleResources {
                 disk_id: disk2,
                 disk_serial: serial2,
                 num_read_write_regions: 0,
@@ -1040,7 +1131,7 @@ mod test {
         assert_eq!(by_id[&disk3].num_read_only_regions, 7);
         assert_eq!(
             by_id[&disk4],
-            ExpungedPhysicalDiskResources {
+            PhysicalDiskCrucibleResources {
                 disk_id: disk4,
                 disk_serial: serial1,
                 num_read_write_regions: 100,
@@ -2061,6 +2152,214 @@ mod test {
             .await
             .expect("failed to list new disks");
         assert!(new.is_empty());
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// Creates an in-service U.2 physical disk on the given sled, along with
+    /// a zpool and Crucible dataset on it.  Returns the ids of the disk and
+    /// the dataset.
+    async fn create_disk_with_crucible_dataset(
+        datastore: &DataStore,
+        opctx: &OpContext,
+        sled_id: SledUuid,
+        serial: &str,
+    ) -> (PhysicalDiskUuid, DatasetUuid) {
+        let disk = PhysicalDisk::from_parts(
+            PhysicalDiskUuid::new_v4(),
+            String::from("Oxide"),
+            String::from(serial),
+            String::from("FakeDisk"),
+            PhysicalDiskKind::U2,
+            sled_id,
+        );
+        let disk_id = disk.id();
+        datastore
+            .physical_disk_insert(opctx, disk)
+            .await
+            .expect("inserted physical disk");
+
+        let zpool_id = ZpoolUuid::new_v4();
+        let zpool =
+            Zpool::new(zpool_id, sled_id, disk_id, ByteCount::from(0).into());
+        datastore.zpool_insert(opctx, zpool).await.expect("inserted zpool");
+
+        let dataset_id = DatasetUuid::new_v4();
+        let addr = SocketAddrV6::new(Ipv6Addr::LOCALHOST, 8080, 0, 0);
+        datastore
+            .crucible_dataset_upsert(CrucibleDataset::new(
+                dataset_id, zpool_id, addr,
+            ))
+            .await
+            .expect("inserted Crucible dataset");
+
+        (disk_id, dataset_id)
+    }
+
+    /// Inserts `count` regions into the given Crucible dataset.
+    async fn insert_test_regions(
+        datastore: &DataStore,
+        dataset_id: DatasetUuid,
+        count: u16,
+        read_only: bool,
+    ) {
+        use nexus_db_schema::schema::region::dsl;
+
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        for port in 0..count {
+            let region = Region::new(
+                dataset_id,
+                VolumeUuid::new_v4(),
+                ByteCount::from(512).into(),
+                1,
+                1,
+                port,
+                read_only,
+            );
+            diesel::insert_into(dsl::region)
+                .values(region)
+                .execute_async(&*conn)
+                .await
+                .expect("inserted region");
+        }
+    }
+
+    /// Inserts `count` region snapshots into the given Crucible dataset.
+    async fn insert_test_region_snapshots(
+        datastore: &DataStore,
+        dataset_id: DatasetUuid,
+        count: u16,
+    ) {
+        for port in 0..count {
+            datastore
+                .region_snapshot_create(RegionSnapshot::new(
+                    dataset_id,
+                    Uuid::new_v4(),
+                    Uuid::new_v4(),
+                    format!("[::1]:{port}"),
+                ))
+                .await
+                .expect("inserted region snapshot");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_crucible_resources_on_physical_disks() {
+        let logctx =
+            dev::test_setup_log("test_crucible_resources_on_physical_disks");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+
+        // Set up two sleds.  Sled 1 has three disks:
+        //
+        // - disk 1a, which is in service and holds resources of every kind
+        // - disk 1b, which is in service and holds nothing
+        // - disk 1c, which is expunged and holds some regions
+        //
+        // Sled 2 has one in-service disk that holds resources.
+        let sled1 = create_test_sled(&datastore).await.id();
+        let sled2 = create_test_sled(&datastore).await.id();
+        let (disk1a, dataset1a) =
+            create_disk_with_crucible_dataset(datastore, opctx, sled1, "1a")
+                .await;
+        let (_disk1b, _) =
+            create_disk_with_crucible_dataset(datastore, opctx, sled1, "1b")
+                .await;
+        let (disk1c, dataset1c) =
+            create_disk_with_crucible_dataset(datastore, opctx, sled1, "1c")
+                .await;
+        let (disk2, dataset2) =
+            create_disk_with_crucible_dataset(datastore, opctx, sled2, "2")
+                .await;
+
+        insert_test_regions(datastore, dataset1a, 2, false).await;
+        insert_test_regions(datastore, dataset1a, 1, true).await;
+        insert_test_region_snapshots(datastore, dataset1a, 3).await;
+        insert_test_regions(datastore, dataset1c, 4, false).await;
+        insert_test_regions(datastore, dataset2, 5, false).await;
+        insert_test_region_snapshots(datastore, dataset2, 1).await;
+        datastore
+            .physical_disk_update_policy(
+                opctx,
+                disk1c,
+                PhysicalDiskPolicy::Expunged,
+            )
+            .await
+            .expect("expunged disk");
+
+        // Disks with no resources are omitted, and so are expunged disks.
+        let sled1_resources = datastore
+            .crucible_resources_on_sled_disks(opctx, sled1)
+            .await
+            .expect("counted resources on sled 1");
+        assert_eq!(
+            sled1_resources.iter().cloned().collect::<Vec<_>>(),
+            [PhysicalDiskCrucibleResources {
+                disk_id: disk1a,
+                disk_serial: String::from("1a"),
+                num_read_write_regions: 2,
+                num_read_only_regions: 1,
+                num_region_snapshots: 3,
+            }]
+        );
+        assert_eq!(sled1_resources.total(), 6);
+
+        // Resources on other sleds are not included.
+        let sled2_resources = datastore
+            .crucible_resources_on_sled_disks(opctx, sled2)
+            .await
+            .expect("counted resources on sled 2");
+        assert_eq!(
+            sled2_resources.iter().map(|r| r.disk_id).collect::<Vec<_>>(),
+            [disk2]
+        );
+        assert_eq!(sled2_resources.total(), 6);
+
+        // A sled that doesn't exist has no resources.
+        let none = datastore
+            .crucible_resources_on_sled_disks(opctx, SledUuid::new_v4())
+            .await
+            .expect("counted resources on nonexistent sled");
+        assert!(none.is_empty(), "{none:?}");
+
+        // The expunged disk is reported only among expunged disks.
+        let expunged = datastore
+            .crucible_resources_on_expunged_physical_disks(opctx)
+            .await
+            .expect("counted resources on expunged disks");
+        assert_eq!(
+            expunged.iter().cloned().collect::<Vec<_>>(),
+            [PhysicalDiskCrucibleResources {
+                disk_id: disk1c,
+                disk_serial: String::from("1c"),
+                num_read_write_regions: 4,
+                num_read_only_regions: 0,
+                num_region_snapshots: 0,
+            }]
+        );
+
+        // Once sled 2's disk is expunged, its resources move from the sled's
+        // count to the expunged count.
+        datastore
+            .physical_disk_update_policy(
+                opctx,
+                disk2,
+                PhysicalDiskPolicy::Expunged,
+            )
+            .await
+            .expect("expunged disk");
+        let sled2_resources = datastore
+            .crucible_resources_on_sled_disks(opctx, sled2)
+            .await
+            .expect("counted resources on sled 2");
+        assert!(sled2_resources.is_empty(), "{sled2_resources:?}");
+        let expunged = datastore
+            .crucible_resources_on_expunged_physical_disks(opctx)
+            .await
+            .expect("counted resources on expunged disks");
+        assert_eq!(expunged.len(), 2);
+        assert_eq!(expunged.total(), 10);
 
         db.terminate().await;
         logctx.cleanup_successful();

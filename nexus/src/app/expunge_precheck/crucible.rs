@@ -7,8 +7,8 @@
 
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
-use nexus_db_queries::db::datastore::ExpungedPhysicalDiskResources;
-use nexus_db_queries::db::datastore::ExpungedPhysicalDiskResourcesMap;
+use nexus_db_queries::db::datastore::PhysicalDiskCrucibleResources;
+use nexus_db_queries::db::datastore::PhysicalDiskCrucibleResourcesMap;
 use nexus_types::external_api::expunge_precheck::DistributedStoragePrecheck;
 use omicron_common::api::external::Error;
 use std::fmt;
@@ -53,7 +53,7 @@ struct InProgressCrucibleReplacements {
 /// Checks whether Crucible data on expunged physical disks has been fully
 /// re-replicated.
 fn check_crucible_data(
-    expunged_resources: &ExpungedPhysicalDiskResourcesMap,
+    expunged_resources: &PhysicalDiskCrucibleResourcesMap,
     replacements_in_progress: InProgressCrucibleReplacements,
 ) -> Result<DistributedStoragePrecheck, Error> {
     let expunged_disks_with_data = u64::try_from(expunged_resources.len())
@@ -81,7 +81,7 @@ fn check_crucible_data(
 
 /// Returns expungement risks related to Crucible data
 fn crucible_data_risks(
-    expunged_resources: &ExpungedPhysicalDiskResourcesMap,
+    expunged_resources: &PhysicalDiskCrucibleResourcesMap,
     replacements_in_progress: InProgressCrucibleReplacements,
 ) -> Vec<DistributedStorageRisk<'_>> {
     let InProgressCrucibleReplacements {
@@ -115,7 +115,7 @@ fn crucible_data_risks(
 enum DistributedStorageRisk<'a> {
     /// an expunged physical disk still holds data for distributed storage that
     /// has not been re-replicated elsewhere
-    ExpungedDiskHasData(&'a ExpungedPhysicalDiskResources),
+    ExpungedDiskHasData(&'a PhysicalDiskCrucibleResources),
     /// some region replacements have not finished
     RegionReplacementsInProgress(u64),
     /// some region snapshot replacements have not finished
@@ -160,7 +160,7 @@ mod test {
 
         // Nothing outstanding: no risks.
         let check = check_crucible_data(
-            &ExpungedPhysicalDiskResourcesMap::default(),
+            &PhysicalDiskCrucibleResourcesMap::default(),
             none_in_progress,
         )
         .expect("checked distributed storage");
@@ -170,7 +170,7 @@ mod test {
         // requests exist yet.
         let disk_id = PhysicalDiskUuid::new_v4();
         let disk_serial = String::from("disk-serial");
-        let mut resources = ExpungedPhysicalDiskResourcesMap::default();
+        let mut resources = PhysicalDiskCrucibleResourcesMap::default();
         resources.add_read_write_regions(disk_id, disk_serial.clone(), 1);
         resources.add_read_only_regions(disk_id, disk_serial.clone(), 2);
         resources.add_region_snapshots(disk_id, disk_serial.clone(), 3);
@@ -192,7 +192,7 @@ mod test {
 
         // In-progress replacements are risks even when no resources remain
         // on expunged disks.
-        let no_resources = ExpungedPhysicalDiskResourcesMap::default();
+        let no_resources = PhysicalDiskCrucibleResourcesMap::default();
         let in_progress = InProgressCrucibleReplacements {
             region_replacements: 1,
             region_snapshot_replacements: 2,
