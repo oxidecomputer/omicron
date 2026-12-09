@@ -146,8 +146,12 @@ impl_enum_type!(
     )]
     pub enum DbSledExpungeSpSlotSource;
 
+    // The database enum still has a `live_scan` value which is currently unused
+    // (it was meant for the situation where the external API was going to scan
+    // MGS.) The value is still in the DB but we don't support it in Rust. We
+    // leave it in for now because (1) removing an enum variant is annoying and
+    // (2) we _might_ bring back a live scan in the future?
     Inventory => b"inventory"
-    LiveScan => b"live_scan"
     FoundAfterAbsent => b"found_after_absent"
     Relocated => b"relocated"
 );
@@ -158,9 +162,6 @@ impl From<SledExpungeSpSlotSource> for DbSledExpungeSpSlotSource {
             SledExpungeSpSlotSource::AtCreation(
                 SledExpungeCreationSpSlotSource::Inventory,
             ) => Self::Inventory,
-            SledExpungeSpSlotSource::AtCreation(
-                SledExpungeCreationSpSlotSource::LiveScan,
-            ) => Self::LiveScan,
             SledExpungeSpSlotSource::FoundAfterAbsent => Self::FoundAfterAbsent,
             SledExpungeSpSlotSource::Relocated => Self::Relocated,
         }
@@ -172,9 +173,6 @@ impl From<DbSledExpungeSpSlotSource> for SledExpungeSpSlotSource {
         match source {
             DbSledExpungeSpSlotSource::Inventory => {
                 Self::AtCreation(SledExpungeCreationSpSlotSource::Inventory)
-            }
-            DbSledExpungeSpSlotSource::LiveScan => {
-                Self::AtCreation(SledExpungeCreationSpSlotSource::LiveScan)
             }
             DbSledExpungeSpSlotSource::FoundAfterAbsent => {
                 Self::FoundAfterAbsent

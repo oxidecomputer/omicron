@@ -26,7 +26,7 @@
     request 00000000-0000-0000-0000-00005ab00004
         sled:                  1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 (913-0000019:BRM42220001)
         state before:          powering_off
-        power check:           not powered off in recorded cubby 3 (source: live_scan)
+        power check:           not powered off in recorded cubby 3 (source: inventory)
             via [fd00:1122:3344:101::2]:12225: ignition power-off failed: request to the switch's SP failed: Error Response: status: 503 Service Unavailable
             via [fd00:1122:3344:102::2]:12225: could not identify the baseboard: MGS request failed: Communication Error: error sending request
         activity:              waiting to power off the sled
