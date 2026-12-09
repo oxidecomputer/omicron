@@ -14,14 +14,15 @@ use clap::Subcommand;
 use futures::StreamExt;
 use gateway_client::types::SpComponentCaboose;
 use gateway_client::types::SpComponentInfo;
-use gateway_client::types::SpIgnitionInfo;
 use gateway_types::component::PowerState;
 use gateway_types::component::SpIdentifier;
 use gateway_types::component::SpState;
 use gateway_types::ignition::SpIgnition;
+use gateway_types::ignition::SpIgnitionInfo;
 use gateway_types::ignition::SpIgnitionSystemType;
 use gateway_types::rot::RotSlot;
 use gateway_types::rot::RotState;
+use iddqd::IdOrdMap;
 use internal_dns_types::names::ServiceName;
 use nexus_types::inventory::SpType;
 use tabled::Tabled;
@@ -129,12 +130,11 @@ async fn cmd_mgs_inventory(
 
     // Report which SPs are visible via Ignition.
     println!("SPs FOUND THROUGH IGNITION\n");
-    let mut sp_list_ignition = mgs_client
+    let sp_list_ignition = mgs_client
         .ignition_list()
         .await
         .context("listing ignition")?
         .into_inner();
-    sp_list_ignition.sort_by_key(|a| a.id);
     show_sps_from_ignition(&sp_list_ignition)?;
     println!("");
 
@@ -235,7 +235,7 @@ fn show_sp_ids(sp_ids: &[SpIdentifier]) -> Result<(), anyhow::Error> {
 }
 
 fn show_sps_from_ignition(
-    sp_list_ignition: &[SpIgnitionInfo],
+    sp_list_ignition: &IdOrdMap<SpIgnitionInfo>,
 ) -> Result<(), anyhow::Error> {
     #[derive(Tabled)]
     #[tabled(rename_all = "SCREAMING_SNAKE_CASE")]

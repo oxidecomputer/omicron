@@ -4,6 +4,13 @@
 
 use crate::deployment::PlanningReport;
 use crate::external_api::alert;
+use crate::sled_expunge::MgsPowerOffFailure;
+use crate::sled_expunge::SledCubbyBaseboard;
+use crate::sled_expunge::SledExpungeMgsReadFailure;
+use crate::sled_expunge::SledExpungeRequest;
+use crate::sled_expunge::SledExpungeRequestStateKind;
+use crate::sled_expunge::SledExpungeSpSlotSource;
+use crate::sled_expunge::SledExpungeUnidentifiedCubbies;
 use chrono::DateTime;
 use chrono::Utc;
 use gateway_types::component::SpType;
@@ -19,6 +26,7 @@ use omicron_uuid_kinds::CollectionUuid;
 use omicron_uuid_kinds::PropolisUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SitrepUuid;
+use omicron_uuid_kinds::SledExpungeRequestUuid;
 use omicron_uuid_kinds::SledUuid;
 use omicron_uuid_kinds::SupportBundleUuid;
 use omicron_uuid_kinds::TufRepoUuid;
@@ -27,12 +35,14 @@ use semver::Version;
 use serde::Deserialize;
 use serde::Serialize;
 use sled_agent_types::early_networking::SwitchSlot;
+use sled_hardware_types::BaseboardId;
 use slog::Key;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::net::Ipv6Addr;
+use std::net::SocketAddrV6;
 use std::sync::Arc;
 use swrite::SWrite;
 use swrite::swriteln;
@@ -967,18 +977,40 @@ pub enum BlueprintPlannerLatest {
     /// the planner has not run since this Nexus started
     NotYetRun { time_created: DateTime<Utc> },
     /// the most recent planner activation succeeded
-    Succeeded { time_planned: DateTime<Utc>, report: Arc<PlanningReport> },
+    Succeeded {
+        time_planned: DateTime<Utc>,
+
+        /// id of the target blueprint after this planning run
+        ///
+        /// If the planner made a new blueprint the target, this is that
+        /// blueprint.  If the planner produced a blueprint that was equivalent
+        /// to the current target blueprint, then this is the current target
+        /// blueprint id.  In both cases, this represents the latest target
+        /// blueprint as of this planning run.
+        blueprint_id: BlueprintUuid,
+
+        /// planning report from the last planner run
+        ///
+        /// Intuitively, this goes with blueprint `blueprint_id`, but that's not
+        /// strictly true.  This is always the report from the blueprint that
+        /// the planner generated.  If that blueprint differed from its parent
+        /// (the target blueprint when the planner started), then `blueprint_id`
+        /// is the id of the new blueprint and this report is indeed the report
+        /// from generating that blueprint.  However, if the planner generated a
+        /// blueprint that was equivalent to the target blueprint, then
+        /// `blueprint_id` refers to that target blueprint but this planning
+        /// report refers to the second, equivalent blueprint.  The assumption
+        /// is that it's equivalent for most purposes because the blueprints
+        /// themselves are equivalent.
+        report: Arc<PlanningReport>,
+    },
     /// the most recent planner activation did not produce a usable plan
     Failed { time_planned: DateTime<Utc>, reason: PlannerFailure },
 }
 
 /// Why a planner activation did not produce a usable plan
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    test,
-    derive(strum::EnumDiscriminants),
-    strum_discriminants(derive(strum::EnumIter))
-)]
+#[derive(Clone, Debug, PartialEq, Eq, strum::EnumDiscriminants)]
+#[strum_discriminants(derive(strum::EnumIter))]
 pub enum PlannerFailure {
     /// automatic blueprint planning is disabled
     Disabled,
@@ -1055,13 +1087,18 @@ impl BlueprintPlannerLatest {
             // target (which should happen within seconds, since a new target
             // activates the planner).
             BlueprintPlannerStatus::LostRace { .. } => return,
-            BlueprintPlannerStatus::Unchanged { report, .. }
-            | BlueprintPlannerStatus::Targeted { report, .. } => {
-                BlueprintPlannerLatest::Succeeded {
-                    time_planned,
-                    report: Arc::clone(report),
-                }
+            BlueprintPlannerStatus::Unchanged {
+                parent_blueprint_id: blueprint_id,
+                report,
+                ..
             }
+            | BlueprintPlannerStatus::Targeted {
+                blueprint_id, report, ..
+            } => BlueprintPlannerLatest::Succeeded {
+                time_planned,
+                blueprint_id: *blueprint_id,
+                report: Arc::clone(report),
+            },
         };
     }
 }
@@ -1668,12 +1705,24 @@ pub struct FmRendezvousStatus {
 impl FmRendezvousStatus {
     /// Returns `true` if any operation in this activation observed that the
     /// task's sitrep is older than the current sitrep in the database.
-    ///
-    /// If a new operation that uses `SitrepGuardedInsert` is added to the
-    /// rendezvous task, its stale-sitrep flag should be included here.
     pub fn stale_sitrep_detected(&self) -> bool {
-        self.alerts.details.stale_sitrep
-            || self.support_bundles.details.stale_sitrep
+        // Destructured exhaustively so that adding an op to this struct fails
+        // to compile until it is explicitly handled here.
+        let Self {
+            sitrep_id: _,
+            alerts,
+            support_bundles,
+            ereport_marking,
+            alert_marker_gc,
+            support_bundle_marker_gc,
+            problem_marker_gc,
+        } = self;
+        alerts.is_stale_sitrep()
+            || support_bundles.is_stale_sitrep()
+            || ereport_marking.is_stale_sitrep()
+            || alert_marker_gc.is_stale_sitrep()
+            || support_bundle_marker_gc.is_stale_sitrep()
+            || problem_marker_gc.is_stale_sitrep()
     }
 }
 
@@ -1681,19 +1730,67 @@ pub mod fm_rendezvous {
     use super::*;
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-    pub struct OpStatus<T> {
-        pub result: OpResult,
-        pub details: T,
-    }
-
-    #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-    pub enum OpResult {
+    pub enum OpStatus<T> {
+        /// The operation was not started (typically because no current sitrep
+        /// was loaded).
         #[default]
         Skipped,
-        Executed {
-            start: DateTime<Utc>,
-            end: DateTime<Utc>,
-        },
+        /// The operation was started. See [`ExecutedOpStatus::result`] for
+        /// whether it ran to completion, and [`ExecutedOpStatus::errors`] for
+        /// failures of individual items.
+        Executed(ExecutedOpStatus<T>),
+    }
+
+    impl<T> OpStatus<T> {
+        /// Returns `true` if this operation was aborted due to discovering that
+        /// the sitrep it was executing was out of date.
+        pub fn is_stale_sitrep(&self) -> bool {
+            match self {
+                OpStatus::Skipped => false,
+                OpStatus::Executed(status) => {
+                    status.result == OpResult::StaleSitrep
+                }
+            }
+        }
+    }
+
+    impl<T> From<ExecutedOpStatus<T>> for OpStatus<T> {
+        fn from(status: ExecutedOpStatus<T>) -> Self {
+            OpStatus::Executed(status)
+        }
+    }
+
+    #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+    pub struct ExecutedOpStatus<T> {
+        /// When the operation's task started executing it.
+        pub start: DateTime<Utc>,
+        /// When the operation finished, either by completing or by stopping
+        /// early on a stale sitrep.
+        pub end: DateTime<Utc>,
+        pub result: OpResult,
+        pub details: T,
+
+        /// Errors that occurred during this operation.
+        ///
+        /// An error here does not indicate that the entire operation was
+        /// stopped. These errors may be specific to one or more individual
+        /// resources created by this operation.
+        pub errors: Vec<String>,
+    }
+
+    #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+    pub enum OpResult {
+        /// The operation ran to completion without encountering a stale sitrep.
+        ///
+        /// Some individual tasks within the operation may have failed. Check
+        /// the `errors` field to determine if any errors occurred.
+        Completed,
+        /// The operation stopped early because a `SitrepGuardedInsert`
+        /// determined that the rendezvous task's sitrep is older than the
+        /// current sitrep in the database. Any work remaining at the time this
+        /// was observed was skipped. A subsequent activation with a
+        /// fresher sitrep will perform the remaining work.
+        StaleSitrep,
     }
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1708,14 +1805,6 @@ pub mod fm_rendezvous {
         /// activation (the `SitrepGuardedInsert` short-circuited on the
         /// `rendezvous_alert_created` marker).
         pub alerts_already_existed: usize,
-        /// If `true`, the activation aborted early because the
-        /// `SitrepGuardedInsert` guard detected that the rendezvous task's
-        /// sitrep is older than the current sitrep in the database. The
-        /// remaining alert requests for this activation were skipped; a
-        /// fresher activation will retry them.
-        pub stale_sitrep: bool,
-        /// Errors that occurred during this activation.
-        pub errors: Vec<String>,
     }
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1731,14 +1820,6 @@ pub mod fm_rendezvous {
         /// earlier activation (the `SitrepGuardedInsert` short-circuited on
         /// the `rendezvous_support_bundle_created` marker).
         pub bundles_already_existed: usize,
-        /// If `true`, the activation aborted early because the
-        /// `SitrepGuardedInsert` guard detected that the rendezvous task's
-        /// sitrep is older than the current sitrep in the database. The
-        /// remaining bundle requests for this activation were skipped; a
-        /// fresher activation will retry them.
-        pub stale_sitrep: bool,
-        /// Errors that occurred during this activation.
-        pub errors: Vec<String>,
     }
 
     /// Per-activation statistics for a `rendezvous_*_created` marker-table
@@ -1752,8 +1833,6 @@ pub mod fm_rendezvous {
         pub rows_deleted: usize,
         /// Number of pages the sweep executed.
         pub batches: usize,
-        /// Errors from this activation's sweep.
-        pub errors: Vec<String>,
     }
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1771,8 +1850,6 @@ pub mod fm_rendezvous {
         /// marked as seen by other activations of this task since the ereports were
         /// loaded from the database.
         pub ereports_marked_seen: usize,
-        /// Errors that occurred during this activation.
-        pub errors: Vec<String>,
     }
 }
 
@@ -1968,6 +2045,391 @@ pub struct PhysicalDiskAdoptionStatus {
     pub errors: Vec<String>,
 }
 
+/// Status of the sled expunge background task.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SledExpungeStatus {
+    /// There was an error listing unfinished expunge requests, so no actions
+    /// were performed.
+    ListError { error: String },
+    /// Expunge requests were successfully listed.
+    Listed {
+        /// Information about the requests.
+        requests: IdOrdMap<SledExpungeRequestStatus>,
+        /// Information about MGS discovery in this activation.
+        mgs_discovery: SledExpungeMgsDiscovery,
+    },
+}
+
+/// Information about MGS discovery in one activation of the sled expunge
+/// background task.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungeMgsDiscovery {
+    /// MGS was not required during this activation, so there was no discovery.
+    NotDone,
+    Failed {
+        error: String,
+    },
+    Discovered {
+        rack_id_unknown: IdOrdMap<SledExpungeMgsFailure>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SledExpungeMgsFailure {
+    pub mgs: SocketAddrV6,
+    pub error: String,
+}
+
+impl IdOrdItem for SledExpungeMgsFailure {
+    type Key<'a> = SocketAddrV6;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.mgs
+    }
+
+    id_upcast!();
+}
+
+/// Status of a single sled expunge request in the sled expunge background task.
+///
+/// Part of [`SledExpungeStatus::Listed`].
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SledExpungeRequestStatus {
+    pub request_id: SledExpungeRequestUuid,
+    pub sled_id: SledUuid,
+    pub baseboard_id: BaseboardId,
+    /// The initial state of the request.
+    pub state_before: SledExpungeRequestStateKind,
+    /// What the activation did with the request.
+    ///
+    /// To obtain the state after the activity, use
+    /// [`SledExpungeRequestActivity::state_after`].
+    pub activity: SledExpungeRequestActivity,
+    /// What the power-off step decided and did in this activation, if it
+    /// ran.
+    pub power_check: Option<SledExpungePowerCheck>,
+}
+
+impl SledExpungeRequestStatus {
+    /// Builds a [`SledExpungeRequestStatus`] from the given request and
+    /// activity.
+    pub fn new(
+        request: &SledExpungeRequest,
+        activity: SledExpungeRequestActivity,
+    ) -> Self {
+        Self {
+            request_id: request.id,
+            sled_id: request.sled_id,
+            baseboard_id: request.baseboard_id.clone(),
+            state_before: request.state.kind(),
+            activity,
+            power_check: None,
+        }
+    }
+}
+
+impl IdOrdItem for SledExpungeRequestStatus {
+    type Key<'a> = SledExpungeRequestUuid;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.request_id
+    }
+
+    id_upcast!();
+}
+
+/// For the sled expunge background task, what the power-off step decided and
+/// did for one request.
+///
+/// This is internal detail for omdb, so unlike `last_error` it may carry MGS
+/// addresses and MGS error text.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum SledExpungePowerCheck {
+    PoweredDown {
+        slot: u16,
+        provenance: SledExpungeCubbyProvenance,
+        success: MgsPowerOffSuccess,
+    },
+    Absent {
+        check_reason: SledExpungeRackCheckReason,
+        absence: SledExpungeRackAbsence,
+    },
+    Waiting {
+        wait: SledExpungePowerOffWait,
+    },
+}
+
+/// For the sled expunge background task's power-off step, how the cubby that
+/// the power-off request was sent to was chosen.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungeCubbyProvenance {
+    /// This is the request's recorded cubby.
+    Recorded { source: SledExpungeSpSlotSource },
+    /// The sled was not found at creation, but was later found in this cubby
+    /// through a rack-wide scan.
+    FoundAfterAbsent {
+        /// Details about MGS instances that failed during the rack-wide scan.
+        scan_read_failures: IdOrdMap<SledExpungeMgsReadFailure>,
+    },
+    /// The sled wasn't in `recorded_slot`, so a rack-wide check was performed.
+    /// As a result of it, it was found in this cubby instead.
+    Relocated {
+        recorded_slot: u16,
+        scan_read_failures: IdOrdMap<SledExpungeMgsReadFailure>,
+    },
+}
+
+/// For the sled expunge background task's power-off step, how one MGS's
+/// attempt to power off the sled succeeded.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct MgsPowerOffSuccess {
+    pub mgs: SocketAddrV6,
+    pub kind: MgsPowerOffSuccessKind,
+    /// Prior failed attempts from other MGSes.
+    pub prior_failures: IdOrdMap<SledExpungeMgsPowerOffFailure>,
+}
+
+/// For the sled expunge background task's power-off step, whether the sled was
+/// already off or was explicitly powered off.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MgsPowerOffSuccessKind {
+    /// The sled was found powered on, so it was successfully powered off via
+    /// Ignition.
+    PoweredOff,
+    /// The sled was already in A2, so it wasn't explicitly powered off.
+    AlreadyOff,
+}
+
+/// The evidence behind a decision that a sled can't be running in any cubby in
+/// the rack.
+///
+/// This is the result of a rack-wide scan in which every sled cubby that
+/// Ignition showed as powered on:
+///
+/// * had its baseboard read; and
+/// * contained a baseboard other than the one being expunged.
+///
+/// Together, these imply that the sled we're trying to expunge isn't running in
+/// any cubby in the rack.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SledExpungeRackAbsence {
+    /// The MGS instance from which the Ignition list was obtained.
+    pub mgs: SocketAddrV6,
+    /// Failures querying the Ignition list from other MGS instances.
+    pub prior_failures: IdOrdMap<SledExpungeMgsFailure>,
+    /// Other baseboards found in powered cubbies.
+    pub other_baseboards: IdOrdMap<SledCubbyBaseboard>,
+}
+
+/// For the sled expunge background task's power-off step, the reason it is
+/// still waiting.
+///
+/// These are rendered as an operator-facing `last_error` string.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungePowerOffWait {
+    NoMgs,
+    NotPoweredOff {
+        slot: u16,
+        provenance: SledExpungeCubbyProvenance,
+        failed_attempts: IdOrdMap<SledExpungeMgsPowerOffFailure>,
+    },
+    /// The list of Ignition targets was unavailable, so we couldn't determine
+    /// that the sled isn't currently running.
+    IgnitionUnavailable {
+        check_reason: SledExpungeRackCheckReason,
+        failed_attempts: IdOrdMap<SledExpungeMgsFailure>,
+    },
+    /// One or more powered cubbies could not be unidentified.
+    CubbiesUnidentified {
+        check_reason: SledExpungeRackCheckReason,
+        cubbies: SledExpungeUnidentifiedCubbies,
+    },
+}
+
+/// The reason why a rack-wide scan to look for a baseboard ran.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungeRackCheckReason {
+    /// The cubby was not found at the time the sled expunge request was
+    /// created.
+    AbsentAtCreation,
+    /// The baseboard was not seen in the recorded cubby.
+    ///
+    /// This can happen because:
+    ///
+    /// * There is a different baseboard in the cubby.
+    /// * The SP is unreachable (for example, the sled was already powered off
+    ///   through Ignition by a different Nexus.)
+    /// * The request to MGS failed.
+    NotSeenInRecordedCubby {
+        slot: u16,
+        source: SledExpungeSpSlotSource,
+        failed_attempts: IdOrdMap<SledExpungeMgsPowerOffFailure>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SledExpungeMgsPowerOffFailure {
+    pub mgs: SocketAddrV6,
+    pub failure: MgsPowerOffFailure,
+}
+
+impl IdOrdItem for SledExpungeMgsPowerOffFailure {
+    type Key<'a> = SocketAddrV6;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.mgs
+    }
+
+    id_upcast!();
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SledExpungeTaskOperation {
+    DispatchingListedRequest,
+    CheckingTrustQuorum,
+    FindingMgs,
+    ReReadingRequest,
+    SendingPowerOff,
+    CheckingRack,
+    RecordingSpSlot,
+    AdvancingToPoweringOff,
+    AdvancingToExpunging,
+    Completing,
+    SettingLastError,
+    Aborting,
+    RecordingInvariantViolation,
+}
+
+impl SledExpungeTaskOperation {
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::DispatchingListedRequest => {
+                "sorting the listed requests by state"
+            }
+            Self::CheckingTrustQuorum => {
+                "checking the trust quorum removal status"
+            }
+            Self::FindingMgs => "finding the rack's management gateways",
+            Self::ReReadingRequest => {
+                "re-reading the request before powering off"
+            }
+            Self::SendingPowerOff => "sending the power-off",
+            Self::CheckingRack => "checking the whole rack for the sled",
+            Self::RecordingSpSlot => "recording the sled's cubby",
+            Self::AdvancingToPoweringOff => "advancing to powering_off",
+            Self::AdvancingToExpunging => "advancing to expunging",
+            Self::Completing => "completing the request",
+            Self::SettingLastError => "setting last_error",
+            Self::Aborting => "aborting the request",
+            Self::RecordingInvariantViolation => {
+                "recording an invariant violation"
+            }
+        }
+    }
+}
+
+/// A description of what (if anything) was done to a particular
+/// sled expunge request in a given activation of the sled expunge
+/// background task.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SledExpungeRequestActivity {
+    /// The Trust Quorum removal is still in the Preparing state.
+    RemovalPreparing,
+    /// The Trust Quorum removal is stuck.
+    RemovalStuck { last_error: String },
+    /// The request is in `powering_off`, and the sled could not be powered off
+    /// during this activation.
+    PowerOffWaiting,
+    /// The power-off pass took longer than the task's per-request timeout.
+    PowerOffTimedOut {
+        /// The operation the task was in when it timed out.
+        operation: SledExpungeTaskOperation,
+    },
+    /// The activation expunged the sled and completed the expunge request.
+    ///
+    /// This moves the state machine to `Done`, a terminal state.
+    Completed,
+    /// Trust Quorum removal was aborted, and as a result the expunge request
+    /// was aborted.
+    ///
+    /// `Aborted` is a terminal state.
+    Aborted { reason: String },
+    /// An invariant violation occurred, and as a result the expunge request
+    /// was unsuccessful.
+    ///
+    /// `InvariantViolation` is a terminal state.
+    ///
+    /// This can only happen due to a programming error, a backdoor database
+    /// write, or the sled being expunged outside the request.
+    InvariantViolation { reason: String },
+    /// The task lost a CAS race, as a result of which it stopped working on
+    /// the request.
+    Stale {
+        /// The state the request is in after the other writer won the CAS
+        /// race.
+        current_state: SledExpungeRequestStateKind,
+    },
+    /// An error (such as a database error) occurred.
+    ///
+    /// This is not a terminal state. The request will be retried on the next
+    /// activation.
+    OperationFailed { error: String },
+}
+
+impl SledExpungeRequestActivity {
+    /// Returns the state a request ended up in after an activation.
+    pub fn state_after(
+        &self,
+        listed: SledExpungeRequestStateKind,
+    ) -> SledExpungeStateAfter {
+        match self {
+            Self::RemovalPreparing | Self::RemovalStuck { .. } => {
+                SledExpungeStateAfter::Known(listed)
+            }
+            Self::PowerOffWaiting => SledExpungeStateAfter::Known(
+                SledExpungeRequestStateKind::PoweringOff,
+            ),
+            Self::Completed => {
+                SledExpungeStateAfter::Known(SledExpungeRequestStateKind::Done)
+            }
+            Self::Aborted { .. } => SledExpungeStateAfter::Known(
+                SledExpungeRequestStateKind::Aborted,
+            ),
+            Self::InvariantViolation { .. } => SledExpungeStateAfter::Known(
+                SledExpungeRequestStateKind::InvariantViolation,
+            ),
+            Self::Stale { current_state } => {
+                SledExpungeStateAfter::MovedConcurrently(*current_state)
+            }
+            Self::PowerOffTimedOut { .. } | Self::OperationFailed { .. } => {
+                SledExpungeStateAfter::Unknown
+            }
+        }
+    }
+}
+
+/// The state a request ended up in after an activation.
+///
+/// Returned by [`SledExpungeRequestActivity::state_after`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SledExpungeStateAfter {
+    /// The request ended up in a known state.
+    Known(SledExpungeRequestStateKind),
+    /// Another Nexus instance updated the state concurrently.
+    MovedConcurrently(SledExpungeRequestStateKind),
+    /// The state is unknown because of a database error or similar.
+    Unknown,
+}
+
 #[cfg(test)]
 mod test {
     use super::BlueprintPlannerLatest;
@@ -2052,32 +2514,47 @@ mod test {
     #[test]
     fn test_planner_latest_succeeded() {
         let report = Arc::new(PlanningReport::new());
+        // For `Targeted`, the planned blueprint is the new target.  For
+        // `Unchanged`, it's the parent.
+        let targeted_id = BlueprintUuid::new_v4();
+        let unchanged_id = BlueprintUuid::new_v4();
         let cases = [
-            BlueprintPlannerStatus::Targeted {
-                parent_blueprint_id: BlueprintUuid::new_v4(),
-                blueprint_id: BlueprintUuid::new_v4(),
-                report: Arc::clone(&report),
-                blueprint_count: 1,
-                limit: 10,
-            },
-            BlueprintPlannerStatus::Unchanged {
-                parent_blueprint_id: BlueprintUuid::new_v4(),
-                report: Arc::clone(&report),
-                blueprint_count: 1,
-                limit: 10,
-            },
+            (
+                BlueprintPlannerStatus::Targeted {
+                    parent_blueprint_id: BlueprintUuid::new_v4(),
+                    blueprint_id: targeted_id,
+                    report: Arc::clone(&report),
+                    blueprint_count: 1,
+                    limit: 10,
+                },
+                targeted_id,
+            ),
+            (
+                BlueprintPlannerStatus::Unchanged {
+                    parent_blueprint_id: unchanged_id,
+                    report: Arc::clone(&report),
+                    blueprint_count: 1,
+                    limit: 10,
+                },
+                unchanged_id,
+            ),
         ];
-        for status in cases {
+        for (status, expected_blueprint_id) in cases {
             let time = Utc::now();
             let latest = recorded(time, &status);
             let BlueprintPlannerLatest::Succeeded {
                 time_planned,
+                blueprint_id,
                 report: latest_report,
             } = &latest
             else {
                 panic!("unexpected state after {status:?}: {latest:?}");
             };
             assert_eq!(*time_planned, time, "after {status:?}");
+            assert_eq!(
+                *blueprint_id, expected_blueprint_id,
+                "after {status:?}"
+            );
             assert!(Arc::ptr_eq(latest_report, &report), "after {status:?}");
             assert_eq!(latest.time_updated(), time);
             assert_eq!(
@@ -2144,8 +2621,11 @@ mod test {
         assert!(
             matches!(
                 &latest,
-                BlueprintPlannerLatest::Succeeded { time_planned, report }
-                    if *time_planned == time1 && Arc::ptr_eq(report, &report1)
+                BlueprintPlannerLatest::Succeeded {
+                    time_planned,
+                    report,
+                    ..
+                } if *time_planned == time1 && Arc::ptr_eq(report, &report1)
             ),
             "{latest:?}"
         );

@@ -20,6 +20,7 @@ use nexus_db_queries::db::DataStore;
 use nexus_networking::GatewayClient;
 use nexus_networking::GatewaysByRack;
 use nexus_networking::RackGateways;
+use nexus_networking::UnknownGateway;
 use nexus_types::fm::ereport::EreportData;
 use nexus_types::internal_api::background::EreporterStatus;
 use nexus_types::internal_api::background::SpEreportIngesterStatus;
@@ -103,9 +104,10 @@ impl SpEreportIngester {
             }
             Ok(clients) => clients,
         };
-        for (GatewayClient { addr, .. }, error) in mgs_clients.unknown() {
+        for UnknownGateway { client, error } in mgs_clients.unknown() {
             status.errors.push(format!(
-                "failed to discover rack ID for MGS {addr}: {}",
+                "failed to discover rack ID for MGS {}: {}",
+                client.addr,
                 InlineErrorChain::new(&error)
             ));
         }
@@ -177,9 +179,9 @@ impl SpEreportIngester {
         totals: &mut Totals,
         tasks: &mut ParallelTaskSet<SpEreporterStatus>,
     ) {
-        use gateway_client::types::SpIgnitionInfo;
         use gateway_types::component::SpIdentifier;
         use gateway_types::ignition::SpIgnition;
+        use gateway_types::ignition::SpIgnitionInfo;
 
         // Ask MGS for the list of all present SP identifiers. If a request to
         // the first gateway fails, we'll try again for every resolved MGS
@@ -187,17 +189,18 @@ impl SpEreportIngester {
         let sps = {
             let mut gateways = mgs_clients.iter();
             loop {
-                let Some(GatewayClient { addr, client }) = gateways.next()
-                else {
+                let Some(mgs) = gateways.next() else {
                     const MSG: &str = "no MGS successfully returned SP ID list";
                     error!(opctx.log, "{MSG}"; "rack_id" => %rack_id);
                     status.errors.push(format!("rack {rack_id}: {MSG}"));
                     return;
                 };
-                match client.ignition_list().await {
-                    Ok(ids) => break ids.into_inner(),
+                match mgs.ignition_list().await {
+                    Ok(ids) => break ids,
                     Err(err) => {
                         const MSG: &str = "failed to list SP IDs from MGS";
+                        let addr = mgs.addr;
+                        let err = InlineErrorChain::new(&err);
                         warn!(
                             opctx.log,
                             "{MSG}";

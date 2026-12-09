@@ -17,7 +17,10 @@ mod simulator;
 pub(crate) mod test_utils;
 
 pub use error::{Error, SessionError};
-pub use simulator::{SimStateId, SimStateNode, SimStateOrigin, Simulator};
+pub use simulator::{
+    Direction, SimOp, SimOpId, SimOpKind, SimStateId, SimStateNode,
+    SimStateOrigin, Simulator,
+};
 
 use clap::Parser;
 

@@ -14,6 +14,7 @@ use crate::check_allow_destructive::DestructiveOperationToken;
 use crate::db::DbUrlOptions;
 use crate::helpers::CONNECTION_OPTIONS_HEADING;
 use crate::helpers::ConfirmationPrompt;
+use crate::helpers::SledCubbyDisplay;
 use crate::helpers::const_max_len;
 use crate::helpers::display_option_blank;
 use crate::helpers::should_colorize;
@@ -75,6 +76,8 @@ use nexus_types::internal_api::background::InstanceReincarnationStatus;
 use nexus_types::internal_api::background::InstanceUpdaterStatus;
 use nexus_types::internal_api::background::InventoryLoadStatus;
 use nexus_types::internal_api::background::LookupRegionPortStatus;
+use nexus_types::internal_api::background::MgsPowerOffSuccess;
+use nexus_types::internal_api::background::MgsPowerOffSuccessKind;
 use nexus_types::internal_api::background::PhysicalDiskAdoptionStatus;
 use nexus_types::internal_api::background::ProbeDistributorStatus;
 use nexus_types::internal_api::background::ReadOnlyRegionReplacementStartStatus;
@@ -90,6 +93,14 @@ use nexus_types::internal_api::background::SitrepGcStatus;
 use nexus_types::internal_api::background::SitrepLoadStatus;
 use nexus_types::internal_api::background::SledBlueprintAvailabilityRendezvousOutcome;
 use nexus_types::internal_api::background::SledBlueprintAvailabilityRendezvousStats;
+use nexus_types::internal_api::background::SledExpungeCubbyProvenance;
+use nexus_types::internal_api::background::SledExpungeMgsDiscovery;
+use nexus_types::internal_api::background::SledExpungePowerCheck;
+use nexus_types::internal_api::background::SledExpungePowerOffWait;
+use nexus_types::internal_api::background::SledExpungeRackCheckReason;
+use nexus_types::internal_api::background::SledExpungeRequestActivity;
+use nexus_types::internal_api::background::SledExpungeStateAfter;
+use nexus_types::internal_api::background::SledExpungeStatus;
 use nexus_types::internal_api::background::SledSubnetDetails;
 use nexus_types::internal_api::background::SupportBundleActivationReport;
 use nexus_types::internal_api::background::SupportBundleCleanupReport;
@@ -106,6 +117,7 @@ use nexus_types::internal_api::background::VmmMarkStopForUpdateDetails;
 use nexus_types::internal_api::background::VmmMarkStopForUpdateStatus;
 use nexus_types::internal_api::background::WebhookRxDeliveryStatus;
 use nexus_types::internal_api::background::fm_rendezvous;
+use nexus_types::sled_expunge::RackScanCubbyUnidentifiedReason;
 use omicron_uuid_kinds::BlueprintUuid;
 use omicron_uuid_kinds::CollectionUuid;
 use omicron_uuid_kinds::DemoSagaUuid;
@@ -1402,6 +1414,9 @@ fn print_task_details(bgtask: &BackgroundTask, details: &serde_json::Value) {
         }
         "session_cleanup" => {
             print_task_session_cleanup(details);
+        }
+        "sled_expunge" => {
+            print_task_sled_expunge(details);
         }
         "sp_ereport_ingester" => {
             print_task_sp_ereport_ingester(details);
@@ -3138,6 +3153,428 @@ fn print_task_session_cleanup(details: &serde_json::Value) {
     };
 }
 
+fn print_task_sled_expunge(details: &serde_json::Value) {
+    match serde_json::from_value::<SledExpungeStatus>(details.clone()) {
+        Err(error) => eprintln!(
+            "warning: failed to interpret task details: {:?}: {:?}",
+            error, details
+        ),
+        Ok(status) => {
+            print!("{}", SledExpungeStatusDisplay { status: &status });
+        }
+    }
+}
+
+struct SledExpungeStatusDisplay<'a> {
+    status: &'a SledExpungeStatus,
+}
+
+impl fmt::Display for SledExpungeStatusDisplay<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let requests = match self.status {
+            SledExpungeStatus::ListError { error } => {
+                writeln!(f, "    error listing unfinished requests:")?;
+                writeln!(f, "      {error}")?;
+                return Ok(());
+            }
+            SledExpungeStatus::Listed { requests, mgs_discovery } => {
+                match mgs_discovery {
+                    SledExpungeMgsDiscovery::NotDone => {}
+                    SledExpungeMgsDiscovery::Failed { error } => {
+                        writeln!(f, "    error discovering MGS:")?;
+                        writeln!(f, "      {error}")?;
+                    }
+                    SledExpungeMgsDiscovery::Discovered { rack_id_unknown } => {
+                        for mgs in rack_id_unknown {
+                            writeln!(
+                                f,
+                                "    MGS {} rack ID unknown: {}",
+                                mgs.mgs, mgs.error,
+                            )?;
+                        }
+                    }
+                }
+                requests
+            }
+        };
+        writeln!(f, "    unfinished requests: {}", requests.len())?;
+
+        const SLED: &str = "sled:";
+        const STATE_BEFORE: &str = "state before:";
+        const STATE_AFTER: &str = "state after:";
+        const ACTIVITY: &str = "activity:";
+        const LAST_ERROR: &str = "last_error:";
+        const REASON: &str = "reason:";
+        const MOVED_CONCURRENTLY: &str = "moved concurrently to:";
+        const ERROR: &str = "error:";
+        const POWER_CHECK: &str = "power check:";
+        const WIDTH: usize = const_max_len(&[
+            SLED,
+            STATE_BEFORE,
+            STATE_AFTER,
+            ACTIVITY,
+            LAST_ERROR,
+            REASON,
+            MOVED_CONCURRENTLY,
+            ERROR,
+            POWER_CHECK,
+        ]) + 1;
+
+        for request in requests {
+            writeln!(f, "    request {}", request.request_id)?;
+            writeln!(
+                f,
+                "        {SLED:<WIDTH$}{} ({})",
+                request.sled_id, request.baseboard_id,
+            )?;
+            writeln!(
+                f,
+                "        {STATE_BEFORE:<WIDTH$}{}",
+                request.state_before
+            )?;
+            match request.activity.state_after(request.state_before) {
+                SledExpungeStateAfter::Known(state) => {
+                    if state != request.state_before {
+                        writeln!(f, "        {STATE_AFTER:<WIDTH$}{state}")?;
+                    }
+                }
+                SledExpungeStateAfter::MovedConcurrently(state) => {
+                    writeln!(f, "        {MOVED_CONCURRENTLY:<WIDTH$}{state}")?;
+                }
+                SledExpungeStateAfter::Unknown => {
+                    writeln!(f, "        {STATE_AFTER:<WIDTH$}unknown")?;
+                }
+            }
+            match &request.power_check {
+                None => {}
+                Some(SledExpungePowerCheck::PoweredDown {
+                    slot,
+                    provenance,
+                    success,
+                }) => {
+                    let cubby =
+                        CubbyProvenanceDisplay { slot: *slot, provenance };
+                    let MgsPowerOffSuccess { mgs, kind, prior_failures } =
+                        success;
+                    match kind {
+                        MgsPowerOffSuccessKind::PoweredOff => writeln!(
+                            f,
+                            "        {POWER_CHECK:<WIDTH$}powered off in \
+                             {cubby} via {mgs}"
+                        )?,
+                        MgsPowerOffSuccessKind::AlreadyOff => writeln!(
+                            f,
+                            "        {POWER_CHECK:<WIDTH$}already in A2 in \
+                             {cubby} per {mgs}"
+                        )?,
+                    }
+                    write_scan_read_failures(f, provenance)?;
+                    for attempt in prior_failures {
+                        writeln!(
+                            f,
+                            "            earlier via {}: {}",
+                            attempt.mgs, attempt.failure
+                        )?;
+                    }
+                }
+                Some(SledExpungePowerCheck::Absent {
+                    check_reason,
+                    absence,
+                }) => {
+                    write!(
+                        f,
+                        "        {POWER_CHECK:<WIDTH$}{}: not found via {}: ",
+                        RackCheckReasonDisplay { check_reason },
+                        absence.mgs,
+                    )?;
+                    if absence.other_baseboards.is_empty() {
+                        writeln!(f, "ignition shows no sled powered on")?;
+                    } else {
+                        writeln!(
+                            f,
+                            "ignition shows only other sleds powered on ({})",
+                            absence.other_baseboards.len(),
+                        )?;
+                        for baseboard in &absence.other_baseboards {
+                            writeln!(
+                                f,
+                                "            cubby {}: {}",
+                                baseboard.slot, baseboard.baseboard_id,
+                            )?;
+                            for failure in &baseboard.prior_failures {
+                                writeln!(
+                                    f,
+                                    "                earlier read via {}: {}",
+                                    failure.mgs, failure.reason,
+                                )?;
+                            }
+                        }
+                    }
+                    for failure in &absence.prior_failures {
+                        writeln!(
+                            f,
+                            "            earlier ignition via {}: {}",
+                            failure.mgs, failure.error,
+                        )?;
+                    }
+                    write_check_reason_attempts(f, check_reason)?;
+                }
+                Some(SledExpungePowerCheck::Waiting { wait }) => match wait {
+                    SledExpungePowerOffWait::NoMgs => writeln!(
+                        f,
+                        "        {POWER_CHECK:<WIDTH$}no MGS for the rack"
+                    )?,
+                    SledExpungePowerOffWait::NotPoweredOff {
+                        slot,
+                        provenance,
+                        failed_attempts,
+                    } => {
+                        writeln!(
+                            f,
+                            "        {POWER_CHECK:<WIDTH$}not powered off in \
+                             {}",
+                            CubbyProvenanceDisplay { slot: *slot, provenance },
+                        )?;
+                        write_scan_read_failures(f, provenance)?;
+                        for attempt in failed_attempts {
+                            writeln!(
+                                f,
+                                "            via {}: {}",
+                                attempt.mgs, attempt.failure
+                            )?;
+                        }
+                    }
+                    SledExpungePowerOffWait::IgnitionUnavailable {
+                        check_reason,
+                        failed_attempts,
+                    } => {
+                        writeln!(
+                            f,
+                            "        {POWER_CHECK:<WIDTH$}{}: no MGS returned \
+                             its ignition list",
+                            RackCheckReasonDisplay { check_reason },
+                        )?;
+                        write_check_reason_attempts(f, check_reason)?;
+                        for attempt in failed_attempts {
+                            writeln!(
+                                f,
+                                "            ignition via {}: {}",
+                                attempt.mgs, attempt.error,
+                            )?;
+                        }
+                    }
+                    SledExpungePowerOffWait::CubbiesUnidentified {
+                        check_reason,
+                        cubbies,
+                    } => {
+                        writeln!(
+                            f,
+                            "        {POWER_CHECK:<WIDTH$}{}: sled cubbies \
+                             not identified",
+                            RackCheckReasonDisplay { check_reason },
+                        )?;
+                        write_check_reason_attempts(f, check_reason)?;
+                        for cubby in cubbies.iter() {
+                            match &cubby.reason {
+                                RackScanCubbyUnidentifiedReason::ReadFailed {
+                                    failed_attempts,
+                                } => {
+                                    for failure in failed_attempts {
+                                        writeln!(
+                                            f,
+                                            "            cubby {}: read via \
+                                             {}: {}",
+                                            cubby.slot,
+                                            failure.mgs,
+                                            failure.reason,
+                                        )?;
+                                    }
+                                }
+                                RackScanCubbyUnidentifiedReason::UnexpectedSystemType {
+                                    system_type: _,
+                                } => writeln!(
+                                    f,
+                                    "            cubby {}: {}",
+                                    cubby.slot, cubby.reason,
+                                )?,
+                            }
+                        }
+                    }
+                },
+            }
+            match &request.activity {
+                SledExpungeRequestActivity::RemovalPreparing => {
+                    writeln!(
+                        f,
+                        "        {ACTIVITY:<WIDTH$}waiting for the removal to \
+                         finish preparing"
+                    )?;
+                }
+                SledExpungeRequestActivity::RemovalStuck { last_error } => {
+                    writeln!(
+                        f,
+                        "        {ACTIVITY:<WIDTH$}removal stuck preparing"
+                    )?;
+                    writeln!(f, "        {LAST_ERROR:<WIDTH$}{last_error}")?;
+                }
+                SledExpungeRequestActivity::PowerOffWaiting => {
+                    writeln!(
+                        f,
+                        "        {ACTIVITY:<WIDTH$}waiting to power off \
+                         the sled"
+                    )?;
+                }
+                SledExpungeRequestActivity::PowerOffTimedOut { operation } => {
+                    writeln!(
+                        f,
+                        "        {ACTIVITY:<WIDTH$}timed out while {}; \
+                         retried next activation",
+                        operation.description(),
+                    )?;
+                }
+                SledExpungeRequestActivity::Completed => {
+                    writeln!(
+                        f,
+                        "        {ACTIVITY:<WIDTH$}expunged the sled; done"
+                    )?;
+                }
+                SledExpungeRequestActivity::Aborted { reason } => {
+                    writeln!(
+                        f,
+                        "        {ACTIVITY:<WIDTH$}aborted (the removal was \
+                         aborted)"
+                    )?;
+                    writeln!(f, "        {REASON:<WIDTH$}{reason}")?;
+                }
+                SledExpungeRequestActivity::InvariantViolation { reason } => {
+                    writeln!(
+                        f,
+                        "        {ACTIVITY:<WIDTH$}recorded an invariant \
+                         violation"
+                    )?;
+                    writeln!(f, "        {REASON:<WIDTH$}{reason}")?;
+                }
+                SledExpungeRequestActivity::Stale { current_state: _ } => {
+                    writeln!(
+                        f,
+                        "        {ACTIVITY:<WIDTH$}changed concurrently, left \
+                         for the next activation"
+                    )?;
+                }
+                SledExpungeRequestActivity::OperationFailed { error } => {
+                    writeln!(f, "        {ACTIVITY:<WIDTH$}operation failed")?;
+                    writeln!(f, "        {ERROR:<WIDTH$}{error}")?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct CubbyProvenanceDisplay<'a> {
+    slot: u16,
+    provenance: &'a SledExpungeCubbyProvenance,
+}
+
+impl fmt::Display for CubbyProvenanceDisplay<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { slot, provenance } = self;
+        match provenance {
+            SledExpungeCubbyProvenance::Recorded { source } => write!(
+                f,
+                "recorded {}",
+                SledCubbyDisplay { slot: *slot, source: *source },
+            ),
+            SledExpungeCubbyProvenance::FoundAfterAbsent {
+                scan_read_failures: _,
+            } => {
+                write!(
+                    f,
+                    "cubby {slot} (found after being absent when the request \
+                     was created)"
+                )
+            }
+            SledExpungeCubbyProvenance::Relocated {
+                recorded_slot,
+                scan_read_failures: _,
+            } => write!(
+                f,
+                "cubby {slot} (relocated from previously-recorded cubby \
+                 {recorded_slot})"
+            ),
+        }
+    }
+}
+
+fn write_scan_read_failures(
+    f: &mut fmt::Formatter<'_>,
+    provenance: &SledExpungeCubbyProvenance,
+) -> fmt::Result {
+    match provenance {
+        SledExpungeCubbyProvenance::Recorded { source: _ } => Ok(()),
+        SledExpungeCubbyProvenance::FoundAfterAbsent { scan_read_failures }
+        | SledExpungeCubbyProvenance::Relocated {
+            recorded_slot: _,
+            scan_read_failures,
+        } => {
+            for failure in scan_read_failures {
+                writeln!(
+                    f,
+                    "            scan read via {}: {}",
+                    failure.mgs, failure.reason
+                )?;
+            }
+            Ok(())
+        }
+    }
+}
+
+struct RackCheckReasonDisplay<'a> {
+    check_reason: &'a SledExpungeRackCheckReason,
+}
+
+impl fmt::Display for RackCheckReasonDisplay<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.check_reason {
+            SledExpungeRackCheckReason::AbsentAtCreation => {
+                write!(f, "absent when the expunge request was created")
+            }
+            SledExpungeRackCheckReason::NotSeenInRecordedCubby {
+                slot,
+                source,
+                failed_attempts: _,
+            } => write!(
+                f,
+                "not seen in previously-recorded {}",
+                SledCubbyDisplay { slot: *slot, source: *source },
+            ),
+        }
+    }
+}
+
+fn write_check_reason_attempts(
+    f: &mut fmt::Formatter<'_>,
+    check_reason: &SledExpungeRackCheckReason,
+) -> fmt::Result {
+    match check_reason {
+        SledExpungeRackCheckReason::AbsentAtCreation => Ok(()),
+        SledExpungeRackCheckReason::NotSeenInRecordedCubby {
+            slot,
+            source: _,
+            failed_attempts,
+        } => {
+            for attempt in failed_attempts {
+                writeln!(
+                    f,
+                    "            at recorded cubby {slot} via {}: {}",
+                    attempt.mgs, attempt.failure,
+                )?;
+            }
+            Ok(())
+        }
+    }
+}
+
 fn print_task_service_firewall_rule_propagation(details: &serde_json::Value) {
     match serde_json::from_value::<ServiceFirewallRuleStatus>(details.clone()) {
         Err(error) => eprintln!(
@@ -4343,19 +4780,35 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
     fn print_op<T>(
         name: impl std::fmt::Display,
         op: &fm_rendezvous::OpStatus<T>,
-        print_details: impl Fn(&T),
+        print_details: impl Fn(&T, &[String]),
     ) {
         println!("    {name}:");
-        match op.result {
-            fm_rendezvous::OpResult::Skipped => {
-                println!("(i)   note: this operation was not executed")
+        let op = match op {
+            fm_rendezvous::OpStatus::Skipped => {
+                println!("(i)   note: this operation was not executed");
+                return;
             }
-            fm_rendezvous::OpResult::Executed { start, end } => {
-                print_start_end_time(start, end, 6);
+            fm_rendezvous::OpStatus::Executed(op) => op,
+        };
+        let fm_rendezvous::ExecutedOpStatus {
+            start,
+            end,
+            result,
+            details,
+            errors,
+        } = op;
+        print_start_end_time(*start, *end, 6);
+        match result {
+            fm_rendezvous::OpResult::Completed => {}
+            fm_rendezvous::OpResult::StaleSitrep => {
+                println!(
+                    "(i)   note: this task stopped mid-execution, as the \
+                     sitrep it was executing is out of date."
+                );
             }
         }
 
-        print_details(&op.details)
+        print_details(details, errors)
     }
 
     let FmRendezvousStatus {
@@ -4391,13 +4844,12 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
              current_sitrep_alerts_requested,
              alerts_created,
              alerts_already_existed,
-             stale_sitrep,
-             errors,
-         }| {
+         },
+         errors| {
             const REQUESTED: &str = "alerts requested:";
             const REQUESTED_THIS_SITREP: &str = "  requested in this sitrep:";
             const CREATED: &str = "  created in this activation:";
-            const ALREADY_EXISTED: &str = "  already existed:";
+            const ALREADY_EXISTED: &str = "  already created:";
             const ERRORS: &str = "  errors:";
             const WIDTH: usize = const_max_len(&[
                 REQUESTED,
@@ -4407,9 +4859,6 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
                 ERRORS,
             ]) + 1;
             pub const NUM_WIDTH: usize = 4;
-            if *stale_sitrep {
-                println!("{ERRICON}   sitrep was stale");
-            }
             println!(
                 "      {REQUESTED:<WIDTH$}{total_alerts_requested:>NUM_WIDTH$}"
             );
@@ -4439,13 +4888,12 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
              current_sitrep_bundles_requested,
              bundles_created,
              bundles_already_existed,
-             stale_sitrep,
-             errors,
-         }| {
+         },
+         errors| {
             const REQUESTED: &str = "support bundles requested:";
             const REQUESTED_THIS_SITREP: &str = "  requested in this sitrep:";
             const CREATED: &str = "  created in this activation:";
-            const ALREADY_EXISTED: &str = "  already existed:";
+            const ALREADY_EXISTED: &str = "  already created:";
             const ERRORS: &str = "  errors:";
             const WIDTH: usize = const_max_len(&[
                 REQUESTED,
@@ -4455,9 +4903,6 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
                 ERRORS,
             ]) + 1;
             pub const NUM_WIDTH: usize = 4;
-            if *stale_sitrep {
-                println!("{ERRICON}   sitrep was stale");
-            }
             println!(
                 "      {REQUESTED:<WIDTH$}{total_bundles_requested:>NUM_WIDTH$}"
             );
@@ -4488,8 +4933,8 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
              total_ereports_in_sitrep,
              ereports_not_marked_in_sitrep,
              ereports_marked_seen,
-             errors,
-         }| {
+         },
+         errors| {
             const IN_SITREP: &str = "total ereports in sitrep:";
             const NOT_ALREADY_MARKED: &str =
                 "not marked when the sitrep was loaded:";
@@ -4560,9 +5005,11 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
     );
 }
 
-fn print_marker_gc_details(status: &fm_rendezvous::MarkerGcStatus) {
-    let fm_rendezvous::MarkerGcStatus { rows_deleted, batches, errors } =
-        status;
+fn print_marker_gc_details(
+    status: &fm_rendezvous::MarkerGcStatus,
+    errors: &[String],
+) {
+    let fm_rendezvous::MarkerGcStatus { rows_deleted, batches } = status;
     const ROWS_DELETED: &str = "rows deleted:";
     const BATCHES: &str = "batches:";
     const ERRORS: &str = "errors:";
@@ -6254,14 +6701,34 @@ async fn cmd_nexus_support_bundles_inspect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gateway_types::ignition::SpIgnitionSystemType;
+    use iddqd::IdOrdMap;
+    use iddqd::id_ord_map;
     use nexus_types::external_api::alert::WebhookDeliveryAttemptResult;
+    use nexus_types::internal_api::background::SledExpungeMgsFailure;
+    use nexus_types::internal_api::background::SledExpungeMgsPowerOffFailure;
+    use nexus_types::internal_api::background::SledExpungeRackAbsence;
+    use nexus_types::internal_api::background::SledExpungeRequestStatus;
+    use nexus_types::internal_api::background::SledExpungeTaskOperation;
     use nexus_types::internal_api::background::WebhookDeliveryFailure;
+    use nexus_types::sled_expunge::CubbyUnidentifiedReason;
+    use nexus_types::sled_expunge::IgnitionCommandFailure;
+    use nexus_types::sled_expunge::MgsPowerOffFailure;
+    use nexus_types::sled_expunge::SledCubbyBaseboard;
+    use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
+    use nexus_types::sled_expunge::SledExpungeMgsReadFailure;
+    use nexus_types::sled_expunge::SledExpungeRequestStateKind;
+    use nexus_types::sled_expunge::SledExpungeSpSlotSource;
+    use nexus_types::sled_expunge::SledExpungeUnidentifiedCubbies;
+    use nexus_types::sled_expunge::UnidentifiedCubby;
     use omicron_uuid_kinds::AlertUuid;
     use omicron_uuid_kinds::RackUuid;
+    use omicron_uuid_kinds::SledExpungeRequestUuid;
     use omicron_uuid_kinds::WebhookDeliveryUuid;
     use sled_agent_types::early_networking::SwitchSlot;
     use std::collections::BTreeMap;
     use std::collections::HashMap;
+    use std::net::SocketAddrV6;
 
     #[test]
     fn test_ereporter_status_totals_display() {
@@ -6360,6 +6827,409 @@ mod tests {
                 failed: 3,
                 errors: 2,
             },
+        );
+    }
+
+    #[test]
+    fn test_sled_expunge_status_display() {
+        let sled = SledUuid::from_u128(0x1b2b4c4f_42a5_4e3c_8b28_a1c1f2f3a0b1);
+        let baseboard_id = BaseboardId {
+            part_number: "913-0000019".to_string(),
+            serial_number: "BRM42220001".to_string(),
+        };
+        let mgs0: SocketAddrV6 =
+            "[fd00:1122:3344:101::2]:12225".parse().expect("parsed address");
+        let mgs1: SocketAddrV6 =
+            "[fd00:1122:3344:102::2]:12225".parse().expect("parsed address");
+        let mgs2: SocketAddrV6 =
+            "[fd00:1122:3344:103::2]:12225".parse().expect("parsed address");
+        let power_off_unconfirmed =
+            MgsPowerOffFailure::IgnitionPowerOffFailed {
+                reason: IgnitionCommandFailure::SwitchSpRequestFailed {
+                    error: "Error Response: status: 503 Service Unavailable"
+                        .to_string(),
+                },
+            };
+        let status = |state_before, activity| SledExpungeRequestStatus {
+            request_id: SledExpungeRequestUuid::nil(),
+            sled_id: sled,
+            baseboard_id: baseboard_id.clone(),
+            state_before,
+            activity,
+            power_check: None,
+        };
+        let waiting = SledExpungeRequestStateKind::WaitingForTrustQuorum;
+        let powering_off = SledExpungeRequestStateKind::PoweringOff;
+        let expunging = SledExpungeRequestStateKind::Expunging;
+        let powered_off_in_cubby_3 = SledExpungePowerCheck::PoweredDown {
+            slot: 3,
+            provenance: SledExpungeCubbyProvenance::Recorded {
+                source: SledExpungeSpSlotSource::AtCreation(
+                    SledExpungeCreationSpSlotSource::Inventory,
+                ),
+            },
+            success: MgsPowerOffSuccess {
+                mgs: mgs1,
+                kind: MgsPowerOffSuccessKind::PoweredOff,
+                prior_failures: id_ord_map! {
+                    SledExpungeMgsPowerOffFailure {
+                        mgs: mgs0,
+                        failure: power_off_unconfirmed.clone(),
+                    },
+                },
+            },
+        };
+        let sp_unreachable_via = |mgs| SledExpungeMgsReadFailure {
+            mgs,
+            reason: CubbyUnidentifiedReason::SpUnreachable {
+                error: "Error Response: status: 503 Service Unavailable"
+                    .to_string(),
+            },
+        };
+        let absence = SledExpungeRackAbsence {
+            mgs: mgs0,
+            prior_failures: id_ord_map! {
+                SledExpungeMgsFailure {
+                    mgs: mgs1,
+                    error: "Communication Error: timed out".to_string(),
+                },
+            },
+            other_baseboards: id_ord_map! {
+                SledCubbyBaseboard {
+                    slot: 0,
+                    baseboard_id: BaseboardId {
+                        part_number: "913-0000019".to_string(),
+                        serial_number: "BRM42220002".to_string(),
+                    },
+                    prior_failures: IdOrdMap::new(),
+                },
+                SledCubbyBaseboard {
+                    slot: 1,
+                    baseboard_id: BaseboardId {
+                        part_number: "913-0000019".to_string(),
+                        serial_number: "BRM42220003".to_string(),
+                    },
+                    prior_failures: id_ord_map! { sp_unreachable_via(mgs0) },
+                },
+            },
+        };
+        let unreachable_at_both = id_ord_map! {
+            SledExpungeMgsPowerOffFailure {
+                mgs: mgs0,
+                failure: MgsPowerOffFailure::Unidentified {
+                    reason: CubbyUnidentifiedReason::SpUnreachable {
+                        error: "Error Response: status: 503 Service \
+                                Unavailable"
+                            .to_string(),
+                    },
+                },
+            },
+            SledExpungeMgsPowerOffFailure {
+                mgs: mgs1,
+                failure: MgsPowerOffFailure::Unidentified {
+                    reason: CubbyUnidentifiedReason::SpUnreachable {
+                        error: "Error Response: status: 503 Service \
+                                Unavailable"
+                            .to_string(),
+                    },
+                },
+            },
+        };
+        let unidentified_cubbies =
+            SledExpungeUnidentifiedCubbies::new(id_ord_map! {
+                UnidentifiedCubby {
+                    slot: 2,
+                    reason: RackScanCubbyUnidentifiedReason::ReadFailed {
+                        failed_attempts: id_ord_map! {
+                            sp_unreachable_via(mgs0),
+                            sp_unreachable_via(mgs1),
+                        },
+                    },
+                },
+                UnidentifiedCubby {
+                    slot: 8,
+                    reason: RackScanCubbyUnidentifiedReason::ReadFailed {
+                        failed_attempts: id_ord_map! {
+                            SledExpungeMgsReadFailure {
+                                mgs: mgs0,
+                                reason:
+                                    CubbyUnidentifiedReason::MgsRequestFailed {
+                                        error: "Communication Error: error \
+                                                sending request"
+                                            .to_string(),
+                                    },
+                            },
+                        },
+                    },
+                },
+                UnidentifiedCubby {
+                    slot: 9,
+                    reason:
+                        RackScanCubbyUnidentifiedReason::UnexpectedSystemType {
+                            system_type:
+                                SpIgnitionSystemType::Sidecar,
+                        },
+                },
+            })
+            .expect("passed in a non-empty set");
+        let entries = [
+            status(
+                waiting,
+                SledExpungeRequestActivity::RemovalStuck {
+                    last_error: "the removal has stayed preparing".to_string(),
+                },
+            ),
+            status(
+                waiting,
+                SledExpungeRequestActivity::Aborted {
+                    reason: "aborted by an operator".to_string(),
+                },
+            ),
+            status(
+                waiting,
+                SledExpungeRequestActivity::Stale {
+                    current_state: SledExpungeRequestStateKind::PoweringOff,
+                },
+            ),
+            SledExpungeRequestStatus {
+                power_check: Some(powered_off_in_cubby_3.clone()),
+                ..status(powering_off, SledExpungeRequestActivity::Completed)
+            },
+            SledExpungeRequestStatus {
+                power_check: Some(SledExpungePowerCheck::Waiting {
+                    wait: SledExpungePowerOffWait::NotPoweredOff {
+                        slot: 3,
+                        provenance: SledExpungeCubbyProvenance::Recorded {
+                            source: SledExpungeSpSlotSource::AtCreation(
+                                SledExpungeCreationSpSlotSource::LiveScan,
+                            ),
+                        },
+                        failed_attempts: id_ord_map! {
+                            SledExpungeMgsPowerOffFailure {
+                                mgs: mgs0,
+                                failure: power_off_unconfirmed,
+                            },
+                            SledExpungeMgsPowerOffFailure {
+                                mgs: mgs1,
+                                failure: MgsPowerOffFailure::Unidentified {
+                                    reason:
+                                        CubbyUnidentifiedReason::MgsRequestFailed {
+                                            error: "Communication Error: \
+                                                    error sending request"
+                                                .to_string(),
+                                        },
+                                },
+                            },
+                        },
+                    },
+                }),
+                ..status(
+                    powering_off,
+                    SledExpungeRequestActivity::PowerOffWaiting,
+                )
+            },
+            SledExpungeRequestStatus {
+                power_check: Some(SledExpungePowerCheck::Absent {
+                    check_reason: SledExpungeRackCheckReason::AbsentAtCreation,
+                    absence: absence.clone(),
+                }),
+                ..status(powering_off, SledExpungeRequestActivity::Completed)
+            },
+            SledExpungeRequestStatus {
+                power_check: Some(SledExpungePowerCheck::Absent {
+                    check_reason:
+                        SledExpungeRackCheckReason::NotSeenInRecordedCubby {
+                            slot: 3,
+                            source: SledExpungeSpSlotSource::AtCreation(
+                                SledExpungeCreationSpSlotSource::Inventory,
+                            ),
+                            failed_attempts: id_ord_map! {
+                                SledExpungeMgsPowerOffFailure {
+                                    mgs: mgs0,
+                                    failure:
+                                        MgsPowerOffFailure::OtherBaseboardPresent {
+                                            found: BaseboardId {
+                                                part_number: "913-0000019"
+                                                    .to_string(),
+                                                serial_number: "BRM42220004"
+                                                    .to_string(),
+                                            },
+                                        },
+                                },
+                            },
+                        },
+                    absence,
+                }),
+                ..status(powering_off, SledExpungeRequestActivity::Completed)
+            },
+            SledExpungeRequestStatus {
+                power_check: Some(SledExpungePowerCheck::PoweredDown {
+                    slot: 4,
+                    provenance: SledExpungeCubbyProvenance::Relocated {
+                        recorded_slot: 3,
+                        scan_read_failures: IdOrdMap::new(),
+                    },
+                    success: MgsPowerOffSuccess {
+                        mgs: mgs0,
+                        kind: MgsPowerOffSuccessKind::AlreadyOff,
+                        prior_failures: IdOrdMap::new(),
+                    },
+                }),
+                ..status(powering_off, SledExpungeRequestActivity::Completed)
+            },
+            SledExpungeRequestStatus {
+                power_check: Some(SledExpungePowerCheck::Absent {
+                    check_reason:
+                        SledExpungeRackCheckReason::NotSeenInRecordedCubby {
+                            slot: 5,
+                            source: SledExpungeSpSlotSource::FoundAfterAbsent,
+                            failed_attempts: unreachable_at_both.clone(),
+                        },
+                    absence: SledExpungeRackAbsence {
+                        mgs: mgs0,
+                        prior_failures: IdOrdMap::new(),
+                        other_baseboards: IdOrdMap::new(),
+                    },
+                }),
+                ..status(powering_off, SledExpungeRequestActivity::Completed)
+            },
+            SledExpungeRequestStatus {
+                power_check: Some(SledExpungePowerCheck::PoweredDown {
+                    slot: 6,
+                    provenance: SledExpungeCubbyProvenance::FoundAfterAbsent {
+                        scan_read_failures: id_ord_map! {
+                            sp_unreachable_via(mgs1),
+                        },
+                    },
+                    success: MgsPowerOffSuccess {
+                        mgs: mgs0,
+                        kind: MgsPowerOffSuccessKind::PoweredOff,
+                        prior_failures: IdOrdMap::new(),
+                    },
+                }),
+                ..status(powering_off, SledExpungeRequestActivity::Completed)
+            },
+            SledExpungeRequestStatus {
+                power_check: Some(SledExpungePowerCheck::Waiting {
+                    wait: SledExpungePowerOffWait::IgnitionUnavailable {
+                        check_reason:
+                            SledExpungeRackCheckReason::AbsentAtCreation,
+                        failed_attempts: id_ord_map! {
+                            SledExpungeMgsFailure {
+                                mgs: mgs0,
+                                error: "Communication Error: timed out"
+                                    .to_string(),
+                            },
+                            SledExpungeMgsFailure {
+                                mgs: mgs1,
+                                error: "Error Response: status: 503 Service \
+                                        Unavailable"
+                                    .to_string(),
+                            },
+                        },
+                    },
+                }),
+                ..status(
+                    powering_off,
+                    SledExpungeRequestActivity::PowerOffWaiting,
+                )
+            },
+            SledExpungeRequestStatus {
+                power_check: Some(SledExpungePowerCheck::Waiting {
+                    wait: SledExpungePowerOffWait::CubbiesUnidentified {
+                        check_reason:
+                            SledExpungeRackCheckReason::AbsentAtCreation,
+                        cubbies: unidentified_cubbies.clone(),
+                    },
+                }),
+                ..status(
+                    powering_off,
+                    SledExpungeRequestActivity::PowerOffWaiting,
+                )
+            },
+            SledExpungeRequestStatus {
+                power_check: Some(SledExpungePowerCheck::Waiting {
+                    wait: SledExpungePowerOffWait::CubbiesUnidentified {
+                        check_reason:
+                            SledExpungeRackCheckReason::NotSeenInRecordedCubby {
+                                slot: 3,
+                                source: SledExpungeSpSlotSource::Relocated,
+                                failed_attempts: unreachable_at_both,
+                            },
+                        cubbies: unidentified_cubbies,
+                    },
+                }),
+                ..status(
+                    powering_off,
+                    SledExpungeRequestActivity::PowerOffWaiting,
+                )
+            },
+            SledExpungeRequestStatus {
+                power_check: Some(SledExpungePowerCheck::Waiting {
+                    wait: SledExpungePowerOffWait::NoMgs,
+                }),
+                ..status(waiting, SledExpungeRequestActivity::PowerOffWaiting)
+            },
+            status(
+                expunging,
+                SledExpungeRequestActivity::OperationFailed {
+                    error: "completing the request: Internal Error: sled id \
+                            1b2b4c4f-42a5-4e3c-8b28-a1c1f2f3a0b1 has current \
+                            policy \"in service\" and state \
+                            \"decommissioned\" and the transition to policy \
+                            \"expunged\" is not permitted"
+                        .to_string(),
+                },
+            ),
+            SledExpungeRequestStatus {
+                power_check: Some(powered_off_in_cubby_3),
+                ..status(
+                    waiting,
+                    SledExpungeRequestActivity::PowerOffTimedOut {
+                        operation:
+                            SledExpungeTaskOperation::AdvancingToExpunging,
+                    },
+                )
+            },
+            status(
+                waiting,
+                SledExpungeRequestActivity::InvariantViolation {
+                    reason: "the removal configuration is missing".to_string(),
+                },
+            ),
+        ];
+        let requests =
+            IdOrdMap::from_iter_unique(entries.into_iter().enumerate().map(
+                |(n, entry)| SledExpungeRequestStatus {
+                    request_id: SledExpungeRequestUuid::from_u128(
+                        0x5ab0_0000 + n as u128,
+                    ),
+                    ..entry
+                },
+            ))
+            .expect("request ids are unique");
+        let status = SledExpungeStatus::Listed {
+            requests,
+            mgs_discovery: SledExpungeMgsDiscovery::Discovered {
+                rack_id_unknown: id_ord_map! {
+                    SledExpungeMgsFailure {
+                        mgs: mgs2,
+                        error: "this MGS' rack ID has not been set".to_string(),
+                    },
+                },
+            },
+        };
+        // Do a roundtrip of the JSON to verify that it works.
+        let json =
+            serde_json::to_value(&status).expect("the status serializes");
+        assert_eq!(
+            serde_json::from_value::<SledExpungeStatus>(json)
+                .expect("the serialized status deserializes"),
+            status,
+        );
+        expectorate::assert_contents(
+            "tests/output/sled-expunge-status.txt",
+            &SledExpungeStatusDisplay { status: &status }.to_string(),
         );
     }
 

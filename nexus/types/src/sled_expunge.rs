@@ -5,16 +5,27 @@
 use crate::deployment::SledFilter;
 use crate::external_api::sled::SledPolicy;
 use crate::external_api::sled::SledState;
+use crate::internal_api::background::MgsPowerOffSuccess;
+use crate::internal_api::background::MgsPowerOffSuccessKind;
+use crate::internal_api::background::SledExpungeMgsPowerOffFailure;
 use chrono::DateTime;
 use chrono::Utc;
+use gateway_types::ignition::SpIgnitionSystemType;
+use iddqd::IdOrdItem;
+use iddqd::IdOrdMap;
+use iddqd::id_upcast;
 use omicron_common::api::external::Error;
 use omicron_generation_kinds::SledExpungeRequestGeneration;
 use omicron_uuid_kinds::DbBaseboardUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SledExpungeRequestUuid;
 use omicron_uuid_kinds::SledUuid;
+use serde::Deserialize;
+use serde::Serialize;
 use sled_hardware_types::BaseboardId;
 use std::fmt;
+use std::net::SocketAddrV6;
+use std::num::NonZeroUsize;
 use trust_quorum_types::membership::TRUST_QUORUM_MIN_MEMBERS;
 use trust_quorum_types::types::Epoch;
 
@@ -231,6 +242,134 @@ pub fn check_sled_expunge_serial_acknowledged(
     })
 }
 
+/// Why one MGS failed to power off the sled in a cubby.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MgsPowerOffFailure {
+    /// The baseboard could not be identified.
+    Unidentified { reason: CubbyUnidentifiedReason },
+    /// A different baseboard was present in the cubby.
+    OtherBaseboardPresent { found: BaseboardId },
+    /// Sending the power-off request to Ignition failed.
+    ///
+    /// This doesn't necessarily mean the sled is still on -- it could just be
+    /// that the reply was lost.
+    IgnitionPowerOffFailed { reason: IgnitionCommandFailure },
+}
+
+impl MgsPowerOffFailure {
+    /// Returns `true` if we successfully determined that the target baseboard
+    /// is in the cubby.
+    pub fn verified_target_baseboard(&self) -> bool {
+        match self {
+            // This means that we verified that the cubby is in the baseboard,
+            // then the Ignition request failed.
+            Self::IgnitionPowerOffFailed { reason: _ } => true,
+            Self::Unidentified { reason: _ }
+            | Self::OtherBaseboardPresent { found: _ } => false,
+        }
+    }
+}
+
+impl fmt::Display for MgsPowerOffFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unidentified { reason } => {
+                write!(f, "could not identify the baseboard: {reason}")
+            }
+            Self::OtherBaseboardPresent { found } => {
+                write!(
+                    f,
+                    "another sled ({found}) was in this cubby, so did not \
+                     power it off"
+                )
+            }
+            Self::IgnitionPowerOffFailed { reason } => {
+                write!(f, "ignition power-off failed: {reason}")
+            }
+        }
+    }
+}
+
+/// Why the baseboard in a sled cubby could not be identified.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CubbyUnidentifiedReason {
+    /// MGS indicated that it couldn't reach the SP.
+    SpUnreachable { error: String },
+    /// Some other failure occurred, such as MGS being unreachable.
+    MgsRequestFailed { error: String },
+}
+
+impl fmt::Display for CubbyUnidentifiedReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SpUnreachable { error } => {
+                write!(f, "SP unreachable: {error}")
+            }
+            Self::MgsRequestFailed { error } => {
+                write!(f, "MGS request failed: {error}")
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SledExpungeMgsReadFailure {
+    pub mgs: SocketAddrV6,
+    pub reason: CubbyUnidentifiedReason,
+}
+
+impl IdOrdItem for SledExpungeMgsReadFailure {
+    type Key<'a> = SocketAddrV6;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.mgs
+    }
+
+    id_upcast!();
+}
+
+/// Why an Ignition request through MGS failed.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum IgnitionCommandFailure {
+    /// MGS indicated that its request to its switch's SP failed.
+    SwitchSpRequestFailed { error: String },
+    /// Some other failure occurred, such as MGS being unreachable.
+    MgsRequestFailed { error: String },
+}
+
+impl fmt::Display for IgnitionCommandFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SwitchSpRequestFailed { error } => {
+                write!(f, "request to the switch's SP failed: {error}")
+            }
+            Self::MgsRequestFailed { error } => {
+                write!(f, "MGS request failed: {error}")
+            }
+        }
+    }
+}
+
+/// How an attempt to power off the sled in one cubby, trying
+/// each of the rack's MGSes in turn, ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PowerOffAtSlotOutcome {
+    /// The sled was powered off successfully.
+    PoweredDown(MgsPowerOffSuccess),
+    /// We could not confirm that the sled was powered off.
+    ///
+    /// In most cases it means that the sled could not be powered off, but it's
+    /// possible that the power-off occurred anyway and we failed to receive a
+    /// confirmation.
+    NotPoweredOff {
+        /// What happened when we tried to reach out to each MGS.
+        failed_attempts: IdOrdMap<SledExpungeMgsPowerOffFailure>,
+    },
+}
+
 /// A request to power off and expunge a sled (RFD 747).
 ///
 /// Decoded from a row of the `sled_expunge_request` table.
@@ -283,7 +422,13 @@ pub struct SledExpungeRequest {
 /// shown to operators as is, so they must not contain raw MGS or SQL errors.
 #[derive(Clone, Debug, PartialEq, Eq, strum::EnumDiscriminants)]
 #[strum_discriminants(name(SledExpungeRequestStateKind))]
-#[strum_discriminants(derive(strum::VariantArray, strum::IntoStaticStr))]
+#[strum_discriminants(derive(
+    Deserialize,
+    Serialize,
+    strum::VariantArray,
+    strum::IntoStaticStr,
+))]
+#[strum_discriminants(serde(rename_all = "snake_case"))]
 #[strum_discriminants(strum(serialize_all = "snake_case"))]
 #[strum_discriminants(doc = "The state of a sled expunge request without the \
                              data. This is what the `state` column stores.")]
@@ -318,6 +463,7 @@ pub enum SledExpungeRequestState {
     ///
     /// * A programming error in Nexus.
     /// * Poking at state with omdb.
+    /// * The sled being expunged outside the request.
     ///
     /// Sled expungement does not have a "failed" state representing
     /// operational errors; instead, the background task retries requests
@@ -343,6 +489,19 @@ impl SledExpungeRequestState {
             Self::InvariantViolation { power_off, reason: _ } => {
                 power_off.cubby()
             }
+        }
+    }
+
+    pub fn last_error(&self) -> Option<&str> {
+        match self {
+            Self::WaitingForTrustQuorum { cubby: _, last_error }
+            | Self::PoweringOff { cubby: _, last_error }
+            | Self::Expunging { power_off: _, last_error } => {
+                last_error.as_deref()
+            }
+            Self::Done { power_off: _ }
+            | Self::Aborted { cubby: _, reason: _ }
+            | Self::InvariantViolation { power_off: _, reason: _ } => None,
         }
     }
 
@@ -445,7 +604,8 @@ pub struct SledExpungeRecordedCubby {
 /// Only the most recent source is kept. For example, if a sled is found in a
 /// different cubby after it was found in inventory, the source becomes
 /// `Relocated`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SledExpungeSpSlotSource {
     /// The sled's cubby was found at expunge request creation.
     AtCreation(SledExpungeCreationSpSlotSource),
@@ -461,7 +621,8 @@ pub enum SledExpungeSpSlotSource {
 ///
 /// Part of [`SledExpungeCreationPresence::Present`] and
 /// [`SledExpungeSpSlotSource::AtCreation`].
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SledExpungeCreationSpSlotSource {
     /// The sled was in the latest inventory collection.
     Inventory,
@@ -492,23 +653,35 @@ impl fmt::Display for SledExpungeSpSlotSource {
 #[strum_discriminants(strum(serialize_all = "snake_case"))]
 #[strum_discriminants(doc = "[`SledExpungePowerOff`] without associated data.")]
 pub enum SledExpungePowerOff {
-    /// The sled was found powered on in the cubby, and the cubby's Ignition
-    /// power was cut.
+    /// The sled was found powered on in the cubby, and was powered off
+    /// through Ignition.
     PoweredOff { cubby: SledExpungeRecordedCubby },
     /// The sled was found in the cubby already powered off, in A2, so nothing
     /// was done. (Notably, this sled was _not_ Ignition powered off because in
     /// that case the SP would be unresponsive).
     AlreadyOff { cubby: SledExpungeRecordedCubby },
-    /// The sled either wasn't in its recorded cubby, or in any powered sled
-    /// cubby, so the expunge request proceeded without powering off any
-    /// cubbies.
+    /// The sled either had no recorded cubby or wasn't in it, and wasn't in any
+    /// sled cubby where Ignition indicated the sled was powered on, so the
+    /// expunge request proceeded without powering off any sleds.
     ///
-    /// Only Ignition powered-on cubbies can be checked, so the sled
-    /// may still be in an unpowered one.
+    /// Only sleds that are powered on by Ignition can be checked, so the sled
+    /// may still be in a cubby, powered off.
     NotFound { last_known_cubby: Option<SledExpungeRecordedCubby> },
 }
 
 impl SledExpungePowerOff {
+    /// Constructs a new instance of `SledExpungePowerOff` for a successful
+    /// power-off.
+    pub fn for_success(
+        kind: MgsPowerOffSuccessKind,
+        cubby: SledExpungeRecordedCubby,
+    ) -> Self {
+        match kind {
+            MgsPowerOffSuccessKind::PoweredOff => Self::PoweredOff { cubby },
+            MgsPowerOffSuccessKind::AlreadyOff => Self::AlreadyOff { cubby },
+        }
+    }
+
     pub fn cubby(&self) -> Option<SledExpungeRecordedCubby> {
         match self {
             Self::PoweredOff { cubby } | Self::AlreadyOff { cubby } => {
@@ -663,6 +836,142 @@ impl SledExpungeRequestTransition {
             Self::Abort { reason: _ } => SledExpungeRequestStateKind::Aborted,
             Self::InvariantViolation { reason: _ } => {
                 SledExpungeRequestStateKind::InvariantViolation
+            }
+        }
+    }
+}
+
+/// The baseboard that was read in a sled cubby.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SledCubbyBaseboard {
+    pub slot: u16,
+    pub baseboard_id: BaseboardId,
+    pub prior_failures: IdOrdMap<SledExpungeMgsReadFailure>,
+}
+
+impl IdOrdItem for SledCubbyBaseboard {
+    type Key<'a> = u16;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.slot
+    }
+
+    id_upcast!();
+}
+
+/// A non-empty set of sled cubbies for which the baseboard could not be
+/// identified.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(
+    try_from = "IdOrdMap<UnidentifiedCubby>",
+    into = "IdOrdMap<UnidentifiedCubby>"
+)]
+pub struct SledExpungeUnidentifiedCubbies(IdOrdMap<UnidentifiedCubby>);
+
+impl SledExpungeUnidentifiedCubbies {
+    pub fn new(
+        cubbies: IdOrdMap<UnidentifiedCubby>,
+    ) -> Result<Self, NoUnidentifiedCubbiesError> {
+        if cubbies.is_empty() {
+            Err(NoUnidentifiedCubbiesError)
+        } else {
+            Ok(Self(cubbies))
+        }
+    }
+
+    /// Returns the number of cubbies in the set.
+    pub fn len(&self) -> NonZeroUsize {
+        NonZeroUsize::new(self.0.len())
+            .expect("the set is non-empty by construction")
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &UnidentifiedCubby> {
+        self.0.iter()
+    }
+}
+
+impl TryFrom<IdOrdMap<UnidentifiedCubby>> for SledExpungeUnidentifiedCubbies {
+    type Error = NoUnidentifiedCubbiesError;
+
+    fn try_from(
+        cubbies: IdOrdMap<UnidentifiedCubby>,
+    ) -> Result<Self, Self::Error> {
+        Self::new(cubbies)
+    }
+}
+
+impl From<SledExpungeUnidentifiedCubbies> for IdOrdMap<UnidentifiedCubby> {
+    fn from(cubbies: SledExpungeUnidentifiedCubbies) -> Self {
+        cubbies.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a list of unidentified sled cubbies must not be empty")]
+pub struct NoUnidentifiedCubbiesError;
+
+/// A sled cubby for which the baseboard could not be identified.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct UnidentifiedCubby {
+    pub slot: u16,
+    /// The reason why the baseboard could not be identified.
+    pub reason: RackScanCubbyUnidentifiedReason,
+}
+
+impl IdOrdItem for UnidentifiedCubby {
+    type Key<'a> = u16;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.slot
+    }
+
+    id_upcast!();
+}
+
+/// Why the baseboard in a sled cubby could not be identified.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RackScanCubbyUnidentifiedReason {
+    /// `sp_get` on the cubby failed.
+    ReadFailed { failed_attempts: IdOrdMap<SledExpungeMgsReadFailure> },
+    /// During a rack-wide scan, the Ignition list for this cubby returned an
+    /// unexpected system type.
+    ///
+    /// This should not happen in practice -- if it does, something has gone
+    /// wrong within MGS where it's maybe not mapping Ignition targets to the
+    /// correct system types. In any case, the result from MGS cannot be
+    /// trusted.
+    UnexpectedSystemType { system_type: SpIgnitionSystemType },
+}
+
+impl fmt::Display for RackScanCubbyUnidentifiedReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReadFailed { failed_attempts } => {
+                let mut sep = "";
+                for attempt in failed_attempts {
+                    write!(f, "{sep}via {}: {}", attempt.mgs, attempt.reason)?;
+                    sep = "; ";
+                }
+                Ok(())
+            }
+            Self::UnexpectedSystemType { system_type } => {
+                f.write_str("ignition reports ")?;
+                // Types for which `SpIgnitionSystemType::is_sled` is true
+                // aren't reachable here, but we don't want to introduce even
+                // more types given the multitude we already have.
+                match system_type {
+                    SpIgnitionSystemType::Gimlet => f.write_str("a gimlet")?,
+                    SpIgnitionSystemType::Cosmo => f.write_str("a cosmo")?,
+                    SpIgnitionSystemType::Sidecar => {
+                        f.write_str("a sidecar")?
+                    }
+                    SpIgnitionSystemType::Psc => f.write_str("a PSC")?,
+                    SpIgnitionSystemType::Unknown { id } => {
+                        write!(f, "a system of unknown type (id {id})")?
+                    }
+                }
+                f.write_str(" in this sled cubby")
             }
         }
     }
@@ -887,5 +1196,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    // --- Unidentified cubbies ---
+
+    #[test]
+    fn test_sled_expunge_unidentified_cubbies_non_empty() {
+        assert_eq!(
+            SledExpungeUnidentifiedCubbies::new(IdOrdMap::new()),
+            Err(NoUnidentifiedCubbiesError),
+        );
+        let error = serde_json::from_str::<SledExpungeUnidentifiedCubbies>(
+            "[]",
+        )
+        .expect_err(
+            "an empty list of unidentified cubbies does not deserialize",
+        );
+        assert_eq!(
+            error.to_string(),
+            "a list of unidentified sled cubbies must not be empty",
+        );
     }
 }

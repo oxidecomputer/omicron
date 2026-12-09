@@ -357,12 +357,16 @@ pub(super) mod problem {
     use crate::authz;
     use crate::context::OpContext;
     use crate::db::DataStore;
+    use crate::db::sitrep_guard::SitrepGuardedInsertOutcome;
+    use async_bb8_diesel::AsyncRunQueryDsl;
     use chrono::DateTime;
     use chrono::Utc;
+    use diesel::prelude::*;
     use nexus_db_lookup::LookupPath;
     use nexus_db_model::ProblemIdentity;
     use nexus_db_model::ProblemRevision;
     use nexus_db_model::SqlU32;
+    use nexus_db_schema::schema::problem::dsl as problem_dsl;
     use nexus_types::fm::Sitrep;
     use nexus_types::fm::SitrepMetadata;
     use nexus_types::fm::problem::ProblemCode;
@@ -371,6 +375,7 @@ pub(super) mod problem {
     use omicron_generation_kinds::SitrepProblemGeneration;
     use omicron_generation_kinds::SitrepSupportBundleGeneration;
     use omicron_uuid_kinds::CollectionUuid;
+    use omicron_uuid_kinds::GenericUuid;
     use omicron_uuid_kinds::OmicronZoneUuid;
     use omicron_uuid_kinds::ProblemUuid;
     use omicron_uuid_kinds::SitrepUuid;
@@ -447,7 +452,7 @@ pub(super) mod problem {
         revisions: u32,
     ) -> (authz::Problem, Vec<ProblemRevision>) {
         let id = ProblemUuid::new_v4();
-        datastore
+        let outcome = datastore
             .problem_create(
                 opctx,
                 ProblemIdentity::new(id),
@@ -455,6 +460,10 @@ pub(super) mod problem {
             )
             .await
             .expect("creating a problem should succeed");
+        assert!(
+            matches!(outcome, SitrepGuardedInsertOutcome::Created(_)),
+            "expected the problem to be created, got {outcome:?}"
+        );
 
         let time_base = omicron_common::now_db_precision();
         let (authz_problem,) = LookupPath::new(opctx, datastore)
@@ -471,16 +480,42 @@ pub(super) mod problem {
                 ProblemCode::UnhealthyZpool,
             );
             let was_inserted = datastore
-                .problem_revision_insert(
-                    opctx,
-                    &authz_problem,
-                    revision.clone(),
-                )
+                .problem_revision_insert(opctx, revision.clone())
                 .await
                 .expect("inserting a revision should succeed");
             assert!(was_inserted, "a new revision should be inserted");
             inserted.push(revision);
         }
         (authz_problem, inserted)
+    }
+
+    /// Soft-deletes a problem by setting its `time_deleted`.
+    pub(in crate::db::datastore) async fn soft_delete(
+        datastore: &DataStore,
+        authz_problem: &authz::Problem,
+    ) {
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        let deleted = diesel::update(problem_dsl::problem)
+            .filter(problem_dsl::id.eq(authz_problem.id().into_untyped_uuid()))
+            .set(problem_dsl::time_deleted.eq(Utc::now()))
+            .execute_async(&*conn)
+            .await
+            .expect("soft-deleting the problem should succeed");
+        assert_eq!(deleted, 1, "the problem should have been soft-deleted");
+    }
+
+    /// Hard-deletes a problem's record, leaving any records it owns (and its
+    /// creation marker) in place.
+    pub(in crate::db::datastore) async fn hard_delete(
+        datastore: &DataStore,
+        authz_problem: &authz::Problem,
+    ) {
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        let deleted = diesel::delete(problem_dsl::problem)
+            .filter(problem_dsl::id.eq(authz_problem.id().into_untyped_uuid()))
+            .execute_async(&*conn)
+            .await
+            .expect("hard-deleting the problem should succeed");
+        assert_eq!(deleted, 1, "the problem should have been hard-deleted");
     }
 }

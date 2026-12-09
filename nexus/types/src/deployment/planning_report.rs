@@ -1915,7 +1915,7 @@ impl AddUpdateBlockedReason {
     // on.  Currently, all `AddUpdateBlockedReason`s are MUPdate-related.  This
     // helper exists so that callers don't have to assume that.  Instead, if you
     // add a new reason, you need to determine if it's MUPdate-related.
-    fn is_mupdate_related(&self) -> bool {
+    pub fn is_mupdate_related(&self) -> bool {
         match self {
             AddUpdateBlockedReason::TargetReleaseGenerationTooLow {
                 ..
@@ -2339,7 +2339,9 @@ impl ZoneUpdatesWaitingOn {
     Ord,
     Diffable,
     JsonSchema,
+    strum::EnumDiscriminants,
 )]
+#[strum_discriminants(derive(strum::EnumIter))]
 #[serde(rename_all = "snake_case", tag = "type")]
 #[cfg_attr(test, derive(test_strategy::Arbitrary))]
 pub enum ZoneUnsafeToShutdown {
@@ -2517,7 +2519,9 @@ impl NexusGenerationBumpWaitingOn {
     Ord,
     Diffable,
     JsonSchema,
+    strum::EnumDiscriminants,
 )]
+#[strum_discriminants(derive(strum::EnumIter))]
 #[serde(rename_all = "snake_case", tag = "type")]
 #[cfg_attr(test, derive(test_strategy::Arbitrary))]
 pub enum CockroachdbUnsafeToShutdown {

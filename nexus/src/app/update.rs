@@ -100,6 +100,14 @@ impl UpdateStatusHandle {
     ) -> Self {
         Self { latest_blueprint, latest_planner }
     }
+
+    /// Returns the outcome of this Nexus's most recent planner activation
+    pub(crate) fn latest_planner(&self) -> BlueprintPlannerLatest {
+        // Return a clone so that callers don't have to deal with the watch
+        // channel's borrowed item's lifetime, nor the fact that the lock is
+        // held while the value remains borrowed.
+        self.latest_planner.borrow().clone()
+    }
 }
 
 /// Inputs used to decide, based on health checks of a subset of system
@@ -922,6 +930,7 @@ mod test {
     use nexus_db_model::saga_types::Saga;
     use nexus_db_model::saga_types::SecId;
     use nexus_inventory::CollectionBuilder;
+    use nexus_inventory::now_db_precision;
     use nexus_reconfigurator_planning::example::example;
     use nexus_test_utils::RACK_UUID;
     use nexus_test_utils_macros::nexus_test;
@@ -1128,11 +1137,30 @@ mod test {
         zpools: Vec<InventoryZpool>,
         smf_services: SvcsEnabledNotOnlineResult,
     ) -> Collection {
+        fake_collection_builder(sled_id, zpools, smf_services).build()
+    }
+
+    // Like `fake_collection_with_ids`, but returns the builder so that the
+    // caller can choose when the collection finished.
+    //
+    // The sled's data is collected at the epoch, so that tests can assert
+    // against the zpools exactly.
+    fn fake_collection_builder(
+        sled_id: SledUuid,
+        zpools: Vec<InventoryZpool>,
+        smf_services: SvcsEnabledNotOnlineResult,
+    ) -> CollectionBuilder {
         let mut inv = fake_sled_inventory(zpools, smf_services);
         inv.sled_id = sled_id;
         let mut builder = CollectionBuilder::new("test");
-        builder.found_sled_inventory("test", inv).unwrap();
-        builder.build()
+        builder
+            .found_sled_inventory_with_timestamp(
+                "test",
+                inv,
+                DateTime::<Utc>::UNIX_EPOCH,
+            )
+            .unwrap();
+        builder
     }
 
     // Build a blueprint for tests targeting `version`.
@@ -1204,20 +1232,6 @@ mod test {
 
     fn saga_id() -> SagaId {
         SagaId::from_u128(0xCCCC)
-    }
-
-    // `Zpool.time_collected` is stamped by `CollectionBuilder::build` with the
-    // current time and isn't predictable. Replace it with the epoch so we can
-    // assert against the rest of the zpool fields exactly.
-    fn normalise_zpool_times(
-        mut problems: UpdateStatusProblems,
-    ) -> UpdateStatusProblems {
-        for zpools in problems.unhealthy_zpools_by_sled.values_mut() {
-            for z in zpools {
-                z.time_collected = DateTime::<Utc>::UNIX_EPOCH;
-            }
-        }
-        problems
     }
 
     // Build an empty `internal_views::UpdateStatus` for tests that don't care
@@ -2229,14 +2243,15 @@ mod test {
             Utc::now(),
             false,
         );
-        let mut collection = fake_collection_with_ids(
+        let collection_time_done = now_db_precision()
+            - STALE_INVENTORY_THRESHOLD
+            - TimeDelta::seconds(10);
+        let collection = fake_collection_builder(
             sled_id(),
             healthy_zpools(),
             healthy_services(),
-        );
-        let collection_time_done =
-            Utc::now() - STALE_INVENTORY_THRESHOLD - TimeDelta::seconds(10);
-        collection.time_done = collection_time_done;
+        )
+        .build_with_timestamp(collection_time_done);
 
         let checks = UpdateContactSupportChecksInput {
             inventory: Arc::new(collection),
@@ -2302,7 +2317,7 @@ mod test {
             )]),
             ..Default::default()
         };
-        assert_eq!(normalise_zpool_times(checks.problems()), expected);
+        assert_eq!(checks.problems(), expected);
 
         logctx.cleanup_successful();
     }
@@ -2661,7 +2676,7 @@ mod test {
             )]),
             ..Default::default()
         };
-        assert_eq!(normalise_zpool_times(checks.problems()), expected);
+        assert_eq!(checks.problems(), expected);
 
         logctx.cleanup_successful();
     }
@@ -2683,7 +2698,10 @@ mod test {
             StuckSaga { id: saga.id, name: saga.name.clone() };
 
         let services = unhealthy_services();
-        let mut collection = fake_collection_with_ids(
+        let collection_time_done = now_db_precision()
+            - STALE_INVENTORY_THRESHOLD
+            - TimeDelta::seconds(10);
+        let collection = fake_collection_builder(
             sled_id,
             vec![InventoryZpool {
                 id: zpool_id(),
@@ -2691,10 +2709,8 @@ mod test {
                 health: ZpoolHealth::Degraded,
             }],
             services.clone(),
-        );
-        let collection_time_done =
-            Utc::now() - STALE_INVENTORY_THRESHOLD - TimeDelta::seconds(10);
-        collection.time_done = collection_time_done;
+        )
+        .build_with_timestamp(collection_time_done);
 
         let missing_sled_id = SledUuid::new_v4();
         let checks = UpdateContactSupportChecksInput {
@@ -2748,7 +2764,7 @@ mod test {
             )]),
             missing_sleds: BTreeSet::from([missing_sled_id]),
         };
-        assert_eq!(normalise_zpool_times(checks.problems()), expected);
+        assert_eq!(checks.problems(), expected);
 
         logctx.cleanup_successful();
     }

@@ -77,6 +77,7 @@ nexus-lockstep-api.workspace = true
 nexus-mgs-updates.workspace = true
 nexus-networking.workspace = true
 nexus-saga-recovery.workspace = true
+nexus-sled-expunge.workspace = true
 nexus-test-interface.workspace = true
 ntp-admin-client.workspace = true
 num-integer.workspace = true
@@ -201,6 +202,7 @@ nexus-client.workspace = true
 nexus-db-queries = { workspace = true, features = ["testing"] }
 nexus-fm = { workspace = true, features = ["testing"] }
 nexus-lockstep-client.workspace = true
+nexus-reconfigurator-simulation.workspace = true
 nexus-test-utils.workspace = true
 nexus-test-utils-macros.workspace = true
 omicron-generation-kinds.workspace = true

@@ -48,7 +48,6 @@ use nexus_types::sled_expunge::SledExpungeRequest;
 use nexus_types::sled_expunge::SledExpungeRequestCreateError;
 use nexus_types::sled_expunge::SledExpungeRequestStateKind;
 use nexus_types::sled_expunge::SledExpungeRequestTransition;
-use nexus_types::sled_expunge::SledExpungeSpSlotSource;
 use nexus_types::sled_expunge::check_sled_expunge_serial_acknowledged;
 use nexus_types::sled_expunge::is_sled_expungeable;
 use nexus_types::trust_quorum::ProposedTrustQuorumConfig;
@@ -263,6 +262,7 @@ impl DataStore {
         opctx.check_complex_operations_allowed()?;
         let conn = self.pool_connection_authorized(opctx).await?;
         let mut requests = Vec::new();
+        let mut seen = BTreeSet::new();
         let mut paginator =
             Paginator::new(batch_size, dropshot::PaginationOrder::Ascending);
         while let Some(p) = paginator.next() {
@@ -283,7 +283,15 @@ impl DataStore {
                     public_error_from_diesel(error, ErrorHandler::Server)
                 })?;
             for row in batch {
-                requests.push(row.into_sled_expunge_request(&baseboards)?);
+                let request = row.into_sled_expunge_request(&baseboards)?;
+                if !seen.insert(request.id) {
+                    return Err(Error::internal_error(format!(
+                        "listing unfinished sled expunge requests returned \
+                         request {} more than once (UNIQUE constraint violated?!)",
+                        request.id,
+                    )));
+                }
+                requests.push(request);
             }
         }
         // We've paginated by sled ID but returning requests in order of
@@ -875,11 +883,8 @@ impl DataStore {
         update_at_generation_read(conn, request, now, changes).await
     }
 
-    /// For a sled expunge request, updates the cubby at which the sled was found.
-    ///
-    /// * If we were previously unable to determine the request's cubby, the source
-    ///   is `found_after_absent`.
-    /// * If the cubby is now different, the source is `relocated`.
+    /// For a sled expunge request, records `cubby` as the cubby at which the
+    /// sled was found.
     ///
     /// Returns an error if:
     ///
@@ -889,7 +894,7 @@ impl DataStore {
         &self,
         opctx: &OpContext,
         request: &SledExpungeRequest,
-        found: u16,
+        cubby: SledExpungeRecordedCubby,
     ) -> Result<SledExpungeRequestUpdateOutcome, Error> {
         let authz_request = authz::SledExpungeRequest::new(
             authz::FLEET,
@@ -897,18 +902,17 @@ impl DataStore {
             LookupType::by_id(request.id),
         );
         opctx.authorize(authz::Action::Modify, &authz_request).await?;
-        let source = match request.state.kind() {
+        let found = cubby.slot;
+        match request.state.kind() {
             SledExpungeRequestStateKind::PoweringOff => {
-                match request.state.recorded_cubby().map(|cubby| cubby.slot) {
-                    None => SledExpungeSpSlotSource::FoundAfterAbsent,
-                    Some(previous) if previous == found => {
-                        return Err(Error::internal_error(format!(
-                            "recording cubby {found} for {}: the request \
-                             already records that cubby",
-                            sled_expunge_request_context(request),
-                        )));
-                    }
-                    Some(_) => SledExpungeSpSlotSource::Relocated,
+                let previous =
+                    request.state.recorded_cubby().map(|cubby| cubby.slot);
+                if previous == Some(found) {
+                    return Err(Error::internal_error(format!(
+                        "cannot record new cubby {found} for {}: it is the \
+                         same cubby that was previously recorded",
+                        sled_expunge_request_context(request),
+                    )));
                 }
             }
             kind @ (SledExpungeRequestStateKind::WaitingForTrustQuorum
@@ -922,15 +926,13 @@ impl DataStore {
                     sled_expunge_request_context(request),
                 )));
             }
-        };
+        }
         let conn = self.pool_connection_authorized(opctx).await?;
         let updated = update_at_generation_read(
             &conn,
             request,
             now_db_precision(),
-            SledExpungeRequestChanges::for_recorded_cubby(
-                SledExpungeRecordedCubby { slot: found, source },
-            ),
+            SledExpungeRequestChanges::for_recorded_cubby(cubby),
         )
         .await;
         Self::sled_expunge_request_update_outcome(
@@ -1042,6 +1044,13 @@ impl DataStore {
         context: &str,
         request: &SledExpungeRequest,
     ) -> Result<SledExpungeRequestCompleteOutcome, DieselError> {
+        // Even though both operations occur in the same transaction, we make it
+        // a point to call sled_expunge_request_transition_conn before
+        // sled_set_policy_conn. If we did things the the way round, a duelling
+        // Nexus could think there was an invariant violation, and log it, but
+        // then the CAS would fail and we'd bail with Stale anyway. So the only
+        // difference in order is with the extra log message, but why incur that
+        // cost when this order doesn't have that issue?
         let updated = Self::sled_expunge_request_transition_conn(
             conn,
             request,
@@ -1306,6 +1315,7 @@ mod tests {
     use nexus_types::sled_expunge::SledExpungeRequestFinishedState;
     use nexus_types::sled_expunge::SledExpungeRequestState;
     use nexus_types::sled_expunge::SledExpungeSpSlotSource;
+    use nexus_types::trust_quorum::SledTqRemovalPreparing;
     use nexus_types::trust_quorum::TrustQuorumConfigState;
     use omicron_common::api::external::LookupType;
     use omicron_common::api::external::ResourceType;
@@ -1994,7 +2004,10 @@ mod tests {
                 .sled_expunge_request_record_sp_slot(
                     &opctx,
                     &request,
-                    OTHER_SP_SLOT,
+                    SledExpungeRecordedCubby {
+                        slot: OTHER_SP_SLOT,
+                        source: SledExpungeSpSlotSource::Relocated,
+                    },
                 )
                 .await
                 .expect_err("a fleet viewer is denied record_sp_slot"),
@@ -3391,7 +3404,10 @@ mod tests {
                 .sled_expunge_request_record_sp_slot(
                     opctx,
                     &missing,
-                    OTHER_SP_SLOT
+                    SledExpungeRecordedCubby {
+                        slot: OTHER_SP_SLOT,
+                        source: SledExpungeSpSlotSource::Relocated,
+                    },
                 )
                 .await
                 .expect_err("recording a cubby on a missing request fails"),
@@ -3435,8 +3451,13 @@ mod tests {
                 None => SledExpungeSpSlotSource::FoundAfterAbsent,
                 Some(_) => SledExpungeSpSlotSource::Relocated,
             };
+            let cubby = SledExpungeRecordedCubby {
+                slot: recorded,
+                source: expected_source,
+            };
+
             let result = datastore
-                .sled_expunge_request_record_sp_slot(opctx, &before, recorded)
+                .sled_expunge_request_record_sp_slot(opctx, &before, cubby)
                 .await;
             let records = match state {
                 SledExpungeRequestStateKind::PoweringOff => true,
@@ -3466,6 +3487,7 @@ mod tests {
             }
             let outcome =
                 result.unwrap_or_else(|error| panic!("{context}: {error}"));
+
             let after_row = fetch_row(datastore, &before).await;
             let after = decode_with_baseboard_of(after_row.clone(), &before);
             assert_eq!(
@@ -3509,14 +3531,12 @@ mod tests {
             // want the caller to check before doing a generation bump).
             assert_eq!(
                 datastore
-                    .sled_expunge_request_record_sp_slot(
-                        opctx, &after, recorded,
-                    )
+                    .sled_expunge_request_record_sp_slot(opctx, &after, cubby)
                     .await
                     .expect_err("recording the same slot again fails"),
                 Error::internal_error(format!(
-                    "recording cubby {recorded} for {}: the request already \
-                     records that cubby",
+                    "cannot record new cubby {recorded} for {}: it is the \
+                     same cubby that was previously recorded",
                     sled_expunge_request_context(&after),
                 )),
                 "{context}",
@@ -3650,15 +3670,25 @@ mod tests {
         // effectively provides a clean slate -- there are no data dependencies
         // between the cases.
 
-        // Case: The removal is proposed but not yet committed.
+        // Case: The removal is proposed but not yet committed. No member has
+        // acknowledged it yet.
         let fixture = RackFixture::new(&db).await;
         fixture.propose_removal(&db).await;
+        let config = fixture.tq(&db).config(2).await;
         assert_tq_removal_status(
             &db,
             &fixture,
             2,
             SledTqRemovalStatusOutcome::Status(
-                SledTqRemovalStatus::RemovalPreparing,
+                SledTqRemovalStatus::RemovalPreparing(SledTqRemovalPreparing {
+                    rack_id: config.rack_id,
+                    epoch: config.epoch,
+                    coordinator: config.coordinator.clone(),
+                    min_acks: usize::from(config.threshold.0)
+                        + usize::from(config.commit_crash_tolerance),
+                    acknowledged: BTreeSet::new(),
+                    unacknowledged: fixture.members_without(&[&fixture.target]),
+                }),
             ),
         )
         .await;

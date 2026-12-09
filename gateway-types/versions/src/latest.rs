@@ -74,6 +74,8 @@ pub mod ignition {
     pub use crate::v2::ignition::SpIgnition;
     pub use crate::v2::ignition::SpIgnitionInfo;
     pub use crate::v2::ignition::SpIgnitionSystemType;
+
+    pub use crate::v9::ignition::IgnitionList;
 }
 
 pub mod rot {
