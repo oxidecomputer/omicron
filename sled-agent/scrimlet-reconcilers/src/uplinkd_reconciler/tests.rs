@@ -21,6 +21,7 @@ use sled_agent_types::early_networking::SwitchSlot;
 use sled_agent_types::early_networking::UplinkAddressConfig;
 use sled_agent_types::early_networking::UplinkPorts;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use test_strategy::Arbitrary;
 
 // arbitrary port name
@@ -155,8 +156,8 @@ impl TestSetup {
             infra_ip_first: "10.0.0.1".parse().unwrap(),
             infra_ip_last: "10.0.0.100".parse().unwrap(),
             ports: UplinkPorts::new(ports).unwrap(),
-            bgp: Vec::new(),
-            bfd: Vec::new(),
+            bgp: BTreeSet::new(),
+            bfd: BTreeSet::new(),
         }
     }
 }

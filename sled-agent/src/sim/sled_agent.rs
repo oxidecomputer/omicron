@@ -75,7 +75,7 @@ use sled_hardware_types::BaseboardId;
 
 use slog::Logger;
 use slog_error_chain::InlineErrorChain;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -420,8 +420,8 @@ impl SledAgent {
                     "qsfp0",
                 )])
                 .expect("placeholder port list is non-empty"),
-                bgp: Vec::new(),
-                bfd: Vec::new(),
+                bgp: BTreeSet::new(),
+                bfd: BTreeSet::new(),
             },
             // TODO-correctness Can we fill this in for the simulated
             // sled-agent?

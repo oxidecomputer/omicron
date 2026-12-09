@@ -28,6 +28,7 @@ use ipnetwork::IpNetwork;
 use oxnet::IpNet;
 use oxnet::IpNetParseError;
 use oxnet::Ipv6Net;
+use std::collections::btree_set;
 use std::fmt;
 use std::net::AddrParseError;
 use std::net::IpAddr;
@@ -754,7 +755,7 @@ mod complicated_arbitrary_impls {
 impl UplinkPorts {
     /// Returns the first port.
     pub fn first(&self) -> &PortConfig {
-        &self.0[0]
+        self.0.first().expect("UplinkPorts is not empty")
     }
 
     /// Returns the number of ports, which is always at least one.
@@ -764,24 +765,19 @@ impl UplinkPorts {
     }
 
     /// Returns an iterator over the ports.
-    pub fn iter(&self) -> std::slice::Iter<'_, PortConfig> {
+    pub fn iter(&self) -> btree_set::Iter<'_, PortConfig> {
         self.0.iter()
-    }
-
-    /// Returns the ports as a (non-empty) slice.
-    pub fn as_slice(&self) -> &[PortConfig] {
-        &self.0
     }
 
     /// Consumes `self`, returning the inner (non-empty) list of ports.
     pub fn into_vec(self) -> Vec<PortConfig> {
-        self.0
+        self.0.into_iter().collect()
     }
 }
 
 impl IntoIterator for UplinkPorts {
     type Item = PortConfig;
-    type IntoIter = std::vec::IntoIter<PortConfig>;
+    type IntoIter = btree_set::IntoIter<PortConfig>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()
@@ -790,7 +786,7 @@ impl IntoIterator for UplinkPorts {
 
 impl<'a> IntoIterator for &'a UplinkPorts {
     type Item = &'a PortConfig;
-    type IntoIter = std::slice::Iter<'a, PortConfig>;
+    type IntoIter = btree_set::Iter<'a, PortConfig>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter()

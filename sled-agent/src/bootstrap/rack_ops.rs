@@ -742,6 +742,7 @@ mod tests {
         LinkSpeed, PortConfig, RackNetworkConfig, SwitchSlot, UplinkPorts,
     };
     use sled_hardware_types::BaseboardId;
+    use std::collections::BTreeSet;
     use std::time::Duration;
     use trust_quorum_types::membership::TrustQuorumMembers;
 
@@ -781,8 +782,8 @@ mod tests {
                 infra_ip_first: "10.0.0.1".parse().unwrap(),
                 infra_ip_last: "10.0.0.100".parse().unwrap(),
                 ports: UplinkPorts::new(ports).unwrap(),
-                bgp: Vec::new(),
-                bfd: Vec::new(),
+                bgp: BTreeSet::new(),
+                bfd: BTreeSet::new(),
             },
         }
     }

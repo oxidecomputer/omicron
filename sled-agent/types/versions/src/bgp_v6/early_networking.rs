@@ -207,7 +207,16 @@ impl From<v1::UplinkAddressConfig> for UplinkAddressConfig {
 }
 
 #[derive(
-    Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash, JsonSchema,
+    Clone,
+    Debug,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    JsonSchema,
 )]
 pub struct BgpConfig {
     /// The autonomous system number for the BGP configuration.
@@ -230,7 +239,16 @@ pub struct BgpConfig {
 }
 
 #[derive(
-    Debug, Copy, Clone, Eq, PartialEq, Hash, Serialize, daft::Diffable,
+    Debug,
+    Copy,
+    Clone,
+    Eq,
+    PartialEq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    daft::Diffable,
 )]
 #[cfg_attr(any(test, feature = "testing"), derive(test_strategy::Arbitrary))]
 pub struct MaxPathConfig(

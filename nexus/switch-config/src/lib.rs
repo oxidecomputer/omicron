@@ -305,7 +305,7 @@ pub fn build_rack_network_config(
     };
 
     // The bootstore stores one BGP config per switch.
-    let mut bgp: Vec<SledBgpConfig> = Vec::new();
+    let mut bgp: BTreeSet<SledBgpConfig> = BTreeSet::new();
     for (switch, switch_config) in &bgp_configs {
         let config = match switch_config {
             SwitchBgpConfig::Single(config) => config,
@@ -332,7 +332,7 @@ pub fn build_rack_network_config(
             }
         };
 
-        bgp.push(SledBgpConfig {
+        bgp.insert(SledBgpConfig {
             asn: config.asn,
             originate: config.originate.clone(),
             checker: config.checker.clone(),
@@ -497,7 +497,7 @@ pub fn build_rack_network_config(
         infra_ip_last,
         ports: ports.expect("ports is set when there are no problems"),
         bgp,
-        bfd,
+        bfd: bfd.into_iter().collect(),
     })
 }
 

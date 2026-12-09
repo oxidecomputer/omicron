@@ -10,7 +10,16 @@ use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
 #[derive(
-    Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash, JsonSchema,
+    Clone,
+    Debug,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    JsonSchema,
 )]
 pub struct BfdPeerConfig {
     pub local: Option<IpAddr>,
@@ -22,7 +31,16 @@ pub struct BfdPeerConfig {
 }
 
 #[derive(
-    Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash, JsonSchema,
+    Clone,
+    Debug,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    JsonSchema,
 )]
 pub struct RouteConfig {
     /// The destination of the route.
@@ -56,6 +74,8 @@ pub struct UplinkAddressConfig {
     Serialize,
     PartialEq,
     Eq,
+    PartialOrd,
+    Ord,
     Hash,
     JsonSchema,
 )]
@@ -74,7 +94,16 @@ pub enum LldpAdminStatus {
 /// mandatory.  All other fields have natural defaults or may be inherited from
 /// the switch.
 #[derive(
-    Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash, JsonSchema,
+    Clone,
+    Debug,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    JsonSchema,
 )]
 #[cfg_attr(any(test, feature = "testing"), derive(test_strategy::Arbitrary))]
 pub struct LldpPortConfig {
@@ -105,7 +134,17 @@ pub struct LldpPortConfig {
 /// Per-port tx-eq overrides.  This can be used to fine-tune the transceiver
 /// equalization settings to improve signal integrity.
 #[derive(
-    Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash, JsonSchema,
+    Clone,
+    Copy,
+    Debug,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    JsonSchema,
 )]
 #[cfg_attr(any(test, feature = "testing"), derive(test_strategy::Arbitrary))]
 pub struct TxEqConfig {
@@ -153,6 +192,8 @@ pub enum SwitchSlot {
     Serialize,
     PartialEq,
     Eq,
+    PartialOrd,
+    Ord,
     JsonSchema,
     Hash,
     daft::Diffable,
@@ -191,7 +232,17 @@ pub enum LinkSpeed {
 
 /// The forward error correction mode of a link.
 #[derive(
-    Copy, Clone, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema, Hash,
+    Copy,
+    Clone,
+    Debug,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    JsonSchema,
+    Hash,
 )]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(any(test, feature = "testing"), derive(test_strategy::Arbitrary))]
@@ -235,6 +286,8 @@ pub enum BfdMode {
     Clone,
     JsonSchema,
     Eq,
+    PartialOrd,
+    Ord,
     PartialEq,
     Hash,
 )]

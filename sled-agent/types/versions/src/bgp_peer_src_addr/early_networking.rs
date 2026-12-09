@@ -23,7 +23,17 @@ use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
 #[derive(
-    Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash, JsonSchema,
+    Clone,
+    Copy,
+    Debug,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    JsonSchema,
 )]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RouterPeerType {
@@ -32,7 +42,17 @@ pub enum RouterPeerType {
 }
 
 #[derive(
-    Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash, JsonSchema,
+    Clone,
+    Copy,
+    Debug,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub struct UnnumberedRouter {
@@ -46,7 +66,18 @@ impl From<UnnumberedRouter> for RouterPeerType {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq, Hash, JsonSchema)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Serialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub struct NumberedRouter {
     /// Target IP address for numbered BGP peers.
@@ -154,7 +185,16 @@ impl TryFrom<RouterPeerType> for v30::RouterPeerType {
 
 /// A BGP peer configuration for a port.
 #[derive(
-    Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash, JsonSchema,
+    Clone,
+    Debug,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    JsonSchema,
 )]
 pub struct BgpPeerConfig {
     /// The autonomous system number of the router the peer belongs to.

@@ -1529,8 +1529,8 @@ mod tests {
                     "qsfp0",
                 )])
                 .expect("placeholder port list is non-empty"),
-                bgp: Vec::new(),
-                bfd: Vec::new(),
+                bgp: BTreeSet::new(),
+                bfd: BTreeSet::new(),
             },
             allowed_source_ips: AllowedSourceIps::Any,
             external_jumbo_frames_opt_in_enabled: false,

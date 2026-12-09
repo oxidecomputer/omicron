@@ -39,8 +39,8 @@ fn rack_network_config(ports: Vec<PortConfig>) -> RackNetworkConfig {
         infra_ip_first: "192.0.2.10".parse().unwrap(),
         infra_ip_last: "192.0.2.100".parse().unwrap(),
         ports: UplinkPorts::new(ports).unwrap(),
-        bgp: Vec::new(),
-        bfd: Vec::new(),
+        bgp: BTreeSet::new(),
+        bfd: BTreeSet::new(),
     }
 }
 
