@@ -37,6 +37,8 @@ use nexus_db_model::SledExpungeRequest as DbSledExpungeRequest;
 use nexus_db_model::SledExpungeRequestChanges;
 use nexus_db_schema::schema::hw_baseboard_id;
 use nexus_db_schema::schema::sled_expunge_request::dsl;
+use nexus_types::external_api::sled::DEFAULT_MAX_CRUCIBLE_RESOURCES;
+use nexus_types::external_api::sled::SledExpungeLimitOverrides;
 use nexus_types::external_api::sled::SledPolicy;
 use nexus_types::identity::Asset;
 use nexus_types::sled_expunge::FinishedSledExpungeRequest;
@@ -319,13 +321,15 @@ impl DataStore {
     /// Runs the creation checks that don't need to know where the sled is.
     ///
     /// The caller runs these before it reads inventory.
-    /// `sled_expunge_request_create` runs them again.
+    /// `sled_expunge_request_create` runs them again, other than the checks
+    /// performed by [`Self::sled_expunge_check_limits`].
     pub async fn sled_expunge_request_validate(
         &self,
         opctx: &OpContext,
         authz_sled: &authz::Sled,
         authz_tq: &authz::TrustQuorumConfig,
         acknowledged_serial: &str,
+        override_limits: &SledExpungeLimitOverrides,
     ) -> Result<SledExpungeValidation, SledExpungeRequestCreateError> {
         // TODO: This structure is a holdover from when the plan was to
         // synchronously do a live MGS scan. We only do an inventory check now
@@ -345,7 +349,7 @@ impl DataStore {
             .map_err(SledExpungeRequestCreateError::Other)?;
 
         let err = OptionalError::new();
-        Self::sled_expunge_request_validate_conn(
+        let validation = Self::sled_expunge_request_validate_conn(
             &conn,
             authz_sled,
             acknowledged_serial,
@@ -357,7 +361,25 @@ impl DataStore {
             None => SledExpungeRequestCreateError::Other(
                 public_error_from_diesel(error, ErrorHandler::Server),
             ),
-        })
+        })?;
+
+        match &validation {
+            SledExpungeValidation::Existing(_) => {}
+            SledExpungeValidation::Proceed { sled: _ } => {
+                // The Crucible limit is checked only here (and not again inside
+                // sled_expunge_request_create's transaction) because the limit
+                // is a coarse margin, and counting regions in that transaction
+                // would contend with region allocation.
+                self.sled_expunge_check_limits(
+                    opctx,
+                    authz_sled.id(),
+                    override_limits,
+                )
+                .await?;
+            }
+        }
+
+        Ok(validation)
     }
 
     /// Creates a sled expunge request (RFD 747), or returns the
@@ -528,6 +550,61 @@ impl DataStore {
         }
 
         Ok(SledExpungeValidation::Proceed { sled })
+    }
+
+    /// Checks that expunging the given sled would not start more Crucible
+    /// repairs than allowed
+    ///
+    /// Expunging disks hosting too many Crucible regions and region snapshots
+    /// at once can result in overload that can bring the control plane down
+    /// (see oxidecomputer/omicron#8520).  This check refuses requests where the
+    /// sled's in-service disks hold more of these resources than
+    /// `override_limits.max_crucible_resources`, which defaults to
+    /// [`DEFAULT_MAX_CRUCIBLE_RESOURCES`].
+    ///
+    /// Note that this check doesn't take into account repairs that are already
+    /// ongoing.  Operators are expected to use the `expunge_precheck` API to
+    /// check for this first.
+    ///
+    /// If a user runs into this, support will be required to expunge individual
+    /// disks one-at-a-time using `omdb`.
+    async fn sled_expunge_check_limits(
+        &self,
+        opctx: &OpContext,
+        sled_id: SledUuid,
+        override_limits: &SledExpungeLimitOverrides,
+    ) -> Result<(), SledExpungeRequestCreateError> {
+        let SledExpungeLimitOverrides { max_crucible_resources } =
+            *override_limits;
+        let num_resources = self
+            .crucible_resources_on_sled_disks(opctx, sled_id)
+            .await
+            .map_err(SledExpungeRequestCreateError::Other)?
+            .total();
+        if num_resources > u64::from(max_crucible_resources) {
+            return Err(SledExpungeRequestCreateError::Refused(
+                SledExpungeRefusal::TooManyCrucibleResources {
+                    sled_id,
+                    num_resources,
+                    limit: max_crucible_resources,
+                },
+            ));
+        }
+
+        if num_resources > u64::from(DEFAULT_MAX_CRUCIBLE_RESOURCES) {
+            warn!(
+                opctx.log,
+                "sled exceeds the default limit on Crucible resources for \
+                 expungement, but proceeding because the operator raised the \
+                 limit";
+                "sled_id" => %sled_id,
+                "num_resources" => num_resources,
+                "default_limit" => DEFAULT_MAX_CRUCIBLE_RESOURCES,
+                "limit" => max_crucible_resources,
+            );
+        }
+
+        Ok(())
     }
 
     /// The main logic for creating a sled expunge request.
