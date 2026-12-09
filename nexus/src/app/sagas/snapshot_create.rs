@@ -1069,12 +1069,35 @@ async fn ssc_attach_disk_to_pantry_undo(
         &params.serialized_authn,
     );
 
-    let (.., authz_disk, db_disk) =
-        LookupPath::new(&opctx, osagactx.datastore())
+    let (.., authz_disk, db_disk) = loop {
+        match LookupPath::new(&opctx, osagactx.datastore())
             .disk_id(params.disk.id())
             .fetch_for(authz::Action::Modify)
             .await
-            .map_err(saga_action_failed)?;
+        {
+            Ok(v) => break v,
+
+            Err(Error::ObjectNotFound { .. }) => {
+                // If the disk was deleted, do not fail to unwind this saga: the
+                // disk is gone and does not need a state change.
+                return Ok(());
+            }
+
+            Err(e) if e.retryable() => {
+                // If a retryable error is seen, retry it - we don't want to
+                // fail to unwind the saga over something transient.
+                info!(log, "saw retryable error during disk lookup: {e}");
+
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+                // loop around and try again
+            }
+
+            Err(e) => {
+                return Err(saga_action_failed(e).into());
+            }
+        }
+    };
 
     match db_disk.state().into() {
         external::DiskState::Maintenance => {

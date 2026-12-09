@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "8.0.0"
+    "version": "9.0.0"
   },
   "paths": {
     "/ignition": {
@@ -21,11 +21,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Array_of_SpIgnitionInfo",
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/SpIgnitionInfo"
-                  }
+                  "$ref": "#/components/schemas/IgnitionList"
                 }
               }
             }
@@ -2488,6 +2484,25 @@
           "prom",
           "verbose"
         ]
+      },
+      "IgnitionList": {
+        "title": "IdOrdMap",
+        "description": "The ignition state of every SP known to MGS, keyed by SP identifier.",
+        "x-rust-type": {
+          "crate": "iddqd",
+          "parameters": [
+            {
+              "$ref": "#/components/schemas/SpIgnitionInfo"
+            }
+          ],
+          "path": "iddqd::IdOrdMap",
+          "version": "*"
+        },
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/SpIgnitionInfo"
+        },
+        "uniqueItems": true
       },
       "InstallinatorImageId": {
         "type": "object",

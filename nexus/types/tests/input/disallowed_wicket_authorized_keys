@@ -1,0 +1,4 @@
+# Sample public keys, all generated via `ssh-keygen -t ALG -N '' -C ''` and
+# the private keys discarded. These algorithms are NOT accepted for wicket
+# SSH authentication.
+ssh-dss AAAAB3NzaC1kc3MAAACBAMRO2Ajfzd/N0hT+ch92Ysslg/tWHMUd1Rdn3vNPyPlt2ik17cp5pYtPmH3nBkPzjfKG+s0vcRDdF7A4sW8VeFXmU/ZelEv/m5TxpnsRlGzNKVmlUAmQwgvSBlDApASiF6T108yFD3elNRZOK5q021/w3BoNcPH2c+4V1YNhu+7nAAAAFQDziHUxsH5lfPG9qKUZXK2KGV49RQAAAIEAxAry5hFh4dpkYG1LQSmdGDxXGX73rK7yBf6SX475CbeQ54xQRn+ZmBU3BloeVK+5YqItJ+KD7OnesbiYNcc9qm44tTGJZwNovpVby/GLl0CaEaUHORjcob4yKgPLBdPJJ1K+dZZjnrI1We0TAvXq8IUIBar4b3r6IXRut4/ybKwAAACBALpuj1P3LExpRqQYx0hNXuE3Ll7muVee3fgPGZUhuj3ocDEGVletZx2ap8taS859/cm4t/7kejodTy8V1dKoTKYoiE1aIGTtKY50/u9PlwhtZxb1fcbGxY8fuUIxvuWSmwMzJ5unhCtq9cp+xlrGtJOw+dzitLyy68aHuXM/t58q

@@ -47,6 +47,7 @@ result:
     loaded cockroachdb settings: fingerprint = (none), version = (none), preserve downgrade = (not set)
     loaded internal DNS generations: (none)
     loaded external DNS generations: (none)
+    loaded wicket SSH auth: unauthenticated (generation 1)
   config:
     configured external DNS zone name: oxide.example
     configured silo names: example-silo
@@ -73,6 +74,7 @@ result:
     loaded cockroachdb settings: fingerprint = (none), version = (none), preserve downgrade = (not set)
     loaded internal DNS generations: (none)
     loaded external DNS generations: (none)
+    loaded wicket SSH auth: unauthenticated (generation 1)
   config:
     configured external DNS zone name: oxide.example
     configured silo names: example-silo
@@ -104,6 +106,6 @@ cockroachdb settings:
     preserve downgrade:   (not set)
 planner config:
     disruption policy : terminate
-    sled update reboot policy: immediate (no evacuation)
+    sled update reboot policy: evacuate
 
 

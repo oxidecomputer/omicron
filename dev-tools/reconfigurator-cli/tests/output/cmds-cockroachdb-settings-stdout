@@ -45,6 +45,7 @@ generated blueprint 8da82a8e-bf97-4fbd-8ddd-9f6462732cf1 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for MUPdate resolution
 planning report:
+* processing of MGS updates is blocked on verification of reference measurements
 * zone adds and updates are blocked:
   - sleds have deployment units with image sources not set to Artifact:
     - sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c: 9 zones
@@ -142,6 +143,7 @@ result:
     loaded cockroachdb settings: fingerprint = abcdef0123456789abcdef0123456789abcdef01, version = 22.1, preserve downgrade = 22.1
     loaded internal DNS generations: (none)
     loaded external DNS generations: (none)
+    loaded wicket SSH auth: unauthenticated (generation 1)
   config:
     configured external DNS zone name: oxide.example
     configured silo names: example-silo
@@ -157,6 +159,7 @@ generated blueprint af934083-59b5-4bf6-8966-6fb5292c29e1 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for MUPdate resolution
 planning report:
+* processing of MGS updates is blocked on verification of reference measurements
 * zone adds and updates are blocked:
   - sleds have deployment units with image sources not set to Artifact:
     - sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c: 9 zones

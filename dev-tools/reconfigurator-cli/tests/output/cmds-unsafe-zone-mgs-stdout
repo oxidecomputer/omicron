@@ -64,7 +64,7 @@ cockroachdb settings:
     preserve downgrade:   (not set)
 planner config:
     disruption policy : terminate
-    sled update reboot policy: immediate (no evacuation)
+    sled update reboot policy: evacuate
 
 
 
@@ -105,6 +105,7 @@ planning report:
 * noop converting 9/9 install-dataset zones to artifact store on sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c
 * noop converting 8/8 install-dataset zones to artifact store on sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6
 * noop converting 8/8 install-dataset zones to artifact store on sled d81c6a84-79b8-4958-ae41-ea46c9b19763
+* processing of MGS updates is blocked on verification of reference measurements
 * zone updates waiting on reference measurement changes
 Measurement updates:
 3 modifications
@@ -119,6 +120,7 @@ to:   blueprint 8da82a8e-bf97-4fbd-8ddd-9f6462732cf1
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 2 -> 3):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     ------------------------------------------------------------------------------------
@@ -205,6 +207,7 @@ to:   blueprint 8da82a8e-bf97-4fbd-8ddd-9f6462732cf1
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 2 -> 3):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     ------------------------------------------------------------------------------------
@@ -287,6 +290,7 @@ to:   blueprint 8da82a8e-bf97-4fbd-8ddd-9f6462732cf1
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 2 -> 3):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     ------------------------------------------------------------------------------------
@@ -583,6 +587,7 @@ sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (role = Gimlet, serial serial1)
     CPU family:          amd_milan
     usable memory (GiB): 0
     reservoir (GiB):     0
+    wicket SSH auth status: n/a (no switch zone)
     physical disks:
       U2: DiskIdentity { vendor: "fake-vendor", model: "fake-model", serial: "serial-727522a7-934f-494d-b5b3-160968e74463" } in N0
       U2: DiskIdentity { vendor: "fake-vendor", model: "fake-model", serial: "serial-72c59873-31ff-4e36-8d76-ff834009349a" } in N1
@@ -793,6 +798,7 @@ sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (role = Gimlet, serial serial0)
     CPU family:          amd_milan
     usable memory (GiB): 0
     reservoir (GiB):     0
+    wicket SSH auth status: n/a (no switch zone)
     physical disks:
       U2: DiskIdentity { vendor: "fake-vendor", model: "fake-model", serial: "serial-073979dd-3248-44a5-9fa1-cc72a140d682" } in N0
       U2: DiskIdentity { vendor: "fake-vendor", model: "fake-model", serial: "serial-c6d33b64-fb96-4129-bab1-7878a06a5f9b" } in N1
@@ -994,6 +1000,7 @@ sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (role = Gimlet, serial serial2)
     CPU family:          amd_milan
     usable memory (GiB): 0
     reservoir (GiB):     0
+    wicket SSH auth status: n/a (no switch zone)
     physical disks:
       U2: DiskIdentity { vendor: "fake-vendor", model: "fake-model", serial: "serial-18b20749-0748-4105-bb10-7b13cfc776e2" } in N0
       U2: DiskIdentity { vendor: "fake-vendor", model: "fake-model", serial: "serial-30c16fe4-4229-49d0-ab01-3138f2c7dff2" } in N1
@@ -1207,14 +1214,6 @@ INTERNAL DNS STATUS
 
 
 
-> # Set the planner config to perform sled evacuation.
-> set planner-config --sled-update-reboot-policy evacuate
-planner config updated:
-    disruption policy:::::::::   terminate (unchanged)
-*   sled update reboot policy:   immediate (no evacuation) -> evacuate
-
-
-
 > # Setup is now done -- create another TUF repository which will act as the
 > # target release being updated to.
 > generate-fake-repo 1.0.0
@@ -1245,6 +1244,7 @@ parent:    58d5e830-0884-47d8-a7cd-b2b3751adeb4
     config generation::   3
     subnet:::::::::::::   fd00:1122:3344:102::/64
     last allocated IP::   fd00:1122:3344:102::a
+    wicket SSH access::   unauthenticated (generation 1)
 
     host phase 2 contents:
     ------------------------
@@ -1326,6 +1326,7 @@ parent:    58d5e830-0884-47d8-a7cd-b2b3751adeb4
     config generation::   3
     subnet:::::::::::::   fd00:1122:3344:101::/64
     last allocated IP::   fd00:1122:3344:101::9
+    wicket SSH access::   unauthenticated (generation 1)
 
     host phase 2 contents:
     ------------------------
@@ -1404,6 +1405,7 @@ parent:    58d5e830-0884-47d8-a7cd-b2b3751adeb4
     config generation::   3
     subnet:::::::::::::   fd00:1122:3344:103::/64
     last allocated IP::   fd00:1122:3344:103::9
+    wicket SSH access::   unauthenticated (generation 1)
 
     host phase 2 contents:
     ------------------------
@@ -1516,10 +1518,7 @@ generated blueprint df06bb57-ad42-4431-9206-abff322896c7 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Changes in progress (details unavailable)
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
+* processing of MGS updates is blocked on verification of reference measurements
 * zone updates waiting on reference measurement changes
 * waiting to update top-level nexus_generation: some non-Nexus zone are not yet updated
 Measurement updates:
@@ -1535,6 +1534,7 @@ to:   blueprint df06bb57-ad42-4431-9206-abff322896c7
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 3 -> 4):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -1613,6 +1613,7 @@ to:   blueprint df06bb57-ad42-4431-9206-abff322896c7
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 3 -> 4):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -1688,6 +1689,7 @@ to:   blueprint df06bb57-ad42-4431-9206-abff322896c7
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 3 -> 4):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -1814,6 +1816,7 @@ to:   blueprint 7f976e0d-d2a5-4eeb-9e82-c82bc2824aba
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 4 -> 5):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -1957,10 +1960,6 @@ generated blueprint 9034c710-3e57-45f3-99e5-4316145e87ac based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of RoT Bootloader on 913-0000019:serial0
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial0: RotBootloader(PendingMgsUpdateRotBootloaderDetails { expected_stage0_version: ArtifactVersion("0.0.1"), expected_stage0_next_version: NoValidVersion })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -2021,10 +2020,6 @@ generated blueprint d60afc57-f15d-476c-bd0f-b1071e2bb976 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of RoT Bootloader on 913-0000019:serial0
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial0: RotBootloader(PendingMgsUpdateRotBootloaderDetails { expected_stage0_version: ArtifactVersion("0.0.1"), expected_stage0_next_version: NoValidVersion })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -2094,10 +2089,6 @@ generated blueprint a5a8f242-ffa5-473c-8efd-2acf2dc0b736 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of RoT on 913-0000019:serial0
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial0: Rot(PendingMgsUpdateRotDetails { expected_active_slot: ExpectedActiveRotSlot { slot: A, version: ArtifactVersion("0.0.2") }, expected_inactive_version: NoValidVersion, expected_persistent_boot_preference: A, expected_pending_persistent_boot_preference: None, expected_transient_boot_preference: None })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -2179,10 +2170,6 @@ blueprint source: planner with report:
 operator status: summary: Evacuating instances from sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (baseboard 913-0000019:serial1) in preparation for update
 operator status: support details: marking sled for evacuation
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 blocked MGS update:
   * 913-0000019:serial0: failed to plan an SP update: sled contains zones that are unsafe to shut down: 427ec88f-f467-42fa-9bbb-66a91a36103c: only 2/2 internal DNS zones are synchronized; require at least 3
 * 1 sled changed update disposition:
@@ -2200,6 +2187,7 @@ to:   blueprint 626487fa-7139-45ec-8416-902271fc730b
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 5 -> 6):
 *   update disposition:   available -> evacuating (terminate) (generation 1 -> 2)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -2339,10 +2327,6 @@ generated blueprint c1a0d242-9160-40f4-96ae-61f8f40a0b1b based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of SP on 913-0000019:serial1
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial1: Sp(PendingMgsUpdateSpDetails { expected_active_version: ArtifactVersion("0.0.1"), expected_inactive_version: NoValidVersion })
 * discretionary zones placed:
@@ -2360,6 +2344,7 @@ to:   blueprint c1a0d242-9160-40f4-96ae-61f8f40a0b1b
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 6 -> 7):
     update disposition:   evacuating (terminate) (generation 2) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -2539,10 +2524,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for internal services to recover after recent changes
 operator status: support details: Internal service awaiting recovery: internal_dns
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 2 blocked MGS updates:
   * 913-0000019:serial0: failed to plan a Host OS update: sled contains zones that are unsafe to shut down: 427ec88f-f467-42fa-9bbb-66a91a36103c: only 2/3 internal DNS zones are synchronized; require at least 3
   * 913-0000019:serial2: failed to plan a Host OS update: sled contains zones that are unsafe to shut down: ea5b4030-b52f-44b2-8d70-45f15f987d01: only 2/3 internal DNS zones are synchronized; require at least 3
@@ -2561,6 +2542,7 @@ to:   blueprint afb09faf-a586-4483-9289-04d4f1d8ba23
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 7 -> 8):
 *   update disposition:   evacuating (terminate) -> available (generation 2 -> 3)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------

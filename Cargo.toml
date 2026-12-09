@@ -41,6 +41,8 @@ members = [
     "dev-tools/db-dev",
     "dev-tools/downloader",
     "dev-tools/dropshot-apis",
+    "dev-tools/fm-sim",
+    "dev-tools/fm-sim-lib",
     "dev-tools/ls-apis",
     "dev-tools/mgs-dev",
     "dev-tools/omdb",
@@ -96,6 +98,7 @@ members = [
     "nexus/background-task-interface",
     "nexus/switch-config",
     "nexus/switch-config/preparation",
+    "nexus/crucible-health",
     "nexus/db-errors",
     "nexus/db-fixed-data",
     "nexus/db-lookup",
@@ -111,6 +114,7 @@ members = [
     "nexus/external-api",
     "nexus/fm",
     "nexus/fm/preparation",
+    "nexus/fm/simulation",
     "nexus/fm/slippy",
     "nexus/internal-api",
     "nexus/inventory",
@@ -127,6 +131,7 @@ members = [
     "nexus/reconfigurator/rendezvous",
     "nexus/reconfigurator/simulation",
     "nexus/saga-recovery",
+    "nexus/sled-expunge",
     "nexus/test-interface",
     "nexus/test-utils-macros",
     "nexus/test-utils",
@@ -245,6 +250,8 @@ default-members = [
     "dev-tools/db-dev",
     "dev-tools/downloader",
     "dev-tools/dropshot-apis",
+    "dev-tools/fm-sim",
+    "dev-tools/fm-sim-lib",
     "dev-tools/ls-apis",
     "dev-tools/mgs-dev",
     "dev-tools/omdb",
@@ -302,6 +309,7 @@ default-members = [
     "nexus/background-task-interface",
     "nexus/switch-config",
     "nexus/switch-config/preparation",
+    "nexus/crucible-health",
     "nexus/db-errors",
     "nexus/db-fixed-data",
     "nexus/db-lookup",
@@ -317,6 +325,7 @@ default-members = [
     "nexus/external-api",
     "nexus/fm",
     "nexus/fm/preparation",
+    "nexus/fm/simulation",
     "nexus/fm/slippy",
     "nexus/internal-api",
     "nexus/inventory",
@@ -333,6 +342,7 @@ default-members = [
     "nexus/reconfigurator/rendezvous",
     "nexus/reconfigurator/simulation",
     "nexus/saga-recovery",
+    "nexus/sled-expunge",
     "nexus/test-interface",
     "nexus/test-utils-macros",
     "nexus/test-utils",
@@ -515,11 +525,11 @@ crossterm = { version = "0.29.0", features = ["event-stream"] }
 # NOTE: if you change the pinned revision of the `crucible` dependencies, you
 # must also update the references in package-manifest.toml to match the new
 # revision.
-crucible-agent-client = { git = "https://github.com/oxidecomputer/crucible", rev = "ab60c84355b9f2a8f83f3938d9395e636421a1f9" }
-crucible-pantry-client = { git = "https://github.com/oxidecomputer/crucible", rev = "ab60c84355b9f2a8f83f3938d9395e636421a1f9" }
-crucible-smf = { git = "https://github.com/oxidecomputer/crucible", rev = "ab60c84355b9f2a8f83f3938d9395e636421a1f9" }
-crucible-common = { git = "https://github.com/oxidecomputer/crucible", rev = "ab60c84355b9f2a8f83f3938d9395e636421a1f9" }
-crucible-client-types = { git = "https://github.com/oxidecomputer/crucible", rev = "ab60c84355b9f2a8f83f3938d9395e636421a1f9" }
+crucible-agent-client = { git = "https://github.com/oxidecomputer/crucible", rev = "290e462c098dd0d809753b3263a19dc10ee1c8a2" }
+crucible-pantry-client = { git = "https://github.com/oxidecomputer/crucible", rev = "290e462c098dd0d809753b3263a19dc10ee1c8a2" }
+crucible-smf = { git = "https://github.com/oxidecomputer/crucible", rev = "290e462c098dd0d809753b3263a19dc10ee1c8a2" }
+crucible-common = { git = "https://github.com/oxidecomputer/crucible", rev = "290e462c098dd0d809753b3263a19dc10ee1c8a2" }
+crucible-client-types = { git = "https://github.com/oxidecomputer/crucible", rev = "290e462c098dd0d809753b3263a19dc10ee1c8a2" }
 # NOTE: See above!
 csv = "1.3.1"
 curve25519-dalek = "4"
@@ -534,7 +544,7 @@ derive-where = "1.5.0"
 dev-tools-common = { path = "dev-tools/common" }
 dice-verifier = { git = "https://github.com/oxidecomputer/dice-util", rev = "994c3fcdb7e3897283f5082a892b67db397c0738", default-features = false }
 # Having the i-implement-... feature here makes diesel go away from the workspace-hack
-diesel = { version = "2.4.0", features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes", "postgres", "r2d2", "chrono", "serde_json", "network-address", "uuid"] }
+diesel = { version = "2.4.0", features = ["64-column-tables", "i-implement-a-third-party-backend-and-opt-into-breaking-changes", "postgres", "r2d2", "chrono", "serde_json", "network-address", "uuid"] }
 diesel-dtrace = "0.5.0"
 digest = "0.10.7"
 dns-server = { path = "dns-server" }
@@ -554,6 +564,7 @@ filetime = "0.2.26"
 flate2 = "1.1.2"
 float-ord = "0.3.2"
 flume = "0.11.1"
+fm-sim-lib = { path = "dev-tools/fm-sim-lib" }
 fmd-adm = { git = "https://github.com/oxidecomputer/fmd-adm", rev = "5b57d8dd36f96778d0c067ec9647ddde9b58ace7" }
 fmd-adm-sys = { git = "https://github.com/oxidecomputer/fmd-adm", rev = "5b57d8dd36f96778d0c067ec9647ddde9b58ace7" }
 foreign-types = "0.3.2"
@@ -640,7 +651,7 @@ libc = "0.2.174"
 linkme = "0.3"
 libipcc = { git = "https://github.com/oxidecomputer/ipcc-rs", rev = "524eb8f125003dff50b9703900c6b323f00f9e1b" }
 libnvme = { git = "https://github.com/oxidecomputer/libnvme", rev = "dd5bb221d327a1bc9287961718c3c10d6bd37da0" }
-libtopo = "0.2.0"
+libtopo = "0.2.1"
 linear-map = "1.2.0"
 live-tests-macros = { path = "live-tests/macros" }
 lldpd_client = { git = "https://github.com/oxidecomputer/lldp", rev = "54b266174d4de9628bca9c97b0db176e16f12154", package = "lldpd-client" }
@@ -654,10 +665,10 @@ ntp-admin-api = { path = "ntp-admin/api" }
 ntp-admin-client = { path = "clients/ntp-admin-client" }
 ntp-admin-types = { path = "ntp-admin/types" }
 ntp-admin-types-versions = { path = "ntp-admin/types/versions" }
-mg-admin-client = { git = "https://github.com/oxidecomputer/maghemite", rev = "6fee306970763d27025c408cbbf690d6e30a9593" }
-mg-api-types = { git = "https://github.com/oxidecomputer/maghemite", rev = "6fee306970763d27025c408cbbf690d6e30a9593" }
-ddm-admin-client = { git = "https://github.com/oxidecomputer/maghemite", rev = "6fee306970763d27025c408cbbf690d6e30a9593" }
-ddm-api-types = { git = "https://github.com/oxidecomputer/maghemite", rev = "6fee306970763d27025c408cbbf690d6e30a9593" }
+mg-admin-client = { git = "https://github.com/oxidecomputer/maghemite", rev = "930995dec9fe02a363be74c3fbda187b8c5f7cf9" }
+mg-api-types = { git = "https://github.com/oxidecomputer/maghemite", rev = "930995dec9fe02a363be74c3fbda187b8c5f7cf9" }
+ddm-admin-client = { git = "https://github.com/oxidecomputer/maghemite", rev = "930995dec9fe02a363be74c3fbda187b8c5f7cf9" }
+ddm-api-types = { git = "https://github.com/oxidecomputer/maghemite", rev = "930995dec9fe02a363be74c3fbda187b8c5f7cf9" }
 multimap = "0.10.1"
 nexus-auth = { path = "nexus/auth" }
 nexus-background-task-interface = { path = "nexus/background-task-interface" }
@@ -665,6 +676,7 @@ nexus-switch-config = { path = "nexus/switch-config" }
 nexus-switch-config-preparation = { path = "nexus/switch-config/preparation" }
 nexus-client = { path = "clients/nexus-client" }
 nexus-config = { path = "nexus-config" }
+nexus-crucible-health = { path = "nexus/crucible-health" }
 nexus-db-errors = { path = "nexus/db-errors" }
 nexus-db-fixed-data = { path = "nexus/db-fixed-data" }
 nexus-db-lookup = { path = "nexus/db-lookup" }
@@ -678,6 +690,7 @@ nexus-db-schema = { path = "nexus/db-schema" }
 nexus-defaults = { path = "nexus/defaults" }
 nexus-external-api = { path = "nexus/external-api" }
 nexus-fm = { path = "nexus/fm" }
+nexus-fm-simulation = { path = "nexus/fm/simulation" }
 nexus-fm-slippy = { path = "nexus/fm/slippy" }
 nexus-fm-preparation = { path = "nexus/fm/preparation" }
 nexus-inventory = { path = "nexus/inventory" }
@@ -695,6 +708,7 @@ nexus-reconfigurator-preparation = { path = "nexus/reconfigurator/preparation" }
 nexus-reconfigurator-rendezvous = { path = "nexus/reconfigurator/rendezvous" }
 nexus-reconfigurator-simulation = { path = "nexus/reconfigurator/simulation" }
 nexus-saga-recovery = { path = "nexus/saga-recovery" }
+nexus-sled-expunge = { path = "nexus/sled-expunge" }
 nexus-test-interface = { path = "nexus/test-interface" }
 nexus-test-utils-macros = { path = "nexus/test-utils-macros" }
 nexus-test-utils = { path = "nexus/test-utils" }
@@ -736,7 +750,7 @@ oxide-update-engine = "0.1.2"
 oxide-update-engine-types = { version = "0.1.2", features = ["schemars08"] }
 oxide-update-engine-display = "0.1.2"
 oxide-versioned-envelope = { version = "0.1.1", features = ["schemars08"] }
-oxide-vpc = { git = "https://github.com/oxidecomputer/opte", rev = "44052786cb63ad9ff32ec47bd8d65edb6a184e21", features = [ "api", "std" ] }
+oxide-vpc = { git = "https://github.com/oxidecomputer/opte", rev = "b1fd305a4fdc6cb4a3131b162b2d2e1ed936bfe5", features = [ "api", "std" ] }
 oxlog = { path = "dev-tools/oxlog" }
 oxnet = "0.1.7"
 once_cell = "1.21.3"
@@ -745,7 +759,7 @@ openapiv3 = "2.2.0"
 # must match samael's crate!
 openssl = "0.10"
 openssl-sys = "0.9"
-opte-ioctl = { git = "https://github.com/oxidecomputer/opte", rev = "44052786cb63ad9ff32ec47bd8d65edb6a184e21" }
+opte-ioctl = { git = "https://github.com/oxidecomputer/opte", rev = "b1fd305a4fdc6cb4a3131b162b2d2e1ed936bfe5" }
 oso = "0.27"
 owo-colors = "4.2.2"
 oximeter = { path = "oximeter/oximeter" }
@@ -791,11 +805,11 @@ progenitor-extras = "0.4.0"
 # NOTE: if you change the pinned revision of the `bhyve_api` and propolis
 # dependencies, you must also update the references in package-manifest.toml to
 # match the new revision.
-bhyve_api = { git = "https://github.com/oxidecomputer/propolis", rev = "926606e05a4ce46529681e18452f9b6c7b9cd4c8" }
-propolis-api-types-versions = { git = "https://github.com/oxidecomputer/propolis", rev = "926606e05a4ce46529681e18452f9b6c7b9cd4c8" }
-propolis_api_types = { git = "https://github.com/oxidecomputer/propolis", rev = "926606e05a4ce46529681e18452f9b6c7b9cd4c8" }
-propolis-client = { git = "https://github.com/oxidecomputer/propolis", rev = "926606e05a4ce46529681e18452f9b6c7b9cd4c8" }
-propolis-mock-server = { git = "https://github.com/oxidecomputer/propolis", rev = "926606e05a4ce46529681e18452f9b6c7b9cd4c8" }
+bhyve_api = { git = "https://github.com/oxidecomputer/propolis", rev = "d37f11bd60afa1abb122792282fa863a52fb4690" }
+propolis-api-types-versions = { git = "https://github.com/oxidecomputer/propolis", rev = "d37f11bd60afa1abb122792282fa863a52fb4690" }
+propolis_api_types = { git = "https://github.com/oxidecomputer/propolis", rev = "d37f11bd60afa1abb122792282fa863a52fb4690" }
+propolis-client = { git = "https://github.com/oxidecomputer/propolis", rev = "d37f11bd60afa1abb122792282fa863a52fb4690" }
+propolis-mock-server = { git = "https://github.com/oxidecomputer/propolis", rev = "d37f11bd60afa1abb122792282fa863a52fb4690" }
 # NOTE: see above!
 proptest = "1.11.0"
 qorb = "0.4.1"
@@ -827,6 +841,7 @@ rustls = "0.23.40"
 rustyline = "14.0.0"
 rustix = "1.1.2"
 samael = { version = "0.0.22", features = ["xmlsec"] }
+sapling-renderdag = "0.1.0"
 schemars = "0.8.22"
 scopeguard = "1.2.0"
 scuffle = { version = "0.1.0", features = ["daft", "smf-by-instance"] }
@@ -884,6 +899,7 @@ sprockets-tls = { git = "https://github.com/oxidecomputer/sprockets.git", rev = 
 sprockets-tls-test-utils = { git = "https://github.com/oxidecomputer/sprockets.git", rev = "02c7e5414d97c0c85d629cb76d1f6beab73d960e" }
 sqlformat = "0.3.5"
 sqlparser = { version = "0.61.0", features = [ "visitor" ] }
+ssh-key = "0.7.0-rc.11"
 static_assertions = "1.1.0"
 # Please do not change the Steno version to a Git dependency.  It makes it
 # harder than expected to make breaking changes (even if you specify a specific
@@ -924,9 +940,9 @@ tough = { version = "0.22.0" }
 transceiver-controller = { git = "https://github.com/oxidecomputer/transceiver-control", features = [ "api-traits" ] }
 transient-dns-server = { path = "dns-server/transient" }
 trybuild = "1.0.106"
-tufaceous = { git = "https://github.com/oxidecomputer/tufaceous", branch = "main" }
-tufaceous-artifact = { git = "https://github.com/oxidecomputer/tufaceous", branch = "main", features = ["proptest", "schemars"] }
-tufaceous-brand-metadata = { git = "https://github.com/oxidecomputer/tufaceous", branch = "main" }
+tufaceous = { git = "https://github.com/oxidecomputer/tufaceous", rev = "b77fe3e0a23f4af617a23cd16a184abc9ab5ab56" }
+tufaceous-artifact = { git = "https://github.com/oxidecomputer/tufaceous", rev = "b77fe3e0a23f4af617a23cd16a184abc9ab5ab56", features = ["proptest", "schemars"] }
+tufaceous-brand-metadata = { git = "https://github.com/oxidecomputer/tufaceous", rev = "b77fe3e0a23f4af617a23cd16a184abc9ab5ab56" }
 tui-tree-widget = "0.23.1"
 typed-rng = { path = "typed-rng" }
 typify = "0.3.0"

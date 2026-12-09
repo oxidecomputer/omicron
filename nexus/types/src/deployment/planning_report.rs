@@ -106,17 +106,50 @@ impl PlanningReport {
         }
     }
 
+    /// Returns true if there's nothing meaningful to print out about this
+    /// report
     pub fn is_empty(&self) -> bool {
-        self.expunge.is_empty()
-            && self.decommission.is_empty()
-            && self.noop_image_source.is_empty()
-            && self.mgs_updates.is_empty()
-            && self.add.is_empty()
-            && self.zone_updates.is_empty()
-            && self.nexus_generation_bump.is_empty()
-            && self.cockroachdb_settings.is_empty()
+        // `has_changes()` does almost the same thing as this function, but
+        // ignores `cockroachdb_settings`.  Unlike that function, we care about
+        // that field here.
+        !self.has_changes() && self.cockroachdb_settings.is_empty()
+    }
+
+    /// Returns whether the report reflects that the planner either has made
+    /// changes to the system or wants to make changes to the system but can't
+    ///
+    /// Changes to the CockroachDB setting are explicitly ignored here because
+    /// we can't tell from the report alone whether the setting is actually
+    /// causing a change.  This isn't a big deal since this setting is only used
+    /// for CockroachDB major version updates, which we do not currently do.
+    pub fn has_changes(&self) -> bool {
+        // The exhaustive match catches newly-added fields that require an
+        // update to this function.
+        let Self {
+            planner_config: _,
+            expunge,
+            decommission,
+            noop_image_source,
+            mgs_updates,
+            add,
+            zone_updates,
+            nexus_generation_bump,
+            // cockroachdb_settings is explicitly left out of this because it's
+            // non-empty even when its value doesn't reflect a change from the
+            // previous blueprint.
+            cockroachdb_settings: _,
+            measurement_updates,
+        } = self;
+
+        !(expunge.is_empty()
+            && decommission.is_empty()
+            && noop_image_source.is_empty()
+            && mgs_updates.is_empty()
+            && add.is_empty()
+            && zone_updates.is_empty()
+            && nexus_generation_bump.is_empty()
             // This is equivalent to empty i.e. nothing more to do
-            && self.measurement_updates.all_sleds_updated()
+            && measurement_updates.all_sleds_updated())
     }
 }
 
@@ -1123,10 +1156,36 @@ impl fmt::Display for PlanningMeasurementUpdatesStepReport {
 )]
 #[cfg_attr(test, derive(test_strategy::Arbitrary))]
 pub struct PlanningMgsUpdatesStepReport {
-    pub blocked_mgs_updates: Vec<BlockedMgsUpdate>,
+    /// MGS-driven updates in the blueprint that are still in progress
     pub pending_mgs_updates: PendingMgsUpdates,
-    #[cfg_attr(test, any(((0, 16).into(), Default::default())))]
-    pub update_disposition_changes: IdOrdMap<SledUpdateDispositionChange>,
+    /// whether the planner processed MGS-driven updates and what it did
+    pub actions: MgsUpdatesStepActions,
+}
+
+/// Describes whether the planner processed MGS-driven updates and, if so, what
+/// it did
+#[derive(
+    Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Diffable, JsonSchema,
+)]
+#[serde(rename_all = "snake_case", tag = "type")]
+#[cfg_attr(test, derive(test_strategy::Arbitrary))]
+pub enum MgsUpdatesStepActions {
+    /// the planner did not process MGS-driven updates
+    ///
+    /// In this case, the planner neither checked whether pending updates have
+    /// finished nor planned new ones.
+    Skipped {
+        /// what's preventing the planner from processing MGS-driven updates
+        waiting_on: MgsUpdatesWaitingOn,
+    },
+    /// the planner processed MGS-driven updates
+    Processed {
+        /// MGS-driven updates that the planner wanted to make but could not
+        blocked_mgs_updates: Vec<BlockedMgsUpdate>,
+        /// changes to sleds' update dispositions
+        #[cfg_attr(test, any(((0, 16).into(), Default::default())))]
+        update_disposition_changes: IdOrdMap<SledUpdateDispositionChange>,
+    },
 }
 
 /// Describes a change to a sled's update disposition (e.g., marking it for
@@ -1152,24 +1211,128 @@ impl IdOrdItem for SledUpdateDispositionChange {
     id_upcast!();
 }
 
+/// Reasons why the planner may not process MGS-driven updates
+#[derive(
+    Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Diffable, JsonSchema,
+)]
+#[serde(rename_all = "snake_case", tag = "type")]
+#[cfg_attr(test, derive(test_strategy::Arbitrary))]
+pub enum MgsUpdatesWaitingOn {
+    /// Waiting for all sleds to report the expected reference measurements.
+    Measurements,
+}
+
+impl MgsUpdatesWaitingOn {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Measurements => "verification of reference measurements",
+        }
+    }
+}
+
 impl PlanningMgsUpdatesStepReport {
+    /// Returns a report for a planning run that processed MGS-driven updates
+    /// and found nothing to do
+    ///
+    /// Besides tests, this is used to construct an empty `PlanningReport`.
     pub fn new() -> Self {
+        Self::processed(PendingMgsUpdates::new(), Vec::new(), IdOrdMap::new())
+    }
+
+    /// Returns a report for a planning run that processed MGS-driven updates
+    pub fn processed(
+        pending_mgs_updates: PendingMgsUpdates,
+        blocked_mgs_updates: Vec<BlockedMgsUpdate>,
+        update_disposition_changes: IdOrdMap<SledUpdateDispositionChange>,
+    ) -> Self {
         Self {
-            blocked_mgs_updates: Vec::new(),
-            pending_mgs_updates: PendingMgsUpdates::new(),
-            update_disposition_changes: IdOrdMap::new(),
+            pending_mgs_updates,
+            actions: MgsUpdatesStepActions::Processed {
+                blocked_mgs_updates,
+                update_disposition_changes,
+            },
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        let Self {
-            blocked_mgs_updates,
+    /// Returns a report for a planning run that did not process MGS-driven
+    /// updates because sleds do not yet report the expected measurements
+    ///
+    /// In this case, the planner neither checks whether pending updates have
+    /// finished nor plans new ones.  `pending_mgs_updates` are the updates
+    /// that were already in progress.  The blueprint carries these over from
+    /// its parent, so the report should still reflect them.
+    pub fn blocked_on_measurements(
+        pending_mgs_updates: PendingMgsUpdates,
+    ) -> Self {
+        Self {
             pending_mgs_updates,
-            update_disposition_changes,
-        } = self;
-        pending_mgs_updates.is_empty()
-            && blocked_mgs_updates.is_empty()
-            && update_disposition_changes.is_empty()
+            actions: MgsUpdatesStepActions::Skipped {
+                waiting_on: MgsUpdatesWaitingOn::Measurements,
+            },
+        }
+    }
+
+    /// Returns true if there's nothing meaningful to print out about this
+    /// report
+    pub fn is_empty(&self) -> bool {
+        // Unlike `has_outstanding_updates()`, this function cares about
+        // whether the planner skipped this step.  If it did, the report should
+        // say so.
+        match &self.actions {
+            MgsUpdatesStepActions::Skipped { .. } => false,
+            MgsUpdatesStepActions::Processed { .. } => {
+                !self.has_outstanding_updates()
+            }
+        }
+    }
+
+    /// Returns whether this report contains any MGS-driven updates that are
+    /// pending or blocked, or any sled update disposition changes
+    ///
+    /// This ignores whether the planner skipped this step.  A report for a
+    /// skipped step may have no outstanding updates, but that does not mean
+    /// that the planner has verified that all MGS-driven updates are finished.
+    pub fn has_outstanding_updates(&self) -> bool {
+        // The exhaustive destructuring catches newly-added fields that require
+        // an update to this function.  `actions` is covered by the two helpers.
+        let Self { pending_mgs_updates, actions: _ } = self;
+        !pending_mgs_updates.is_empty()
+            || self.has_blocked_mgs_updates()
+            || self.has_update_disposition_changes()
+    }
+
+    /// Returns whether this report contains any MGS-driven updates that the
+    /// planner wanted to make but could not
+    ///
+    /// If the planner skipped this step, this returns false.  In that case,
+    /// the planner did not look for any updates to make.
+    pub fn has_blocked_mgs_updates(&self) -> bool {
+        // The exhaustive match catches newly-added variants and fields that
+        // require an update to this function.
+        match &self.actions {
+            MgsUpdatesStepActions::Skipped { waiting_on: _ } => false,
+            MgsUpdatesStepActions::Processed {
+                blocked_mgs_updates,
+                update_disposition_changes: _,
+            } => !blocked_mgs_updates.is_empty(),
+        }
+    }
+
+    /// Returns whether this report contains any changes to sleds' update
+    /// dispositions
+    ///
+    /// If the planner skipped this step, this returns false.  In that case,
+    /// the planner did not make any such changes.
+    pub fn has_update_disposition_changes(&self) -> bool {
+        // The exhaustive match catches newly-added variants and fields that
+        // require an update to this function.
+        match &self.actions {
+            MgsUpdatesStepActions::Skipped { waiting_on: _ } => false,
+            MgsUpdatesStepActions::Processed {
+                blocked_mgs_updates: _,
+                update_disposition_changes,
+            } => !update_disposition_changes.is_empty(),
+        }
     }
 
     /// Returns what an automated update is waiting for, if this step is
@@ -1195,9 +1358,21 @@ impl PlanningMgsUpdatesStepReport {
         // change.  There is no analog for a sled that's waiting to become
         // available without an update disposition change because the planner
         // doesn't really wait for this per se.)
+        //
+        // If the planner skipped this step, then there are no disposition
+        // changes or blocked updates to look at.
+        let (blocked_mgs_updates, update_disposition_changes) = match &self
+            .actions
+        {
+            MgsUpdatesStepActions::Skipped { waiting_on: _ } => (None, None),
+            MgsUpdatesStepActions::Processed {
+                blocked_mgs_updates,
+                update_disposition_changes,
+            } => (Some(blocked_mgs_updates), Some(update_disposition_changes)),
+        };
         let mut blocked_on_evacuation = None;
         let mut blocked_on_available = None;
-        for change in self.update_disposition_changes.iter() {
+        for change in update_disposition_changes.into_iter().flatten() {
             match change.kind {
                 BlueprintSledUpdateDispositionKind::Evacuating { .. } => {
                     blocked_on_evacuation.get_or_insert_with(|| {
@@ -1221,9 +1396,9 @@ impl PlanningMgsUpdatesStepReport {
 
         // Next, look for any reasons why an MGS update might be blocked.
         let mut blocked_on_other = None;
-        for wait in self
-            .blocked_mgs_updates
-            .iter()
+        for wait in blocked_mgs_updates
+            .into_iter()
+            .flatten()
             .filter_map(BlockedMgsUpdate::indicates_update_waiting)
         {
             match wait {
@@ -1275,11 +1450,22 @@ impl PlanningMgsUpdatesStepReport {
 
 impl fmt::Display for PlanningMgsUpdatesStepReport {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let Self {
-            blocked_mgs_updates,
-            pending_mgs_updates,
-            update_disposition_changes,
-        } = self;
+        let Self { pending_mgs_updates, actions } = self;
+        let processed = match actions {
+            MgsUpdatesStepActions::Skipped { waiting_on } => {
+                writeln!(
+                    f,
+                    "* processing of MGS updates is blocked on {}",
+                    waiting_on.as_str()
+                )?;
+                None
+            }
+            MgsUpdatesStepActions::Processed {
+                blocked_mgs_updates,
+                update_disposition_changes,
+            } => Some((blocked_mgs_updates, update_disposition_changes)),
+        };
+
         if !pending_mgs_updates.is_empty() {
             let n = pending_mgs_updates.len();
             let s = plural(n);
@@ -1292,6 +1478,11 @@ impl fmt::Display for PlanningMgsUpdatesStepReport {
                 )?;
             }
         }
+
+        let Some((blocked_mgs_updates, update_disposition_changes)) = processed
+        else {
+            return Ok(());
+        };
 
         if !blocked_mgs_updates.is_empty() {
             let n = blocked_mgs_updates.len();
@@ -1724,7 +1915,7 @@ impl AddUpdateBlockedReason {
     // on.  Currently, all `AddUpdateBlockedReason`s are MUPdate-related.  This
     // helper exists so that callers don't have to assume that.  Instead, if you
     // add a new reason, you need to determine if it's MUPdate-related.
-    fn is_mupdate_related(&self) -> bool {
+    pub fn is_mupdate_related(&self) -> bool {
         match self {
             AddUpdateBlockedReason::TargetReleaseGenerationTooLow {
                 ..
@@ -2148,7 +2339,9 @@ impl ZoneUpdatesWaitingOn {
     Ord,
     Diffable,
     JsonSchema,
+    strum::EnumDiscriminants,
 )]
+#[strum_discriminants(derive(strum::EnumIter))]
 #[serde(rename_all = "snake_case", tag = "type")]
 #[cfg_attr(test, derive(test_strategy::Arbitrary))]
 pub enum ZoneUnsafeToShutdown {
@@ -2326,7 +2519,9 @@ impl NexusGenerationBumpWaitingOn {
     Ord,
     Diffable,
     JsonSchema,
+    strum::EnumDiscriminants,
 )]
+#[strum_discriminants(derive(strum::EnumIter))]
 #[serde(rename_all = "snake_case", tag = "type")]
 #[cfg_attr(test, derive(test_strategy::Arbitrary))]
 pub enum CockroachdbUnsafeToShutdown {
@@ -2458,10 +2653,10 @@ impl PlanningReport {
         // At this point, we've determined that we're not doing any of the
         // things that we've explicitly broken out a status variant for.  It's
         // possible that we're doing something else.
-        if self.is_empty() {
-            OperatorStatus::AtRest
-        } else {
+        if self.has_changes() {
             OperatorStatus::Busy
+        } else {
+            OperatorStatus::AtRest
         }
     }
 }
@@ -2470,6 +2665,7 @@ impl PlanningReport {
 mod tests {
     use super::*;
 
+    use crate::deployment::CockroachDbClusterVersion;
     use crate::deployment::ReconfiguratorDisruptionPolicy;
     use chrono::Utc;
     use omicron_uuid_kinds::GenericUuid;
@@ -2478,6 +2674,45 @@ mod tests {
     use std::time::Instant;
     use test_strategy::proptest;
     use uuid::Uuid;
+
+    /// Adds a blocked MGS update to a report for a processed step
+    ///
+    /// Panics if the planner skipped this step.
+    fn add_blocked_mgs_update(
+        report: &mut PlanningMgsUpdatesStepReport,
+        update: BlockedMgsUpdate,
+    ) {
+        match &mut report.actions {
+            MgsUpdatesStepActions::Processed {
+                blocked_mgs_updates,
+                update_disposition_changes: _,
+            } => blocked_mgs_updates.push(update),
+            MgsUpdatesStepActions::Skipped { .. } => {
+                panic!("cannot add a blocked update to a skipped step")
+            }
+        }
+    }
+
+    /// Adds a sled update disposition change to a report for a processed step
+    ///
+    /// Panics if the planner skipped this step or if the report already has a
+    /// change for the same sled.
+    fn add_update_disposition_change(
+        report: &mut PlanningMgsUpdatesStepReport,
+        change: SledUpdateDispositionChange,
+    ) {
+        match &mut report.actions {
+            MgsUpdatesStepActions::Processed {
+                blocked_mgs_updates: _,
+                update_disposition_changes,
+            } => update_disposition_changes
+                .insert_unique(change)
+                .expect("sled ids are unique"),
+            MgsUpdatesStepActions::Skipped { .. } => panic!(
+                "cannot add an update disposition change to a skipped step"
+            ),
+        }
+    }
 
     // Test that planning reports can be serialized and deserialized.
     #[proptest]
@@ -2510,24 +2745,24 @@ mod tests {
         let evacuating_sled_id =
             SledUuid::from_untyped_uuid(Uuid::from_u128(2));
         let mut report = PlanningMgsUpdatesStepReport::new();
-        report
-            .update_disposition_changes
-            .insert_unique(SledUpdateDispositionChange {
+        add_update_disposition_change(
+            &mut report,
+            SledUpdateDispositionChange {
                 sled_id: SledUuid::from_untyped_uuid(Uuid::from_u128(1)),
                 baseboard_id: Arc::clone(&available_board),
                 kind: BlueprintSledUpdateDispositionKind::Available,
-            })
-            .expect("sled ids are unique");
-        report
-            .update_disposition_changes
-            .insert_unique(SledUpdateDispositionChange {
+            },
+        );
+        add_update_disposition_change(
+            &mut report,
+            SledUpdateDispositionChange {
                 sled_id: evacuating_sled_id,
                 baseboard_id: Arc::clone(&evacuating_board),
                 kind: BlueprintSledUpdateDispositionKind::Evacuating {
                     policy: ReconfiguratorDisruptionPolicy::default(),
                 },
-            })
-            .expect("sled ids are unique");
+            },
+        );
 
         match report.indicates_update_waiting() {
             Some(UpdateWait::SledEvacuation {
@@ -2578,10 +2813,13 @@ mod tests {
         ];
         for reason in blocked_reasons {
             let mut report = PlanningMgsUpdatesStepReport::new();
-            report.blocked_mgs_updates.push(BlockedMgsUpdate {
-                baseboard_id: board("serial0"),
-                reason: reason.clone(),
-            });
+            add_blocked_mgs_update(
+                &mut report,
+                BlockedMgsUpdate {
+                    baseboard_id: board("serial0"),
+                    reason: reason.clone(),
+                },
+            );
             assert_eq!(
                 report.indicates_update_waiting(),
                 Some(expected_wait.clone()),
@@ -2589,14 +2827,14 @@ mod tests {
             );
 
             // A sled returning to service does not change the result.
-            report
-                .update_disposition_changes
-                .insert_unique(SledUpdateDispositionChange {
+            add_update_disposition_change(
+                &mut report,
+                SledUpdateDispositionChange {
                     sled_id: SledUuid::from_untyped_uuid(Uuid::from_u128(1)),
                     baseboard_id: board("serial1"),
                     kind: BlueprintSledUpdateDispositionKind::Available,
-                })
-                .expect("sled ids are unique");
+                },
+            );
             assert_eq!(
                 report.indicates_update_waiting(),
                 Some(expected_wait.clone()),
@@ -2606,16 +2844,16 @@ mod tests {
             // A sled evacuation does change the result.
             let evacuating_sled_id =
                 SledUuid::from_untyped_uuid(Uuid::from_u128(2));
-            report
-                .update_disposition_changes
-                .insert_unique(SledUpdateDispositionChange {
+            add_update_disposition_change(
+                &mut report,
+                SledUpdateDispositionChange {
                     sled_id: evacuating_sled_id,
                     baseboard_id: board("serial2"),
                     kind: BlueprintSledUpdateDispositionKind::Evacuating {
                         policy: ReconfiguratorDisruptionPolicy::default(),
                     },
-                })
-                .expect("sled ids are unique");
+                },
+            );
             assert_eq!(
                 report.indicates_update_waiting(),
                 Some(UpdateWait::SledEvacuation {
@@ -2626,6 +2864,37 @@ mod tests {
                 "blocked reason: {reason:?}",
             );
         }
+    }
+
+    // A planning report that only asks to ensure the CockroachDB
+    // `cluster.preserve_downgrade_option` setting is still worth printing, but
+    // it does not mean that the system is busy.  Real systems produce a report
+    // like this on most planning runs.
+    #[test]
+    fn operator_status_ignores_cockroachdb_settings() {
+        // Start with a report from a system that has nothing to do.  Note that
+        // `PlanningReport::new()` alone does not produce such a report because
+        // the measurement step's initial state counts as unfinished.
+        let mut report = PlanningReport::new();
+        report.measurement_updates =
+            PlanningMeasurementUpdatesStepReport::MatchesInventory;
+        assert!(report.is_empty());
+        assert!(!report.has_changes());
+        assert_eq!(
+            report.operator_status(QuiesceInfo::Unknown),
+            OperatorStatus::AtRest
+        );
+
+        report.cockroachdb_settings.preserve_downgrade =
+            CockroachDbPreserveDowngrade::Set(
+                CockroachDbClusterVersion::POLICY,
+            );
+        assert!(!report.is_empty());
+        assert!(!report.has_changes());
+        assert_eq!(
+            report.operator_status(QuiesceInfo::Unknown),
+            OperatorStatus::AtRest
+        );
     }
 
     // The operator status reports a handoff only when the caller knows that

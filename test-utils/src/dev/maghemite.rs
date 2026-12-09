@@ -184,8 +184,6 @@ impl DdmInstance {
             "--admin-port-file".into(),
             port_file.to_string(),
             "--api-only".into(),
-            "--data-dir".into(),
-            temp_dir.path().to_string(),
         ];
 
         let mut child = tokio::process::Command::new("ddmd")

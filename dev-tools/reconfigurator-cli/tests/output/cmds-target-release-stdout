@@ -23,7 +23,7 @@ cockroachdb settings:
     preserve downgrade:   (not set)
 planner config:
     disruption policy : terminate
-    sled update reboot policy: immediate (no evacuation)
+    sled update reboot policy: evacuate
 
 
 
@@ -85,7 +85,7 @@ cockroachdb settings:
     preserve downgrade:   (not set)
 planner config:
     disruption policy : terminate
-    sled update reboot policy: immediate (no evacuation)
+    sled update reboot policy: evacuate
 
 
 
@@ -127,6 +127,7 @@ planning report:
 * noop converting 9/9 install-dataset zones to artifact store on sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c
 * noop converting 8/8 install-dataset zones to artifact store on sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6
 * noop converting 8/8 install-dataset zones to artifact store on sled d81c6a84-79b8-4958-ae41-ea46c9b19763
+* processing of MGS updates is blocked on verification of reference measurements
 * zone updates waiting on reference measurement changes
 Measurement updates:
 3 modifications
@@ -141,6 +142,7 @@ to:   blueprint 8da82a8e-bf97-4fbd-8ddd-9f6462732cf1
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 2 -> 3):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     ------------------------------------------------------------------------------------
@@ -227,6 +229,7 @@ to:   blueprint 8da82a8e-bf97-4fbd-8ddd-9f6462732cf1
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 2 -> 3):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     ------------------------------------------------------------------------------------
@@ -309,6 +312,7 @@ to:   blueprint 8da82a8e-bf97-4fbd-8ddd-9f6462732cf1
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 2 -> 3):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     ------------------------------------------------------------------------------------
@@ -529,6 +533,7 @@ sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (role = Gimlet, serial serial1)
     CPU family:          amd_milan
     usable memory (GiB): 0
     reservoir (GiB):     0
+    wicket SSH auth status: n/a (no switch zone)
     physical disks:
       U2: DiskIdentity { vendor: "fake-vendor", model: "fake-model", serial: "serial-727522a7-934f-494d-b5b3-160968e74463" } in N0
       U2: DiskIdentity { vendor: "fake-vendor", model: "fake-model", serial: "serial-72c59873-31ff-4e36-8d76-ff834009349a" } in N1
@@ -739,6 +744,7 @@ sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (role = Gimlet, serial serial0)
     CPU family:          amd_milan
     usable memory (GiB): 0
     reservoir (GiB):     0
+    wicket SSH auth status: n/a (no switch zone)
     physical disks:
       U2: DiskIdentity { vendor: "fake-vendor", model: "fake-model", serial: "serial-073979dd-3248-44a5-9fa1-cc72a140d682" } in N0
       U2: DiskIdentity { vendor: "fake-vendor", model: "fake-model", serial: "serial-c6d33b64-fb96-4129-bab1-7878a06a5f9b" } in N1
@@ -940,6 +946,7 @@ sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (role = Gimlet, serial serial2)
     CPU family:          amd_milan
     usable memory (GiB): 0
     reservoir (GiB):     0
+    wicket SSH auth status: n/a (no switch zone)
     physical disks:
       U2: DiskIdentity { vendor: "fake-vendor", model: "fake-model", serial: "serial-18b20749-0748-4105-bb10-7b13cfc776e2" } in N0
       U2: DiskIdentity { vendor: "fake-vendor", model: "fake-model", serial: "serial-30c16fe4-4229-49d0-ab01-3138f2c7dff2" } in N1
@@ -1208,7 +1215,7 @@ cockroachdb settings:
     preserve downgrade:   (not set)
 planner config:
     disruption policy : terminate
-    sled update reboot policy: immediate (no evacuation)
+    sled update reboot policy: evacuate
 
 
 
@@ -1236,7 +1243,7 @@ cockroachdb settings:
     preserve downgrade:   (not set)
 planner config:
     disruption policy : terminate
-    sled update reboot policy: immediate (no evacuation)
+    sled update reboot policy: evacuate
 
 
 > load saved.out --collection-id 61f451b3-2121-4ed6-91c7-a550054f6c21
@@ -1251,6 +1258,7 @@ result:
     loaded cockroachdb settings: fingerprint = (none), version = (none), preserve downgrade = (not set)
     loaded internal DNS generations: (none)
     loaded external DNS generations: (none)
+    loaded wicket SSH auth: unauthenticated (generation 1)
   config:
     configured external DNS zone name: oxide.example
     configured silo names: example-silo
@@ -1301,7 +1309,7 @@ cockroachdb settings:
     preserve downgrade:   (not set)
 planner config:
     disruption policy : terminate
-    sled update reboot policy: immediate (no evacuation)
+    sled update reboot policy: evacuate
 
 
 
@@ -1327,14 +1335,6 @@ eb0796d5-ab8a-4f7b-a884-b4aeacb8ab51 0       <REDACTED_TIMESTAMP>
 61f451b3-2121-4ed6-91c7-a550054f6c21 0       <REDACTED_TIMESTAMP> 
 
 
-> # Set the planner config to perform sled evacuation.
-> set planner-config --sled-update-reboot-policy evacuate
-planner config updated:
-    disruption policy:::::::::   terminate (unchanged)
-*   sled update reboot policy:   immediate (no evacuation) -> evacuate
-
-
-
 > # Measurements will block further planning progress, run a planning step
 > blueprint-plan latest latest
 INFO performed noop zone image source checks on sled, sled_id: 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c, num_total: 9, num_already_artifact: 9, num_eligible: 0, num_ineligible: 0
@@ -1350,10 +1350,7 @@ generated blueprint af934083-59b5-4bf6-8966-6fb5292c29e1 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Changes in progress (details unavailable)
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
+* processing of MGS updates is blocked on verification of reference measurements
 * zone updates waiting on reference measurement changes
 * waiting to update top-level nexus_generation: some non-Nexus zone are not yet updated
 Measurement updates:
@@ -1369,6 +1366,7 @@ to:   blueprint af934083-59b5-4bf6-8966-6fb5292c29e1
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 3 -> 4):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -1447,6 +1445,7 @@ to:   blueprint af934083-59b5-4bf6-8966-6fb5292c29e1
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 3 -> 4):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -1522,6 +1521,7 @@ to:   blueprint af934083-59b5-4bf6-8966-6fb5292c29e1
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 3 -> 4):
     update disposition:   available (generation 1) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -1651,10 +1651,6 @@ generated blueprint df06bb57-ad42-4431-9206-abff322896c7 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of RoT Bootloader on 913-0000019:serial0
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial0: RotBootloader(PendingMgsUpdateRotBootloaderDetails { expected_stage0_version: ArtifactVersion("0.0.1"), expected_stage0_next_version: NoValidVersion })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -1717,10 +1713,6 @@ generated blueprint 7f976e0d-d2a5-4eeb-9e82-c82bc2824aba based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of RoT Bootloader on 913-0000019:serial0
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial0: RotBootloader(PendingMgsUpdateRotBootloaderDetails { expected_stage0_version: ArtifactVersion("0.0.1"), expected_stage0_next_version: NoValidVersion })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -1785,10 +1777,6 @@ generated blueprint 9034c710-3e57-45f3-99e5-4316145e87ac based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of RoT on 913-0000019:serial0
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial0: Rot(PendingMgsUpdateRotDetails { expected_active_slot: ExpectedActiveRotSlot { slot: A, version: ArtifactVersion("0.0.2") }, expected_inactive_version: NoValidVersion, expected_persistent_boot_preference: A, expected_pending_persistent_boot_preference: None, expected_transient_boot_preference: None })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -1864,10 +1852,6 @@ blueprint source: planner with report:
 operator status: summary: Evacuating instances from sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (baseboard 913-0000019:serial0) in preparation for update
 operator status: support details: marking sled for evacuation
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 sled changed update disposition:
   * sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6, baseboard 913-0000019:serial0: evacuating (terminate)
 * zone updates waiting on sled update disposition changes
@@ -1883,6 +1867,7 @@ to:   blueprint d60afc57-f15d-476c-bd0f-b1071e2bb976
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 4 -> 5):
 *   update disposition:   available -> evacuating (terminate) (generation 1 -> 2)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -2006,10 +1991,6 @@ blueprint source: planner with report:
 operator status: summary: Evacuating instances from sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (baseboard 913-0000019:serial0) in preparation for update
 operator status: support details: waiting for ledgered sled config generation to be 5 (currently 4)
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 blocked MGS update:
   * 913-0000019:serial0: cannot update SP until sled is evacuated: waiting for ledgered sled config generation to be 5 (currently 4)
 * zone updates waiting on blocked MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -2071,10 +2052,6 @@ generated blueprint 626487fa-7139-45ec-8416-902271fc730b based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of SP on 913-0000019:serial0
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial0: Sp(PendingMgsUpdateSpDetails { expected_active_version: ArtifactVersion("0.0.1"), expected_inactive_version: NoValidVersion })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -2149,10 +2126,6 @@ generated blueprint c1a0d242-9160-40f4-96ae-61f8f40a0b1b based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of Host OS on 913-0000019:serial0
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial0: HostPhase1(PendingMgsUpdateHostPhase1Details { expected_active_phase_1_slot: A, expected_boot_disk: A, expected_active_phase_1_hash: ArtifactHash(HexArray(0101010101010101010101010101010101010101010101010101010101010101)), expected_active_phase_2_hash: ArtifactHash(HexArray(0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a)), expected_inactive_phase_1_hash: ArtifactHash(HexArray(0202020202020202020202020202020202020202020202020202020202020202)), expected_inactive_phase_2_hash: ArtifactHash(HexArray(c2a8af75d6907ef138d033dc3be1fcbf7d7a78a87aee04796caf283a6bb0952d)), sled_agent_address: [fd00:1122:3344:101::1]:12345 })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -2168,6 +2141,7 @@ to:   blueprint c1a0d242-9160-40f4-96ae-61f8f40a0b1b
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 5 -> 6):
     update disposition:   evacuating (terminate) (generation 2) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -2290,10 +2264,6 @@ generated blueprint afb09faf-a586-4483-9289-04d4f1d8ba23 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of Host OS on 913-0000019:serial0
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial0: HostPhase1(PendingMgsUpdateHostPhase1Details { expected_active_phase_1_slot: A, expected_boot_disk: A, expected_active_phase_1_hash: ArtifactHash(HexArray(0101010101010101010101010101010101010101010101010101010101010101)), expected_active_phase_2_hash: ArtifactHash(HexArray(0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a)), expected_inactive_phase_1_hash: ArtifactHash(HexArray(0202020202020202020202020202020202020202020202020202020202020202)), expected_inactive_phase_2_hash: ArtifactHash(HexArray(c2a8af75d6907ef138d033dc3be1fcbf7d7a78a87aee04796caf283a6bb0952d)), sled_agent_address: [fd00:1122:3344:101::1]:12345 })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -2356,10 +2326,6 @@ generated blueprint ce365dff-2cdb-4f35-a186-b15e20e1e700 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of Host OS on 913-0000019:serial0
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial0: HostPhase1(PendingMgsUpdateHostPhase1Details { expected_active_phase_1_slot: A, expected_boot_disk: A, expected_active_phase_1_hash: ArtifactHash(HexArray(0101010101010101010101010101010101010101010101010101010101010101)), expected_active_phase_2_hash: ArtifactHash(HexArray(0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a)), expected_inactive_phase_1_hash: ArtifactHash(HexArray(0202020202020202020202020202020202020202020202020202020202020202)), expected_inactive_phase_2_hash: ArtifactHash(HexArray(c2a8af75d6907ef138d033dc3be1fcbf7d7a78a87aee04796caf283a6bb0952d)), sled_agent_address: [fd00:1122:3344:101::1]:12345 })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -2421,10 +2387,6 @@ generated blueprint 8f2d1f39-7c88-4701-aa43-56bf281b28c1 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of Host OS on 913-0000019:serial0
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial0: HostPhase1(PendingMgsUpdateHostPhase1Details { expected_active_phase_1_slot: A, expected_boot_disk: A, expected_active_phase_1_hash: ArtifactHash(HexArray(0101010101010101010101010101010101010101010101010101010101010101)), expected_active_phase_2_hash: ArtifactHash(HexArray(0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a)), expected_inactive_phase_1_hash: ArtifactHash(HexArray(0202020202020202020202020202020202020202020202020202020202020202)), expected_inactive_phase_2_hash: ArtifactHash(HexArray(c2a8af75d6907ef138d033dc3be1fcbf7d7a78a87aee04796caf283a6bb0952d)), sled_agent_address: [fd00:1122:3344:101::1]:12345 })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -2489,10 +2451,6 @@ generated blueprint 12d602a6-5ab4-487a-b94e-eb30cdf30300 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of RoT Bootloader on 913-0000019:serial1
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial1: RotBootloader(PendingMgsUpdateRotBootloaderDetails { expected_stage0_version: ArtifactVersion("0.0.1"), expected_stage0_next_version: NoValidVersion })
 * 1 sled changed update disposition:
@@ -2510,6 +2468,7 @@ to:   blueprint 12d602a6-5ab4-487a-b94e-eb30cdf30300
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 6 -> 7):
 *   update disposition:   evacuating (terminate) -> available (generation 2 -> 3)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -2653,10 +2612,6 @@ generated blueprint 61a93ea3-c872-48e0-aace-e86b0c52b839 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of RoT Bootloader on 913-0000019:serial1
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial1: RotBootloader(PendingMgsUpdateRotBootloaderDetails { expected_stage0_version: ArtifactVersion("0.0.1"), expected_stage0_next_version: Version(ArtifactVersion("0.5.0")) })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -2727,10 +2682,6 @@ generated blueprint 27e755bc-dc10-4647-853c-f89bb3a15a2c based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of RoT on 913-0000019:serial1
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial1: Rot(PendingMgsUpdateRotDetails { expected_active_slot: ExpectedActiveRotSlot { slot: A, version: ArtifactVersion("0.0.2") }, expected_inactive_version: NoValidVersion, expected_persistent_boot_preference: A, expected_pending_persistent_boot_preference: None, expected_transient_boot_preference: None })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -2805,10 +2756,6 @@ generated blueprint 9f89efdf-a23e-4137-b7cc-79f4a91cbe1f based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of RoT on 913-0000019:serial1
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial1: Rot(PendingMgsUpdateRotDetails { expected_active_slot: ExpectedActiveRotSlot { slot: A, version: ArtifactVersion("0.0.2") }, expected_inactive_version: Version(ArtifactVersion("0.5.0")), expected_persistent_boot_preference: A, expected_pending_persistent_boot_preference: None, expected_transient_boot_preference: None })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -2881,10 +2828,6 @@ blueprint source: planner with report:
 operator status: summary: Evacuating instances from sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (baseboard 913-0000019:serial1) in preparation for update
 operator status: support details: marking sled for evacuation
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 sled changed update disposition:
   * sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c, baseboard 913-0000019:serial1: evacuating (terminate)
 * zone updates waiting on sled update disposition changes
@@ -2900,6 +2843,7 @@ to:   blueprint 9a9e6c32-5a84-4020-a159-33dceff18d35
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 4 -> 5):
 *   update disposition:   available -> evacuating (terminate) (generation 1 -> 2)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -3031,10 +2975,6 @@ generated blueprint 13cfdd24-52ba-4e94-8c83-02e3a48fc746 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of SP on 913-0000019:serial1
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial1: Sp(PendingMgsUpdateSpDetails { expected_active_version: ArtifactVersion("0.0.1"), expected_inactive_version: NoValidVersion })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -3107,10 +3047,6 @@ generated blueprint b82656b0-a9be-433d-83d0-e2bdf371777a based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of SP on 913-0000019:serial1
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial1: Sp(PendingMgsUpdateSpDetails { expected_active_version: ArtifactVersion("0.0.1"), expected_inactive_version: Version(ArtifactVersion("0.5.0")) })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -3182,10 +3118,6 @@ generated blueprint 31c84831-be52-4630-bc3f-128d72cd8f22 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of Host OS on 913-0000019:serial1
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial1: HostPhase1(PendingMgsUpdateHostPhase1Details { expected_active_phase_1_slot: A, expected_boot_disk: A, expected_active_phase_1_hash: ArtifactHash(HexArray(0101010101010101010101010101010101010101010101010101010101010101)), expected_active_phase_2_hash: ArtifactHash(HexArray(0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a)), expected_inactive_phase_1_hash: ArtifactHash(HexArray(0202020202020202020202020202020202020202020202020202020202020202)), expected_inactive_phase_2_hash: ArtifactHash(HexArray(c2a8af75d6907ef138d033dc3be1fcbf7d7a78a87aee04796caf283a6bb0952d)), sled_agent_address: [fd00:1122:3344:102::1]:12345 })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -3201,6 +3133,7 @@ to:   blueprint 31c84831-be52-4630-bc3f-128d72cd8f22
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 5 -> 6):
     update disposition:   evacuating (terminate) (generation 2) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -3342,10 +3275,6 @@ generated blueprint 778e3f3a-58b1-4a5e-acff-d23c5d7124c2 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of Host OS on 913-0000019:serial1
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial1: HostPhase1(PendingMgsUpdateHostPhase1Details { expected_active_phase_1_slot: A, expected_boot_disk: A, expected_active_phase_1_hash: ArtifactHash(HexArray(0101010101010101010101010101010101010101010101010101010101010101)), expected_active_phase_2_hash: ArtifactHash(HexArray(0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a)), expected_inactive_phase_1_hash: ArtifactHash(HexArray(ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff)), expected_inactive_phase_2_hash: ArtifactHash(HexArray(c2a8af75d6907ef138d033dc3be1fcbf7d7a78a87aee04796caf283a6bb0952d)), sled_agent_address: [fd00:1122:3344:102::1]:12345 })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -3422,10 +3351,6 @@ generated blueprint 386a7ec3-7c2e-43cf-8f00-999e91e1d5e6 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of RoT Bootloader on 913-0000019:serial2
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial2: RotBootloader(PendingMgsUpdateRotBootloaderDetails { expected_stage0_version: ArtifactVersion("0.0.1"), expected_stage0_next_version: NoValidVersion })
 * 1 sled changed update disposition:
@@ -3443,6 +3368,7 @@ to:   blueprint 386a7ec3-7c2e-43cf-8f00-999e91e1d5e6
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 6 -> 7):
 *   update disposition:   evacuating (terminate) -> available (generation 2 -> 3)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -3583,10 +3509,6 @@ generated blueprint e54a0836-53e1-4948-a3af-0b77165289b5 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of RoT on 913-0000019:serial2
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial2: Rot(PendingMgsUpdateRotDetails { expected_active_slot: ExpectedActiveRotSlot { slot: A, version: ArtifactVersion("0.0.2") }, expected_inactive_version: NoValidVersion, expected_persistent_boot_preference: A, expected_pending_persistent_boot_preference: None, expected_transient_boot_preference: None })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -3660,10 +3582,6 @@ generated blueprint 459a45a5-616e-421f-873b-2fb08c36205c based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of RoT on 913-0000019:serial2
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial2: Rot(PendingMgsUpdateRotDetails { expected_active_slot: ExpectedActiveRotSlot { slot: A, version: ArtifactVersion("0.0.2") }, expected_inactive_version: Version(ArtifactVersion("1.0.0")), expected_persistent_boot_preference: B, expected_pending_persistent_boot_preference: None, expected_transient_boot_preference: None })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -3739,10 +3657,6 @@ generated blueprint b2295597-5788-482e-acf9-1731ec63fbd2 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of RoT on 913-0000019:serial2
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial2: Rot(PendingMgsUpdateRotDetails { expected_active_slot: ExpectedActiveRotSlot { slot: B, version: ArtifactVersion("1.1.0") }, expected_inactive_version: Version(ArtifactVersion("0.0.2")), expected_persistent_boot_preference: B, expected_pending_persistent_boot_preference: Some(B), expected_transient_boot_preference: None })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -3815,10 +3729,6 @@ generated blueprint 6fad8fd4-e825-433f-b76d-495484e068ce based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of RoT on 913-0000019:serial2
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial2: Rot(PendingMgsUpdateRotDetails { expected_active_slot: ExpectedActiveRotSlot { slot: B, version: ArtifactVersion("1.1.0") }, expected_inactive_version: Version(ArtifactVersion("0.0.2")), expected_persistent_boot_preference: B, expected_pending_persistent_boot_preference: None, expected_transient_boot_preference: Some(B) })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -3890,10 +3800,6 @@ blueprint source: planner with report:
 operator status: summary: Evacuating instances from sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (baseboard 913-0000019:serial2) in preparation for update
 operator status: support details: marking sled for evacuation
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 sled changed update disposition:
   * sled d81c6a84-79b8-4958-ae41-ea46c9b19763, baseboard 913-0000019:serial2: evacuating (terminate)
 * zone updates waiting on sled update disposition changes
@@ -3909,6 +3815,7 @@ to:   blueprint 24b6e243-100c-428d-8ea6-35b504226f55
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 4 -> 5):
 *   update disposition:   available -> evacuating (terminate) (generation 1 -> 2)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -4036,10 +3943,6 @@ generated blueprint 79fff7a2-2495-4c75-8465-4dc01bab48ce based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of SP on 913-0000019:serial2
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial2: Sp(PendingMgsUpdateSpDetails { expected_active_version: ArtifactVersion("0.0.1"), expected_inactive_version: NoValidVersion })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -4108,10 +4011,6 @@ generated blueprint 3bcc37b2-0c0b-44d0-b4ed-3bcb605e4312 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for update of Host OS on 913-0000019:serial2
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 pending MGS update:
   * 913-0000019:serial2: HostPhase1(PendingMgsUpdateHostPhase1Details { expected_active_phase_1_slot: A, expected_boot_disk: A, expected_active_phase_1_hash: ArtifactHash(HexArray(0101010101010101010101010101010101010101010101010101010101010101)), expected_active_phase_2_hash: ArtifactHash(HexArray(0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a)), expected_inactive_phase_1_hash: ArtifactHash(HexArray(0202020202020202020202020202020202020202020202020202020202020202)), expected_inactive_phase_2_hash: ArtifactHash(HexArray(c2a8af75d6907ef138d033dc3be1fcbf7d7a78a87aee04796caf283a6bb0952d)), sled_agent_address: [fd00:1122:3344:103::1]:12345 })
 * zone updates waiting on pending MGS updates (RoT bootloader / RoT / SP / Host OS)
@@ -4127,6 +4026,7 @@ to:   blueprint 3bcc37b2-0c0b-44d0-b4ed-3bcb605e4312
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 5 -> 6):
     update disposition:   evacuating (terminate) (generation 2) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -4263,10 +4163,6 @@ generated blueprint 4d2eb6f3-7eb1-443a-8e76-7ecf05da2f6d based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (baseboard 913-0000019:serial2) to be returned to service after update
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 sled changed update disposition:
   * sled d81c6a84-79b8-4958-ae41-ea46c9b19763, baseboard 913-0000019:serial2: available
 * zone updates waiting on sled update disposition changes
@@ -4282,6 +4178,7 @@ to:   blueprint 4d2eb6f3-7eb1-443a-8e76-7ecf05da2f6d
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 6 -> 7):
 *   update disposition:   evacuating (terminate) -> available (generation 2 -> 3)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -4414,10 +4311,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: clickhouse
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone updated in-place:
   * sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c, zone 353b3b65-20f7-48c3-88f7-495bd5d31545 (clickhouse)
 * 24 remaining out-of-date zones
@@ -4433,6 +4326,7 @@ to:   blueprint e2125c83-b255-45c9-bc9b-802cff09a812
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 7 -> 8):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -4558,10 +4452,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: internal_ntp
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone expunged:
   * sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c, zone 62620961-fc4a-481e-968b-f5acbac0dc63 (internal_ntp)
 * 23 remaining out-of-date zones
@@ -4577,6 +4467,7 @@ to:   blueprint f4a6848e-d13c-46e1-8c6a-944f886d7ba3
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 8 -> 9):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -4716,10 +4607,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: internal_ntp
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * waiting for NTP zones to appear in inventory on sleds: 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c
 * sleds getting NTP zones and which have other services already, making them eligible for discretionary zones: 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c
 * missing NTP zone on sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c
@@ -4736,6 +4623,7 @@ to:   blueprint 834e4dbe-3b71-443d-bd4c-20e8253abc0c
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 9 -> 10):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -4869,10 +4757,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: external_dns
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone expunged:
   * sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c, zone 6c3ae381-04f7-41ea-b0ac-74db387dbc3a (external_dns)
 * 22 remaining out-of-date zones
@@ -4888,6 +4772,7 @@ to:   blueprint d9c5c5e3-c532-4c45-9ef5-22cb00f6a2e1
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 10 -> 11):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -5036,10 +4921,6 @@ generated blueprint e2deb7c0-2262-49fe-855f-4250c22afb36 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Changes in progress (details unavailable)
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * discretionary zones placed:
   * external_dns zone on sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c from source artifact: version 1.0.0
 * zone updates waiting on discretionary zones
@@ -5055,6 +4936,7 @@ to:   blueprint e2deb7c0-2262-49fe-855f-4250c22afb36
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 11 -> 12):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -5205,10 +5087,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: crucible
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone updated in-place:
   * sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c, zone 86a22a56-0168-453d-9df1-cb2a7c64b5d3 (crucible)
 * 21 remaining out-of-date zones
@@ -5224,6 +5102,7 @@ to:   blueprint 23ce505c-8991-44a5-8863-f2b906fba9cf
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 12 -> 13):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -5352,10 +5231,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: internal_dns
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone expunged:
   * sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c, zone 99e2f30b-3174-40bf-a78a-90da8abba8ca (internal_dns)
 * 20 remaining out-of-date zones
@@ -5371,6 +5246,7 @@ to:   blueprint c0d81ea6-909c-4efb-964e-beff67f6da0d
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 13 -> 14):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -5522,10 +5398,6 @@ generated blueprint 60b55d33-5fec-4277-9864-935197eaead7 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Changes in progress (details unavailable)
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * discretionary zones placed:
   * internal_dns zone on sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c from source artifact: version 1.0.0
 * zone updates waiting on discretionary zones
@@ -5541,6 +5413,7 @@ to:   blueprint 60b55d33-5fec-4277-9864-935197eaead7
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 14 -> 15):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -5694,10 +5567,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: crucible_pantry
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone expunged:
   * sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c, zone ad6a3a03-8d0f-4504-99a4-cbf73d69b973 (crucible_pantry)
 * 19 remaining out-of-date zones
@@ -5713,6 +5582,7 @@ to:   blueprint aa13f40f-41ff-4b68-bee1-df2e1f805544
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 15 -> 16):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -5852,10 +5722,6 @@ generated blueprint 316ccd9e-5c53-46c3-a2e9-20c3867b7111 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Changes in progress (details unavailable)
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * discretionary zones placed:
   * crucible_pantry zone on sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c from source artifact: version 1.0.0
 * zone updates waiting on discretionary zones
@@ -5871,6 +5737,7 @@ to:   blueprint 316ccd9e-5c53-46c3-a2e9-20c3867b7111
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 16 -> 17):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -6012,10 +5879,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: crucible
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone updated in-place:
   * sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c, zone bd354eef-d8a6-4165-9124-283fb5e46d77 (crucible)
 * 18 remaining out-of-date zones
@@ -6031,6 +5894,7 @@ to:   blueprint 02078c95-3d58-4b7b-a03f-9b160361c50a
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 17 -> 18):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -6164,10 +6028,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: crucible
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone updated in-place:
   * sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c, zone e2fdefe7-95b2-4fd2-ae37-56929a06d58c (crucible)
 * 17 remaining out-of-date zones
@@ -6183,6 +6043,7 @@ to:   blueprint e7a01ffc-6b0e-408b-917b-b1efe18b3110
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 18 -> 19):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -6319,10 +6180,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: crucible
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone updated in-place:
   * sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6, zone 058fd5f9-60a8-4e11-9302-15172782e17d (crucible)
 * 16 remaining out-of-date zones
@@ -6338,6 +6195,7 @@ to:   blueprint 880e2ffc-8187-4275-a2f3-1b36aa2f4482
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 7 -> 8):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -6459,10 +6317,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: internal_dns
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone expunged:
   * sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6, zone 427ec88f-f467-42fa-9bbb-66a91a36103c (internal_dns)
 * 15 remaining out-of-date zones
@@ -6478,6 +6332,7 @@ to:   blueprint c4a20bcb-1a71-4e88-97b4-36d16f55daec
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 8 -> 9):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -6618,10 +6473,6 @@ generated blueprint a2c6496d-98fc-444d-aa36-99508aa72367 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Changes in progress (details unavailable)
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * discretionary zones placed:
   * internal_dns zone on sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 from source artifact: version 1.0.0
 * zone updates waiting on discretionary zones
@@ -6637,6 +6488,7 @@ to:   blueprint a2c6496d-98fc-444d-aa36-99508aa72367
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 9 -> 10):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -6779,10 +6631,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: crucible
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone updated in-place:
   * sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6, zone 5199c033-4cf9-4ab6-8ae7-566bd7606363 (crucible)
 * 14 remaining out-of-date zones
@@ -6798,6 +6646,7 @@ to:   blueprint 6ed56354-5941-40d1-a06c-b0e940701d52
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 10 -> 11):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -6921,10 +6770,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: internal_ntp
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone expunged:
   * sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6, zone 6444f8a5-6465-4f0b-a549-1993c113569c (internal_ntp)
 * 13 remaining out-of-date zones
@@ -6940,6 +6785,7 @@ to:   blueprint 9078c4ba-3a73-4b3f-ac2c-acb501f89cb2
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 11 -> 12):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -7073,10 +6919,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: internal_ntp
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * waiting for NTP zones to appear in inventory on sleds: 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6
 * sleds getting NTP zones and which have other services already, making them eligible for discretionary zones: 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6
 * missing NTP zone on sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6
@@ -7093,6 +6935,7 @@ to:   blueprint 8763abc1-8a42-4932-b5a7-33109e0e0152
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 12 -> 13):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -7226,10 +7069,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: external_dns
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone expunged:
   * sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6, zone 803bfb63-c246-41db-b0da-d3b87ddfc63d (external_dns)
 * 12 remaining out-of-date zones
@@ -7245,6 +7084,7 @@ to:   blueprint 2b89e0d7-f15b-4474-8ac4-85959ed1bc88
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 13 -> 14):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -7390,10 +7230,6 @@ generated blueprint 7f6b7297-c2bc-4f67-b3c0-c8e555ebbdc4 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Changes in progress (details unavailable)
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * discretionary zones placed:
   * external_dns zone on sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 from source artifact: version 1.0.0
 * zone updates waiting on discretionary zones
@@ -7409,6 +7245,7 @@ to:   blueprint 7f6b7297-c2bc-4f67-b3c0-c8e555ebbdc4
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 14 -> 15):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -7556,10 +7393,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: crucible_pantry
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone expunged:
   * sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6, zone ba4994a8-23f9-4b1a-a84f-a08d74591389 (crucible_pantry)
 * 11 remaining out-of-date zones
@@ -7575,6 +7408,7 @@ to:   blueprint 59630e63-c953-4807-9e84-9e750a79f68e
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 15 -> 16):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -7711,10 +7545,6 @@ generated blueprint e93650dc-b5ba-4ec7-8550-9171c1ada194 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Changes in progress (details unavailable)
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * discretionary zones placed:
   * crucible_pantry zone on sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 from source artifact: version 1.0.0
 * zone updates waiting on discretionary zones
@@ -7730,6 +7560,7 @@ to:   blueprint e93650dc-b5ba-4ec7-8550-9171c1ada194
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 16 -> 17):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -7868,10 +7699,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: crucible
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone updated in-place:
   * sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6, zone dfac80b4-a887-430a-ae87-a4e065dba787 (crucible)
 * 10 remaining out-of-date zones
@@ -7887,6 +7714,7 @@ to:   blueprint 90650737-8142-47a6-9a48-a10efc487e57
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 17 -> 18):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -8020,10 +7848,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: crucible
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone updated in-place:
   * sled d81c6a84-79b8-4958-ae41-ea46c9b19763, zone 694bd14f-cb24-4be4-bb19-876e79cda2c8 (crucible)
 * 9 remaining out-of-date zones
@@ -8039,6 +7863,7 @@ to:   blueprint 2182613d-dc9f-41eb-9c6a-d33801849caa
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 7 -> 8):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -8160,10 +7985,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: crucible_pantry
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone expunged:
   * sled d81c6a84-79b8-4958-ae41-ea46c9b19763, zone 75b220ba-a0f4-4872-8202-dc7c87f062d0 (crucible_pantry)
 * 8 remaining out-of-date zones
@@ -8179,6 +8000,7 @@ to:   blueprint e8b088a8-7da0-480b-a2dc-75ffef068ece
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 8 -> 9):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -8307,10 +8129,6 @@ generated blueprint 810ea95a-4730-43dd-867e-1984aeb9d873 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Changes in progress (details unavailable)
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * discretionary zones placed:
   * crucible_pantry zone on sled d81c6a84-79b8-4958-ae41-ea46c9b19763 from source artifact: version 1.0.0
 * zone updates waiting on discretionary zones
@@ -8326,6 +8144,7 @@ to:   blueprint 810ea95a-4730-43dd-867e-1984aeb9d873
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 9 -> 10):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -8456,10 +8275,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: crucible
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone updated in-place:
   * sled d81c6a84-79b8-4958-ae41-ea46c9b19763, zone 7c252b64-c5af-4ec1-989e-9a03f3b0f111 (crucible)
 * 7 remaining out-of-date zones
@@ -8475,6 +8290,7 @@ to:   blueprint 67c074ef-c52e-4ff1-851a-598c04dc2c8d
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 10 -> 11):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -8597,10 +8413,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: internal_dns
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone expunged:
   * sled d81c6a84-79b8-4958-ae41-ea46c9b19763, zone ea5b4030-b52f-44b2-8d70-45f15f987d01 (internal_dns)
 * 6 remaining out-of-date zones
@@ -8616,6 +8428,7 @@ to:   blueprint 0a8d2f87-1d3e-4296-ba07-108940a7a57e
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 11 -> 12):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -8755,10 +8568,6 @@ generated blueprint d69e1109-06be-4469-8876-4292dc7885d7 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Changes in progress (details unavailable)
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * discretionary zones placed:
   * internal_dns zone on sled d81c6a84-79b8-4958-ae41-ea46c9b19763 from source artifact: version 1.0.0
 * zone updates waiting on discretionary zones
@@ -8774,6 +8583,7 @@ to:   blueprint d69e1109-06be-4469-8876-4292dc7885d7
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 12 -> 13):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -8915,10 +8725,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: internal_ntp
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone expunged:
   * sled d81c6a84-79b8-4958-ae41-ea46c9b19763, zone f10a4fb9-759f-4a65-b25e-5794ad2d07d8 (internal_ntp)
 * 5 remaining out-of-date zones
@@ -8934,6 +8740,7 @@ to:   blueprint 12f19448-6a10-4b4b-ae19-a8c94a566097
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 13 -> 14):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -9069,10 +8876,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: internal_ntp
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * waiting for NTP zones to appear in inventory on sleds: d81c6a84-79b8-4958-ae41-ea46c9b19763
 * sleds getting NTP zones and which have other services already, making them eligible for discretionary zones: d81c6a84-79b8-4958-ae41-ea46c9b19763
 * missing NTP zone on sled d81c6a84-79b8-4958-ae41-ea46c9b19763
@@ -9089,6 +8892,7 @@ to:   blueprint 4713f6c4-e8ba-4a28-87a0-df75ebf7b8b6
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 14 -> 15):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -9224,10 +9028,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: crucible
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone updated in-place:
   * sled d81c6a84-79b8-4958-ae41-ea46c9b19763, zone f55647d4-5500-4ad3-893a-df45bd50d622 (crucible)
 * 4 remaining out-of-date zones
@@ -9243,6 +9043,7 @@ to:   blueprint 6d830d26-547e-492b-adfe-c5c4ad9c3751
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 15 -> 16):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -9370,10 +9171,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: external_dns
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone expunged:
   * sled d81c6a84-79b8-4958-ae41-ea46c9b19763, zone f6ec9c67-946a-4da3-98d5-581f72ce8bf0 (external_dns)
 * 3 remaining out-of-date zones
@@ -9389,6 +9186,7 @@ to:   blueprint 8e0cc787-e068-4a45-97ed-21029cbe4ddf
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 16 -> 17):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -9533,10 +9331,6 @@ generated blueprint e31c9054-8549-4c68-acf9-a01f68d1fc9b based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Changes in progress (details unavailable)
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * discretionary zones placed:
   * external_dns zone on sled d81c6a84-79b8-4958-ae41-ea46c9b19763 from source artifact: version 1.0.0
 * zone updates waiting on discretionary zones
@@ -9552,6 +9346,7 @@ to:   blueprint e31c9054-8549-4c68-acf9-a01f68d1fc9b
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 17 -> 18):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -9700,10 +9495,6 @@ generated blueprint 3e332949-6785-4aff-ad86-6134f5ce6152 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Changes in progress (details unavailable)
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * discretionary zones placed:
   * nexus zone on sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c from source artifact: version 1.0.0
   * nexus zone on sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 from source artifact: version 1.0.0
@@ -9721,6 +9512,7 @@ to:   blueprint 3e332949-6785-4aff-ad86-6134f5ce6152
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 19 -> 20):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -9809,6 +9601,7 @@ to:   blueprint 3e332949-6785-4aff-ad86-6134f5ce6152
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 18 -> 19):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -9894,6 +9687,7 @@ to:   blueprint 3e332949-6785-4aff-ad86-6134f5ce6152
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 18 -> 19):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -10037,10 +9831,6 @@ generated blueprint 05685571-d61f-4754-a2b2-604ea8c45dff based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Changes in progress (details unavailable)
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 3 remaining out-of-date zones
 * 3 zones waiting to be expunged:
   * zone 0c71b3b2-6ceb-4e8f-b020-b08675e83038: nexus image out-of-date, but nexus_generation 1 is still active
@@ -10130,10 +9920,6 @@ generated blueprint 008e1541-3d9d-4a50-a877-eed4a3cf86ab based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Changes in progress (details unavailable)
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 3 remaining out-of-date zones
 * 3 zones waiting to be expunged:
   * zone 0c71b3b2-6ceb-4e8f-b020-b08675e83038: nexus image out-of-date, but nexus_generation 1 is still active
@@ -10192,10 +9978,6 @@ generated blueprint 8bf03c24-8f07-4e5f-902e-e5f23b50be91 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Changes in progress (details unavailable)
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * discretionary zones placed:
   * nexus zone on sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 from source artifact: version 0.0.1
 * zone updates waiting on discretionary zones
@@ -10210,6 +9992,7 @@ to:   blueprint 8bf03c24-8f07-4e5f-902e-e5f23b50be91
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 20 -> 21):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -10349,10 +10132,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: nexus
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone expunged:
   * sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c, zone 466a9f29-62bf-4e63-924a-b9efdb86afec (nexus)
 * 2 remaining out-of-date zones
@@ -10367,6 +10146,7 @@ to:   blueprint 661acfdf-5168-4e79-a3a6-9d0dceeda09e
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 20 -> 21):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -10457,6 +10237,7 @@ to:   blueprint 661acfdf-5168-4e79-a3a6-9d0dceeda09e
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 21):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -10586,10 +10367,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: nexus
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone expunged:
   * sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6, zone c8505a78-6776-4769-976d-45fa7b0702fe (nexus)
 * 1 remaining out-of-date zone
@@ -10604,6 +10381,7 @@ to:   blueprint b70d07ba-a48d-48ef-a653-85b4715e3c08
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 21 -> 22):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -10730,10 +10508,6 @@ blueprint source: planner with report:
 operator status: summary: Waiting for one or more control plane zones to start
 operator status: support details: Control plane service being started: nexus
 planning report:
-planner config:
-    disruption policy : terminate
-    sled update reboot policy: evacuate
-
 * 1 out-of-date zone expunged:
   * sled d81c6a84-79b8-4958-ae41-ea46c9b19763, zone 3eeb8d49-eb1a-43f8-bb64-c2338421c2c6 (nexus)
 * 0 remaining out-of-date zones
@@ -10748,6 +10522,7 @@ to:   blueprint 82039d86-8b67-4a8b-85b3-61889053daca
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 19 -> 20):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -10902,6 +10677,7 @@ to:   blueprint 4c3fd4bf-90aa-41d9-b4f6-e763ba054aac
 
   sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c (active, config generation 21):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -10991,6 +10767,7 @@ to:   blueprint 4c3fd4bf-90aa-41d9-b4f6-e763ba054aac
 
   sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 (active, config generation 22):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -11079,6 +10856,7 @@ to:   blueprint 4c3fd4bf-90aa-41d9-b4f6-e763ba054aac
 
   sled d81c6a84-79b8-4958-ae41-ea46c9b19763 (active, config generation 20):
     update disposition:   available (generation 3) (unchanged)
+    wicket SSH access::   unauthenticated (generation 1) (unchanged)
 
     measurements:
     --------------------------------------------------------------------------------
@@ -11198,6 +10976,7 @@ parent:    82039d86-8b67-4a8b-85b3-61889053daca
     config generation::   21
     subnet:::::::::::::   fd00:1122:3344:102::/64
     last allocated IP::   fd00:1122:3344:102::e
+    wicket SSH access::   unauthenticated (generation 1)
 
     host phase 2 contents:
     ------------------------------
@@ -11291,6 +11070,7 @@ parent:    82039d86-8b67-4a8b-85b3-61889053daca
     config generation::   22
     subnet:::::::::::::   fd00:1122:3344:101::/64
     last allocated IP::   fd00:1122:3344:101::e
+    wicket SSH access::   unauthenticated (generation 1)
 
     host phase 2 contents:
     ------------------------------
@@ -11383,6 +11163,7 @@ parent:    82039d86-8b67-4a8b-85b3-61889053daca
     config generation::   20
     subnet:::::::::::::   fd00:1122:3344:103::/64
     last allocated IP::   fd00:1122:3344:103::d
+    wicket SSH access::   unauthenticated (generation 1)
 
     host phase 2 contents:
     ------------------------------
