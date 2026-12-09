@@ -185,6 +185,22 @@ impl BackgroundTask for PhysicalDiskAdoption {
                 // adoption below so we fall through.
             }
 
+            // NOTE: the previous datastore call to enable disk adoption for new
+            // disks will filter out disks on racks that have `initialized` set
+            // to `false`, which is important so that this background task
+            // doesn't race with RSS and try to automatically add the same disks
+            // RSS is trying to add before it gets a chance to do it. HOWEVER...
+            // this next call does no such filtering. Currently this is fine,
+            // because the only other way to insert an adoption request is via
+            // the `physical_disk_enable_adoption` external Nexus API, and the
+            // external API isn't enabled until RSS handoff completes.
+            //
+            // If we ever add another way to make adoption requests that's
+            // doable for a rack with `initialized` set to `false` (including,
+            // potentially, if we change the way multirack adoption works so
+            // that there's a phase where the `rack` row is set to `false`
+            // before we finish work related to completing the rack adoption)
+            // then we may need to revisit this.
             self.physical_disk_adopt(opctx, collection_id, &mut status).await
         }
         .boxed()
