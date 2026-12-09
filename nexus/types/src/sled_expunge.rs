@@ -10,7 +10,10 @@ use crate::internal_api::background::MgsPowerOffSuccessKind;
 use crate::internal_api::background::SledExpungeMgsPowerOffFailure;
 use chrono::DateTime;
 use chrono::Utc;
+use gateway_types::ignition::SpIgnitionSystemType;
+use iddqd::IdOrdItem;
 use iddqd::IdOrdMap;
+use iddqd::id_upcast;
 use omicron_common::api::external::Error;
 use omicron_generation_kinds::SledExpungeRequestGeneration;
 use omicron_uuid_kinds::DbBaseboardUuid;
@@ -21,6 +24,8 @@ use serde::Deserialize;
 use serde::Serialize;
 use sled_hardware_types::BaseboardId;
 use std::fmt;
+use std::net::SocketAddrV6;
+use std::num::NonZeroUsize;
 use trust_quorum_types::membership::TRUST_QUORUM_MIN_MEMBERS;
 use trust_quorum_types::types::Epoch;
 
@@ -242,7 +247,7 @@ pub fn check_sled_expunge_serial_acknowledged(
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MgsPowerOffFailure {
     /// The baseboard could not be identified.
-    Unidentified { reason: CubbyUnidentified },
+    Unidentified { reason: CubbyUnidentifiedReason },
     /// A different baseboard was present in the cubby.
     OtherBaseboardPresent { found: BaseboardId },
     /// Sending the power-off request to Ignition failed.
@@ -275,14 +280,14 @@ impl fmt::Display for MgsPowerOffFailure {
 /// Why the baseboard in a sled cubby could not be identified.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum CubbyUnidentified {
+pub enum CubbyUnidentifiedReason {
     /// MGS indicated that it couldn't reach the SP.
     SpUnreachable { error: String },
     /// Some other failure occurred, such as MGS being unreachable.
     MgsRequestFailed { error: String },
 }
 
-impl fmt::Display for CubbyUnidentified {
+impl fmt::Display for CubbyUnidentifiedReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SpUnreachable { error } => {
@@ -293,6 +298,22 @@ impl fmt::Display for CubbyUnidentified {
             }
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SledExpungeMgsReadFailure {
+    pub mgs: SocketAddrV6,
+    pub reason: CubbyUnidentifiedReason,
+}
+
+impl IdOrdItem for SledExpungeMgsReadFailure {
+    type Key<'a> = SocketAddrV6;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.mgs
+    }
+
+    id_upcast!();
 }
 
 /// Why an Ignition request through MGS failed.
@@ -625,12 +646,12 @@ pub enum SledExpungePowerOff {
     /// was done. (Notably, this sled was _not_ Ignition powered off because in
     /// that case the SP would be unresponsive).
     AlreadyOff { cubby: SledExpungeRecordedCubby },
-    /// The sled either wasn't in its recorded cubby, or in any powered sled
-    /// cubby, so the expunge request proceeded without powering off any
-    /// cubbies.
+    /// The sled had no recorded cubby, and wasn't in any sled cubby where
+    /// Ignition indicated the sled was powered on, so the expunge request
+    /// proceeded without powering off any sleds.
     ///
-    /// Only Ignition powered-on cubbies can be checked, so the sled
-    /// may still be in an unpowered one.
+    /// Only sleds that are powered on by Ignition can be checked, so the sled
+    /// may still be in a cubby, powered off.
     NotFound { last_known_cubby: Option<SledExpungeRecordedCubby> },
 }
 
@@ -801,6 +822,142 @@ impl SledExpungeRequestTransition {
             Self::Abort { reason: _ } => SledExpungeRequestStateKind::Aborted,
             Self::InvariantViolation { reason: _ } => {
                 SledExpungeRequestStateKind::InvariantViolation
+            }
+        }
+    }
+}
+
+/// The baseboard that was read in a sled cubby.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SledCubbyBaseboard {
+    pub slot: u16,
+    pub baseboard_id: BaseboardId,
+    pub prior_failures: IdOrdMap<SledExpungeMgsReadFailure>,
+}
+
+impl IdOrdItem for SledCubbyBaseboard {
+    type Key<'a> = u16;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.slot
+    }
+
+    id_upcast!();
+}
+
+/// A non-empty set of sled cubbies for which the baseboard could not be
+/// identified.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(
+    try_from = "IdOrdMap<UnidentifiedCubby>",
+    into = "IdOrdMap<UnidentifiedCubby>"
+)]
+pub struct SledExpungeUnidentifiedCubbies(IdOrdMap<UnidentifiedCubby>);
+
+impl SledExpungeUnidentifiedCubbies {
+    pub fn new(
+        cubbies: IdOrdMap<UnidentifiedCubby>,
+    ) -> Result<Self, NoUnidentifiedCubbiesError> {
+        if cubbies.is_empty() {
+            Err(NoUnidentifiedCubbiesError)
+        } else {
+            Ok(Self(cubbies))
+        }
+    }
+
+    /// Returns the number of cubbies in the set.
+    pub fn len(&self) -> NonZeroUsize {
+        NonZeroUsize::new(self.0.len())
+            .expect("the set is non-empty by construction")
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &UnidentifiedCubby> {
+        self.0.iter()
+    }
+}
+
+impl TryFrom<IdOrdMap<UnidentifiedCubby>> for SledExpungeUnidentifiedCubbies {
+    type Error = NoUnidentifiedCubbiesError;
+
+    fn try_from(
+        cubbies: IdOrdMap<UnidentifiedCubby>,
+    ) -> Result<Self, Self::Error> {
+        Self::new(cubbies)
+    }
+}
+
+impl From<SledExpungeUnidentifiedCubbies> for IdOrdMap<UnidentifiedCubby> {
+    fn from(cubbies: SledExpungeUnidentifiedCubbies) -> Self {
+        cubbies.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a list of unidentified sled cubbies must not be empty")]
+pub struct NoUnidentifiedCubbiesError;
+
+/// A sled cubby for which the baseboard could not be identified.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct UnidentifiedCubby {
+    pub slot: u16,
+    /// The reason why the baseboard could not be identified.
+    pub reason: RackScanCubbyUnidentifiedReason,
+}
+
+impl IdOrdItem for UnidentifiedCubby {
+    type Key<'a> = u16;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.slot
+    }
+
+    id_upcast!();
+}
+
+/// Why the baseboard in a sled cubby could not be identified.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RackScanCubbyUnidentifiedReason {
+    /// `sp_get` on the cubby failed.
+    ReadFailed { failed_attempts: IdOrdMap<SledExpungeMgsReadFailure> },
+    /// During a rack-wide scan, the Ignition list for this cubby returned an
+    /// unexpected system type.
+    ///
+    /// This should not happen in practice -- if it does, something has gone
+    /// wrong within MGS where it's maybe not mapping Ignition targets to the
+    /// correct system types. In any case, the result from MGS cannot be
+    /// trusted.
+    UnexpectedSystemType { system_type: SpIgnitionSystemType },
+}
+
+impl fmt::Display for RackScanCubbyUnidentifiedReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReadFailed { failed_attempts } => {
+                let mut sep = "";
+                for attempt in failed_attempts {
+                    write!(f, "{sep}via {}: {}", attempt.mgs, attempt.reason)?;
+                    sep = "; ";
+                }
+                Ok(())
+            }
+            Self::UnexpectedSystemType { system_type } => {
+                f.write_str("ignition reports ")?;
+                // Types for which `SpIgnitionSystemType::is_sled` is true
+                // aren't reachable here, but we don't want to introduce even
+                // more types given the multitude we already have.
+                match system_type {
+                    SpIgnitionSystemType::Gimlet => f.write_str("a gimlet")?,
+                    SpIgnitionSystemType::Cosmo => f.write_str("a cosmo")?,
+                    SpIgnitionSystemType::Sidecar => {
+                        f.write_str("a sidecar")?
+                    }
+                    SpIgnitionSystemType::Psc => f.write_str("a PSC")?,
+                    SpIgnitionSystemType::Unknown { id } => {
+                        write!(f, "a system of unknown type (id {id})")?
+                    }
+                }
+                f.write_str(" in this sled cubby")
             }
         }
     }
@@ -1025,5 +1182,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    // --- Unidentified cubbies ---
+
+    #[test]
+    fn test_sled_expunge_unidentified_cubbies_non_empty() {
+        assert_eq!(
+            SledExpungeUnidentifiedCubbies::new(IdOrdMap::new()),
+            Err(NoUnidentifiedCubbiesError),
+        );
+        let error = serde_json::from_str::<SledExpungeUnidentifiedCubbies>(
+            "[]",
+        )
+        .expect_err(
+            "an empty list of unidentified cubbies does not deserialize",
+        );
+        assert_eq!(
+            error.to_string(),
+            "a list of unidentified sled cubbies must not be empty",
+        );
     }
 }

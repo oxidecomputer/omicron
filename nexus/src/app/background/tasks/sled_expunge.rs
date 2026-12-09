@@ -26,12 +26,16 @@ use nexus_networking::UnknownGateway;
 use nexus_sled_expunge::InvariantViolationReason;
 use nexus_sled_expunge::NeedsAttention;
 use nexus_sled_expunge::PowerOffAttemptDecision;
+use nexus_sled_expunge::RackCheckDecision;
+use nexus_sled_expunge::RackCubbyScan;
+use nexus_sled_expunge::SledExpungeScanPresence;
 use nexus_sled_expunge::TqDecision;
 use nexus_types::internal_api::background::SledExpungeCubbyProvenance;
 use nexus_types::internal_api::background::SledExpungeMgsDiscovery;
 use nexus_types::internal_api::background::SledExpungeMgsFailure;
 use nexus_types::internal_api::background::SledExpungePowerCheck;
 use nexus_types::internal_api::background::SledExpungePowerOffWait;
+use nexus_types::internal_api::background::SledExpungeRackCheckReason;
 use nexus_types::internal_api::background::SledExpungeRequestActivity;
 use nexus_types::internal_api::background::SledExpungeRequestStatus;
 use nexus_types::internal_api::background::SledExpungeStatus;
@@ -60,9 +64,16 @@ const MAX_CONCURRENT_REQUESTS: usize = 16;
 
 /// Timeout for the power-off pass of a single request.
 ///
-/// This is set above the worst case of about 60 seconds, in which each of the
-/// two MGSes takes the full 15s client timeout for each of its passes (`sp_get`
-/// and the ignition power-off).
+/// This is set above the worst case of about 90 seconds. (The MGS client
+/// timeout is 15s.)
+///
+/// * If we do a rack-wide check, it can take up to 90 seconds:
+///   * 15s x 2 MGSes for the ignition list.
+///   * 15s x 2 MGSes for `sp_get`s, which run in parallel across cubbies.
+///   * 15s x 2 MGSes for Ignition power off.
+/// * If we don't do a rack-wide check, it can take up to 60 seconds:
+///   * 15s x 2 MGSes for `sp_get`.
+///   * 15s x 2 MGSes for Ignition power off.
 ///
 /// If a request hits this timeout, the next activation will pick it up from
 /// whatever state it reached.
@@ -508,7 +519,8 @@ impl SledExpunge {
     /// Powers off a request's sled through `rack_mgs`.
     ///
     /// This re-reads the request first, and stops if another Nexus has moved
-    /// the request out of `powering_off`.
+    /// the request out of `powering_off`. If the cubby isn't known, this runs a
+    /// rack-wide check to find the baseboard.
     async fn power_off(
         &self,
         opctx: &OpContext,
@@ -547,49 +559,187 @@ impl SledExpunge {
         let target = &current.baseboard_id;
 
         // Without a recorded cubby, we don't know which slot to send the
-        // power-off to, so we have to wait.
+        // power-off to, so we have to do a rack-wide check to find the
+        // baseboard.
+        //
+        // If `power_off_via_rack_check` finds the sled during the rack-wide
+        // check, it powers the sled off itself, using the identity and power
+        // state that the scan just read. This avoids having to read the SP a
+        // second time.
         let Some(cubby) = current.state.recorded_cubby() else {
             return self
-                .record_power_off_wait(
+                .power_off_via_rack_check(
                     opctx,
                     log,
                     &current,
-                    SledExpungePowerOffWait::AbsentAtCreation,
+                    rack_mgs,
+                    SledExpungeRackCheckReason::AbsentAtCreation,
                     progress,
                 )
                 .await;
         };
-        let slot = cubby.slot;
-        let source = cubby.source;
         progress.operation = SledExpungeTaskOperation::SendingPowerOff;
-        let outcome = rack_mgs.power_off_sled_at_slot(log, target, slot).await;
-        let decision =
-            PowerOffAttemptDecision::for_outcome(slot, source, outcome);
+        let outcome =
+            rack_mgs.power_off_sled_at_slot(log, target, cubby.slot).await;
+        // TODO: If a power-off successfully occurs but the advance to
+        // `expunging` is lost (another Nexus's `last_error` write wins the
+        // compare-and-swap, or this Nexus crashes first), every later
+        // activation finds the sled's SP unreachable, so the request gets
+        // stuck here. In upcoming work we'll do a rack-wide check to settle
+        // such a request.
+        let decision = PowerOffAttemptDecision::for_outcome(
+            cubby,
+            SledExpungeCubbyProvenance::Recorded { source: cubby.source },
+            outcome,
+        );
+        self.apply_power_off_attempt(opctx, log, &current, decision, progress)
+            .await
+    }
+
+    /// Runs the rack-wide check to locate a baseboard, then powers off the
+    /// baseboard if necessary.
+    ///
+    /// This is called if the cubby for a baseboard isn't currently known.
+    async fn power_off_via_rack_check(
+        &self,
+        opctx: &OpContext,
+        log: &Logger,
+        current: &SledExpungeRequest,
+        rack_mgs: &RackMgs,
+        check_reason: SledExpungeRackCheckReason,
+        progress: &mut RequestProgress,
+    ) -> PoweringOffOutcome {
+        let target = &current.baseboard_id;
+        progress.operation = SledExpungeTaskOperation::CheckingRack;
+        let presence = match rack_mgs.get_or_scan_cubbies(&opctx.log).await {
+            RackCubbyScan::Completed { mgs, prior_failures, identities } => {
+                // We successfully obtained an Ignition list. Use it to
+                // determine where the sled is located.
+                SledExpungeScanPresence::for_scan(
+                    target,
+                    *mgs,
+                    prior_failures,
+                    identities,
+                )
+            }
+            RackCubbyScan::IgnitionUnavailable { failed_attempts } => {
+                // We were unable to obtain an Ignition list. We've got to wait
+                // until we have one.
+                return self
+                    .record_power_off_wait(
+                        opctx,
+                        log,
+                        current,
+                        SledExpungePowerOffWait::IgnitionUnavailable {
+                            check_reason,
+                            failed_attempts: failed_attempts.clone(),
+                        },
+                        progress,
+                    )
+                    .await;
+            }
+        };
+        let decision = RackCheckDecision::for_check(check_reason, presence);
         match decision {
-            PowerOffAttemptDecision::Advance(success) => {
+            RackCheckDecision::Advance { check_reason, absence } => {
+                // We've determined that the sled isn't running. The request can
+                // move on to `expunging`.
+                info!(
+                    log,
+                    "sled not found powered on in any sled cubby, advancing \
+                     the request to expunging";
+                    "mgs_addr" => %absence.mgs,
+                );
+                progress.power_check = Some(SledExpungePowerCheck::Absent {
+                    check_reason,
+                    absence,
+                });
+                let power_off =
+                    SledExpungePowerOff::NotFound { last_known_cubby: None };
+                return self
+                    .advance_to_expunging(
+                        opctx, log, current, power_off, progress,
+                    )
+                    .await;
+            }
+            RackCheckDecision::Wait(wait) => {
+                // At least one cubby couldn't be identified, so the sled may
+                // still be running there. We've got to wait until we have
+                // positive identification.
+                return self
+                    .record_power_off_wait(opctx, log, current, wait, progress)
+                    .await;
+            }
+            RackCheckDecision::RecordCubbyAndPowerOff {
+                cubby,
+                provenance,
+                power,
+            } => {
+                // We found the sled in another cubby, so record it and power
+                // the sled off (if it isn't in A2).
+                info!(
+                    log,
+                    "rack-wide check found the sled in a sled cubby, \
+                     recording that cubby";
+                    "slot" => cubby.slot,
+                    "provenance" => ?provenance,
+                );
+                progress.operation = SledExpungeTaskOperation::RecordingSpSlot;
+                let result = self
+                    .datastore
+                    .sled_expunge_request_record_sp_slot(opctx, current, cubby)
+                    .await;
+                let recorded = match WriteOutcome::new(log, progress, result) {
+                    WriteOutcome::Updated(recorded) => recorded,
+                    WriteOutcome::Stopped(activity) => {
+                        return PoweringOffOutcome::Stopped(activity);
+                    }
+                };
+
+                progress.operation = SledExpungeTaskOperation::SendingPowerOff;
+                let outcome =
+                    rack_mgs.power_off_found_sled(log, cubby.slot, power).await;
+                let decision = PowerOffAttemptDecision::for_outcome(
+                    cubby, provenance, outcome,
+                );
+                self.apply_power_off_attempt(
+                    opctx, log, &recorded, decision, progress,
+                )
+                .await
+            }
+        }
+    }
+
+    /// Applies `decision`, made after a power-off attempt.
+    async fn apply_power_off_attempt(
+        &self,
+        opctx: &OpContext,
+        log: &Logger,
+        request: &SledExpungeRequest,
+        decision: PowerOffAttemptDecision,
+        progress: &mut RequestProgress,
+    ) -> PoweringOffOutcome {
+        match decision {
+            PowerOffAttemptDecision::Advance { cubby, provenance, success } => {
+                // The sled is powered down, so the request moves on to
+                // `expunging`.
                 let power_off =
                     SledExpungePowerOff::for_success(success.kind, cubby);
                 progress.power_check =
                     Some(SledExpungePowerCheck::PoweredDown {
-                        slot,
-                        provenance: SledExpungeCubbyProvenance::Recorded {
-                            source,
-                        },
+                        slot: cubby.slot,
+                        provenance,
                         success,
                     });
                 self.advance_to_expunging(
-                    opctx, log, &current, power_off, progress,
+                    opctx, log, request, power_off, progress,
                 )
                 .await
             }
             PowerOffAttemptDecision::Wait(wait) => {
-                // TODO: If a power-off successfully occurs but the advance to
-                // `expunging` is lost (another Nexus's `last_error` write wins
-                // the compare-and-swap, or this Nexus crashes first), every
-                // later activation finds the sled's SP unreachable, so the
-                // request gets stuck here. In upcoming work we'll do a
-                // rack-wide check to settle such a request.
-                self.record_power_off_wait(opctx, log, &current, wait, progress)
+                // We were unable to power the sled down. We've got to wait
+                // until the next activation.
+                self.record_power_off_wait(opctx, log, request, wait, progress)
                     .await
             }
         }
@@ -642,7 +792,8 @@ impl SledExpunge {
         };
         info!(
             log,
-            "sled powered off, expunging it in this activation's expunge pass";
+            "power-off step finished, expunging the sled in this \
+             activation's expunge pass";
             "power_off_outcome" => power_off.label(),
         );
         PoweringOffOutcome::AdvancedToExpunging(expunging)
@@ -1133,18 +1284,27 @@ mod tests {
     use nexus_networking::GatewayClient;
     use nexus_networking::RackGateways;
     use nexus_sled_expunge::REMOVAL_PREPARING_ATTENTION_THRESHOLD;
+    use nexus_sled_expunge::SledCubbyIdentity;
+    use nexus_sled_expunge::SledCubbyIdentityEntry;
+    use nexus_sled_expunge::SledPowerReading;
     use nexus_types::external_api::sled::SledPolicy;
     use nexus_types::internal_api::background::MgsPowerOffSuccess;
     use nexus_types::internal_api::background::MgsPowerOffSuccessKind;
     use nexus_types::internal_api::background::SledExpungeMgsPowerOffFailure;
-    use nexus_types::sled_expunge::CubbyUnidentified;
+    use nexus_types::internal_api::background::SledExpungeRackAbsence;
+    use nexus_types::sled_expunge::CubbyUnidentifiedReason;
     use nexus_types::sled_expunge::IgnitionCommandFailure;
     use nexus_types::sled_expunge::MgsPowerOffFailure;
     use nexus_types::sled_expunge::PowerOffAtSlotOutcome;
+    use nexus_types::sled_expunge::RackScanCubbyUnidentifiedReason;
+    use nexus_types::sled_expunge::SledCubbyBaseboard;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
+    use nexus_types::sled_expunge::SledExpungeMgsReadFailure;
     use nexus_types::sled_expunge::SledExpungePowerOffProgress;
     use nexus_types::sled_expunge::SledExpungeRecordedCubby;
     use nexus_types::sled_expunge::SledExpungeSpSlotSource;
+    use nexus_types::sled_expunge::SledExpungeUnidentifiedCubbies;
+    use nexus_types::sled_expunge::UnidentifiedCubby;
     use nexus_types::trust_quorum::SledTqRemovalStatus;
     use omicron_common::api::external::LookupType;
     use omicron_generation_kinds::SledExpungeRequestGeneration;
@@ -1353,6 +1513,150 @@ mod tests {
                 ..last_read.clone()
             },
         );
+    }
+
+    async fn ignition_power(mgs: &GatewayClient, slot: u16) -> bool {
+        let ignition =
+            mgs.ignition_list().await.expect("listed ignition state");
+        let info = ignition
+            .get(&SpIdentifier { typ: SpType::Sled, slot })
+            .expect("ignition reports the sled cubby");
+        match info.details {
+            SpIgnition::Present { power, .. } => power,
+            SpIgnition::Absent => {
+                panic!("ignition reports cubby {slot} present")
+            }
+        }
+    }
+
+    const NORMALIZED_ERROR: &str = "<normalized>";
+
+    fn normalize_status_errors(status: &mut SledExpungeStatus) {
+        match status {
+            SledExpungeStatus::ListError { error: _ } => {}
+            SledExpungeStatus::Listed { requests, mgs_discovery: _ } => {
+                for mut request in requests.iter_mut() {
+                    match &mut request.power_check {
+                        None => {}
+                        Some(SledExpungePowerCheck::Absent {
+                            check_reason: _,
+                            absence,
+                        }) => {
+                            normalize_mgs_errors(&mut absence.prior_failures);
+                            for mut baseboard in
+                                absence.other_baseboards.iter_mut()
+                            {
+                                normalize_read_errors(
+                                    &mut baseboard.prior_failures,
+                                );
+                            }
+                        }
+                        Some(SledExpungePowerCheck::PoweredDown {
+                            slot: _,
+                            provenance,
+                            success,
+                        }) => {
+                            normalize_provenance_errors(provenance);
+                            normalize_attempt_errors(
+                                &mut success.prior_failures,
+                            );
+                        }
+                        Some(SledExpungePowerCheck::Waiting { wait }) => {
+                            normalize_wait_errors(wait)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn normalize_wait_errors(wait: &mut SledExpungePowerOffWait) {
+        match wait {
+            SledExpungePowerOffWait::NoMgs => {}
+            SledExpungePowerOffWait::NotPoweredOff {
+                slot: _,
+                provenance,
+                failed_attempts,
+            } => {
+                normalize_provenance_errors(provenance);
+                normalize_attempt_errors(failed_attempts);
+            }
+            SledExpungePowerOffWait::IgnitionUnavailable {
+                check_reason: _,
+                failed_attempts,
+            } => normalize_mgs_errors(failed_attempts),
+            SledExpungePowerOffWait::CubbiesUnidentified {
+                check_reason: _,
+                cubbies,
+            } => {
+                let mut normalized = IdOrdMap::from(cubbies.clone());
+                for mut cubby in normalized.iter_mut() {
+                    match &mut cubby.reason {
+                        RackScanCubbyUnidentifiedReason::ReadFailed {
+                            failed_attempts,
+                        } => normalize_read_errors(failed_attempts),
+                        RackScanCubbyUnidentifiedReason::UnexpectedSystemType {
+                            ..
+                        } => {}
+                    }
+                }
+                *cubbies = SledExpungeUnidentifiedCubbies::new(normalized)
+                    .expect("normalizing error texts keeps every cubby");
+            }
+        }
+    }
+
+    fn normalize_mgs_errors(failures: &mut IdOrdMap<SledExpungeMgsFailure>) {
+        for mut failure in failures.iter_mut() {
+            failure.error = NORMALIZED_ERROR.to_owned();
+        }
+    }
+
+    fn normalize_provenance_errors(
+        provenance: &mut SledExpungeCubbyProvenance,
+    ) {
+        match provenance {
+            SledExpungeCubbyProvenance::Recorded { source: _ } => {}
+            SledExpungeCubbyProvenance::FoundAfterAbsent {
+                scan_read_failures,
+            } => normalize_read_errors(scan_read_failures),
+        }
+    }
+
+    fn normalize_read_errors(
+        failures: &mut IdOrdMap<SledExpungeMgsReadFailure>,
+    ) {
+        for mut failure in failures.iter_mut() {
+            match &mut failure.reason {
+                CubbyUnidentifiedReason::MgsRequestFailed { error }
+                | CubbyUnidentifiedReason::SpUnreachable { error } => {
+                    *error = NORMALIZED_ERROR.to_owned()
+                }
+            }
+        }
+    }
+
+    fn normalize_attempt_errors(
+        failed_attempts: &mut IdOrdMap<SledExpungeMgsPowerOffFailure>,
+    ) {
+        for mut attempt in failed_attempts.iter_mut() {
+            match &mut attempt.failure {
+                MgsPowerOffFailure::Unidentified {
+                    reason:
+                        CubbyUnidentifiedReason::MgsRequestFailed { error }
+                        | CubbyUnidentifiedReason::SpUnreachable { error },
+                } => *error = NORMALIZED_ERROR.to_owned(),
+                MgsPowerOffFailure::IgnitionPowerOffFailed { reason } => {
+                    match reason {
+                        IgnitionCommandFailure::MgsRequestFailed { error }
+                        | IgnitionCommandFailure::SwitchSpRequestFailed {
+                            error,
+                        } => *error = NORMALIZED_ERROR.to_owned(),
+                    }
+                }
+                MgsPowerOffFailure::OtherBaseboardPresent { .. } => {}
+            }
+        }
     }
 
     // --- Trust quorum step ---
@@ -1568,7 +1872,7 @@ mod tests {
             2,
         )
         .await;
-        let both = vec![
+        let both_mgs = vec![
             GatewayClient::from_addr(log, sim.mgs0.address()),
             GatewayClient::from_addr(log, sim.mgs1.address()),
         ];
@@ -1577,8 +1881,8 @@ mod tests {
         // since there's a unified sp-sim view across both MGSes. But for the
         // assertions in the test it does, since the sled expunge task tries
         // the MGSes in the order they're listed.
-        let first = both[0].clone();
-        first
+        let first_mgs = both_mgs[0].clone();
+        first_mgs
             .client
             .sp_power_state_set(&SpType::Sled, 0, PowerState::A2)
             .await
@@ -1586,7 +1890,7 @@ mod tests {
 
         let already_off = TestRack::at_sim_gimlet(&db, 0).await;
         let already_off_request = already_off.insert_powering_off(&db).await;
-        let mgs = already_off.mgs_discovery(both.clone());
+        let mgs = already_off.mgs_discovery(both_mgs.clone());
         assert_eq!(
             task.run_passes(
                 db.opctx(),
@@ -1606,7 +1910,7 @@ mod tests {
                                 ),
                             },
                             success: MgsPowerOffSuccess {
-                                mgs: first.addr,
+                                mgs: first_mgs.addr,
                                 kind: MgsPowerOffSuccessKind::AlreadyOff,
                                 prior_failures: IdOrdMap::new(),
                             },
@@ -1642,7 +1946,7 @@ mod tests {
 
         let powered_off = TestRack::at_sim_gimlet(&db, 1).await;
         let powered_off_request = powered_off.insert_powering_off(&db).await;
-        let mgs = powered_off.mgs_discovery(both);
+        let mgs = powered_off.mgs_discovery(both_mgs);
         assert_eq!(
             task.run_passes(
                 db.opctx(),
@@ -1662,7 +1966,7 @@ mod tests {
                                 ),
                             },
                             success: MgsPowerOffSuccess {
-                                mgs: first.addr,
+                                mgs: first_mgs.addr,
                                 kind: MgsPowerOffSuccessKind::PoweredOff,
                                 prior_failures: IdOrdMap::new(),
                             },
@@ -1697,11 +2001,11 @@ mod tests {
         );
 
         assert!(
-            ignition_power(&first, 0).await,
+            ignition_power(&first_mgs, 0).await,
             "the task leaves the sled in cubby 0 powered on",
         );
         assert!(
-            !ignition_power(&first, 1).await,
+            !ignition_power(&first_mgs, 1).await,
             "the task powers off the sled in cubby 1 through ignition",
         );
 
@@ -1710,46 +2014,181 @@ mod tests {
         logctx.cleanup_successful();
     }
 
-    /// Test that a request with no recorded cubby stays in `powering_off` with
-    /// the `AbsentAtCreation` `last_error`, without reaching any MGS.
-    ///
-    /// (In upcoming work we're going to introduce a rack-wide power check in
-    /// this scenario. That check will let such a request move forward and
-    /// replace this test.)
+    /// Test that for a request with no recorded cubby, the sled expunge
+    /// background task performs a rack-wide power check.
     #[tokio::test]
-    async fn test_sled_expunge_no_recorded_cubby_waits() {
+    async fn test_sled_expunge_absent_at_creation() {
         let logctx =
-            dev::test_setup_log("test_sled_expunge_no_recorded_cubby_waits");
+            dev::test_setup_log("test_sled_expunge_absent_at_creation");
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let task = sled_expunge_task_without_mgs(&db);
         let log = &logctx.log;
+        let sim = TwoSwitchSimRack::start(
+            "test_sled_expunge_absent_at_creation",
+            log,
+            3,
+        )
+        .await;
+
+        // This represents both MGSes in discovery (and therefore search) order.
+        let both_mgs = vec![
+            GatewayClient::from_addr(log, sim.mgs0.address()),
+            GatewayClient::from_addr(log, sim.mgs1.address()),
+        ];
+        // The ignition list and a successful power-off both come from the first
+        // MGS.
+        let first_mgs = both_mgs[0].clone();
+
         let refusing = RetargetableTcpProxy::bind(ProxyTarget::Refuse, log)
             .await
             .expect("bound a refusing TCP proxy");
         let down = GatewayClient::from_addr(log, refusing.local_addr());
-        let rack = TestRack::new(&db).await;
-        let request = rack.insert_powering_off(&db).await;
-        let last_error =
-            NeedsAttention::PowerOff(SledExpungePowerOffWait::AbsentAtCreation)
-                .to_string();
+        let gimlet0 = sim_gimlet_baseboard_id(0);
+        let gimlet2 = sim_gimlet_baseboard_id(2);
 
-        let mgs = rack.mgs_discovery(vec![down]);
+        let reappeared = TestRack {
+            target_cubby: None,
+            ..TestRack::at_sim_gimlet(&db, 1).await
+        };
+        let reappeared_request = reappeared.insert_powering_off(&db).await;
+        let mgs = reappeared.mgs_discovery(both_mgs.clone());
         assert_eq!(
             task.run_passes(
                 db.opctx(),
                 async |_| mgs,
-                vec![request.clone()],
+                vec![reappeared_request.clone()],
                 now_db_precision(),
             )
             .await,
             SledExpungeStatus::Listed {
                 requests: id_ord_map! {
                     SledExpungeRequestStatus {
-                        power_check: Some(SledExpungePowerCheck::Waiting {
-                            wait: SledExpungePowerOffWait::AbsentAtCreation,
+                        power_check: Some(SledExpungePowerCheck::PoweredDown {
+                            slot: 1,
+                            provenance:
+                                SledExpungeCubbyProvenance::FoundAfterAbsent {
+                                    scan_read_failures: IdOrdMap::new(),
+                                },
+                            success: MgsPowerOffSuccess {
+                                mgs: first_mgs.addr,
+                                kind: MgsPowerOffSuccessKind::PoweredOff,
+                                prior_failures: IdOrdMap::new(),
+                            },
                         }),
                         ..SledExpungeRequestStatus::new(
-                            &request,
+                            &reappeared_request,
+                            SledExpungeRequestActivity::Completed,
+                        )
+                    },
+                },
+                mgs_discovery: SledExpungeMgsDiscovery::Discovered {
+                    rack_id_unknown: IdOrdMap::new(),
+                },
+            },
+        );
+        assert_eq!(
+            db.datastore()
+                .sled_expunge_request_get(db.opctx(), reappeared_request.id)
+                .await
+                .expect("read the sled expunge request")
+                .state,
+            SledExpungeRequestState::Done {
+                power_off: SledExpungePowerOff::PoweredOff {
+                    cubby: SledExpungeRecordedCubby {
+                        slot: 1,
+                        source: SledExpungeSpSlotSource::FoundAfterAbsent,
+                    },
+                },
+            },
+        );
+
+        // The sled in cubby 1 was powered off above, so only cubbies 0 and 2
+        // are identified from here on. We make it so that gimlet 2 doesn't
+        // answer, so the rack-wide check can't confirm the sled we're
+        // concerned about isn't in cubby 2.
+        sim.simrack.gimlets[2]
+            .set_responsiveness(Responsiveness::Unresponsive)
+            .await;
+        let absent = TestRack::new(&db).await;
+        let absent_request = absent.insert_powering_off(&db).await;
+        let no_ignition = TestRack::new(&db).await;
+        let no_ignition_request = no_ignition.insert_powering_off(&db).await;
+        let unidentified = SledExpungePowerOffWait::CubbiesUnidentified {
+            check_reason: SledExpungeRackCheckReason::AbsentAtCreation,
+            cubbies: SledExpungeUnidentifiedCubbies::new(id_ord_map! {
+                UnidentifiedCubby {
+                    slot: 2,
+                    reason: RackScanCubbyUnidentifiedReason::ReadFailed {
+                        failed_attempts: id_ord_map! {
+                            SledExpungeMgsReadFailure {
+                                mgs: first_mgs.addr,
+                                reason: CubbyUnidentifiedReason::SpUnreachable {
+                                    error: NORMALIZED_ERROR.to_owned(),
+                                },
+                            },
+                            SledExpungeMgsReadFailure {
+                                mgs: both_mgs[1].addr,
+                                reason: CubbyUnidentifiedReason::SpUnreachable {
+                                    error: NORMALIZED_ERROR.to_owned(),
+                                },
+                            },
+                        },
+                    },
+                },
+            })
+            .expect("passed in a non-empty set"),
+        };
+        let ignition_unavailable =
+            SledExpungePowerOffWait::IgnitionUnavailable {
+                check_reason: SledExpungeRackCheckReason::AbsentAtCreation,
+                failed_attempts: id_ord_map! {
+                    SledExpungeMgsFailure {
+                        mgs: down.addr,
+                        error: NORMALIZED_ERROR.to_owned(),
+                    },
+                },
+            };
+        let mgs = MgsDiscovery::Discovered {
+            racks: id_ord_map! {
+                RackMgs::new(RackGateways {
+                    rack_id: absent.rack_id,
+                    gateways: both_mgs.clone(),
+                }),
+                RackMgs::new(RackGateways {
+                    rack_id: no_ignition.rack_id,
+                    gateways: vec![down],
+                }),
+            },
+            rack_id_unknown: IdOrdMap::new(),
+        };
+        let mut status = task
+            .run_passes(
+                db.opctx(),
+                async |_| mgs,
+                vec![absent_request.clone(), no_ignition_request.clone()],
+                now_db_precision(),
+            )
+            .await;
+        normalize_status_errors(&mut status);
+        assert_eq!(
+            status,
+            SledExpungeStatus::Listed {
+                requests: id_ord_map! {
+                    SledExpungeRequestStatus {
+                        power_check: Some(SledExpungePowerCheck::Waiting {
+                            wait: unidentified.clone(),
+                        }),
+                        ..SledExpungeRequestStatus::new(
+                            &absent_request,
+                            SledExpungeRequestActivity::PowerOffWaiting,
+                        )
+                    },
+                    SledExpungeRequestStatus {
+                        power_check: Some(SledExpungePowerCheck::Waiting {
+                            wait: ignition_unavailable,
+                        }),
+                        ..SledExpungeRequestStatus::new(
+                            &no_ignition_request,
                             SledExpungeRequestActivity::PowerOffWaiting,
                         )
                     },
@@ -1761,7 +2200,7 @@ mod tests {
         );
         let waiting = db
             .datastore()
-            .sled_expunge_request_get(db.opctx(), request.id)
+            .sled_expunge_request_get(db.opctx(), absent_request.id)
             .await
             .expect("read the sled expunge request");
         assert_eq!(
@@ -1769,15 +2208,78 @@ mod tests {
             SledExpungeRequest {
                 state: SledExpungeRequestState::PoweringOff {
                     cubby: None,
-                    last_error: Some(last_error),
+                    last_error: Some(
+                        NeedsAttention::PowerOff(unidentified).to_string()
+                    ),
                 },
                 time_modified: waiting.time_modified,
-                generation: request.generation.next(),
-                ..request.clone()
+                generation: absent_request.generation.next(),
+                ..absent_request.clone()
+            },
+        );
+
+        // Restore gimlet 2 back to response.
+        sim.simrack.gimlets[2]
+            .set_responsiveness(Responsiveness::Responsive)
+            .await;
+        let mgs = absent.mgs_discovery(both_mgs);
+        assert_eq!(
+            task.run_passes(
+                db.opctx(),
+                async |_| mgs,
+                vec![waiting.clone()],
+                now_db_precision(),
+            )
+            .await,
+            SledExpungeStatus::Listed {
+                requests: id_ord_map! {
+                    SledExpungeRequestStatus {
+                        power_check: Some(SledExpungePowerCheck::Absent {
+                            check_reason:
+                                SledExpungeRackCheckReason::AbsentAtCreation,
+                            absence: SledExpungeRackAbsence {
+                                mgs: first_mgs.addr,
+                                prior_failures: IdOrdMap::new(),
+                                other_baseboards: id_ord_map! {
+                                    SledCubbyBaseboard {
+                                        slot: 0,
+                                        baseboard_id: gimlet0,
+                                        prior_failures: IdOrdMap::new(),
+                                    },
+                                    SledCubbyBaseboard {
+                                        slot: 2,
+                                        baseboard_id: gimlet2,
+                                        prior_failures: IdOrdMap::new(),
+                                    },
+                                },
+                            },
+                        }),
+                        ..SledExpungeRequestStatus::new(
+                            &waiting,
+                            SledExpungeRequestActivity::Completed,
+                        )
+                    },
+                },
+                mgs_discovery: SledExpungeMgsDiscovery::Discovered {
+                    rack_id_unknown: IdOrdMap::new(),
+                },
+            },
+        );
+        assert_eq!(
+            db.datastore()
+                .sled_expunge_request_get(db.opctx(), absent_request.id)
+                .await
+                .expect("read the sled expunge request")
+                .state,
+            SledExpungeRequestState::Done {
+                power_off: SledExpungePowerOff::NotFound {
+                    last_known_cubby: None,
+                },
             },
         );
 
         refusing.shutdown().await;
+        sim.teardown().await.expect("simulated rack was torn down cleanly");
         db.terminate().await;
         logctx.cleanup_successful();
     }
@@ -1852,22 +2354,6 @@ mod tests {
 
     // --- Powering off at a slot ---
 
-    async fn ignition_power(mgs: &GatewayClient, slot: u16) -> bool {
-        let ignition =
-            mgs.ignition_list().await.expect("listed ignition state");
-        let info = ignition
-            .get(&SpIdentifier { typ: SpType::Sled, slot })
-            .expect("ignition reports the sled cubby");
-        match info.details {
-            SpIgnition::Present { power, .. } => power,
-            SpIgnition::Absent => {
-                panic!("ignition reports cubby {slot} present")
-            }
-        }
-    }
-
-    const NORMALIZED_ERROR: &str = "<normalized>";
-
     /// Replaces the error text in each failed attempt with
     /// `NORMALIZED_ERROR`.
     ///
@@ -1884,24 +2370,7 @@ mod tests {
                 failed_attempts
             }
         };
-        for mut attempt in attempts.iter_mut() {
-            match &mut attempt.failure {
-                MgsPowerOffFailure::Unidentified {
-                    reason:
-                        CubbyUnidentified::MgsRequestFailed { error }
-                        | CubbyUnidentified::SpUnreachable { error },
-                } => *error = NORMALIZED_ERROR.to_owned(),
-                MgsPowerOffFailure::IgnitionPowerOffFailed { reason } => {
-                    match reason {
-                        IgnitionCommandFailure::MgsRequestFailed { error }
-                        | IgnitionCommandFailure::SwitchSpRequestFailed {
-                            error,
-                        } => *error = NORMALIZED_ERROR.to_owned(),
-                    }
-                }
-                MgsPowerOffFailure::OtherBaseboardPresent { .. } => {}
-            }
-        }
+        normalize_attempt_errors(attempts);
     }
 
     /// Test the scenarios where:
@@ -1989,7 +2458,7 @@ mod tests {
                     SledExpungeMgsPowerOffFailure {
                         mgs: down.addr,
                         failure: MgsPowerOffFailure::Unidentified {
-                            reason: CubbyUnidentified::MgsRequestFailed {
+                            reason: CubbyUnidentifiedReason::MgsRequestFailed {
                                 error: NORMALIZED_ERROR.to_owned(),
                             },
                         },
@@ -1997,7 +2466,7 @@ mod tests {
                     SledExpungeMgsPowerOffFailure {
                         mgs: up0.addr,
                         failure: MgsPowerOffFailure::Unidentified {
-                            reason: CubbyUnidentified::SpUnreachable {
+                            reason: CubbyUnidentifiedReason::SpUnreachable {
                                 error: NORMALIZED_ERROR.to_owned(),
                             },
                         },
@@ -2005,7 +2474,7 @@ mod tests {
                     SledExpungeMgsPowerOffFailure {
                         mgs: up1.addr,
                         failure: MgsPowerOffFailure::Unidentified {
-                            reason: CubbyUnidentified::SpUnreachable {
+                            reason: CubbyUnidentifiedReason::SpUnreachable {
                                 error: NORMALIZED_ERROR.to_owned(),
                             },
                         },
@@ -2050,7 +2519,7 @@ mod tests {
                     SledExpungeMgsPowerOffFailure {
                         mgs: down_proxy.local_addr(),
                         failure: MgsPowerOffFailure::Unidentified {
-                            reason: CubbyUnidentified::MgsRequestFailed {
+                            reason: CubbyUnidentifiedReason::MgsRequestFailed {
                                 error: NORMALIZED_ERROR.to_owned(),
                             },
                         },
@@ -2079,7 +2548,7 @@ mod tests {
                     SledExpungeMgsPowerOffFailure {
                         mgs: up0.addr,
                         failure: MgsPowerOffFailure::Unidentified {
-                            reason: CubbyUnidentified::SpUnreachable {
+                            reason: CubbyUnidentifiedReason::SpUnreachable {
                                 error: NORMALIZED_ERROR.to_owned(),
                             },
                         },
@@ -2090,6 +2559,81 @@ mod tests {
         refusing.shutdown().await;
         down_proxy.shutdown().await;
         up_proxy.shutdown().await;
+        sim.teardown().await.expect("simulated rack was torn down cleanly");
+        logctx.cleanup_successful();
+    }
+
+    // --- Rack-wide scan ---
+
+    /// Tests that `RackMgs::get_or_scan_cubbies` falls back to the next MGS
+    /// when the first one is down.
+    ///
+    /// TODO: This should probably live in `sled_expunge_mgs.rs`. It's here for
+    /// now because of its reliance on several helpers defined in this module.
+    /// We should move those helpers to a common location.
+    #[tokio::test]
+    async fn test_rack_mgs_cubby_scan() {
+        let logctx = dev::test_setup_log("test_rack_mgs_cubby_scan");
+        let log = &logctx.log;
+        let sim =
+            TwoSwitchSimRack::start("test_rack_mgs_cubby_scan", log, 2).await;
+        let up1 = GatewayClient::from_addr(log, sim.mgs1.address());
+        let refusing = RetargetableTcpProxy::bind(ProxyTarget::Refuse, log)
+            .await
+            .expect("bound a refusing TCP proxy");
+        let down = GatewayClient::from_addr(log, refusing.local_addr());
+        let sled0 = sim_gimlet_baseboard_id(0);
+        let sled1 = sim_gimlet_baseboard_id(1);
+        let rack_id = RackUuid::new_v4();
+        let both_known = id_ord_map! {
+            SledCubbyIdentityEntry {
+                slot: 0,
+                identity: SledCubbyIdentity::Known {
+                    baseboard_id: sled0,
+                    power: SledPowerReading {
+                        mgs: up1.addr,
+                        power_state: gateway_types::component::PowerState::A0,
+                    },
+                    prior_failures: IdOrdMap::new(),
+                },
+            },
+            SledCubbyIdentityEntry {
+                slot: 1,
+                identity: SledCubbyIdentity::Known {
+                    baseboard_id: sled1,
+                    power: SledPowerReading {
+                        mgs: up1.addr,
+                        power_state: gateway_types::component::PowerState::A0,
+                    },
+                    prior_failures: IdOrdMap::new(),
+                },
+            },
+        };
+
+        // `down` is tried first and refuses connections, so the ignition list
+        // comes from `up1`.
+        let down_addr = down.addr;
+        let one_up = RackMgs::new(RackGateways {
+            rack_id,
+            gateways: vec![down, up1.clone()],
+        });
+        let RackCubbyScan::Completed { mgs, prior_failures, identities } =
+            one_up.get_or_scan_cubbies(log).await
+        else {
+            panic!("the scan read up1's ignition list");
+        };
+        assert_eq!(*mgs, up1.addr);
+        assert_eq!(identities, &both_known);
+        assert_eq!(
+            prior_failures
+                .iter()
+                .map(|failure| failure.mgs)
+                .collect::<Vec<_>>(),
+            vec![down_addr],
+            "the scan keeps down's ignition list failure",
+        );
+
+        refusing.shutdown().await;
         sim.teardown().await.expect("simulated rack was torn down cleanly");
         logctx.cleanup_successful();
     }
