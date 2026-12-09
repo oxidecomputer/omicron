@@ -888,7 +888,7 @@ pub fn turin_v2(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     // clever about 8000_0006 for a while longer.
     //
     // PS: this can be a counter-optimization for some guest workloads,
-    // particularly when there is no leaf 8000_001D. See Turin V3.
+    // particularly when there is no leaf 8000_001D subleaf 3. See Turin V3.
     let mut cpuid = CpuId::with_cpuid_reader(turin_v1());
 
     // Set up L1 cache+TLB info (leaf 8000_0005h)
@@ -1159,9 +1159,17 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     let cache_line_size: u16 =
         CACHE_LINE_SIZE.try_into().expect("0x40 fits in u16");
 
+    // This value indicates the field is a placeholder, where the value chosen
+    // here will be specialized by Propolis to a VM-specific value in accordance
+    // with the CpuTopology for that VM's InstanceSpec.
+    //
+    // This could be 0xABCD or any other obviously-bogus value, but similar
+    // one-off placeholders in previous CPU platforms happen to also be 1.
+    const CACHE_SHARING_PLACEHOLDER: u16 = 1;
+
     let l1d_desc = CpuIdResult {
         eax: CachePropertiesEax {
-            num_sharing_cache: 1,
+            num_sharing_cache: CACHE_SHARING_PLACEHOLDER,
             fully_associative: false,
             self_initialization: true,
             cache_level: CacheLevel::L1,
@@ -1191,7 +1199,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
 
     let l1i_desc = CpuIdResult {
         eax: CachePropertiesEax {
-            num_sharing_cache: 1,
+            num_sharing_cache: CACHE_SHARING_PLACEHOLDER,
             fully_associative: false,
             self_initialization: true,
             cache_level: CacheLevel::L1,
@@ -1221,7 +1229,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
 
     let l2_desc = CpuIdResult {
         eax: CachePropertiesEax {
-            num_sharing_cache: 1,
+            num_sharing_cache: CACHE_SHARING_PLACEHOLDER,
             fully_associative: false,
             self_initialization: true,
             cache_level: CacheLevel::L2,
@@ -1257,8 +1265,9 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         });
     }
 
-    // A Zen 5 L3 is 16-way associative. Leaf 8000_0006's value says to look
-    // here, rather than us having to make the two match.
+    // A Zen 5 L3 is 16-way associative. Leaf 8000_0006's value
+    // (`set_l3cache_associativity(0x9)` in `turin_v2`) says to look here,
+    // rather than us having to make the two match.
     const VM_L3_NUM_WAYS: u32 = 16;
     // Limiting by VCPU_PER_CCD is unfortunate, and not without issue, but
     // hopefully less troublesome than Turin V2. The theory comment above gets
@@ -1271,7 +1280,7 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
 
     let l3_desc = CpuIdResult {
         eax: CachePropertiesEax {
-            num_sharing_cache: 1,
+            num_sharing_cache: CACHE_SHARING_PLACEHOLDER,
             fully_associative: false,
             self_initialization: true,
             cache_level: CacheLevel::L3,
