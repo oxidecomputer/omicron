@@ -27,7 +27,7 @@ use crate::v55::inventory::{
 use crate::v57;
 
 /// Identifies information about disks which may be attached to Sleds.
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema, Serialize)]
 pub struct InventoryDisk {
     pub identity: DiskIdentity,
     pub variant: DiskVariant,

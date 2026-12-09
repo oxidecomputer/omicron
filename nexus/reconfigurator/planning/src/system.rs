@@ -117,7 +117,7 @@ pub const FAKE_ROT_RKTH: &str =
 ///    same code to do this.
 ///
 /// This is cheaply cloneable, and uses copy-on-write semantics for data inside.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemDescription {
     collector: Option<String>,
     // Arc<Sled> to make cloning cheap. Mutating sleds is uncommon but
@@ -152,6 +152,15 @@ pub struct SystemDescription {
 
 impl SystemDescription {
     pub fn new() -> Self {
+        Self::new_with_timestamp(Utc::now())
+    }
+
+    /// Like [`Self::new`], but the caller supplies the time.
+    ///
+    /// `now` is recorded as the time the Oximeter read policy was created, and
+    /// is the initial value for
+    /// [`Self::set_ignore_impossible_mgs_updates_since`].
+    pub fn new_with_timestamp(now: DateTime<Utc>) -> Self {
         // Prepare sets of available slots (cubby numbers) for (1) all
         // non-Scrimlet sleds, and (2) Scrimlets in particular.  These do not
         // overlap.
@@ -247,37 +256,18 @@ impl SystemDescription {
             external_dns_version: Generation::new(),
             clickhouse_policy: None,
             clickhouse_keeper_cluster_membership: BTreeSet::new(),
-            oximeter_read_policy: OximeterReadPolicy::new(1),
+            oximeter_read_policy: OximeterReadPolicy::new_with_timestamp(
+                1, now,
+            ),
             cockroachdb_settings: CockroachDbSettings::empty(),
             tuf_repo: TufRepoPolicy::initial(),
             old_repo: TufRepoPolicy::initial(),
             wicket_ssh_auth: WicketSshAuth::initial(),
             planner_config: PlannerConfig::default(),
-            ignore_impossible_mgs_updates_since: Utc::now(),
+            ignore_impossible_mgs_updates_since: now,
             active_nexus_zones: BTreeSet::new(),
             not_yet_nexus_zones: BTreeSet::new(),
         }
-    }
-
-    /// Returns a complete system deployed on a single Sled
-    pub fn single_sled() -> anyhow::Result<Self> {
-        let mut builder = SystemDescription::new();
-        let sled = SledBuilder::new();
-        builder.sled(sled)?;
-        Ok(builder)
-    }
-
-    /// Returns a complete system resembling a full rack
-    pub fn full_rack() -> anyhow::Result<Self> {
-        let mut builder = SystemDescription::new();
-        for slot_number in 1..32 {
-            let mut sled = SledBuilder::new();
-            if slot_number == 14 || slot_number == 16 {
-                sled = sled.sled_role(SledRole::Scrimlet);
-            }
-            builder.sled(sled)?;
-        }
-        Ok(builder)
     }
 
     pub fn collector_label<S>(&mut self, collector_label: S) -> &mut Self
@@ -467,6 +457,18 @@ impl SystemDescription {
 
     /// Add a sled to the system, as described by a SledBuilder
     pub fn sled(&mut self, sled: SledBuilder) -> anyhow::Result<&mut Self> {
+        self.sled_with_timestamp(sled, Utc::now())
+    }
+
+    /// Like [`Self::sled`], but the caller supplies the time.
+    ///
+    /// `now` is reported in the sled's inventory as the time its config
+    /// reconciler last completed.
+    pub fn sled_with_timestamp(
+        &mut self,
+        sled: SledBuilder,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<&mut Self> {
         let sled_id = sled.id.unwrap_or_else(SledUuid::new_v4);
         ensure!(
             !self.sleds.contains_key(&sled_id),
@@ -512,6 +514,7 @@ impl SystemDescription {
             sled.sled_config,
             sled.npools,
             sled.resources,
+            now,
         );
         self.sleds.insert(sled_id, Arc::new(sled));
         Ok(self)
@@ -586,6 +589,24 @@ impl SystemDescription {
         sled_id: SledUuid,
         sled_config: OmicronSledConfig,
     ) -> anyhow::Result<&mut Self> {
+        self.sled_set_omicron_config_with_timestamp(
+            sled_id,
+            sled_config,
+            Utc::now(),
+        )
+    }
+
+    /// Like [`Self::sled_set_omicron_config`], but the caller supplies the
+    /// time.
+    ///
+    /// `now` is reported in the sled's inventory as the time its config
+    /// reconciler completed.
+    pub fn sled_set_omicron_config_with_timestamp(
+        &mut self,
+        sled_id: SledUuid,
+        sled_config: OmicronSledConfig,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<&mut Self> {
         let sled = self.get_sled_mut(sled_id)?;
 
         sled.inventory_sled_agent.ledgered_sled_config =
@@ -600,7 +621,7 @@ impl SystemDescription {
         // Present results as though the reconciler has successfully completed.
         sled.inventory_sled_agent.reconciler_status =
             ConfigReconcilerInventoryStatus::Idle {
-                completed_at: Utc::now(),
+                completed_at: now,
                 ran_for: Duration::from_secs(5),
             };
         match sled.inventory_sled_agent.last_reconciliation.as_mut() {
@@ -1027,12 +1048,25 @@ impl SystemDescription {
     }
 
     pub fn to_collection_builder(&self) -> anyhow::Result<CollectionBuilder> {
+        self.to_collection_builder_with_timestamp(Utc::now())
+    }
+
+    /// Like [`Self::to_collection_builder`], but the collection is started at
+    /// `now` and everything in it is collected at `now`.
+    ///
+    /// Note that the caller is responsible for finishing the collection, and
+    /// should do so with [`CollectionBuilder::build_with_timestamp`].
+    pub fn to_collection_builder_with_timestamp(
+        &self,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<CollectionBuilder> {
         let collector_label = self
             .collector
             .as_ref()
             .cloned()
             .unwrap_or_else(|| String::from("example"));
-        let mut builder = CollectionBuilder::new(collector_label);
+        let mut builder =
+            CollectionBuilder::new_with_timestamp(collector_label, now);
 
         for s in self.sleds.values() {
             if s.inventory_visibility == SledInventoryVisibility::Hidden {
@@ -1041,12 +1075,13 @@ impl SystemDescription {
             }
             if let Some((slot, sp_state)) = s.sp_state() {
                 builder
-                    .found_sp_state(
+                    .found_sp_state_with_timestamp(
                         "fake MGS 1",
                         nexus_inventory::examples::RACK_UUID,
                         SpType::Sled,
                         *slot,
                         sp_state.clone(),
+                        now,
                     )
                     .context("recording SP state")?;
 
@@ -1056,7 +1091,7 @@ impl SystemDescription {
                 };
                 if let Some(stage0) = s.stage0_caboose() {
                     builder
-                        .found_caboose(
+                        .found_caboose_with_timestamp(
                             &baseboard_id,
                             CabooseWhich::Stage0,
                             "fake MGS 1",
@@ -1068,13 +1103,14 @@ impl SystemDescription {
                                 sign: stage0.sign.clone(),
                                 version: stage0.version.clone(),
                             },
+                            now,
                         )
                         .context("recording RoT bootloader stage0 caboose")?;
                 }
 
                 if let Some(stage0_next) = s.stage0_next_caboose() {
                     builder
-                        .found_caboose(
+                        .found_caboose_with_timestamp(
                             &baseboard_id,
                             CabooseWhich::Stage0Next,
                             "fake MGS 1",
@@ -1086,6 +1122,7 @@ impl SystemDescription {
                                 sign: stage0_next.sign.clone(),
                                 version: stage0_next.version.clone(),
                             },
+                            now,
                         )
                         .context(
                             "recording RoT bootloader stage0_next caboose",
@@ -1094,28 +1131,30 @@ impl SystemDescription {
 
                 if let Some(active_slot) = s.sp_host_phase_1_active_slot() {
                     builder
-                        .found_host_phase_1_active_slot(
+                        .found_host_phase_1_active_slot_with_timestamp(
                             &baseboard_id,
                             "fake MGS 1",
                             active_slot,
+                            now,
                         )
                         .context("recording SP host phase 1 active slot")?;
                 }
 
                 for (m2_slot, hash) in s.sp_host_phase_1_hash_flash() {
                     builder
-                        .found_host_phase_1_flash_hash(
+                        .found_host_phase_1_flash_hash_with_timestamp(
                             &baseboard_id,
                             m2_slot,
                             "fake MGS 1",
                             hash,
+                            now,
                         )
                         .context("recording SP host phase 1 flash hash")?;
                 }
 
                 if let Some(active) = &s.sp_active_caboose() {
                     builder
-                        .found_caboose(
+                        .found_caboose_with_timestamp(
                             &baseboard_id,
                             CabooseWhich::SpSlot0,
                             "fake MGS 1",
@@ -1127,13 +1166,14 @@ impl SystemDescription {
                                 sign: active.sign.clone(),
                                 version: active.version.clone(),
                             },
+                            now,
                         )
                         .context("recording SP active caboose")?;
                 }
 
                 if let Some(inactive) = &s.sp_inactive_caboose() {
                     builder
-                        .found_caboose(
+                        .found_caboose_with_timestamp(
                             &baseboard_id,
                             CabooseWhich::SpSlot1,
                             "fake MGS 1",
@@ -1145,13 +1185,14 @@ impl SystemDescription {
                                 sign: inactive.sign.clone(),
                                 version: inactive.version.clone(),
                             },
+                            now,
                         )
                         .context("recording SP inactive caboose")?;
                 }
 
                 if let Some(slot_a) = &s.rot_slot_a_caboose() {
                     builder
-                        .found_caboose(
+                        .found_caboose_with_timestamp(
                             &baseboard_id,
                             CabooseWhich::RotSlotA,
                             "fake MGS 1",
@@ -1163,13 +1204,14 @@ impl SystemDescription {
                                 sign: slot_a.sign.clone(),
                                 version: slot_a.version.clone(),
                             },
+                            now,
                         )
                         .context("recording RoT slot a caboose")?;
                 }
 
                 if let Some(slot_b) = &s.rot_slot_b_caboose() {
                     builder
-                        .found_caboose(
+                        .found_caboose_with_timestamp(
                             &baseboard_id,
                             CabooseWhich::RotSlotB,
                             "fake MGS 1",
@@ -1181,6 +1223,7 @@ impl SystemDescription {
                                 sign: slot_b.sign.clone(),
                                 version: slot_b.version.clone(),
                             },
+                            now,
                         )
                         .context("recording RoT slot b caboose")?;
                 }
@@ -1188,7 +1231,11 @@ impl SystemDescription {
 
             let sled_inventory = s.sled_agent_inventory();
             builder
-                .found_sled_inventory("fake sled agent", sled_inventory.clone())
+                .found_sled_inventory_with_timestamp(
+                    "fake sled agent",
+                    sled_inventory.clone(),
+                    now,
+                )
                 .context("recording sled agent")?;
 
             // Create responses we'd expect from all internal DNS zones, if
@@ -1458,7 +1505,7 @@ pub struct SledHwInventory<'a> {
 ///
 /// This needs to be rich enough to generate a PlanningInput and inventory
 /// Collection.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sled {
     sled_id: SledUuid,
     inventory_sp: Option<(u16, SpState)>,
@@ -1491,6 +1538,7 @@ impl Sled {
         sled_config: OmicronSledConfig,
         nzpools: u8,
         resources: SimulatedSledResources,
+        now: DateTime<Utc>,
     ) -> Sled {
         use typed_rng::TypedUuidRng;
         let unique = unique.unwrap_or_else(|| hardware_slot.to_string());
@@ -1603,7 +1651,7 @@ impl Sled {
                 datasets: vec![],
                 ledgered_sled_config: Some(sled_config.clone()),
                 reconciler_status: ConfigReconcilerInventoryStatus::Idle {
-                    completed_at: Utc::now(),
+                    completed_at: now,
                     ran_for: Duration::from_secs(5),
                 },
                 last_reconciliation: Some(
@@ -1809,7 +1857,9 @@ impl Sled {
                 .reference_measurements
                 .clone(),
             fmd: Ok(FmdInventory::default()),
-            wicket_ssh_auth_status: WicketSshAuthStatus::NoSwitchZone,
+            wicket_ssh_auth_status: inv_sled_agent
+                .wicket_ssh_auth_status
+                .clone(),
         };
 
         Sled {
@@ -2248,7 +2298,7 @@ impl fmt::Display for SledInventoryVisibility {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SubnetIterator {
     subnets: Ipv6Subnets,
 }

@@ -202,10 +202,10 @@ pub mod instance {
 
     pub use crate::v2026_11_30_00::instance::StopTimeoutSeconds;
 
-    pub use crate::v2026_12_03_00::instance::Instance;
-    pub use crate::v2026_12_03_00::instance::InstanceCpuPlatform;
-    pub use crate::v2026_12_03_00::instance::InstanceCreate;
-    pub use crate::v2026_12_03_00::instance::InstanceUpdate;
+    pub use crate::v2026_12_08_00::instance::Instance;
+    pub use crate::v2026_12_08_00::instance::InstanceCpuPlatform;
+    pub use crate::v2026_12_08_00::instance::InstanceCreate;
+    pub use crate::v2026_12_08_00::instance::InstanceUpdate;
 }
 
 pub mod internet_gateway {
@@ -407,7 +407,9 @@ pub mod project {
 
 pub mod expunge_precheck {
     pub use crate::v2026_11_24_00::expunge_precheck::DistributedStoragePrecheck;
-    pub use crate::v2026_11_24_00::expunge_precheck::ExpungePrecheck;
+
+    pub use crate::v2026_12_07_00::expunge_precheck::ControlPlanePrecheck;
+    pub use crate::v2026_12_07_00::expunge_precheck::ExpungePrecheck;
 }
 
 pub mod saml {
@@ -664,4 +666,16 @@ pub mod path_params {
     pub use crate::v2025_11_20_00::path_params::TufTrustRootPath;
     pub use crate::v2025_11_20_00::path_params::UserPath;
     pub use crate::v2025_11_20_00::path_params::VpcPath;
+}
+
+pub mod wicket_ssh_auth {
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuth;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthCreate;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthGenerationSelector;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthKind;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthStatus;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthStatusSled;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthStatusSledLatest;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthSwitchZoneStatus;
+    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshKey;
 }

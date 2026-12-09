@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "2026120300.0.0"
+    "version": "2026120800.0.0"
   },
   "paths": {
     "/device/auth": {
@@ -14624,6 +14624,111 @@
         }
       }
     },
+    "/v1/system/wicket/ssh-auth": {
+      "get": {
+        "tags": [
+          "system/wicket"
+        ],
+        "summary": "View the details of a `wicket` SSH setting",
+        "description": "This endpoint returns the most-recently-created setting by default. It can also return a setting specified by generation number; e.g., if the `wicket` SSH auth status endpoint indicates an older generation is still in effect.",
+        "operationId": "wicket_ssh_auth_view",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "generation",
+            "description": "Generation of the `wicket` SSH authentication setting\n\nIf not provided, treated as a request for the latest setting.",
+            "schema": {
+              "nullable": true,
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WicketSshAuth"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "system/wicket"
+        ],
+        "summary": "Add an SSH authentication setting for access to `wicket`",
+        "description": "This setting is applied system-wide to SSH connections to `wicket` via the technician port. Application of the requested setting happens asynchronously in the background. Use the `wicket` SSH auth status endpoint to view the setting in effect on all sleds.",
+        "operationId": "wicket_ssh_auth_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WicketSshAuthCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "successful creation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WicketSshAuth"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/system/wicket/ssh-auth/status": {
+      "get": {
+        "tags": [
+          "system/wicket"
+        ],
+        "summary": "View the status of `wicket` SSH authentication across the system",
+        "description": "When a new `wicket` SSH authentication setting is created, the Oxide control plane asynchronously distributes that setting to all sleds. This endpoint reports the progress of that distribution. When `effective_generation` matches `target_generation`, then the latest setting is in effect. The response also includes details about the progress of distribution to each sled in the system.",
+        "operationId": "wicket_ssh_auth_status",
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WicketSshAuthStatus"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/v1/timeseries/query": {
       "post": {
         "tags": [
@@ -20097,6 +20202,22 @@
           "items"
         ]
       },
+      "ControlPlanePrecheck": {
+        "description": "Result of the check that the control plane has finished recovering from previous expungements\n\nThis check passes when the system has accounted for all expunged sleds and physical disks, has finished deploying replacements for any control plane components that were lost, and those replacements are working.\n\nThis check may report risks while the system deploys control plane components for reasons other than repair, such as to a newly added sled or physical disk or as part of a self-service update.",
+        "type": "object",
+        "properties": {
+          "risks": {
+            "description": "Human-readable descriptions of risks found by this check\n\nIf this list is empty, this check passed.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "risks"
+        ]
+      },
       "Cumulativedouble": {
         "description": "A cumulative or counter data type.",
         "type": "object",
@@ -21619,6 +21740,14 @@
         "description": "Result of checking whether it'd be dangerous to expunge a working sled or physical disk\n\nIf `ok` is `true`, no check found any risks. Otherwise, each check lists the risks that it found.",
         "type": "object",
         "properties": {
+          "control_plane": {
+            "description": "Whether the control plane has finished recovering from previous expungements",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ControlPlanePrecheck"
+              }
+            ]
+          },
           "distributed_storage": {
             "description": "Whether data in distributed storage that was stored on expunged physical disks has been fully re-replicated",
             "allOf": [
@@ -21633,6 +21762,7 @@
           }
         },
         "required": [
+          "control_plane",
           "distributed_storage",
           "ok"
         ]
@@ -24193,7 +24323,7 @@
         "minimum": 0
       },
       "InstanceCpuPlatform": {
-        "description": "A required CPU platform for an instance.\n\nWhen an instance specifies a required CPU platform:\n\n- The system may expose (to the VM) new CPU features that are only present on that platform (or on newer platforms of the same lineage that also support those features). - The instance must run on hosts that have CPUs that support all the features of the supplied platform.\n\nThat is, the instance is restricted to hosts that have the CPUs which support all features of the required platform, but in exchange the CPU features exposed by the platform are available for the guest to use. Note that this may prevent an instance from starting (if the hosts that could run it are full but there is capacity on other incompatible hosts).\n\nIf an instance does not specify a required CPU platform, then when it starts, the control plane selects a host for the instance and then supplies the guest with the \"minimum\" CPU platform supported by that host. This maximizes the number of hosts that can run the VM if it later needs to migrate to another host.\n\nIn all cases, the CPU features presented by a given CPU platform are a subset of what the corresponding hardware may actually support; features which cannot be used from a virtual environment or do not have full hypervisor support may be masked off.",
+        "description": "A required CPU platform for an instance.\n\nWhen an instance specifies a required CPU platform:\n\n- The system may present CPU features to the instance that are only supported on that platform (or on newer platforms of the same lineage that also support those features). - The instance must run on hosts that have CPUs that support all the features of the required platform.\n\nThat is, the instance is restricted to hosts that have CPUs which support all features of the required platform, but in exchange the instance is able to use additional CPU features associated with the platform. Note that this may prevent an instance from starting (if the hosts that could run it are full but there is capacity on other incompatible hosts).\n\nIf an instance does not specify a required CPU platform, then a host is chosen in accordance with any other placement constraints. Until that instance is stopped, it runs as if requiring the \"minimum\" CPU platform supported by that host. This maximizes the number of hosts that can run the VM if it later needs to migrate.\n\nIn all cases, the CPU features presented by a given CPU platform are a subset of what the corresponding hardware may actually support; features which cannot be used from a virtual environment or do not have full hypervisor support may be masked off.",
         "oneOf": [
           {
             "description": "An AMD Milan-like CPU platform.",
@@ -24210,14 +24340,14 @@
             ]
           },
           {
-            "description": "An AMD Turin-like CPU platform.\n\nThis version of the Turin CPU platform includes cache and TLB information in CPUID leaf `8000_0006`, similar to the cache information included in the initial Milan-like CPU platform.\n\nUsers with instances explicitly selecting earlier versions of the Turin-like CPU platform should consider moving to `amd_turin_v3`. `amd_turin_v2` and `amd_turin` have all-zeros for extended cache topology leaf 8000_001D. Some guest software would read this zeroed leaf as representative regardless of leaf 8000_0001's `TopologyExtensions` bit being clear to indicate these leaves have no semantic value. Affected software's outcomes range from application crashes to numerical incorrectness. See [Propolis#1258](https://github.com/oxidecomputer/propolis/issues/1258) for some known-affected software and versions.\n\nAdditionally, L3 caches as described in `amd_turin_v2` imply much larger L3 caches than are actually available to any core; software which uses L3 cache size to determine non-temporal memory operation thresholds would choose much higher thresholds than are appropriate. Bulk memory operations which would be more efficient with non-temporal instructions instead would evict L3 contents more aggressively than the guest-indicated size would suggest. `amd_turin_v3` has a more restricted description of L3 caches to better advise guests about non-temporal instruction thresholds. The consequence of `amd_turin_v2`'s L3 cache descriptions is only known to be degraded performance for some workloads.\n\nFinally, L2 cache associativity is described incorrectly in this CPU version, and is corrected in `amd_turin_v3`. Likewise, L2 TLB sizes were scaled by 32 without the corresponding L2TlbSizeX32 bit set in the \"Extended Feature Identification 2\" leaf. L2TlbSizeX32 is set in `AmdTurinV3` and later. Neither of these errors are known to cause issues for guest software.",
+            "description": "An AMD Turin-like CPU platform. Consider moving instances that explicitly require this platform to `amd_turin_v3` to avoid guest application crashes, numerical incorrectness, and degraded performance for certain workloads.\n\nCompared to the previous `amd_turin`, this version of the Turin CPU platform presents cache and TLB information in CPUID leaf `8000_0006`, similar to the cache information presented by the initial Milan-like CPU platform.\n\n`amd_turin_v2` and `amd_turin` present all-zeros for extended cache topology CUPID leaf `8000_001D`. Some guest software incorrectly interprets these zeros as meaningful values despite leaf `8000_0001`'s `TopologyExtensions` bit indicating that leaf `8000_001D` is reserved. See [Propolis#1258](https://github.com/oxidecomputer/propolis/issues/1258) for some known-affected software and versions.\n\nFinally, L2 cache associativity is presented incorrectly in this CPU version, and L2 TLB sizes are scaled by 32 without the corresponding `L2TlbSizeX32` bit set in the \"Extended Feature Identification 2\" leaf. These errors are both resolved in `amd_turin_v3` and later, but neither is known to cause issues for guest software.",
             "type": "string",
             "enum": [
               "amd_turin_v2"
             ]
           },
           {
-            "description": "An AMD Turin-like CPU platform.\n\nThis version of the Turin CPU platform supports x2APIC, which can result in improved guest performance and reduced latencies for some workloads.\n\nThis version of the Turin CPU platform also includes cache information in both CPUID leaves `8000_0006` and `8000_001D`, addressing some guest software incompatibilities seen in prior versions of the Turin CPU platform.\n\nL3 caches as described in `amd_turin_v3` more closely resemble hardware: L3 caches are up to 32 MiB, each shared across up to 16 vCPUs.",
+            "description": "An AMD Turin-like CPU platform.\n\nThis version of the Turin CPU platform supports x2APIC, which can result in improved guest performance and reduced latencies for some workloads.\n\nThis version of the Turin CPU platform also presents cache information in both CPUID leaves `8000_0006` and `8000_001D`, addressing some guest software incompatibilities seen in prior versions of the Turin CPU platform.\n\nL3 caches as presented in `amd_turin_v3` more closely resemble hardware: L3 caches are up to 32 MiB, each shared across up to 16 vCPUs.",
             "type": "string",
             "enum": [
               "amd_turin_v3"
@@ -33883,6 +34013,300 @@
           "secrets"
         ]
       },
+      "WicketSshAuth": {
+        "description": "Description of a `wicket` SSH authentication setting",
+        "type": "object",
+        "properties": {
+          "description": {
+            "description": "Human-readable free-form text for this setting",
+            "type": "string"
+          },
+          "generation": {
+            "description": "Generation that uniquely identifies this setting",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "kind": {
+            "description": "The kind of authentication applied to SSH into `wicket`",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WicketSshAuthKind"
+              }
+            ]
+          },
+          "time_created": {
+            "description": "Time the setting was created",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "description",
+          "generation",
+          "kind",
+          "time_created"
+        ]
+      },
+      "WicketSshAuthCreate": {
+        "description": "Specification of how SSH access to `wicket` on the rack technician port is authenticated",
+        "type": "object",
+        "properties": {
+          "description": {
+            "description": "Human-readable free-form text for this setting",
+            "type": "string"
+          },
+          "kind": {
+            "description": "The kind of authentication to be applied",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WicketSshAuthKind"
+              }
+            ]
+          }
+        },
+        "required": [
+          "description",
+          "kind"
+        ]
+      },
+      "WicketSshAuthKind": {
+        "description": "All supported kinds of `wicket` SSH authentication",
+        "oneOf": [
+          {
+            "description": "`wicket` is accessible without any particular key",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "unauthenticated"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "description": "`wicket` is only accessible to clients supplying one of the specified SSH keys",
+            "type": "object",
+            "properties": {
+              "allow_support_keys": {
+                "description": "Whether to allow the built-in Oxide support keys shipped with the release to access `wicket`\n\nThis setting only controls the support keys' access to `wicket`; even if this is false, the support keys can still be used for general support operations (support access is strictly more powerful than access to `wicket`; we recommend leaving this set to `true`).",
+                "type": "boolean"
+              },
+              "authorized_keys": {
+                "description": "Set of operator-specified keys allowed to access `wicket`\n\nThis set may be empty. If it is empty and `allow_support_keys` is `false`, no SSH connections to `wicket` will succeed.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WicketSshKey"
+                },
+                "maxItems": 32
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "public_keys"
+                ]
+              }
+            },
+            "required": [
+              "allow_support_keys",
+              "authorized_keys",
+              "type"
+            ]
+          }
+        ]
+      },
+      "WicketSshAuthStatus": {
+        "description": "Overall status of `wicket` SSH authentication on this system",
+        "type": "object",
+        "properties": {
+          "effective_generation": {
+            "description": "Generation of the setting that is currently in effect\n\nThis should generally match `target_generation`, except when a new setting has recently been created and is still in the process of being applied.\n\nIgnores any sleds that are powered-off otherwise unable to report their status, so this may falsely report an effective generation based on only the sleds that are currently available. In cases where a precise answer is required, inspect the details of `sleds`, which includes the status of each individual sled (including noting which sleds are currently unknown).",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "sleds": {
+            "description": "Detailed status collected from each sled",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WicketSshAuthStatusSled"
+            }
+          },
+          "target_generation": {
+            "description": "Generation of the setting that the control plane is trying to apply\n\nThe setting identified by this generation may not yet be in effect; to confirm the in-effect setting, compare this against the `effective_generation` field.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "time_collection_done": {
+            "description": "Time at which the status finished being collected from each sled",
+            "type": "string",
+            "format": "date-time"
+          },
+          "time_collection_started": {
+            "description": "Time at which the status began being collected from each sled",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "effective_generation",
+          "sleds",
+          "target_generation",
+          "time_collection_done",
+          "time_collection_started"
+        ]
+      },
+      "WicketSshAuthStatusSled": {
+        "description": "Status of `wicket` SSH authentication for a single sled",
+        "type": "object",
+        "properties": {
+          "configured_generation": {
+            "description": "The generation that the control plane has configured for this sled\n\nThis generation may be behind the target generation if the control plane has not yet acted on a recently-created `wicket` SSH setting.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "latest": {
+            "description": "The status collected from the sled",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WicketSshAuthStatusSledLatest"
+              }
+            ]
+          },
+          "sled_id": {
+            "description": "ID of this sled",
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "configured_generation",
+          "latest",
+          "sled_id"
+        ]
+      },
+      "WicketSshAuthStatusSledLatest": {
+        "description": "Status of `wicket` SSH authentication collected from a single sled",
+        "oneOf": [
+          {
+            "description": "Status could not be collected from this sled",
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "unknown"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "description": "Status collected from this sled",
+            "type": "object",
+            "properties": {
+              "persisted_generation": {
+                "nullable": true,
+                "description": "The generation that this sled has written to its internal storage\n\nThis generation will be applied to `wicket` if this sled were to reboot while attached to a switch. It may be behind the `configured_generation` of this sled if the control plane has not yet distributed the configured generation.\n\nIf not present, this sled has not yet persisted any configuration.",
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "known"
+                ]
+              },
+              "switch_zone_status": {
+                "description": "Status of the switch zone on this sled",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/WicketSshAuthSwitchZoneStatus"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "status",
+              "switch_zone_status"
+            ]
+          }
+        ]
+      },
+      "WicketSshAuthSwitchZoneStatus": {
+        "description": "Status of `wicket`'s SSH auth settings in a sled's switch zone, if it has one",
+        "oneOf": [
+          {
+            "description": "This sled has no active switch zone",
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "no_switch_zone"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "description": "This sled has an active switch zone",
+            "type": "object",
+            "properties": {
+              "effective_generation": {
+                "description": "The current auth generation setting in effect in this sled's switch zone\n\nThis generation may be behind the `persisted_generation` generation of this sled if the sled started the switch zone with an older generation and has not yet successfully reconfigured it with the newer generation.",
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "last_error": {
+                "nullable": true,
+                "description": "If the most recent attempt to apply a new generation failed, contains the error",
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "switch_zone"
+                ]
+              }
+            },
+            "required": [
+              "effective_generation",
+              "status"
+            ]
+          }
+        ]
+      },
+      "WicketSshKey": {
+        "description": "A single SSH key that allows access to `wicket`",
+        "type": "object",
+        "properties": {
+          "description": {
+            "description": "Human-readable free-form text for this key\n\nThis is separate from any comment embedded in the key itself (e.g., the associated account name).",
+            "type": "string"
+          },
+          "public_key": {
+            "description": "The public key\n\nThis is a single line of an OpenSSH `authorized_keys` file. Options are not allowed. Supported key algorithms are: `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`, `ssh-ed25519`, `ssh-rsa`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "description",
+          "public_key"
+        ]
+      },
       "NameOrIdSortMode": {
         "description": "Supported set of sort modes for scanning by name or id",
         "oneOf": [
@@ -34217,6 +34641,13 @@
       "description": "Upload and manage system updates",
       "externalDocs": {
         "url": "http://docs.oxide.computer/api/system-update"
+      }
+    },
+    {
+      "name": "system/wicket",
+      "description": "Control and status of access to `wicket` on the technican port.",
+      "externalDocs": {
+        "url": "http://docs.oxide.computer/api/system-wicket"
       }
     },
     {

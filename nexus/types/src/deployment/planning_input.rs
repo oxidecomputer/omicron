@@ -1397,7 +1397,7 @@ impl ExternalIpPolicyBuilder {
             if existing_range.overlaps(&new_range) {
                 return Err(ExternalIpPolicyError::OverlappingRanges {
                     new_range: new_range.into(),
-                    existing_range: new_range.into(),
+                    existing_range: existing_range.into(),
                 });
             }
         }
@@ -1420,7 +1420,7 @@ impl ExternalIpPolicyBuilder {
             if existing_range.overlaps(&new_range) {
                 return Err(ExternalIpPolicyError::OverlappingRanges {
                     new_range: new_range.into(),
-                    existing_range: new_range.into(),
+                    existing_range: existing_range.into(),
                 });
             }
         }
@@ -1577,10 +1577,19 @@ pub struct OximeterReadPolicy {
 
 impl OximeterReadPolicy {
     pub fn new(version: u32) -> Self {
+        Self::new_with_timestamp(version, Utc::now())
+    }
+
+    /// Like [`Self::new`], but the caller supplies the time the policy was
+    /// created.
+    pub fn new_with_timestamp(
+        version: u32,
+        time_created: DateTime<Utc>,
+    ) -> Self {
         OximeterReadPolicy {
             version,
             mode: OximeterReadMode::SingleNode,
-            time_created: Utc::now(),
+            time_created,
         }
     }
 }

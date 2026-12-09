@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use iddqd::IdOrdItem;
+use iddqd::id_upcast;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +24,16 @@ use crate::v1::component::SpIdentifier;
 pub struct SpIgnitionInfo {
     pub id: SpIdentifier,
     pub details: SpIgnition,
+}
+
+impl IdOrdItem for SpIgnitionInfo {
+    type Key<'a> = SpIdentifier;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.id
+    }
+
+    id_upcast!();
 }
 
 impl From<SpIgnitionInfo> for v1::ignition::SpIgnitionInfo {

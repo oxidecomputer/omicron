@@ -44,6 +44,7 @@ use nexus_types_versions::v2026_06_05_00;
 use nexus_types_versions::v2026_06_08_00;
 use nexus_types_versions::v2026_08_14_00;
 use nexus_types_versions::v2026_11_11_00;
+use nexus_types_versions::v2026_11_24_00;
 use nexus_types_versions::v2026_11_30_00;
 
 use omicron_common::address::IpRange;
@@ -65,6 +66,17 @@ mod v2026_01_01_00_local;
 mod v2026_01_30_00_local;
 mod v2026_03_24_00_local;
 mod v2026_05_20_00_local;
+mod version_error;
+
+pub use version_error::ExternalVersionPolicy;
+use version_error::{
+    VersionProblem, requested_version, to_older, version_error,
+};
+
+/// The system version this build of Nexus is part of, e.g., `24` for release
+/// 24: the major version of `system_version` in `tools/pins.toml`. This is the
+/// value `GET /v1/version` reports as `system_version`.
+pub const SYSTEM_RELEASE_NUMBER: &str = env!("SYSTEM_RELEASE_NUMBER");
 
 api_versions!([
     // API versions are in the format YYYY_MM_DD_NN.0.0, defined below as
@@ -95,7 +107,9 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
-    (2026_12_03_00, INSTANCE_CPU_TYPE_TURIN_V3),
+    (2026_12_08_00, INSTANCE_CPU_TYPE_TURIN_V3),
+    (2026_12_07_00, EXPUNGE_PRECHECK_CONTROL_PLANE),
+    (2026_12_02_01, WICKET_SSH_AUTH),
     (2026_12_02_00, ADD_OPERATOR_NOTES_TO_UPDATE_STATUS),
     (2026_12_01_00, ADOPT_RACK),
     (2026_11_30_00, STOP_TIMEOUT_SECS),
@@ -441,6 +455,12 @@ const PUT_UPDATE_REPOSITORY_MAX_BYTES: usize = 4 * GIB;
                 description = "Upload and manage system updates",
                 external_docs = {
                     url = "http://docs.oxide.computer/api/system-update"
+                }
+            },
+            "system/wicket" = {
+                description = "Control and status of access to `wicket` on the technican port.",
+                external_docs = {
+                    url = "http://docs.oxide.computer/api/system-wicket"
                 }
             },
         }
@@ -3626,10 +3646,14 @@ pub trait NexusExternalApi {
         HttpResponseOk<ResultsPage<v2025_11_20_00_local::Disk>>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         Self::disk_list_v2025_12_03_00(rqctx, query_params).await.and_then(
             |HttpResponseOk(page)| {
-                let items: Result<Vec<_>, _> =
-                    page.items.into_iter().map(TryInto::try_into).collect();
+                let items: Result<Vec<_>, _> = page
+                    .items
+                    .into_iter()
+                    .map(|item| to_older(&requested, item))
+                    .collect();
                 items.map(|items| {
                     HttpResponseOk(ResultsPage {
                         next_page: page.next_page,
@@ -3736,10 +3760,11 @@ pub trait NexusExternalApi {
         new_disk: TypedBody<v2025_11_20_00::disk::DiskCreate>,
     ) -> Result<HttpResponseCreated<v2025_11_20_00_local::Disk>, HttpError>
     {
+        let requested = requested_version(&rqctx);
         let body = new_disk.map(Into::into);
         Self::disk_create_v2025_12_03_00(rqctx, query_params, body)
             .await
-            .and_then(|resp| resp.try_map(TryInto::try_into))
+            .and_then(|resp| resp.try_map(|body| to_older(&requested, body)))
     }
 
     /// Fetch disk
@@ -3804,9 +3829,10 @@ pub trait NexusExternalApi {
         path_params: Path<v2025_11_20_00::path_params::DiskPath>,
         query_params: Query<v2025_11_20_00::project::OptionalProjectSelector>,
     ) -> Result<HttpResponseOk<v2025_11_20_00_local::Disk>, HttpError> {
+        let requested = requested_version(&rqctx);
         Self::disk_view(rqctx, path_params, query_params)
             .await
-            .and_then(|resp| resp.try_map(TryInto::try_into))
+            .and_then(|resp| resp.try_map(|body| to_older(&requested, body)))
     }
 
     /// Delete disk
@@ -3911,13 +3937,14 @@ pub trait NexusExternalApi {
         HttpResponseOk<ResultsPage<v2026_11_30_00::instance::Instance>>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let resp = Self::instance_list(rqctx, query_params).await?;
         let inner = resp.0;
         Ok(HttpResponseOk(ResultsPage {
             items: inner
                 .items
                 .into_iter()
-                .map(TryFrom::try_from)
+                .map(|item| to_older(&requested, item))
                 .collect::<Result<Vec<_>, _>>()?,
             next_page: inner.next_page,
         }))
@@ -3964,6 +3991,7 @@ pub trait NexusExternalApi {
         HttpResponseOk<ResultsPage<v2026_06_08_00::instance::Instance>>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let resp =
             Self::instance_list_v2026_11_11_00(rqctx, query_params).await?;
         let inner = resp.0;
@@ -3971,7 +3999,7 @@ pub trait NexusExternalApi {
             items: inner
                 .items
                 .into_iter()
-                .map(TryFrom::try_from)
+                .map(|item| to_older(&requested, item))
                 .collect::<Result<Vec<_>, _>>()?,
             next_page: inner.next_page,
         }))
@@ -3993,6 +4021,7 @@ pub trait NexusExternalApi {
         HttpResponseOk<ResultsPage<v2026_06_05_00::instance::Instance>>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let resp =
             Self::instance_list_v2026_06_08_00(rqctx, query_params).await?;
         let inner = resp.0;
@@ -4000,7 +4029,7 @@ pub trait NexusExternalApi {
             items: inner
                 .items
                 .into_iter()
-                .map(TryInto::try_into)
+                .map(|item| to_older(&requested, item))
                 .collect::<Result<Vec<_>, _>>()?,
             next_page: inner.next_page,
         }))
@@ -4059,13 +4088,14 @@ pub trait NexusExternalApi {
         HttpResponseCreated<v2026_11_30_00::instance::Instance>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let resp = Self::instance_create(
             rqctx,
             query_params,
             new_instance.map(Into::into),
         )
         .await?;
-        Ok(HttpResponseCreated(resp.0.try_into()?))
+        Ok(HttpResponseCreated(to_older(&requested, resp.0)?))
     }
 
     #[endpoint {
@@ -4107,13 +4137,14 @@ pub trait NexusExternalApi {
         HttpResponseCreated<v2026_06_08_00::instance::Instance>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let resp = Self::instance_create_v2026_11_11_00(
             rqctx,
             query_params,
             new_instance.map(Into::into),
         )
         .await?;
-        Ok(HttpResponseCreated(resp.0.try_into()?))
+        Ok(HttpResponseCreated(to_older(&requested, resp.0)?))
     }
 
     #[endpoint {
@@ -4131,13 +4162,14 @@ pub trait NexusExternalApi {
         HttpResponseCreated<v2026_06_05_00::instance::Instance>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let resp = Self::instance_create_v2026_06_08_00(
             rqctx,
             query_params,
             new_instance.map(Into::into),
         )
         .await?;
-        Ok(HttpResponseCreated(resp.0.try_into()?))
+        Ok(HttpResponseCreated(to_older(&requested, resp.0)?))
     }
 
     #[endpoint {
@@ -4352,9 +4384,10 @@ pub trait NexusExternalApi {
         path_params: Path<latest::path_params::InstancePath>,
     ) -> Result<HttpResponseOk<v2026_11_30_00::instance::Instance>, HttpError>
     {
+        let requested = requested_version(&rqctx);
         let resp =
             Self::instance_view(rqctx, query_params, path_params).await?;
-        Ok(HttpResponseOk(resp.0.try_into()?))
+        Ok(HttpResponseOk(to_older(&requested, resp.0)?))
     }
 
     #[endpoint {
@@ -4392,13 +4425,14 @@ pub trait NexusExternalApi {
         path_params: Path<latest::path_params::InstancePath>,
     ) -> Result<HttpResponseOk<v2026_06_08_00::instance::Instance>, HttpError>
     {
+        let requested = requested_version(&rqctx);
         let resp = Self::instance_view_v2026_11_11_00(
             rqctx,
             query_params,
             path_params,
         )
         .await?;
-        Ok(HttpResponseOk(resp.0.try_into()?))
+        Ok(HttpResponseOk(to_older(&requested, resp.0)?))
     }
 
     #[endpoint {
@@ -4414,13 +4448,14 @@ pub trait NexusExternalApi {
         path_params: Path<latest::path_params::InstancePath>,
     ) -> Result<HttpResponseOk<v2026_06_05_00::instance::Instance>, HttpError>
     {
+        let requested = requested_version(&rqctx);
         let resp = Self::instance_view_v2026_06_08_00(
             rqctx,
             query_params,
             path_params,
         )
         .await?;
-        Ok(HttpResponseOk(resp.0.try_into()?))
+        Ok(HttpResponseOk(to_older(&requested, resp.0)?))
     }
 
     #[endpoint {
@@ -4485,6 +4520,7 @@ pub trait NexusExternalApi {
         instance_config: TypedBody<v2026_11_30_00::instance::InstanceUpdate>,
     ) -> Result<HttpResponseOk<v2026_11_30_00::instance::Instance>, HttpError>
     {
+        let requested = requested_version(&rqctx);
         let resp = Self::instance_update(
             rqctx,
             query_params,
@@ -4492,7 +4528,7 @@ pub trait NexusExternalApi {
             instance_config.map(Into::into),
         )
         .await?;
-        Ok(HttpResponseOk(resp.0.try_into()?))
+        Ok(HttpResponseOk(to_older(&requested, resp.0)?))
     }
 
     #[endpoint {
@@ -4534,6 +4570,7 @@ pub trait NexusExternalApi {
         instance_config: TypedBody<v2026_06_08_00::instance::InstanceUpdate>,
     ) -> Result<HttpResponseOk<v2026_06_08_00::instance::Instance>, HttpError>
     {
+        let requested = requested_version(&rqctx);
         let resp = Self::instance_update_v2026_11_11_00(
             rqctx,
             query_params,
@@ -4541,7 +4578,7 @@ pub trait NexusExternalApi {
             instance_config.map(Into::into),
         )
         .await?;
-        Ok(HttpResponseOk(resp.0.try_into()?))
+        Ok(HttpResponseOk(to_older(&requested, resp.0)?))
     }
 
     /// Update instance
@@ -4559,6 +4596,7 @@ pub trait NexusExternalApi {
         instance_config: TypedBody<v2026_06_05_00::instance::InstanceUpdate>,
     ) -> Result<HttpResponseOk<v2026_06_05_00::instance::Instance>, HttpError>
     {
+        let requested = requested_version(&rqctx);
         let resp = Self::instance_update_v2026_06_08_00(
             rqctx,
             query_params,
@@ -4566,7 +4604,7 @@ pub trait NexusExternalApi {
             instance_config.map(Into::into),
         )
         .await?;
-        Ok(HttpResponseOk(resp.0.try_into()?))
+        Ok(HttpResponseOk(to_older(&requested, resp.0)?))
     }
 
     /// Update instance
@@ -4646,9 +4684,10 @@ pub trait NexusExternalApi {
         HttpResponseAccepted<v2026_11_30_00::instance::Instance>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let resp =
             Self::instance_reboot(rqctx, query_params, path_params).await?;
-        Ok(HttpResponseAccepted(resp.0.try_into()?))
+        Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 
     #[endpoint {
@@ -4690,6 +4729,7 @@ pub trait NexusExternalApi {
         HttpResponseAccepted<v2026_06_08_00::instance::Instance>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let resp = Self::instance_reboot_v2026_11_11_00(
             rqctx,
             latest::instance::InstanceStopOrRebootParams {
@@ -4700,7 +4740,7 @@ pub trait NexusExternalApi {
             path_params,
         )
         .await?;
-        Ok(HttpResponseAccepted(resp.0.try_into()?))
+        Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 
     #[endpoint {
@@ -4718,13 +4758,14 @@ pub trait NexusExternalApi {
         HttpResponseAccepted<v2026_06_05_00::instance::Instance>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let resp = Self::instance_reboot_v2026_06_08_00(
             rqctx,
             query_params,
             path_params,
         )
         .await?;
-        Ok(HttpResponseAccepted(resp.0.try_into()?))
+        Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 
     #[endpoint {
@@ -4779,9 +4820,10 @@ pub trait NexusExternalApi {
         HttpResponseAccepted<v2026_11_30_00::instance::Instance>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let resp =
             Self::instance_start(rqctx, query_params, path_params).await?;
-        Ok(HttpResponseAccepted(resp.0.try_into()?))
+        Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 
     #[endpoint {
@@ -4823,13 +4865,14 @@ pub trait NexusExternalApi {
         HttpResponseAccepted<v2026_06_08_00::instance::Instance>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let resp = Self::instance_start_v2026_11_11_00(
             rqctx,
             query_params,
             path_params,
         )
         .await?;
-        Ok(HttpResponseAccepted(resp.0.try_into()?))
+        Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 
     #[endpoint {
@@ -4847,13 +4890,14 @@ pub trait NexusExternalApi {
         HttpResponseAccepted<v2026_06_05_00::instance::Instance>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let resp = Self::instance_start_v2026_06_08_00(
             rqctx,
             query_params,
             path_params,
         )
         .await?;
-        Ok(HttpResponseAccepted(resp.0.try_into()?))
+        Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 
     #[endpoint {
@@ -4908,9 +4952,10 @@ pub trait NexusExternalApi {
         HttpResponseAccepted<v2026_11_30_00::instance::Instance>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let resp =
             Self::instance_stop(rqctx, query_params, path_params).await?;
-        Ok(HttpResponseAccepted(resp.0.try_into()?))
+        Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 
     #[endpoint {
@@ -4952,6 +4997,7 @@ pub trait NexusExternalApi {
         HttpResponseAccepted<v2026_06_08_00::instance::Instance>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let resp = Self::instance_stop_v2026_11_11_00(
             rqctx,
             latest::instance::InstanceStopOrRebootParams {
@@ -4962,7 +5008,7 @@ pub trait NexusExternalApi {
             path_params,
         )
         .await?;
-        Ok(HttpResponseAccepted(resp.0.try_into()?))
+        Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 
     #[endpoint {
@@ -4980,13 +5026,14 @@ pub trait NexusExternalApi {
         HttpResponseAccepted<v2026_06_05_00::instance::Instance>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let resp = Self::instance_stop_v2026_06_08_00(
             rqctx,
             query_params,
             path_params,
         )
         .await?;
-        Ok(HttpResponseAccepted(resp.0.try_into()?))
+        Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 
     #[endpoint {
@@ -5152,11 +5199,15 @@ pub trait NexusExternalApi {
         HttpResponseOk<ResultsPage<v2025_11_20_00_local::Disk>>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         Self::instance_disk_list(rqctx, query_params, path_params)
             .await
             .and_then(|HttpResponseOk(page)| {
-                let items: Result<Vec<_>, _> =
-                    page.items.into_iter().map(TryInto::try_into).collect();
+                let items: Result<Vec<_>, _> = page
+                    .items
+                    .into_iter()
+                    .map(|item| to_older(&requested, item))
+                    .collect();
                 items.map(|items| {
                     HttpResponseOk(ResultsPage {
                         next_page: page.next_page,
@@ -5245,6 +5296,7 @@ pub trait NexusExternalApi {
         disk_to_attach: TypedBody<v2025_11_20_00::path_params::DiskPath>,
     ) -> Result<HttpResponseAccepted<v2025_11_20_00_local::Disk>, HttpError>
     {
+        let requested = requested_version(&rqctx);
         Self::instance_disk_attach(
             rqctx,
             path_params,
@@ -5252,7 +5304,7 @@ pub trait NexusExternalApi {
             disk_to_attach,
         )
         .await
-        .and_then(|resp| resp.try_map(TryInto::try_into))
+        .and_then(|resp| resp.try_map(|body| to_older(&requested, body)))
     }
 
     /// Detach disk from instance
@@ -5334,6 +5386,7 @@ pub trait NexusExternalApi {
         disk_to_detach: TypedBody<v2025_11_20_00::path_params::DiskPath>,
     ) -> Result<HttpResponseAccepted<v2025_11_20_00_local::Disk>, HttpError>
     {
+        let requested = requested_version(&rqctx);
         Self::instance_disk_detach(
             rqctx,
             path_params,
@@ -5341,7 +5394,7 @@ pub trait NexusExternalApi {
             disk_to_detach,
         )
         .await
-        .and_then(|resp| resp.try_map(TryInto::try_into))
+        .and_then(|resp| resp.try_map(|body| to_older(&requested, body)))
     }
 
     /// List affinity groups containing instance
@@ -5969,18 +6022,14 @@ pub trait NexusExternalApi {
         HttpResponseCreated<v2026_05_07_00::networking::SwitchPortSettings>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         Self::networking_switch_port_settings_create(
             rqctx,
             new_settings.map(Into::into),
         )
         .await
         .and_then(|response| {
-            response.try_map(TryFrom::try_from).map_err(|err| {
-                HttpError::for_internal_error(format!(
-                    "switch port settings contain configuration that \
-                     cannot be represented in this API version: {err:#}"
-                ))
-            })
+            response.try_map(|body| to_older(&requested, body))
         })
     }
 
@@ -6000,6 +6049,7 @@ pub trait NexusExternalApi {
         HttpResponseCreated<v2026_04_16_00::networking::SwitchPortSettings>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         Self::networking_switch_port_settings_create(
             rqctx,
             new_settings.try_map(TryFrom::try_from).map_err(|err| {
@@ -6011,12 +6061,7 @@ pub trait NexusExternalApi {
         )
         .await
         .and_then(|response| {
-            response.try_map(TryFrom::try_from).map_err(|err| {
-                HttpError::for_internal_error(format!(
-                    "switch port settings contain configuration that \
-                     cannot be represented in this API version: {err:#}"
-                ))
-            })
+            response.try_map(|body| to_older(&requested, body))
         })
     }
 
@@ -6066,6 +6111,7 @@ pub trait NexusExternalApi {
         HttpResponseCreated<v2025_11_20_00::networking::SwitchPortSettings>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         match Self::networking_switch_port_settings_create_v2026_02_13_01(
             rqctx,
             new_settings.map(Into::into),
@@ -6073,7 +6119,7 @@ pub trait NexusExternalApi {
         .await
         {
             Ok(HttpResponseCreated(result)) => {
-                Ok(HttpResponseCreated(result.try_into()?))
+                Ok(HttpResponseCreated(to_older(&requested, result)?))
             }
             Err(e) => Err(e),
         }
@@ -6134,15 +6180,11 @@ pub trait NexusExternalApi {
         HttpResponseOk<v2026_05_07_00::networking::SwitchPortSettings>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         Self::networking_switch_port_settings_view(rqctx, path_params)
             .await
             .and_then(|response| {
-                response.try_map(TryFrom::try_from).map_err(|err| {
-                    HttpError::for_internal_error(format!(
-                        "switch port settings contain configuration that \
-                         cannot be represented in this API version: {err:#}"
-                    ))
-                })
+                response.try_map(|body| to_older(&requested, body))
             })
     }
 
@@ -6160,15 +6202,11 @@ pub trait NexusExternalApi {
         HttpResponseOk<v2026_04_16_00::networking::SwitchPortSettings>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         Self::networking_switch_port_settings_view(rqctx, path_params)
             .await
             .and_then(|response| {
-                response.try_map(TryFrom::try_from).map_err(|err| {
-                    HttpError::for_internal_error(format!(
-                        "switch port settings contain configuration that \
-                         cannot be represented in this API version: {err:#}"
-                    ))
-                })
+                response.try_map(|body| to_older(&requested, body))
             })
     }
 
@@ -6209,6 +6247,7 @@ pub trait NexusExternalApi {
         HttpResponseOk<v2025_11_20_00::networking::SwitchPortSettings>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         match Self::networking_switch_port_settings_view_v2026_02_13_01(
             rqctx,
             path_params,
@@ -6216,7 +6255,7 @@ pub trait NexusExternalApi {
         .await
         {
             Ok(HttpResponseOk(result)) => {
-                Ok(HttpResponseOk(result.try_into()?))
+                Ok(HttpResponseOk(to_older(&requested, result)?))
             }
             Err(e) => Err(e),
         }
@@ -7143,14 +7182,14 @@ pub trait NexusExternalApi {
         >,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let HttpResponseOk(ResultsPage { next_page, items }) =
             Self::instance_network_interface_list(rqctx, query_params).await?;
         items
             .into_iter()
-            .map(TryInto::try_into)
+            .map(|item| to_older(&requested, item))
             .collect::<Result<_, _>>()
             .map(|items| HttpResponseOk(ResultsPage { next_page, items }))
-            .map_err(HttpError::from)
     }
 
     /// Create network interface
@@ -7186,6 +7225,7 @@ pub trait NexusExternalApi {
         HttpResponseCreated<v2026_01_01_00_local::InstanceNetworkInterface>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let interface_params = interface_params.try_map(TryInto::try_into)?;
         let HttpResponseCreated(nic) = Self::instance_network_interface_create(
             rqctx,
@@ -7193,7 +7233,7 @@ pub trait NexusExternalApi {
             interface_params,
         )
         .await?;
-        nic.try_into().map(HttpResponseCreated).map_err(HttpError::from)
+        to_older(&requested, nic).map(HttpResponseCreated)
     }
 
     /// Delete network interface
@@ -7242,13 +7282,14 @@ pub trait NexusExternalApi {
         HttpResponseOk<v2026_01_01_00_local::InstanceNetworkInterface>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let HttpResponseOk(nic) = Self::instance_network_interface_view(
             rqctx,
             path_params,
             query_params,
         )
         .await?;
-        nic.try_into().map(HttpResponseOk).map_err(HttpError::from)
+        to_older(&requested, nic).map(HttpResponseOk)
     }
 
     /// Update network interface
@@ -7286,6 +7327,7 @@ pub trait NexusExternalApi {
         HttpResponseOk<v2026_01_01_00_local::InstanceNetworkInterface>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let HttpResponseOk(nic) = Self::instance_network_interface_update(
             rqctx,
             path_params,
@@ -7293,7 +7335,7 @@ pub trait NexusExternalApi {
             updated_iface,
         )
         .await?;
-        nic.try_into().map(HttpResponseOk).map_err(HttpError::from)
+        to_older(&requested, nic).map(HttpResponseOk)
     }
 
     // External IP addresses for instances
@@ -7814,6 +7856,7 @@ pub trait NexusExternalApi {
         >,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let HttpResponseOk(ResultsPage { items, next_page }) =
             Self::vpc_subnet_list_network_interfaces(
                 rqctx,
@@ -7823,10 +7866,9 @@ pub trait NexusExternalApi {
             .await?;
         items
             .into_iter()
-            .map(TryInto::try_into)
+            .map(|item| to_older(&requested, item))
             .collect::<Result<_, _>>()
             .map(|items| HttpResponseOk(ResultsPage { items, next_page }))
-            .map_err(HttpError::from)
     }
 
     // VPC Firewalls
@@ -7856,9 +7898,10 @@ pub trait NexusExternalApi {
         query_params: Query<latest::vpc::VpcSelector>,
     ) -> Result<HttpResponseOk<v2026_03_24_00_local::VpcFirewallRules>, HttpError>
     {
-        Self::vpc_firewall_rules_view(rqctx, query_params).await.and_then(
-            |resp| resp.try_map(TryInto::try_into).map_err(HttpError::from),
-        )
+        let requested = requested_version(&rqctx);
+        Self::vpc_firewall_rules_view(rqctx, query_params)
+            .await
+            .and_then(|resp| resp.try_map(|body| to_older(&requested, body)))
     }
 
     // Note: the limits in the below comment come from the firewall rules model
@@ -7904,12 +7947,11 @@ pub trait NexusExternalApi {
         update: TypedBody<v2026_03_24_00_local::VpcFirewallRuleUpdateParams>,
     ) -> Result<HttpResponseOk<v2026_03_24_00_local::VpcFirewallRules>, HttpError>
     {
+        let requested = requested_version(&rqctx);
         let body = update.map(Into::into);
         Self::vpc_firewall_rules_update(rqctx, query_params, body)
             .await
-            .and_then(|resp| {
-                resp.try_map(TryInto::try_into).map_err(HttpError::from)
-            })
+            .and_then(|resp| resp.try_map(|body| to_older(&requested, body)))
     }
 
     // VPC Routers
@@ -8522,7 +8564,7 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/system/hardware/expunge-precheck",
         tags = ["experimental"],
-        versions = VERSION_EXPUNGE_PRECHECK..,
+        versions = VERSION_EXPUNGE_PRECHECK_CONTROL_PLANE..,
     }]
     async fn expunge_precheck_view(
         rqctx: RequestContext<Self::Context>,
@@ -8530,6 +8572,38 @@ pub trait NexusExternalApi {
         HttpResponseOk<latest::expunge_precheck::ExpungePrecheck>,
         HttpError,
     >;
+
+    /// Check whether expunging a working sled or physical disk will create
+    /// a problem due to ongoing repairs
+    ///
+    /// The system is designed to survive a limited number of concurrent
+    /// failures. When a sled or physical disk is expunged, the system repairs
+    /// itself by re-replicating both control plane data and data on users'
+    /// distributed disks and by deploying replacement control plane components.
+    /// Each expunged component counts as one failure until these repairs
+    /// finish.  Before expunging a sled or disk that may currently be working,
+    /// operators can use this API to verify that the system is not still
+    /// recovering from previous expungements or repairs. Note that if a sled or
+    /// physical disk is already not working, expunging it will not make things
+    /// worse, so there's no need to use this API in that case.
+    #[endpoint {
+        operation_id = "expunge_precheck_view",
+        method = GET,
+        path = "/v1/system/hardware/expunge-precheck",
+        tags = ["experimental"],
+        versions = VERSION_EXPUNGE_PRECHECK..VERSION_EXPUNGE_PRECHECK_CONTROL_PLANE,
+    }]
+    async fn expunge_precheck_view_v2026_11_24_00(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<
+        HttpResponseOk<v2026_11_24_00::expunge_precheck::ExpungePrecheck>,
+        HttpError,
+    > {
+        let requested = requested_version(&rqctx);
+        Self::expunge_precheck_view(rqctx)
+            .await
+            .and_then(|resp| resp.try_map(|body| to_older(&requested, body)))
+    }
 
     /// List physical disks that have not yet been adopted for use
     #[endpoint {
@@ -8748,6 +8822,7 @@ pub trait NexusExternalApi {
         use oximeter_types_versions::v1::schema::TimeseriesSchema;
         use oximeter_types_versions::v2::schema::UnitsConversionJoulesError;
 
+        let requested = requested_version(&rqctx);
         let page =
             Self::system_timeseries_schema_list(rqctx, pag_params).await?.0;
         let items = page
@@ -8756,13 +8831,10 @@ pub trait NexusExternalApi {
             .map(|item| {
                 TimeseriesSchema::try_from(item).map_err(
                     |UnitsConversionJoulesError| {
-                        HttpError::for_client_error(
-                            None,
-                            dropshot::ClientErrorStatusCode::BAD_REQUEST,
-                            "client version out of date: schema contains \
-                             new types of units (joules)"
-                                .to_string(),
-                        )
+                        version_error(VersionProblem::Unrepresentable {
+                            requested: requested.clone(),
+                            what: "a timeseries schema with `joules` units",
+                        })
                     },
                 )
             })
@@ -9787,14 +9859,14 @@ pub trait NexusExternalApi {
         HttpResponseOk<ResultsPage<v2025_11_20_00::probe::ProbeInfo>>,
         HttpError,
     > {
+        let requested = requested_version(&rqctx);
         let HttpResponseOk(ResultsPage { items, next_page }) =
             Self::probe_list(rqctx, query_params).await?;
         items
             .into_iter()
-            .map(TryInto::try_into)
+            .map(|item| to_older(&requested, item))
             .collect::<Result<_, _>>()
             .map(|items| HttpResponseOk(ResultsPage { items, next_page }))
-            .map_err(HttpError::from)
     }
 
     /// View instrumentation probe
@@ -9824,9 +9896,10 @@ pub trait NexusExternalApi {
         query_params: Query<v2025_11_20_00::project::ProjectSelector>,
     ) -> Result<HttpResponseOk<v2025_11_20_00::probe::ProbeInfo>, HttpError>
     {
+        let requested = requested_version(&rqctx);
         let HttpResponseOk(info) =
             Self::probe_view(rqctx, path_params, query_params).await?;
-        info.try_into().map(HttpResponseOk).map_err(HttpError::from)
+        to_older(&requested, info).map(HttpResponseOk)
     }
 
     /// Create instrumentation probe
@@ -10637,6 +10710,68 @@ pub trait NexusExternalApi {
         rqctx: RequestContext<Self::Context>,
         path_params: Path<latest::alert::WebhookSecretSelector>,
     ) -> Result<HttpResponseDeleted, HttpError>;
+
+    // WICKET SSH AUTH
+
+    /// Add an SSH authentication setting for access to `wicket`
+    ///
+    /// This setting is applied system-wide to SSH connections to `wicket` via
+    /// the technician port. Application of the requested setting happens
+    /// asynchronously in the background. Use the `wicket` SSH auth status
+    /// endpoint to view the setting in effect on all sleds.
+    #[endpoint {
+        method = POST,
+        path = "/v1/system/wicket/ssh-auth",
+        tags = ["system/wicket"],
+        versions = VERSION_WICKET_SSH_AUTH..,
+    }]
+    async fn wicket_ssh_auth_create(
+        rqctx: RequestContext<Self::Context>,
+        params: TypedBody<latest::wicket_ssh_auth::WicketSshAuthCreate>,
+    ) -> Result<
+        HttpResponseCreated<latest::wicket_ssh_auth::WicketSshAuth>,
+        HttpError,
+    >;
+
+    /// View the details of a `wicket` SSH setting
+    ///
+    /// This endpoint returns the most-recently-created setting by default. It
+    /// can also return a setting specified by generation number; e.g., if the
+    /// `wicket` SSH auth status endpoint indicates an older generation is still
+    /// in effect.
+    #[endpoint {
+        method = GET,
+        path = "/v1/system/wicket/ssh-auth",
+        tags = ["system/wicket"],
+        versions = VERSION_WICKET_SSH_AUTH..,
+    }]
+    async fn wicket_ssh_auth_view(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<
+            latest::wicket_ssh_auth::WicketSshAuthGenerationSelector,
+        >,
+    ) -> Result<HttpResponseOk<latest::wicket_ssh_auth::WicketSshAuth>, HttpError>;
+
+    /// View the status of `wicket` SSH authentication across the system
+    ///
+    /// When a new `wicket` SSH authentication setting is created, the Oxide
+    /// control plane asynchronously distributes that setting to all sleds. This
+    /// endpoint reports the progress of that distribution. When
+    /// `effective_generation` matches `target_generation`, then the latest
+    /// setting is in effect. The response also includes details about the
+    /// progress of distribution to each sled in the system.
+    #[endpoint {
+        method = GET,
+        path = "/v1/system/wicket/ssh-auth/status",
+        tags = ["system/wicket"],
+        versions = VERSION_WICKET_SSH_AUTH..,
+    }]
+    async fn wicket_ssh_auth_status(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<
+        HttpResponseOk<latest::wicket_ssh_auth::WicketSshAuthStatus>,
+        HttpError,
+    >;
 }
 
 /// Perform extra validations on the OpenAPI document, and generate the

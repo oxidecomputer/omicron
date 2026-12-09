@@ -21,7 +21,7 @@ use crate::system::SimulatedSledResources;
 use crate::system::SledBuilder;
 use crate::system::SystemDescription;
 use anyhow::bail;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use nexus_inventory::CollectionBuilderRng;
 use nexus_types::deployment::Blueprint;
 use nexus_types::deployment::BlueprintArtifactMeasurements;
@@ -232,11 +232,12 @@ pub struct ExampleSystemBuilder {
     oximeter_count: ZoneCount,
     cockroachdb_count: ZoneCount,
     boundary_ntp_count: ZoneCount,
-    clickhouse_policy: ClickhousePolicy,
+    clickhouse_mode: ClickhouseMode,
     scrimlet_count: u8,
     create_zones: bool,
     create_disks_in_blueprint: bool,
     target_release: TargetReleaseDescription,
+    now: DateTime<Utc>,
 }
 
 impl ExampleSystemBuilder {
@@ -274,16 +275,30 @@ impl ExampleSystemBuilder {
             oximeter_count: ZoneCount(0),
             cockroachdb_count: ZoneCount(0),
             boundary_ntp_count: ZoneCount(0),
-            clickhouse_policy: ClickhousePolicy {
-                version: 1,
-                mode: ClickhouseMode::SingleNodeOnly,
-                time_created: Utc::now(),
-            },
+            clickhouse_mode: ClickhouseMode::SingleNodeOnly,
             scrimlet_count: 0,
             create_zones: true,
             create_disks_in_blueprint: true,
             target_release: TargetReleaseDescription::Initial,
+            now: Utc::now(),
         }
+    }
+
+    /// Set the time recorded in the [`SystemDescription`] and [`Collection`]
+    /// that [`Self::build`] returns. If this is not set, the default timestamp
+    /// is the wall-clock time ([`Utc::now`]) at the moment the builder is
+    /// created.
+    ///
+    /// Note that this time _isn't_ used for the [`Blueprint`]s that
+    /// [`Self::build`] returns; the blueprints just use the wall-clock time at
+    /// the moment they're created. This is only because the current callers
+    /// don't happen to care about it (specifically, the reconfigurator sim
+    /// always uses wall-clock time, and the fault management sim doesn't use
+    /// blueprints). If this ever changes, we should update [`BlueprintBuilder`]
+    /// to take an optional timestamp.
+    pub fn now(mut self, now: DateTime<Utc>) -> Self {
+        self.now = now;
+        self
     }
 
     /// Set the number of sleds in the example system.
@@ -410,13 +425,15 @@ impl ExampleSystemBuilder {
         self
     }
 
-    /// Set the Clickhouse policy for the example system.
+    /// Set the Clickhouse mode for the example system: which kinds of
+    /// Clickhouse are deployed and, for replicated Clickhouse, how many servers
+    /// and keepers.
     ///
     /// The default is that only single-node Clickhouse is deployed.
     ///
     /// If [`Self::create_zones`] is set to `false`, this is ignored.
-    pub fn clickhouse_policy(mut self, policy: ClickhousePolicy) -> Self {
-        self.clickhouse_policy = policy;
+    pub fn clickhouse_mode(mut self, mode: ClickhouseMode) -> Self {
+        self.clickhouse_mode = mode;
         self
     }
 
@@ -432,13 +449,9 @@ impl ExampleSystemBuilder {
             .cockroachdb_count(COCKROACHDB_REDUNDANCY)
             .boundary_ntp_count(2)
             .external_dns_count(1)?
-            .clickhouse_policy(ClickhousePolicy {
-                version: 0,
-                mode: ClickhouseMode::Both {
-                    target_servers: 2,
-                    target_keepers: 3,
-                },
-                time_created: Utc::now(),
+            .clickhouse_mode(ClickhouseMode::Both {
+                target_servers: 2,
+                target_keepers: 3,
             }))
     }
 
@@ -556,6 +569,21 @@ impl ExampleSystemBuilder {
     pub fn build(&self) -> (ExampleSystem, Blueprint) {
         let nexus_count = self.get_nexus_zones();
 
+        // A Clickhouse policy's version only matters to the datastore, which
+        // uses it as a generation number (i.e. for optimistic concurrency).
+        // Nothing that consumes an example system, neither tests nor
+        // simulators, ever reads it, so we just use a dummy version here.
+        //
+        // We use 0 specifically because the datastore requires positive values
+        // for `version`; if this ever inadvertently gets to the datastore in a
+        // real system, it will be rejected.
+        const DUMMY_VERSION: u32 = 0;
+        let clickhouse_policy = ClickhousePolicy {
+            version: DUMMY_VERSION,
+            mode: self.clickhouse_mode.clone(),
+            time_created: self.now,
+        };
+
         slog::debug!(
             &self.log,
             "Creating example system";
@@ -568,14 +596,14 @@ impl ExampleSystemBuilder {
             "oximeter_count" => self.oximeter_count.0,
             "cockroachdb_count" => self.cockroachdb_count.0,
             "boundary_ntp_count" => self.boundary_ntp_count.0,
-            "clickhouse_policy" => ?self.clickhouse_policy,
+            "clickhouse_policy" => ?clickhouse_policy,
             "create_zones" => self.create_zones,
             "create_disks_in_blueprint" => self.create_disks_in_blueprint,
         );
 
         let mut rng = self.rng.clone();
 
-        let mut system = SystemDescription::new();
+        let mut system = SystemDescription::new_with_timestamp(self.now);
         // Update the system's target counts with the counts configured by the
         // caller.  The target counts are essentially planner configuration
         // (part of system policy).  The idea here is to configure the resulting
@@ -597,7 +625,7 @@ impl ExampleSystemBuilder {
             .set_target_boundary_ntp_zone_count(self.boundary_ntp_count.0);
 
         // Set the clickhouse policy
-        system.clickhouse_policy(self.clickhouse_policy.clone());
+        system.clickhouse_policy(clickhouse_policy.clone());
 
         // Set the target release if one is available. We don't do this
         // unconditionally because we don't want the target release generation
@@ -624,7 +652,7 @@ impl ExampleSystemBuilder {
 
         for (sled_id, settings, role) in &sled_ids_with_settings {
             let _ = system
-                .sled(
+                .sled_with_timestamp(
                     SledBuilder::new()
                         .id(*sled_id)
                         .sled_role(*role)
@@ -633,6 +661,7 @@ impl ExampleSystemBuilder {
                         .resources(
                             settings.resources.unwrap_or(self.sled_resources),
                         ),
+                    self.now,
                 )
                 .unwrap();
         }
@@ -753,7 +782,7 @@ impl ExampleSystemBuilder {
                     }
                     // Add single-node Clickhouse zone if the policy enables it.
                     if discretionary_ix == 0
-                        && self.clickhouse_policy.mode.single_node_enabled()
+                        && clickhouse_policy.mode.single_node_enabled()
                     {
                         builder
                             .sled_add_zone_clickhouse(
@@ -766,10 +795,9 @@ impl ExampleSystemBuilder {
                     }
                     // Add ClickhouseKeeper and ClickhouseServer zones if the
                     // policy enables clustering.
-                    if self.clickhouse_policy.mode.cluster_enabled() {
-                        let policy = &self.clickhouse_policy;
+                    if clickhouse_policy.mode.cluster_enabled() {
                         let (target_keepers, target_servers) =
-                            match &policy.mode {
+                            match &clickhouse_policy.mode {
                                 ClickhouseMode::Both {
                                     target_keepers,
                                     target_servers,
@@ -1062,7 +1090,11 @@ impl ExampleSystemBuilder {
 
         for (sled_id, sled_cfg) in &blueprint.sleds {
             let sled_cfg = sled_cfg.clone().into_in_service_sled_config();
-            system.sled_set_omicron_config(*sled_id, sled_cfg).unwrap();
+            system
+                .sled_set_omicron_config_with_timestamp(
+                    *sled_id, sled_cfg, self.now,
+                )
+                .unwrap();
         }
 
         // We just ensured that a handful of datasets should exist in
@@ -1190,8 +1222,9 @@ impl ExampleSystemBuilder {
             }
         }
 
-        let mut builder =
-            system.to_collection_builder().expect("failed to build collection");
+        let mut builder = system
+            .to_collection_builder_with_timestamp(self.now)
+            .expect("failed to build collection");
         builder.set_rng(rng.collection_rng);
 
         // The blueprint evolves separately from the system -- so it's returned
@@ -1199,7 +1232,7 @@ impl ExampleSystemBuilder {
         let example = ExampleSystem {
             system,
             input: input_builder.build(),
-            collection: builder.build(),
+            collection: builder.build_with_timestamp(self.now),
             initial_blueprint,
         };
         (example, blueprint)
@@ -1267,6 +1300,7 @@ mod tests {
     use omicron_generation_kinds::{Generation, NexusGeneration};
     use omicron_test_utils::dev::test_setup_log;
     use sled_agent_types::inventory::{OmicronZoneConfig, ZoneKind};
+    use slog::Logger;
     use slog_error_chain::InlineErrorChain;
     use strum::IntoEnumIterator;
     use transient_dns_server::TransientDnsServer;
@@ -1295,6 +1329,57 @@ mod tests {
     }
 
     #[test]
+    fn builder_is_deterministic() {
+        static TEST_NAME: &str = "example_builder_is_deterministic";
+        let logctx = test_setup_log(TEST_NAME);
+        let now = DateTime::UNIX_EPOCH;
+        let build = || {
+            let rng = ExampleSystemRng::from_seed(TEST_NAME);
+            let (example, _) =
+                ExampleSystemBuilder::new_with_rng(&logctx.log, rng)
+                    .now(now)
+                    .build();
+            (example.system, example.collection)
+        };
+
+        // Nothing in the system or the collection comes from the wall clock,
+        // so the same RNG and time build the same ones.
+        assert!(build() == build());
+
+        logctx.cleanup_successful();
+    }
+
+    /// Builds an example system with the given RNG seed and setters.
+    fn build_with(
+        log: &Logger,
+        seed: &str,
+        setters: impl FnOnce(ExampleSystemBuilder) -> ExampleSystemBuilder,
+    ) -> (SystemDescription, Collection) {
+        let rng = ExampleSystemRng::from_seed(seed);
+        let (example, _) =
+            setters(ExampleSystemBuilder::new_with_rng(log, rng)).build();
+        (example.system, example.collection)
+    }
+
+    #[test]
+    fn builder_all_zone_types_and_now_are_commutative() {
+        static TEST_NAME: &str =
+            "builder_all_zone_types_and_now_are_commutative";
+        let logctx = test_setup_log(TEST_NAME);
+        let now = DateTime::UNIX_EPOCH;
+
+        let now_first = build_with(&logctx.log, TEST_NAME, |b| {
+            b.now(now).all_zone_types().unwrap()
+        });
+        let now_last = build_with(&logctx.log, TEST_NAME, |b| {
+            b.all_zone_types().unwrap().now(now)
+        });
+        assert!(now_first == now_last);
+
+        logctx.cleanup_successful();
+    }
+
+    #[test]
     fn builder_zone_counts() {
         static TEST_NAME: &str = "example_builder_zone_counts";
         let logctx = test_setup_log(TEST_NAME);
@@ -1311,13 +1396,9 @@ mod tests {
                 .oximeter_count(4)
                 .cockroachdb_count(3)
                 .boundary_ntp_count(2)
-                .clickhouse_policy(ClickhousePolicy {
-                    version: 0,
-                    mode: ClickhouseMode::Both {
-                        target_servers: 3,
-                        target_keepers: 4,
-                    },
-                    time_created: chrono::Utc::now(),
+                .clickhouse_mode(ClickhouseMode::Both {
+                    target_servers: 3,
+                    target_keepers: 4,
                 })
                 .build();
 
@@ -1573,13 +1654,9 @@ mod tests {
                 .external_dns_count(5)
                 .expect("expected to be able to set external_dns_count")
                 .scrimlet_count(2)
-                .clickhouse_policy(ClickhousePolicy {
-                    version: 0,
-                    mode: ClickhouseMode::Both {
-                        target_servers: 2,
-                        target_keepers: 3,
-                    },
-                    time_created: chrono::Utc::now(),
+                .clickhouse_mode(ClickhouseMode::Both {
+                    target_servers: 2,
+                    target_keepers: 3,
                 })
                 .build();
         let sleds_by_id = blueprint

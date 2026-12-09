@@ -1286,12 +1286,11 @@ impl DataStore {
     /// This should generally not be used in API handlers or other
     /// latency-sensitive contexts, but it can make sense in saga actions or
     /// background tasks.
-    // TODO-correctness We currently _do_ use this method in an API handler
-    // (specifically, the "update status" endpoint). This is okay in a
-    // single-rack world because we'll never need more than one page to fetch
-    // at most 32 sleds, but we should fix this before we add support for
-    // multirack (at which point this should have an
-    // `opctx.check_complex_operations_allowed()?` guard).
+    // TODO-correctness We currently _do_ use this method in API handlers
+    // (specifically, the "update status" and "expunge precheck" endpoints).
+    // This is okay in a world with, say, 10 racks, because we'll never need
+    // more than one page to fetch at most 320 sleds.  But this will be a
+    // problem for much larger deployments.
     pub async fn sled_list_all_batched(
         &self,
         opctx: &OpContext,
@@ -2106,8 +2105,7 @@ impl DataStore {
     /// to be expunged, and expunge it if it does.
     ///
     /// This method is idempotent: if the sled is already expunged, it returns
-    /// `Ok(SledPolicy::Expunged)`. (The upcoming background task that's part of
-    /// RFD 747 relies on this behavior.)
+    /// `Ok(SledPolicy::Expunged)`.
     pub async fn sled_set_policy_to_expunged_if_trust_quorum_allows(
         &self,
         opctx: &OpContext,
@@ -2197,7 +2195,7 @@ impl DataStore {
             .optional()
     }
 
-    async fn sled_set_policy_conn(
+    pub(super) async fn sled_set_policy_conn(
         conn: &async_bb8_diesel::Connection<DbConnection>,
         sled_id: SledUuid,
         new_sled_policy: SledPolicy,

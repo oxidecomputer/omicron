@@ -671,7 +671,7 @@ dependencies = [
 [[package]]
 name = "bhyve_api"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce46529681e18452f9b6c7b9cd4c8#926606e05a4ce46529681e18452f9b6c7b9cd4c8"
+source = "git+https://github.com/oxidecomputer/propolis?rev=d37f11bd60afa1abb122792282fa863a52fb4690#d37f11bd60afa1abb122792282fa863a52fb4690"
 dependencies = [
  "bhyve_api_sys",
  "libc",
@@ -681,7 +681,7 @@ dependencies = [
 [[package]]
 name = "bhyve_api_sys"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce46529681e18452f9b6c7b9cd4c8#926606e05a4ce46529681e18452f9b6c7b9cd4c8"
+source = "git+https://github.com/oxidecomputer/propolis?rev=d37f11bd60afa1abb122792282fa863a52fb4690#d37f11bd60afa1abb122792282fa863a52fb4690"
 dependencies = [
  "libc",
  "strum 0.26.3",
@@ -2231,7 +2231,7 @@ dependencies = [
 [[package]]
 name = "crucible-agent-client"
 version = "0.0.1"
-source = "git+https://github.com/oxidecomputer/crucible?rev=ab60c84355b9f2a8f83f3938d9395e636421a1f9#ab60c84355b9f2a8f83f3938d9395e636421a1f9"
+source = "git+https://github.com/oxidecomputer/crucible?rev=290e462c098dd0d809753b3263a19dc10ee1c8a2#290e462c098dd0d809753b3263a19dc10ee1c8a2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2247,7 +2247,7 @@ dependencies = [
 [[package]]
 name = "crucible-client-types"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/crucible?rev=ab60c84355b9f2a8f83f3938d9395e636421a1f9#ab60c84355b9f2a8f83f3938d9395e636421a1f9"
+source = "git+https://github.com/oxidecomputer/crucible?rev=290e462c098dd0d809753b3263a19dc10ee1c8a2#290e462c098dd0d809753b3263a19dc10ee1c8a2"
 dependencies = [
  "base64 0.23.1",
  "crucible-workspace-hack",
@@ -2260,7 +2260,7 @@ dependencies = [
 [[package]]
 name = "crucible-common"
 version = "0.0.1"
-source = "git+https://github.com/oxidecomputer/crucible?rev=ab60c84355b9f2a8f83f3938d9395e636421a1f9#ab60c84355b9f2a8f83f3938d9395e636421a1f9"
+source = "git+https://github.com/oxidecomputer/crucible?rev=290e462c098dd0d809753b3263a19dc10ee1c8a2#290e462c098dd0d809753b3263a19dc10ee1c8a2"
 dependencies = [
  "anyhow",
  "crucible-workspace-hack",
@@ -2289,7 +2289,7 @@ dependencies = [
 [[package]]
 name = "crucible-pantry-client"
 version = "0.0.1"
-source = "git+https://github.com/oxidecomputer/crucible?rev=ab60c84355b9f2a8f83f3938d9395e636421a1f9#ab60c84355b9f2a8f83f3938d9395e636421a1f9"
+source = "git+https://github.com/oxidecomputer/crucible?rev=290e462c098dd0d809753b3263a19dc10ee1c8a2#290e462c098dd0d809753b3263a19dc10ee1c8a2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2306,7 +2306,7 @@ dependencies = [
 [[package]]
 name = "crucible-smf"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/crucible?rev=ab60c84355b9f2a8f83f3938d9395e636421a1f9#ab60c84355b9f2a8f83f3938d9395e636421a1f9"
+source = "git+https://github.com/oxidecomputer/crucible?rev=290e462c098dd0d809753b3263a19dc10ee1c8a2#290e462c098dd0d809753b3263a19dc10ee1c8a2"
 dependencies = [
  "crucible-workspace-hack",
  "libc",
@@ -4198,6 +4198,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "fm-sim"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "camino",
+ "camino-tempfile",
+ "clap",
+ "datatest-stable",
+ "expectorate",
+ "fm-sim-lib",
+ "omicron-repl-utils",
+ "omicron-test-utils",
+ "omicron-workspace-hack",
+ "subprocess",
+]
+
+[[package]]
+name = "fm-sim-lib"
+version = "0.1.0"
+dependencies = [
+ "assert_matches",
+ "chrono",
+ "clap",
+ "humantime",
+ "nexus-fm-simulation",
+ "nonempty",
+ "omicron-workspace-hack",
+ "proptest",
+ "sapling-renderdag",
+ "shell-words",
+ "test-strategy",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "fmd-adm"
 version = "0.3.0"
 source = "git+https://github.com/oxidecomputer/fmd-adm?rev=5b57d8dd36f96778d0c067ec9647ddde9b58ace7#5b57d8dd36f96778d0c067ec9647ddde9b58ace7"
@@ -4481,6 +4516,7 @@ dependencies = [
  "ereport-types",
  "gateway-messages",
  "gateway-types",
+ "iddqd",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
  "progenitor 0.16.1",
@@ -4580,6 +4616,7 @@ dependencies = [
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
  "qorb",
+ "sled-hardware-types",
  "slog",
  "slog-error-chain 0.1.0 (git+https://github.com/oxidecomputer/slog-error-chain?branch=main)",
  "sp-sim",
@@ -4603,6 +4640,7 @@ dependencies = [
  "dropshot 0.18.0",
  "gateway-messages",
  "hex",
+ "iddqd",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
  "proptest",
@@ -6872,9 +6910,9 @@ dependencies = [
 
 [[package]]
 name = "libtopo"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92b90fcffd6cba36f39a92ac8bad23d80ad4de13d8c15f217585364875e6dbdf"
+checksum = "2525ce69ea8c5af2664250c184b61c3d84d266491eb6fe3c700be8614fe23ce5"
 dependencies = [
  "illumos-nvpair",
  "illumos-nvpair-sys",
@@ -7639,6 +7677,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-crucible-health"
+version = "0.1.0"
+dependencies = [
+ "crucible-pantry-client",
+ "omicron-workspace-hack",
+ "propolis-client",
+ "slog",
+ "uuid",
+]
+
+[[package]]
 name = "nexus-db-errors"
 version = "0.1.0"
 dependencies = [
@@ -7750,6 +7799,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "trust-quorum-protocol",
+ "trust-quorum-types",
  "tufaceous-artifact 0.2.0",
  "uuid",
 ]
@@ -7938,6 +7988,7 @@ dependencies = [
  "nexus-types",
  "nexus-types-versions",
  "omicron-common",
+ "omicron-pins",
  "omicron-workspace-hack",
  "openapiv3",
  "oximeter-types-versions",
@@ -7946,6 +7997,7 @@ dependencies = [
  "scim2-rs",
  "serde",
  "serde_json",
+ "slog",
  "slog-error-chain 0.1.0 (git+https://github.com/oxidecomputer/slog-error-chain?branch=main)",
  "uuid",
 ]
@@ -8021,6 +8073,16 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+]
+
+[[package]]
+name = "nexus-fm-simulation"
+version = "0.1.0"
+dependencies = [
+ "assert_matches",
+ "chrono",
+ "omicron-workspace-hack",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -8267,6 +8329,7 @@ dependencies = [
  "ipnetwork",
  "nexus-db-lookup",
  "nexus-db-queries",
+ "nexus-types",
  "omicron-common",
  "omicron-rpaths",
  "omicron-uuid-kinds",
@@ -8567,6 +8630,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-sled-expunge"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "expectorate",
+ "iddqd",
+ "nexus-types",
+ "omicron-uuid-kinds",
+ "omicron-workspace-hack",
+ "sled-hardware-types",
+ "swrite",
+ "trust-quorum-types",
+]
+
+[[package]]
 name = "nexus-switch-config"
 version = "0.1.0"
 dependencies = [
@@ -8766,6 +8844,7 @@ dependencies = [
  "sled-hardware-types",
  "slog",
  "slog-error-chain 0.1.0 (git+https://github.com/oxidecomputer/slog-error-chain?branch=main)",
+ "ssh-key 0.7.0-rc.11",
  "steno",
  "strum 0.27.2",
  "swrite",
@@ -8792,11 +8871,11 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "daft",
- "dropshot 0.18.0",
  "http",
  "mg-admin-client",
  "mg-api-types",
  "omicron-common",
+ "omicron-generation-kinds",
  "omicron-passwords",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
@@ -9757,6 +9836,7 @@ dependencies = [
  "nexus-background-task-interface",
  "nexus-client",
  "nexus-config",
+ "nexus-crucible-health",
  "nexus-db-lookup",
  "nexus-db-model",
  "nexus-db-queries",
@@ -9780,7 +9860,9 @@ dependencies = [
  "nexus-reconfigurator-planning",
  "nexus-reconfigurator-preparation",
  "nexus-reconfigurator-rendezvous",
+ "nexus-reconfigurator-simulation",
  "nexus-saga-recovery",
+ "nexus-sled-expunge",
  "nexus-switch-config",
  "nexus-switch-config-preparation",
  "nexus-test-interface",
@@ -9797,7 +9879,6 @@ dependencies = [
  "omicron-generation-kinds",
  "omicron-git-version",
  "omicron-passwords",
- "omicron-pins",
  "omicron-rpaths",
  "omicron-sled-agent",
  "omicron-test-utils",
@@ -9971,6 +10052,7 @@ dependencies = [
  "itertools 0.14.0",
  "multimap",
  "nexus-config",
+ "nexus-crucible-health",
  "nexus-db-errors",
  "nexus-db-lookup",
  "nexus-db-model",
@@ -10460,7 +10542,6 @@ version = "0.1.0"
 dependencies = [
  "aead 0.6.1",
  "aes",
- "aes-gcm",
  "ahash",
  "aho-corasick",
  "anyhow",
@@ -10497,6 +10578,7 @@ dependencies = [
  "crypto-common 0.2.2",
  "ctutils",
  "curve25519-dalek 4.1.3",
+ "curve25519-dalek 5.0.0",
  "daft",
  "data-encoding",
  "der 0.7.10",
@@ -10511,7 +10593,9 @@ dependencies = [
  "ecdsa 0.16.9",
  "ecdsa 0.17.0",
  "ed25519 2.2.3",
+ "ed25519 3.0.0",
  "ed25519-dalek 2.2.0",
+ "ed25519-dalek 3.0.0",
  "either",
  "elliptic-curve 0.13.8",
  "elliptic-curve 0.14.1",
@@ -10582,6 +10666,7 @@ dependencies = [
  "p256 0.14.0",
  "p384 0.14.0",
  "p521 0.14.0",
+ "pbkdf2",
  "peg-runtime",
  "pem-rfc7468 0.7.0",
  "percent-encoding",
@@ -10606,6 +10691,7 @@ dependencies = [
  "regex-automata",
  "regex-syntax 0.8.10",
  "reqwest",
+ "rsa 0.10.0-rc.18",
  "rsa 0.9.10",
  "rustix 0.38.44",
  "rustix 1.1.4",
@@ -10620,9 +10706,11 @@ dependencies = [
  "serde_spanned 1.1.1",
  "serde_with 3.21.0",
  "serde_with_macros 3.21.0",
+ "sha1 0.11.0",
  "sha2 0.10.9",
  "sha2 0.11.0",
  "sha3 0.10.8",
+ "signature 3.0.0",
  "simd-adler32",
  "similar",
  "slab",
@@ -10631,6 +10719,9 @@ dependencies = [
  "spin",
  "spki 0.7.3",
  "sprockets-tls",
+ "ssh-cipher 0.3.0",
+ "ssh-encoding 0.3.0",
+ "ssh-key 0.7.0-rc.11",
  "stable_deref_trait",
  "string_cache",
  "strum 0.26.3",
@@ -12816,7 +12907,7 @@ dependencies = [
 [[package]]
 name = "propolis-api-types-versions"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce46529681e18452f9b6c7b9cd4c8#926606e05a4ce46529681e18452f9b6c7b9cd4c8"
+source = "git+https://github.com/oxidecomputer/propolis?rev=d37f11bd60afa1abb122792282fa863a52fb4690#d37f11bd60afa1abb122792282fa863a52fb4690"
 dependencies = [
  "crucible-client-types",
  "propolis_types",
@@ -12829,7 +12920,7 @@ dependencies = [
 [[package]]
 name = "propolis-client"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce46529681e18452f9b6c7b9cd4c8#926606e05a4ce46529681e18452f9b6c7b9cd4c8"
+source = "git+https://github.com/oxidecomputer/propolis?rev=d37f11bd60afa1abb122792282fa863a52fb4690#d37f11bd60afa1abb122792282fa863a52fb4690"
 dependencies = [
  "async-trait",
  "base64 0.21.7",
@@ -12853,7 +12944,7 @@ dependencies = [
 [[package]]
 name = "propolis-mock-server"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce46529681e18452f9b6c7b9cd4c8#926606e05a4ce46529681e18452f9b6c7b9cd4c8"
+source = "git+https://github.com/oxidecomputer/propolis?rev=d37f11bd60afa1abb122792282fa863a52fb4690#d37f11bd60afa1abb122792282fa863a52fb4690"
 dependencies = [
  "anyhow",
  "base64 0.21.7",
@@ -12885,7 +12976,7 @@ dependencies = [
 [[package]]
 name = "propolis_api_types"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce46529681e18452f9b6c7b9cd4c8#926606e05a4ce46529681e18452f9b6c7b9cd4c8"
+source = "git+https://github.com/oxidecomputer/propolis?rev=d37f11bd60afa1abb122792282fa863a52fb4690#d37f11bd60afa1abb122792282fa863a52fb4690"
 dependencies = [
  "crucible-client-types",
  "propolis-api-types-versions",
@@ -12894,7 +12985,7 @@ dependencies = [
 [[package]]
 name = "propolis_types"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=926606e05a4ce46529681e18452f9b6c7b9cd4c8#926606e05a4ce46529681e18452f9b6c7b9cd4c8"
+source = "git+https://github.com/oxidecomputer/propolis?rev=d37f11bd60afa1abb122792282fa863a52fb4690#d37f11bd60afa1abb122792282fa863a52fb4690"
 dependencies = [
  "schemars 0.8.22",
  "serde",
@@ -15586,6 +15677,7 @@ dependencies = [
  "cfg-if",
  "futures",
  "gethostname",
+ "iddqd",
  "illumos-devinfo",
  "illumos-utils",
  "libc",

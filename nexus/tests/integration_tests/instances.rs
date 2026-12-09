@@ -70,6 +70,7 @@ use nexus_types::external_api::project;
 use nexus_types::external_api::silo::{self, SiloIdentityMode};
 use nexus_types::external_api::sled::{self, Sled, SledProvisionPolicy};
 use nexus_types::external_api::ssh_key::{SshKey, SshKeyCreate};
+use nexus_types::external_api::system;
 use nexus_types::external_api::system_networking;
 use nexus_types::external_api::vpc;
 use nexus_types::external_api::vpc::VpcSubnet;
@@ -9844,4 +9845,60 @@ async fn test_instances_stop_timeout_reboot_after_stop(
         mock_get_last_state_requested(propolis_addr).await,
         PropolisStateRequested::AcpiReboot { timeout_secs: TIMEOUT_SECS }
     );
+}
+
+// An instance with a nonzero stop timeout cannot be shown to a client on an
+// API version from before graceful shutdown existed. The error should
+// include the system's current API version and system version.
+#[nexus_test]
+async fn test_instance_view_old_version_stop_timeout(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    let client = &cptestctx.external_client;
+    let instance_name = "soft-landing";
+    create_project_and_pool(client).await;
+    create_instance_from_body(
+        client,
+        PROJECT_NAME,
+        InstanceCreateBuilder::new(instance_name)
+            .with_stop_timeout_seconds(30.try_into().unwrap())
+            .with_start(false)
+            .finish(),
+    )
+    .await;
+
+    let old_version =
+        nexus_external_api::VERSION_INSTANCE_CPU_TYPE_TURIN_V2.to_string();
+    let error = NexusRequest::new(
+        RequestBuilder::new(
+            client,
+            Method::GET,
+            &get_instance_url(instance_name),
+        )
+        .header(omicron_common::api::VERSION_HEADER, old_version.as_str())
+        .expect_status(Some(StatusCode::NOT_ACCEPTABLE)),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute_and_parse_unwrap::<HttpErrorResponseBody>()
+    .await;
+
+    assert_eq!(error.error_code.as_deref(), Some("ApiVersionMismatch"));
+    assert!(
+        error.message.contains("nonzero stop timeout"),
+        "{:?}",
+        error.message,
+    );
+    let system::SystemVersion { api_version, system_version } =
+        object_get(client, "/v1/version").await;
+    for expected in [
+        old_version,
+        api_version.to_string(),
+        format!("system version {system_version}"),
+    ] {
+        assert!(
+            error.message.contains(&expected),
+            "{expected:?} not in {:?}",
+            error.message,
+        );
+    }
 }
