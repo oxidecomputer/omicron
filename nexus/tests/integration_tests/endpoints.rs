@@ -104,6 +104,7 @@ pub static HARDWARE_SLED_EXPUNGE_URL: LazyLock<String> = LazyLock::new(|| {
 pub static DEMO_SLED_EXPUNGE_PARAMS: LazyLock<sled::SledExpungeParams> =
     LazyLock::new(|| sled::SledExpungeParams {
         serial: "demo-serial".to_string(),
+        override_limits: sled::SledExpungeLimitOverrides::default(),
     });
 pub const HARDWARE_SLED_EXPUNGE_REQUESTS_URL: &'static str =
     "/v1/system/hardware/sled-expunge-requests";

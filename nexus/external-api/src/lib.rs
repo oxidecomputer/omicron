@@ -8344,8 +8344,16 @@ pub trait NexusExternalApi {
     ///
     /// Each expunged sled counts as one failure until recovery finishes, so
     /// check `expunge_precheck_view` before expunging a sled that may still be
-    /// working. The effects on disks and control plane services are described
-    /// in the operator documentation.
+    /// working. This operation does not run that check itself. The effects on
+    /// disks and control plane services are described in the [operator
+    /// documentation](https://docs.oxide.computer/guides/operator/sled-expungement).
+    ///
+    /// The system imposes a limit on how many storage resources can be expunged
+    /// at once using this API. This limit assumes that there are no in-progress
+    /// repairs when the expunge operation happens (see
+    /// `expunge_precheck_view`). Oxide support may be required to expunge disks
+    /// with more storage resources or when repairs are ongoing from a previous
+    /// expungement.
     #[endpoint {
         method = POST,
         path = "/v1/system/hardware/sleds/{sled_id}/expunge",

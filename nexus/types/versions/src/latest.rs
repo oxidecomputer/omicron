@@ -613,9 +613,11 @@ pub mod sled {
 
     pub use crate::v2026_08_12_00::sled::Sled;
 
+    pub use crate::v2026_12_08_00::sled::DEFAULT_MAX_CRUCIBLE_RESOURCES;
     pub use crate::v2026_12_08_00::sled::SledExpungeAbortReason;
     pub use crate::v2026_12_08_00::sled::SledExpungeCubby;
     pub use crate::v2026_12_08_00::sled::SledExpungeCubbySource;
+    pub use crate::v2026_12_08_00::sled::SledExpungeLimitOverrides;
     pub use crate::v2026_12_08_00::sled::SledExpungeParams;
     pub use crate::v2026_12_08_00::sled::SledExpungePowerOffOutcome;
     pub use crate::v2026_12_08_00::sled::SledExpungePowerOffProgress;

@@ -100,6 +100,11 @@ pub enum SledExpungeRefusal {
         rack_id: RackUuid,
         num_members: usize,
     },
+    TooManyCrucibleResources {
+        sled_id: SledUuid,
+        num_resources: u64,
+        limit: u32,
+    },
 }
 
 impl SledExpungeRefusal {
@@ -200,6 +205,15 @@ impl SledExpungeRefusal {
                  {rack_id} has {num_members} sleds and must keep at least \
                  {TRUST_QUORUM_MIN_MEMBERS}, so this sled can't be removed \
                  from it. Contact Oxide support."
+            )),
+            Self::TooManyCrucibleResources {
+                sled_id,
+                num_resources,
+                limit,
+            } => Error::conflict(format!(
+                "Cannot expunge sled {sled_id}: its in-service physical disks \
+                 hold {num_resources} storage regions and region snapshots, \
+                 which exceeds the limit of {limit}. Contact Oxide support."
             )),
         }
     }
@@ -1279,6 +1293,13 @@ mod tests {
                     sled_id,
                     rack_id: EXAMPLE_RACK_ID,
                     num_members: TRUST_QUORUM_MIN_MEMBERS,
+                }]
+            }
+            SledExpungeRefusalKind::TooManyCrucibleResources => {
+                vec![SledExpungeRefusal::TooManyCrucibleResources {
+                    sled_id,
+                    num_resources: 51,
+                    limit: 50,
                 }]
             }
         }
