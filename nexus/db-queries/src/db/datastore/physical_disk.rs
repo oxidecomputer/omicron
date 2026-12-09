@@ -229,8 +229,8 @@ impl DataStore {
     /// Returns the Crucible resources that remain on each expunged physical
     /// disk.
     ///
-    /// These are the resources that have not yet been repaired after earlier
-    /// expungements.  This uses the same criteria as
+    /// These resources indicate some volume repairs have not completed
+    /// following earlier expungements.  This uses the same criteria as
     /// `find_read_write_regions_on_expunged_physical_disks()`,
     /// `find_read_only_regions_on_expunged_physical_disks()`, and
     /// `find_region_snapshots_on_expunged_physical_disks()`, but it returns
@@ -249,9 +249,9 @@ impl DataStore {
     /// Returns the Crucible resources on each in-service physical disk
     /// associated with the given sled.
     ///
-    /// These are the resources that would need to be repaired if the sled
-    /// were expunged.  Disks on the sled that are already expunged are not
-    /// included.  Their resources are reported by
+    /// Volumes using these resources would need to be repaired if the sled were
+    /// expunged.  Disks on the sled that are already expunged are not included.
+    /// Their resources are reported by
     /// `crucible_resources_on_expunged_physical_disks()`.
     pub async fn crucible_resources_on_sled_disks(
         &self,
