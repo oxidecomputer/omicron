@@ -6924,9 +6924,15 @@ impl NexusExternalApi for NexusExternalApiImpl {
     {
         audit_and_time(&rqctx, |opctx, nexus| async move {
             let path = path_params.into_inner();
-            let sled::SledExpungeParams { serial } = params.into_inner();
+            let sled::SledExpungeParams { serial, override_limits } =
+                params.into_inner();
             let response = nexus
-                .sled_expunge_request_create(&opctx, path.sled_id, &serial)
+                .sled_expunge_request_create(
+                    &opctx,
+                    path.sled_id,
+                    &serial,
+                    &override_limits,
+                )
                 .await
                 .map_err(SledExpungeRequestCreateError::into_error)?;
             Ok(HttpResponseAccepted(response))

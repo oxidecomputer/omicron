@@ -32,6 +32,7 @@
 //! 3. Commits epoch 2 through the datastore.
 
 use super::endpoints::HARDWARE_SLED_EXPUNGE_REQUESTS_URL;
+use async_bb8_diesel::AsyncRunQueryDsl;
 use dropshot::HttpErrorResponseBody;
 use dropshot::test_util::ClientTestContext;
 use gateway_test_utils::setup::sim_gimlet_serial;
@@ -39,6 +40,13 @@ use http::Method;
 use http::StatusCode;
 use nexus_db_lookup::LookupPath;
 use nexus_db_queries::context::OpContext;
+use nexus_db_queries::db::DataStore;
+use nexus_db_queries::db::model::CrucibleDataset;
+use nexus_db_queries::db::model::PhysicalDisk;
+use nexus_db_queries::db::model::PhysicalDiskKind;
+use nexus_db_queries::db::model::Region;
+use nexus_db_queries::db::model::RegionSnapshot;
+use nexus_db_queries::db::model::Zpool;
 use nexus_db_queries::db::pub_test_utils::trust_quorum::TrustQuorumConfigDriver;
 use nexus_lockstep_client::types::LastResult;
 use nexus_test_utils::ControlPlaneBuilder;
@@ -51,8 +59,10 @@ use nexus_test_utils::http_testing::RequestBuilder;
 use nexus_test_utils::resource_helpers::object_get;
 use nexus_test_utils::trust_quorum::commission_fake_trust_quorum_member;
 use nexus_types::external_api::rack::RackMembershipVersion;
+use nexus_types::external_api::sled::DEFAULT_MAX_CRUCIBLE_RESOURCES;
 use nexus_types::external_api::sled::SledExpungeCubby;
 use nexus_types::external_api::sled::SledExpungeCubbySource;
+use nexus_types::external_api::sled::SledExpungeLimitOverrides;
 use nexus_types::external_api::sled::SledExpungeParams;
 use nexus_types::external_api::sled::SledExpungePowerOffOutcome;
 use nexus_types::external_api::sled::SledExpungeRequest;
@@ -62,15 +72,23 @@ use nexus_types::external_api::sled::SledExpungeResponse;
 use nexus_types::external_api::sled::SledPolicy;
 use nexus_types::external_api::sled::SledProvisionPolicy;
 use nexus_types::trust_quorum::TrustQuorumConfigState;
+use omicron_common::api::external::ByteCount;
 use omicron_sled_agent::sim;
 use omicron_sled_agent::sim::SledCpuFamily;
+use omicron_uuid_kinds::DatasetUuid;
+use omicron_uuid_kinds::PhysicalDiskUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SledUuid;
+use omicron_uuid_kinds::VolumeUuid;
+use omicron_uuid_kinds::ZpoolUuid;
 use sled_hardware_types::BaseboardId;
 use sp_sim::Responsiveness;
 use sp_sim::SimulatedSp;
 use std::collections::BTreeSet;
+use std::net::Ipv6Addr;
+use std::net::SocketAddrV6;
 use std::time::Duration;
+use uuid::Uuid;
 
 type ControlPlaneTestContext =
     nexus_test_utils::ControlPlaneTestContext<omicron_nexus::Server>;
@@ -98,10 +116,27 @@ async fn sled_expunge(
     sled_id: SledUuid,
     serial: &str,
 ) -> Result<SledExpungeResponse, (StatusCode, String)> {
+    sled_expunge_with_overrides(
+        client,
+        sled_id,
+        serial,
+        SledExpungeLimitOverrides::default(),
+    )
+    .await
+}
+
+async fn sled_expunge_with_overrides(
+    client: &ClientTestContext,
+    sled_id: SledUuid,
+    serial: &str,
+    override_limits: SledExpungeLimitOverrides,
+) -> Result<SledExpungeResponse, (StatusCode, String)> {
     let url = format!("/v1/system/hardware/sleds/{sled_id}/expunge");
-    let body =
-        serde_json::to_value(SledExpungeParams { serial: serial.to_string() })
-            .expect("serialized the expunge parameters");
+    let body = serde_json::to_value(SledExpungeParams {
+        serial: serial.to_string(),
+        override_limits,
+    })
+    .expect("serialized the expunge parameters");
     let response = NexusRequest::new(
         RequestBuilder::new(client, Method::POST, &url)
             .body(Some(&body))
@@ -451,6 +486,202 @@ async fn test_sled_expunge_end_to_end() {
     .expect("listed sled expunge requests")
     .all_items;
     assert_eq!(listed, [done]);
+
+    cptestctx.teardown().await;
+}
+
+// --- Limit on Crucible resources ---
+
+/// Adds an in-service physical disk to the given sled, with a zpool and a
+/// Crucible dataset that hold `num_regions` regions and `num_snapshots` region
+/// snapshots.
+async fn add_disk_with_crucible_resources(
+    opctx: &OpContext,
+    datastore: &DataStore,
+    sled_id: SledUuid,
+    num_regions: u16,
+    num_snapshots: u16,
+) {
+    let disk = PhysicalDisk::from_parts(
+        PhysicalDiskUuid::new_v4(),
+        String::from("test-vendor"),
+        String::from("crucible-limit-disk"),
+        String::from("test-model"),
+        PhysicalDiskKind::U2,
+        sled_id,
+    );
+    let disk_id = disk.id();
+    datastore
+        .physical_disk_insert(opctx, disk)
+        .await
+        .expect("inserted physical disk");
+    let zpool_id = ZpoolUuid::new_v4();
+    datastore
+        .zpool_insert(
+            opctx,
+            Zpool::new(zpool_id, sled_id, disk_id, ByteCount::from(0).into()),
+        )
+        .await
+        .expect("inserted zpool");
+    let dataset_id = DatasetUuid::new_v4();
+    datastore
+        .crucible_dataset_upsert(CrucibleDataset::new(
+            dataset_id,
+            zpool_id,
+            SocketAddrV6::new(Ipv6Addr::LOCALHOST, 32345, 0, 0),
+        ))
+        .await
+        .expect("inserted Crucible dataset");
+
+    let conn = datastore.pool_connection_for_tests().await.unwrap();
+    for port in 0..num_regions {
+        use nexus_db_schema::schema::region::dsl;
+        diesel::insert_into(dsl::region)
+            .values(Region::new(
+                dataset_id,
+                VolumeUuid::new_v4(),
+                ByteCount::from(512).into(),
+                1,
+                1,
+                port,
+                false,
+            ))
+            .execute_async(&*conn)
+            .await
+            .expect("inserted region");
+    }
+    for port in 0..num_snapshots {
+        datastore
+            .region_snapshot_create(RegionSnapshot::new(
+                dataset_id,
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                format!("[::1]:{port}"),
+            ))
+            .await
+            .expect("inserted region snapshot");
+    }
+}
+
+/// Tests that a sled whose disks hold too many Crucible resources is not
+/// expunged unless the operator raises the limit.
+#[tokio::test]
+async fn test_sled_expunge_crucible_resource_limit() {
+    let cptestctx =
+        builder_with_manual_tasks("test_sled_expunge_crucible_resource_limit")
+            .with_extra_sled_agents(2)
+            .start::<omicron_nexus::Server>()
+            .await;
+    let client = &cptestctx.external_client;
+    let datastore = cptestctx.server.server_context().nexus.datastore();
+    let opctx =
+        OpContext::for_tests(cptestctx.logctx.log.new(o!()), datastore.clone());
+    let rack_id = cptestctx.server.server_context().nexus.rack_id();
+    let tq = TrustQuorumConfigDriver { opctx: &opctx, datastore, rack_id };
+
+    let collection_id =
+        run_inventory_collection(&cptestctx.lockstep_client).await;
+    assert_eq!(
+        run_inventory_loader(&cptestctx.lockstep_client).await,
+        collection_id,
+        "the inventory loader loaded the new collection",
+    );
+    let fake_a =
+        commission_fake_trust_quorum_member(&cptestctx).await.baseboard_id;
+
+    let target = cptestctx
+        .all_sled_agents()
+        .nth(2)
+        .expect("the harness runs a sim sled for cubby 2");
+    let target_id = target.sled_agent.id;
+    let target_bb = target.sled_agent.baseboard_id();
+    let serial = target_bb.serial_number.as_str();
+
+    let members: BTreeSet<_> = cptestctx
+        .all_sled_agents()
+        .map(|server| server.sled_agent.baseboard_id())
+        .chain([fake_a])
+        .collect();
+    tq.propose(2, 1, &members).await;
+    tq.commit(2).await;
+
+    // Bring the target sled to one more Crucible resource than the default
+    // limit, counting whatever the test harness already put there.
+    const DEFAULT_LIMIT: u64 = DEFAULT_MAX_CRUCIBLE_RESOURCES as u64;
+    let existing = datastore
+        .crucible_resources_on_sled_disks(&opctx, target_id)
+        .await
+        .expect("counted existing Crucible resources")
+        .total();
+    let needed = (DEFAULT_LIMIT + 1)
+        .checked_sub(existing)
+        .expect("the harness put no more than the limit on the sled");
+    let num_snapshots = needed / 2;
+    let num_regions = needed - num_snapshots;
+    add_disk_with_crucible_resources(
+        &opctx,
+        datastore,
+        target_id,
+        u16::try_from(num_regions).unwrap(),
+        u16::try_from(num_snapshots).unwrap(),
+    )
+    .await;
+
+    // With the default limit, the request is refused.
+    let (status, message) = sled_expunge(client, target_id, serial)
+        .await
+        .expect_err("refused the request");
+    assert_eq!(status, StatusCode::CONFLICT, "{message}");
+    assert!(
+        message.contains(&format!(
+            "hold {} storage regions and region snapshots, which exceeds the \
+             limit of {DEFAULT_LIMIT}.",
+            DEFAULT_LIMIT + 1
+        )),
+        "{message}"
+    );
+
+    // A limit that is still too low is also refused.
+    let (status, message) = sled_expunge_with_overrides(
+        client,
+        target_id,
+        serial,
+        SledExpungeLimitOverrides { max_crucible_resources: 10 },
+    )
+    .await
+    .expect_err("refused the request");
+    assert_eq!(status, StatusCode::CONFLICT, "{message}");
+    assert!(message.contains("exceeds the limit of 10."), "{message}");
+
+    // Neither refusal created a request.
+    let listed = NexusRequest::iter_collection_authn::<SledExpungeRequest>(
+        client,
+        HARDWARE_SLED_EXPUNGE_REQUESTS_URL,
+        "",
+        None,
+    )
+    .await
+    .expect("listed sled expunge requests")
+    .all_items;
+    assert!(listed.is_empty(), "{listed:?}");
+
+    // Raising the limit allows the request.
+    let created = sled_expunge_with_overrides(
+        client,
+        target_id,
+        serial,
+        SledExpungeLimitOverrides {
+            max_crucible_resources: DEFAULT_MAX_CRUCIBLE_RESOURCES + 1,
+        },
+    )
+    .await
+    .expect("created a request");
+    assert_eq!(
+        created.disposition,
+        SledExpungeRequestDisposition::Created,
+        "{created:?}",
+    );
+    assert_eq!(created.request.sled_id, target_id);
 
     cptestctx.teardown().await;
 }

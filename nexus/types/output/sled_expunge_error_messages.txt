@@ -47,3 +47,7 @@ NotTrustQuorumMember { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), bas
 TooFewTrustQuorumMembers { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), rack_id: 9f3c5e30-2d80-4165-9c5d-3b2f7a8e9ca3 (rack), num_members: 3 }
   status: 409
   message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: the trust quorum for rack 9f3c5e30-2d80-4165-9c5d-3b2f7a8e9ca3 has 3 sleds and must keep at least 3, so this sled can't be removed from it. Contact Oxide support.
+
+TooManyCrucibleResources { sled_id: 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81 (sled), num_resources: 51, limit: 50 }
+  status: 409
+  message: Cannot expunge sled 5d1a3c1e-0b6e-4f43-9a3b-1f0d5e6c7a81: its in-service physical disks hold 51 storage regions and region snapshots, which exceeds the limit of 50. Contact Oxide support.
