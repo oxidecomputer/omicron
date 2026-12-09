@@ -25,7 +25,7 @@ pub enum TqDecision {
         reason: String,
     },
     /// The removal was aborted with the `Unknown` kind.
-    /// 
+    ///
     /// This can only exists for rows added before sled expunge requests were
     /// introduced, so the presence of these is an invariant violation.
     AbortKindUnknown,
