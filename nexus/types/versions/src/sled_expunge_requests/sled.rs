@@ -17,6 +17,59 @@ pub struct SledExpungeParams {
     /// This must exactly match the serial number of the sled in the path. It
     /// confirms that the caller means to expunge that sled.
     pub serial: String,
+    /// Optional overrides for limits on this operation
+    ///
+    /// Overriding limits is dangerous and should only be done at the direction
+    /// of Oxide support.
+    #[serde(default)]
+    pub override_limits: SledExpungeLimitOverrides,
+}
+
+/// Default limit on how many Crucible regions and region snapshots may exist on
+/// the in-service physical disks of a sled that's being expunged via the
+/// external API
+///
+/// If the total number exceeds this limit, the expunge request will be refused.
+/// This limit exists to prevent users from expunging so much at once that the
+/// control plane database becomes overloaded.  See oxidecomputer/omicron#8520.
+/// If a user runs into this, support will be required to expunge individual
+/// disks one-at-a-time using `omdb`.
+///
+/// The chosen value here is not very precise.  It's chosen to be large enough
+/// to support certain desired customer use cases while still giving us
+/// confidence that we won't overload the database.
+///
+/// Note that this limit also doesn't take into account repairs that are already
+/// ongoing.  Operators are expected to use the `expunge_precheck` API to check
+/// for this first.
+pub const DEFAULT_MAX_CRUCIBLE_RESOURCES: u32 = 50;
+
+/// Overrides for limits on expunging a sled
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct SledExpungeLimitOverrides {
+    /// Maximum number of distributed storage regions and region snapshots that
+    /// may be stored on the sled's in-service physical disks and still expunge
+    /// that sled via the external API
+    ///
+    /// Overriding this limit can result in allowing expunge operations that
+    /// overload the control plane, requiring Oxide support over the technician
+    /// port to restore service. This override is provided for working around
+    /// problems at the direction of Oxide support. It should not generally be
+    /// used.
+    #[serde(default = "default_max_crucible_resources")]
+    pub max_crucible_resources: u32,
+}
+
+impl Default for SledExpungeLimitOverrides {
+    fn default() -> Self {
+        SledExpungeLimitOverrides {
+            max_crucible_resources: default_max_crucible_resources(),
+        }
+    }
+}
+
+fn default_max_crucible_resources() -> u32 {
+    DEFAULT_MAX_CRUCIBLE_RESOURCES
 }
 
 /// Response to a call to expunge a sled

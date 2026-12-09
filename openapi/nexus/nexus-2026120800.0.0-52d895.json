@@ -8634,7 +8634,7 @@
           "system/hardware"
         ],
         "summary": "Expunge sled",
-        "description": "Instructs the system to permanently stop using the specified sled and its physical disks, and to begin recovery. Use this operation if the sled has failed, or if it needs to be removed from the system for some other reason. A sled can be expunged whether or not it has already been physically removed from the rack. Expunging a sled can't be undone. To use the sled again, it must be wiped and added as a new sled.\n\nThe expunge is carried out asynchronously, through a sled expunge request that this call creates and returns. To follow the request, poll `sled_expunge_request_view` until its state is `done`, `aborted` or `failed`. The request can be aborted with `rack_membership_abort`, but only until the rack membership change that removes the sled starts committing.\n\nEach expunged sled counts as one failure until recovery finishes, so check `expunge_precheck_view` before expunging a sled that may still be working. The effects on disks and control plane services are described in the operator documentation.",
+        "description": "Instructs the system to permanently stop using the specified sled and its physical disks, and to begin recovery. Use this operation if the sled has failed, or if it needs to be removed from the system for some other reason. A sled can be expunged whether or not it has already been physically removed from the rack. Expunging a sled can't be undone. To use the sled again, it must be wiped and added as a new sled.\n\nThe expunge is carried out asynchronously, through a sled expunge request that this call creates and returns. To follow the request, poll `sled_expunge_request_view` until its state is `done`, `aborted` or `failed`. The request can be aborted with `rack_membership_abort`, but only until the rack membership change that removes the sled starts committing.\n\nEach expunged sled counts as one failure until recovery finishes, so check `expunge_precheck_view` before expunging a sled that may still be working. This operation does not run that check itself.\n\nThe system imposes a limit on how many storage resources can be expunged at once using this API.  This limit assumes that there are no in-progress repairs when the expunge operation happens (see `expunge_precheck_view`).  Oxide support may be required to expunge disks with more storage resources or when repairs are ongoing from a previous expungement.",
         "operationId": "sled_expunge",
         "parameters": [
           {
@@ -30154,10 +30154,34 @@
           }
         ]
       },
+      "SledExpungeLimitOverrides": {
+        "description": "Overrides for limits on expunging a sled",
+        "type": "object",
+        "properties": {
+          "max_crucible_resources": {
+            "description": "Maximum number of distributed storage regions and region snapshots that may be stored on the sled's in-service physical disks and still expunge that sled via the external API\n\nOverriding this limit can result in allowing expunge operations that overload the control plane, requiring Oxide support over the technician port to restore service. This override is provided for working around problems at the direction of Oxide support. It should not generally be used.",
+            "default": 50,
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        }
+      },
       "SledExpungeParams": {
         "description": "Parameters for expunging a sled",
         "type": "object",
         "properties": {
+          "override_limits": {
+            "description": "Optional overrides for limits on this operation\n\nOverriding limits is dangerous and should only be done at the direction of Oxide support.",
+            "default": {
+              "max_crucible_resources": 50
+            },
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SledExpungeLimitOverrides"
+              }
+            ]
+          },
           "serial": {
             "description": "Serial number of the sled to expunge\n\nThis must exactly match the serial number of the sled in the path. It confirms that the caller means to expunge that sled.",
             "type": "string"

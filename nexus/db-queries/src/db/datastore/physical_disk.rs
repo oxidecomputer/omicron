@@ -57,7 +57,7 @@ use uuid::Uuid;
 /// snapshots stored on that disk with new copies elsewhere in the system.  Once
 /// each region or region snapshot is fully replaced, the original one on the
 /// expunged disk is removed.  So the resources on a disk are the ones that
-/// must be repaired if that disk is expunged, or that have not yet been
+/// must be repaired if that disk is expunged or that have not yet been
 /// repaired if it has already been expunged.
 ///
 /// Only physical disks that hold at least one resource are included.
