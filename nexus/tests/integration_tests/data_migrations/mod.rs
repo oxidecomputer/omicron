@@ -42,6 +42,7 @@ mod inventory_zone_multiple_external_ips;
 mod multicast_member_parent_kind;
 mod normalize_service_external_ips;
 mod prune_service_nat_entries;
+mod reconfigurator_config_enable_sled_evacuation;
 mod remove_cross_project_affinity_memberships;
 mod rename_default_igw_ip_pool;
 mod sled_resource_vmm_state;
@@ -101,6 +102,7 @@ pub(crate) fn get_migration_checks() -> BTreeMap<Version, DataMigrationFns> {
     register!(widen_lldp_system_description);
     register!(remove_cross_project_affinity_memberships);
     register!(wicket_ssh_auth);
+    register!(reconfigurator_config_enable_sled_evacuation);
     register!(multicast_member_parent_kind);
 
     map

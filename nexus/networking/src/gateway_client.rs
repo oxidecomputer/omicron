@@ -9,7 +9,7 @@ use gateway_types::component::SpType;
 use gateway_types::ignition::SpIgnitionInfo;
 use iddqd::IdHashMap;
 use iddqd::IdOrdMap;
-use nexus_types::sled_expunge::CubbyUnidentified;
+use nexus_types::sled_expunge::CubbyUnidentifiedReason;
 use nexus_types::sled_expunge::IgnitionCommandFailure;
 use omicron_common::backoff::{self, BackoffError};
 use omicron_common::http_client::internal_http_client;
@@ -441,16 +441,16 @@ impl From<GatewayClientError> for GatewaySpError {
     }
 }
 
-impl From<&GatewaySpError> for CubbyUnidentified {
+impl From<&GatewaySpError> for CubbyUnidentifiedReason {
     fn from(error: &GatewaySpError) -> Self {
         match error {
             GatewaySpError::SpUnreachable(source) => {
-                CubbyUnidentified::SpUnreachable {
+                CubbyUnidentifiedReason::SpUnreachable {
                     error: InlineErrorChain::new(source).to_string(),
                 }
             }
             GatewaySpError::MgsRequestFailed(source) => {
-                CubbyUnidentified::MgsRequestFailed {
+                CubbyUnidentifiedReason::MgsRequestFailed {
                     error: InlineErrorChain::new(source).to_string(),
                 }
             }

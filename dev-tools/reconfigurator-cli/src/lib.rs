@@ -282,7 +282,7 @@ impl ReconfiguratorSim {
                     .map_or(NEXUS_REDUNDANCY, |n| n.into()),
             ))?;
 
-        let (example, blueprint) = builder.build();
+        let (example, blueprint) = builder.try_build()?;
 
         // Generate the internal and external DNS configs based on the blueprint.
         let sleds_by_id = make_sleds_by_id(&example.system)?;
