@@ -156,6 +156,8 @@ pub use planning_input::TufRepoContentsError;
 pub use planning_input::TufRepoPolicy;
 pub use planning_input::ZpoolFilter;
 pub use planning_report::CockroachdbUnsafeToShutdown;
+pub use planning_report::MgsUpdatesStepActions;
+pub use planning_report::MgsUpdatesWaitingOn;
 pub use planning_report::NexusGenerationBumpWaitingOn;
 pub use planning_report::PlanningAddStepReport;
 pub use planning_report::PlanningCockroachdbSettingsStepReport;

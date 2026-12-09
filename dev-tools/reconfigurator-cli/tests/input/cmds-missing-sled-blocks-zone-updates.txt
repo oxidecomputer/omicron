@@ -84,6 +84,15 @@ inventory-generate
 blueprint-plan latest latest
 blueprint-diff latest
 
+# While a sled reboots during its host OS update, its sled agent is missing
+# from inventory. The planner can't verify measurements on that sled, so it
+# doesn't plan new MGS-driven updates. But the host OS update is still in
+# progress, and the planning report and operator status should say so.
+sled-set serial0 inventory-hidden
+inventory-generate
+blueprint-plan latest latest
+sled-set serial0 inventory-visible
+
 sled-update-host-phase2 serial0 --slot-b c2a8af75d6907ef138d033dc3be1fcbf7d7a78a87aee04796caf283a6bb0952d
 sled-update-host-phase1 serial0 --active B --slot-b 2902cb5932fa703ed62fc6a0a330898fe6fd4bde68c74f6398a6aa916cb7e79c
 sled-update-host-phase2 serial0 --boot-disk B

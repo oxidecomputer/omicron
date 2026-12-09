@@ -811,6 +811,7 @@ generated blueprint af934083-59b5-4bf6-8966-6fb5292c29e1 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for MUPdate resolution
 planning report:
+* processing of MGS updates is blocked on verification of reference measurements
 * zone adds and updates are blocked:
   - sleds have deployment units with image sources not set to Artifact:
     - sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c: 15 zones
