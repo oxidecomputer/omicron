@@ -58,15 +58,26 @@
 //! being deleted, child records attached to a problem are *owned* by the
 //! problem and are therefore deleted along with it.
 //!
+//! [`DataStore::problem_delete`] deletes a problem by soft-deleting its
+//! [`problem`] record. Other records owned by the problem (i.e., its revisions
+//! and their child records) are left in place, but are also considered
+//! soft-deleted. All queries that read a problem's child records perform INNER
+//! JOINs with the [`problem`] table and filter out problems where
+//! `time_deleted` ins not `NULL`, so no records associated with a soft-deleted
+//! problem are listed. Problems can be hard-deleted by deleting the problem
+//! record along with all its children once the problem record has been
+//! soft-deleted (but note that this isn't currently implemented).
+//!
 //! Finally, note that the problem's state (whether it is `active` or
 //! `resolved`) is determined by its current revision. Once a problem has had a
 //! revision with the `resolved` state made current, no future sitrep will
 //! request subsequent revisions of that problem. This property is enforced by
-//! the sitrep builder in `nexus-fm`. Problems may only be deleted through the
-//! external API once they have reached the `resolved` state. Because problems
-//! are only created by the fault management sitrep, the [`SitrepGuardedInsert`]
-//! mechanism is used to ensure that if a problem is deleted, a rendezvous task
-//! which is operating on an out-of-date sitrep does not re-create the problem.
+//! the sitrep builder in `nexus-fm`. Problems may only be deleted once they
+//! have reached the `resolved` state, which [`DataStore::problem_delete`]
+//! enforces. Because problems are only created by the fault management sitrep,
+//! the [`SitrepGuardedInsert`] mechanism is used to ensure that if a problem is
+//! deleted, a rendezvous task which is operating on an out-of-date sitrep does
+//! not re-create the problem.
 //!
 //! Taking all of this into consideration, along with the knowledge that problem
 //! records are only inserted in FM rendezvous, we can piece together the
@@ -107,22 +118,27 @@
 //! child record, but does not increment an `rcgen` generation counter on the
 //! problem itself like [`collection_insert`] does.
 //!
-//! Code that deletes problems must ensure that the `problem` record is deleted
-//! either before, or in the same transaction as, the child records owned by
-//! that problem. Because the [`InsertProblemChild`] CTE reads the problem
-//! record before inserting the child record(s), it is ordered correctly
-//! relative to anything that writes to (or deletes) that record. If child
-//! records were deleted before deleting the problem itself, a race where an
-//! attempt to re-create those records occurs before the problem record is
-//! deleted could re-create the records, which would be leaked permanently. So
-//! don't do that.
+//! Because the [`InsertProblemChild`] CTE reads the problem record before
+//! inserting the child record(s), it is ordered correctly relative to anything
+//! that writes to (or deletes) that record, so once a problem is soft-deleted,
+//! no new child records can be created for it. Code that *hard*-deletes
+//! problems must likewise ensure that the `problem` record is soft- or
+//! hard-deleted either before, or in the same transaction as, the child
+//! records owned by that problem. If child records were deleted while the
+//! problem record was still live, a rendezvous task could re-create them
+//! before the problem record was deleted, and they would be leaked
+//! permanently. So don't do that.
+//!
+//! Deleting a problem does *not* delete its `rendezvous_problem_created`
+//! creation marker, or any of the sitrep's records of the problem. The marker
+//! is what prevents a rendezvous task from re-creating the problem while a
+//! sitrep still requests that problem. Markers are garbage-collected once the
+//! sitrep's problem generation indicates no more requests for that problem
+//! exist (see `fm_rendezvous_gc`).
 //!
 //! [`problem`]: crate::db::model::Problem
 //! [`problem_revision`]: crate::db::model::ProblemRevision
 //! [`collection_insert`]: crate::db::collection_insert
-//
-// TODO(eliza): when we actually implement the delete query, remember it should
-// be the one transaction involved in all of this, due to the above requirement.
 use super::DataStore;
 use super::RunnableQuery;
 use crate::authz;
@@ -139,6 +155,7 @@ use crate::db::sitrep_guard::SitrepGuardedInsertOutcome;
 use crate::db::true_or_cast_error::TrueOrCastError;
 use crate::db::true_or_cast_error::matches_sentinel;
 use crate::db::update_and_check::UpdateAndCheck;
+use crate::db::update_and_check::UpdateStatus;
 use async_bb8_diesel::AsyncRunQueryDsl;
 use chrono::DateTime;
 use chrono::Utc;
@@ -161,6 +178,7 @@ use nexus_types::external_api::problem as api;
 use nexus_types::identity::Asset;
 use omicron_common::api::external::CreateResult;
 use omicron_common::api::external::DataPageParams;
+use omicron_common::api::external::DeleteResult;
 use omicron_common::api::external::Error;
 use omicron_common::api::external::ListResultVec;
 use omicron_common::api::external::LookupResult;
@@ -553,6 +571,103 @@ impl DataStore {
             ))
             .check_if_exists::<Problem>(problem_id.into_untyped_uuid())
     }
+
+    /// Deletes a resolved problem.
+    ///
+    /// This soft-deletes the problem's record. All other rows associated with
+    /// the deleted problem are left in place, but are considered soft-deleted
+    /// as well (see the [module-level documentation](self#problem-lifecycle)
+    /// for details).
+    ///
+    /// Only a problem whose *current revision* is `resolved` may be deleted. If
+    /// a revision record that resolves the problem has been inserted but not
+    /// yet made current, the problem cannot be deleted until that revision is
+    /// current. This is necessary for two reasons:
+    ///
+    /// 1. The resolved state has not yet been made visible to external API
+    ///    callers, so the problem is not yet considered resolved, and,
+    /// 2. The creation of the revision record does *not* imply that *all*
+    ///    records for that revision have been inserted, so rendezvous tasks may
+    ///    still try to insert them.  Making the revision current, on the other
+    ///    hand, means that all records for that revision have been written.
+    ///    Since no new revisions will be created once a problem is resolved,
+    ///    this means that the problem is safe to delete without having to worry
+    ///    about rendezvous tasks trying to create more records for a problem
+    ///    that no longer exists.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::ObjectNotFound`] if no problem with the requested ID exists,
+    ///    or if the problem has already been deleted.
+    /// - [`Error::InvalidRequest`] if the problem is not `resolved` as of its
+    ///   current revision. Active problems cannot be deleted.
+    /// - [`Error::InternalError`] in the event of an unexpected database error.
+    pub async fn problem_delete(
+        &self,
+        opctx: &OpContext,
+        authz_problem: &authz::Problem,
+    ) -> DeleteResult {
+        opctx.authorize(authz::Action::Delete, authz_problem).await?;
+        let conn = self.pool_connection_authorized(opctx).await?;
+        let problem_id = authz_problem.id();
+        let id = problem_id.into_untyped_uuid();
+
+        // Soft-delete the problem only if its current revision is resolved.
+        //
+        // This is written as `current_revision IN (<resolved revisions>)`,
+        // rather than as an `EXISTS` subquery that refers to
+        // `current_revision`, because Diesel can't type-check a subquery that
+        // refers to a column of the outer query's table. A problem with no
+        // current revision (revision 0) never matches, since every revision is
+        // numbered 1 or greater.
+        let resolved_revisions = rev_dsl::problem_revision
+            .filter(rev_dsl::problem_id.eq(id))
+            .filter(rev_dsl::time_resolved.is_not_null())
+            .select(rev_dsl::revision);
+        // If no problem with this ID exists at all, this returns a not-found
+        // error.
+        let result = diesel::update(problem_dsl::problem)
+            .filter(problem_dsl::id.eq(id))
+            .filter(problem_dsl::time_deleted.is_null())
+            .filter(problem_dsl::current_revision.eq_any(resolved_revisions))
+            .set(problem_dsl::time_deleted.eq(Utc::now()))
+            .check_if_exists::<Problem>(id)
+            .execute_and_check(&conn)
+            .await
+            .map_err(|e| {
+                public_error_from_diesel(
+                    e,
+                    ErrorHandler::NotFoundByResource(authz_problem),
+                )
+            })?;
+        let problem = result.found;
+
+        if result.status == UpdateStatus::Updated {
+            // The problem was deleted successfully.
+            slog::info!(
+                &opctx.log,
+                "deleted a resolved problem";
+                "problem_id" => %problem_id,
+                "revision" => %problem.current_revision(),
+            );
+            Ok(())
+        } else {
+            // If we didn't update any rows, either the problem was already
+            // deleted, or it was not yet resolved. Check which is the case.`s
+
+            if problem.time_deleted.is_some() {
+                return Err(authz_problem.not_found());
+            }
+
+            // If the problem was not already deleted, the only condition that
+            // can have failed is the one requiring the current revision to be
+            // resolved.
+            Err(Error::invalid_request(
+                "an active problem cannot be deleted until it is \
+                 resolved",
+            ))
+        }
+    }
 }
 
 /// The outcome of [`DataStore::problem_set_current_revision`].
@@ -700,23 +815,33 @@ where
 mod test {
     use super::*;
     use crate::db::pub_test_utils::TestDatabase;
+    use crate::db::pub_test_utils::problem::count_alert_attachments;
+    use crate::db::pub_test_utils::problem::count_support_bundle_attachments;
+    use crate::db::pub_test_utils::problem::create_alert;
+    use crate::db::pub_test_utils::problem::create_published;
+    use crate::db::pub_test_utils::problem::create_support_bundle;
     use crate::db::pub_test_utils::problem::create_with_revisions;
     use crate::db::pub_test_utils::problem::hard_delete;
     use crate::db::pub_test_utils::problem::insert_current_sitrep;
+    use crate::db::pub_test_utils::problem::list_attached_alerts;
+    use crate::db::pub_test_utils::problem::list_attached_support_bundles;
     use crate::db::pub_test_utils::problem::load_problem;
     use crate::db::pub_test_utils::problem::make_revision;
     use crate::db::pub_test_utils::problem::rev;
-    use crate::db::pub_test_utils::problem::soft_delete;
     use crate::db::raw_query_builder::expectorate_query_contents;
     use assert_matches::assert_matches;
     use dropshot::PaginationOrder;
     use nexus_db_lookup::LookupPath;
     use nexus_db_model::fm::RendezvousProblemCreated;
     use nexus_db_schema::schema::rendezvous_problem_created::dsl as marker_dsl;
+    use nexus_types::fm::problem::AlertLink;
     use nexus_types::fm::problem::ProblemCode;
+    use nexus_types::fm::problem::SupportBundleLink;
     use nexus_types::identity::Asset;
     use omicron_common::api::external::LookupType;
     use omicron_test_utils::dev;
+    use omicron_uuid_kinds::SitrepUuid;
+    use std::collections::BTreeSet;
     use std::num::NonZeroU32;
 
     /// Returns the `created_at_generation` of the creation marker for the
@@ -751,6 +876,10 @@ mod test {
     }
 
     /// Loads every revision of a problem, in revision order.
+    ///
+    /// This reads the `problem_revision` table directly, without checking the
+    /// problem record, so it also loads the revisions of a deleted problem,
+    /// which the datastore treats as deleted along with it.
     // TODO(eliza): this should eventually grow into a real API when we want to
     // start exposing the revision history for export...
     async fn load_revisions(
@@ -1124,19 +1253,19 @@ mod test {
             .expect_err("updating a nonexistent problem should fail");
         assert_matches!(err, Error::ObjectNotFound { .. });
 
-        let (authz_problem, _) =
-            create_with_revisions(opctx, datastore, 1).await;
-        {
-            let conn = datastore.pool_connection_for_tests().await.unwrap();
-            diesel::update(problem_dsl::problem)
-                .filter(
-                    problem_dsl::id.eq(authz_problem.id().into_untyped_uuid()),
-                )
-                .set(problem_dsl::time_deleted.eq(Utc::now()))
-                .execute_async(&*conn)
-                .await
-                .expect("deleting the problem should succeed");
-        }
+        let authz_problem = create_published(
+            opctx,
+            datastore,
+            omicron_common::now_db_precision(),
+            true,
+        )
+        .await;
+        datastore
+            .problem_delete(opctx, &authz_problem)
+            .await
+            .expect("deleting a resolved problem should succeed");
+        // Even though revision 1 is already current, the problem is reported
+        // as not found, rather than as already current.
         let err = datastore
             .problem_set_current_revision(opctx, &authz_problem, rev(1))
             .await
@@ -1145,9 +1274,8 @@ mod test {
         assert_eq!(
             load_problem(datastore, authz_problem.id())
                 .await
-                .current_revision()
-                .as_u64(),
-            0
+                .current_revision(),
+            rev(1),
         );
 
         db.terminate().await;
@@ -1218,16 +1346,19 @@ mod test {
             "no revision of a non-existent problem may be created"
         );
 
-        // A soft-deleted problem. The existing revision is left alone, but no
-        // new revision may be inserted.
-        let (soft_deleted, revisions) =
-            create_with_revisions(opctx, datastore, 1).await;
-        soft_delete(datastore, &soft_deleted).await;
+        // A deleted problem. The existing revision is left alone, but no new
+        // revision may be inserted.
+        let deleted = create_published(opctx, datastore, now, true).await;
+        let revisions = load_revisions(datastore, &deleted).await;
+        datastore
+            .problem_delete(opctx, &deleted)
+            .await
+            .expect("deleting a resolved problem should succeed");
         let err = datastore
             .problem_revision_insert(
                 opctx,
                 make_revision(
-                    soft_deleted.id(),
+                    deleted.id(),
                     2,
                     now,
                     ProblemCode::UnhealthyZpool,
@@ -1235,7 +1366,7 @@ mod test {
             )
             .await
             .expect_err(
-                "inserting a revision of a soft-deleted problem should fail",
+                "inserting a revision of a deleted problem should fail",
             );
         assert_matches!(err, Error::ObjectNotFound { .. });
         // Re-inserting a revision that already exists is also reported as
@@ -1245,10 +1376,10 @@ mod test {
             .problem_revision_insert(opctx, revisions[0].clone())
             .await
             .expect_err(
-                "re-inserting a revision of a soft-deleted problem should fail",
+                "re-inserting a revision of a deleted problem should fail",
             );
         assert_matches!(err, Error::ObjectNotFound { .. });
-        assert_eq!(load_revisions(datastore, &soft_deleted).await, revisions);
+        assert_eq!(load_revisions(datastore, &deleted).await, revisions);
 
         // A hard-deleted problem.
         let (hard_deleted, _) =
@@ -1317,47 +1448,211 @@ mod test {
         logctx.cleanup_successful();
     }
 
-    /// Creates a problem with the provided `time_created`, and inserts
-    /// and makes current its first revision.
-    ///
-    /// If `resolved` is true, the first revision is resolved.
-    async fn create_current_problem(
-        opctx: &OpContext,
-        datastore: &DataStore,
-        time_created: DateTime<Utc>,
-        resolved: bool,
-    ) -> authz::Problem {
-        let id = ProblemUuid::new_v4();
-        let identity = ProblemIdentity {
-            id: id.into(),
-            time_created,
-            time_modified: time_created,
-        };
-        let outcome = datastore
-            .problem_create(opctx, identity, SitrepProblemGeneration::new())
-            .await
-            .expect("creating a problem should succeed");
-        assert_matches!(outcome, SitrepGuardedInsertOutcome::Created(_));
-        let (authz_problem,) = LookupPath::new(opctx, datastore)
-            .problem_id(id)
-            .lookup_for(authz::Action::Modify)
-            .await
-            .unwrap();
+    /// Soft-deleting a resolved problem leaves the problem record, and all
+    /// records owned by the problem in the database, but the datastore's
+    /// public API treats them as deleted. Rendezvous can no longer create
+    /// records for the problem, or re-create it.
+    #[tokio::test]
+    async fn test_problem_delete_resolved_problem() {
+        let logctx =
+            dev::test_setup_log("test_problem_delete_resolved_problem");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        insert_current_sitrep(opctx, datastore, SitrepProblemGeneration::new())
+            .await;
+        let now = omicron_common::now_db_precision();
 
-        let mut revision =
-            make_revision(id, 1, time_created, ProblemCode::UnhealthyZpool);
-        if resolved {
-            revision.time_resolved = Some(revision.time_created);
-        }
+        let authz_problem = create_published(opctx, datastore, now, true).await;
+        let id = authz_problem.id();
+        let alert_id = create_alert(opctx, datastore).await;
+        let attached = datastore
+            .problem_attach_alerts(
+                opctx,
+                &authz_problem,
+                &[AlertLink {
+                    alert_id,
+                    revision: rev(1),
+                    linked_sitrep_id: SitrepUuid::new_v4(),
+                    comment: "test alert link".to_string(),
+                }],
+            )
+            .await
+            .expect("attaching an alert should succeed");
+        assert_eq!(attached, 1);
+        let support_bundle_id = create_support_bundle(datastore).await;
+        let attached = datastore
+            .problem_attach_support_bundles(
+                opctx,
+                &authz_problem,
+                &[SupportBundleLink {
+                    support_bundle_id,
+                    revision: rev(1),
+                    linked_sitrep_id: SitrepUuid::new_v4(),
+                    comment: "test support bundle link".to_string(),
+                }],
+            )
+            .await
+            .expect("attaching a support bundle should succeed");
+        assert_eq!(attached, 1);
+        let revisions = load_revisions(datastore, &authz_problem).await;
+
+        // Before the problem is deleted, everything is visible.
+        assert!(fetch_current(opctx, datastore, id).await.is_ok());
+        assert_eq!(
+            list_attached_alerts(opctx, datastore, &authz_problem).await,
+            BTreeSet::from([alert_id]),
+        );
+        assert_eq!(
+            list_attached_support_bundles(opctx, datastore, &authz_problem)
+                .await,
+            BTreeSet::from([support_bundle_id]),
+        );
+
         datastore
-            .problem_revision_insert(opctx, revision)
+            .problem_delete(opctx, &authz_problem)
+            .await
+            .expect("deleting a resolved problem should succeed");
+        assert!(load_problem(datastore, id).await.time_deleted.is_some());
+
+        // The records owned by the problem, and its creation marker, are left in
+        // the database...
+        assert_eq!(load_revisions(datastore, &authz_problem).await, revisions);
+        assert_eq!(count_alert_attachments(datastore, id).await, 1);
+        assert_eq!(count_support_bundle_attachments(datastore, id).await, 1);
+        assert_eq!(
+            load_marker_generation(datastore, id).await,
+            Some(SitrepProblemGeneration::new()),
+        );
+
+        // ...but none of them are visible through the datastore's public API.
+        assert_matches!(
+            fetch_current(opctx, datastore, id).await,
+            Err(Error::ObjectNotFound { .. })
+        );
+        let listed = list_all(
+            opctx,
+            datastore,
+            api::ProblemListParams { state: None },
+            PaginationOrder::Ascending,
+            100,
+        )
+        .await;
+        assert!(
+            !ids(&listed).contains(&id),
+            "a deleted problem should not be listed: {listed:#?}"
+        );
+        assert_eq!(
+            list_attached_alerts(opctx, datastore, &authz_problem).await,
+            BTreeSet::new(),
+            "a deleted problem's alerts should not be listed",
+        );
+        assert_eq!(
+            list_attached_support_bundles(opctx, datastore, &authz_problem)
+                .await,
+            BTreeSet::new(),
+            "a deleted problem's support bundles should not be listed",
+        );
+
+        // Rendezvous can't create new records for a deleted problem, including
+        // the problem record itself.
+        let err = datastore
+            .problem_revision_insert(
+                opctx,
+                make_revision(id, 2, now, ProblemCode::UnhealthyZpool),
+            )
+            .await
+            .expect_err(
+                "inserting a revision of a deleted problem should fail",
+            );
+        assert_matches!(err, Error::ObjectNotFound { .. });
+        let outcome = datastore
+            .problem_create(
+                opctx,
+                ProblemIdentity::new(id),
+                SitrepProblemGeneration::new(),
+            )
+            .await
+            .expect("creating a deleted problem should not fail");
+        assert_matches!(outcome, SitrepGuardedInsertOutcome::AlreadyCreated);
+        assert!(load_problem(datastore, id).await.time_deleted.is_some());
+
+        // Deleting it again finds nothing to delete.
+        let err = datastore
+            .problem_delete(opctx, &authz_problem)
+            .await
+            .expect_err("deleting a deleted problem should fail");
+        assert_matches!(err, Error::ObjectNotFound { .. });
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// A problem can't be deleted unless its current revision is resolved,
+    /// and a problem that was never created can't be deleted at all.
+    #[tokio::test]
+    async fn test_problem_delete_unresolved_or_missing() {
+        let logctx =
+            dev::test_setup_log("test_problem_delete_unresolved_or_missing");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        insert_current_sitrep(opctx, datastore, SitrepProblemGeneration::new())
+            .await;
+        let now = omicron_common::now_db_precision();
+
+        let assert_not_deleted = |authz_problem: authz::Problem| async move {
+            let err = datastore
+                .problem_delete(opctx, &authz_problem)
+                .await
+                .expect_err("deleting an unresolved problem should fail");
+            assert_matches!(err, Error::InvalidRequest { .. });
+            assert!(
+                load_problem(datastore, authz_problem.id())
+                    .await
+                    .time_deleted
+                    .is_none(),
+                "an unresolved problem should not be deleted"
+            );
+        };
+
+        // A problem with no current revision.
+        let (no_current_revision, _) =
+            create_with_revisions(opctx, datastore, 1).await;
+        assert_not_deleted(no_current_revision).await;
+
+        // A problem whose current revision is active.
+        let active = create_published(opctx, datastore, now, false).await;
+        assert_not_deleted(active).await;
+
+        // A problem whose current revision is active, but which has a later
+        // resolved revision that hasn't been made current yet.
+        let pending_resolution =
+            create_published(opctx, datastore, now, false).await;
+        let mut resolving = make_revision(
+            pending_resolution.id(),
+            2,
+            now,
+            ProblemCode::UnhealthyZpool,
+        );
+        resolving.time_resolved = Some(resolving.time_created);
+        datastore
+            .problem_revision_insert(opctx, resolving)
             .await
             .expect("inserting a revision should succeed");
-        datastore
-            .problem_set_current_revision(opctx, &authz_problem, rev(1))
+        assert_not_deleted(pending_resolution).await;
+
+        // A problem that was never created.
+        let missing = {
+            let id = ProblemUuid::new_v4();
+            authz::Problem::new(authz::FLEET, id, LookupType::by_id(id))
+        };
+        let err = datastore
+            .problem_delete(opctx, &missing)
             .await
-            .expect("making a revision current should succeed");
-        authz_problem
+            .expect_err("deleting a nonexistent problem should fail");
+        assert_matches!(err, Error::ObjectNotFound { .. });
+
+        db.terminate().await;
+        logctx.cleanup_successful();
     }
 
     /// Lists every problem matching `filter`, fetching `page_size`
@@ -1408,14 +1703,13 @@ mod test {
             .await;
         let now = omicron_common::now_db_precision();
 
-        let active = create_current_problem(opctx, datastore, now, false).await;
-        let resolved =
-            create_current_problem(opctx, datastore, now, true).await;
+        let active = create_published(opctx, datastore, now, false).await;
+        let resolved = create_published(opctx, datastore, now, true).await;
 
         // A problem whose current revision is active, but which also has a
         // later revision that is resolved and not yet current.
         let pending_resolution =
-            create_current_problem(opctx, datastore, now, false).await;
+            create_published(opctx, datastore, now, false).await;
         let mut resolving_revision = make_revision(
             pending_resolution.id(),
             2,
@@ -1440,18 +1734,14 @@ mod test {
             .expect("creating a problem should succeed");
         assert_matches!(outcome, SitrepGuardedInsertOutcome::Created(_));
 
-        // A deleted problem.
-        let deleted =
-            create_current_problem(opctx, datastore, now, false).await;
-        {
-            let conn = datastore.pool_connection_for_tests().await.unwrap();
-            diesel::update(problem_dsl::problem)
-                .filter(problem_dsl::id.eq(deleted.id().into_untyped_uuid()))
-                .set(problem_dsl::time_deleted.eq(Utc::now()))
-                .execute_async(&*conn)
-                .await
-                .expect("deleting the active problem should succeed");
-        }
+        // A deleted problem. Since only resolved problems may be deleted, this
+        // also checks that a deleted problem is excluded from the list of
+        // resolved problems.
+        let deleted = create_published(opctx, datastore, now, true).await;
+        datastore
+            .problem_delete(opctx, &deleted)
+            .await
+            .expect("deleting a resolved problem should succeed");
 
         let list = |state| {
             list_all(
@@ -1516,13 +1806,9 @@ mod test {
         for (i, offset) in offsets.into_iter().enumerate() {
             let time_created = base + chrono::TimeDelta::seconds(offset);
             let resolved = i % 3 == 2;
-            let problem = create_current_problem(
-                opctx,
-                datastore,
-                time_created,
-                resolved,
-            )
-            .await;
+            let problem =
+                create_published(opctx, datastore, time_created, resolved)
+                    .await;
             expected.push((time_created, problem.id(), resolved));
         }
         expected.sort_by_key(|&(time_created, id, _)| {

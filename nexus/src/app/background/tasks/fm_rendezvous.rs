@@ -3752,15 +3752,17 @@ mod tests {
         );
 
         // The (resolved) problem is deleted.
-        helpers::soft_delete(
-            datastore,
-            &authz::Problem::new(
-                authz::FLEET,
-                problem_id,
-                LookupType::by_id(problem_id),
-            ),
-        )
-        .await;
+        datastore
+            .problem_delete(
+                opctx,
+                &authz::Problem::new(
+                    authz::FLEET,
+                    problem_id,
+                    LookupType::by_id(problem_id),
+                ),
+            )
+            .await
+            .expect("deleting a resolved problem should succeed");
 
         // A later sitrep still carries the problem, now with an additional
         // revision and a linked alert.
