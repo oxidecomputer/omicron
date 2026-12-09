@@ -48,17 +48,6 @@ pub struct SiloAuthSettingsUpdate {
     pub agreement_text: Nullable<String>,
 }
 
-impl From<v2025_11_20_00::silo::SiloAuthSettingsUpdate>
-    for SiloAuthSettingsUpdate
-{
-    fn from(s: v2025_11_20_00::silo::SiloAuthSettingsUpdate) -> Self {
-        Self {
-            device_token_max_ttl_seconds: s.device_token_max_ttl_seconds,
-            agreement_text: None.into(),
-        }
-    }
-}
-
 /// Login agreement for a silo.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SiloLoginAgreement {

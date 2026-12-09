@@ -11,6 +11,7 @@ use nexus_db_lookup::LookupPath;
 use nexus_db_lookup::lookup;
 use nexus_db_model::MAX_AGREEMENT_TEXT_CHARS;
 use nexus_db_model::SiloAuthSettings;
+use nexus_db_model::SiloAuthSettingsUpdate;
 use nexus_db_model::{DnsGroup, UserProvisionType};
 use nexus_db_queries::authz::ApiResource;
 use nexus_db_queries::context::OpContext;
@@ -263,14 +264,14 @@ impl super::Nexus {
         &self,
         opctx: &OpContext,
         silo_lookup: &lookup::Silo<'_>,
-        settings: &silo_types::SiloAuthSettingsUpdate,
+        settings: SiloAuthSettingsUpdate,
     ) -> UpdateResult<SiloAuthSettings> {
         // TODO: modify seems fine, but look into why policy has its own
         // separate permission
         let (.., authz_silo) =
             silo_lookup.lookup_for(authz::Action::Modify).await?;
 
-        if let Some(text) = &settings.agreement_text.0 {
+        if let Some(Some(text)) = &settings.agreement_text {
             let len = text.chars().count();
             if len > MAX_AGREEMENT_TEXT_CHARS {
                 return Err(Error::invalid_value(
@@ -293,11 +294,7 @@ impl super::Nexus {
 
         let result = self
             .db_datastore
-            .silo_auth_settings_update(
-                opctx,
-                &authz_silo,
-                settings.clone().into(),
-            )
+            .silo_auth_settings_update(opctx, &authz_silo, settings)
             .await?;
 
         self.background_tasks

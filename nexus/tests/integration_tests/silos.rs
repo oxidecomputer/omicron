@@ -3116,7 +3116,7 @@ async fn test_silo_auth_settings_can_be_updated(
 }
 
 #[nexus_test]
-async fn test_outdated_silo_auth_settings_update_clears_agreement_text(
+async fn test_outdated_silo_auth_settings_update_keeps_agreement_text(
     cptestctx: &ControlPlaneTestContext,
 ) {
     let client = &cptestctx.external_client;
@@ -3154,7 +3154,7 @@ async fn test_outdated_silo_auth_settings_update_clears_agreement_text(
                 nexus_external_api::VERSION_EXPUNGE_PRECHECK.to_string(),
             )
             .body(Some(&v2025_11_20_00::silo::SiloAuthSettingsUpdate {
-                device_token_max_ttl_seconds: None.into(),
+                device_token_max_ttl_seconds: NonZeroU32::new(3).into(),
             }))
             .expect_status(Some(StatusCode::OK)),
     )
@@ -3167,9 +3167,11 @@ async fn test_outdated_silo_auth_settings_update_clears_agreement_text(
         .execute_and_parse_unwrap()
         .await;
 
-    // Old clients can't send `agreement_text`, so for now, a PUT from one will
-    // clear the field. Expect this to change prior to merge.
-    assert_eq!(settings.agreement_text, None);
+    assert_eq!(settings.device_token_max_ttl_seconds, Some(3));
+    assert_eq!(
+        settings.agreement_text,
+        Some("Please enjoy my website.".to_string())
+    );
 }
 
 #[nexus_test]

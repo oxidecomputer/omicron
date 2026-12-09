@@ -286,9 +286,42 @@ impl NexusExternalApi for NexusExternalApiImpl {
             let new_settings = new_settings.into_inner();
             let silo_lookup = nexus.current_silo_lookup(&opctx)?;
             let settings = nexus
-                .silo_update_auth_settings(&opctx, &silo_lookup, &new_settings)
+                .silo_update_auth_settings(
+                    &opctx,
+                    &silo_lookup,
+                    new_settings.into(),
+                )
                 .await?;
             Ok(HttpResponseOk(settings.into()))
+        })
+        .await
+    }
+
+    async fn auth_settings_update_v2025_11_20_00(
+        rqctx: RequestContext<Self::Context>,
+        new_settings: TypedBody<v2025_11_20_00::silo::SiloAuthSettingsUpdate>,
+    ) -> Result<HttpResponseOk<v2025_11_20_00::silo::SiloAuthSettings>, HttpError>
+    {
+        audit_and_time(&rqctx, |opctx, nexus| async move {
+            let new_settings = new_settings.into_inner();
+            let silo_lookup = nexus.current_silo_lookup(&opctx)?;
+
+            // Clients at this version don't know about `agreement_text`, so we
+            // construct a DB update explicitly, to leave the field unchanged.
+            let update = nexus_db_model::SiloAuthSettingsUpdate {
+                device_token_max_ttl_seconds: Some(
+                    new_settings
+                        .device_token_max_ttl_seconds
+                        .map(|ttl| ttl.get().into()),
+                ),
+                agreement_text: None,
+                time_modified: chrono::Utc::now(),
+            };
+
+            let settings = nexus
+                .silo_update_auth_settings(&opctx, &silo_lookup, update)
+                .await?;
+            Ok(HttpResponseOk(silo::SiloAuthSettings::from(settings).into()))
         })
         .await
     }

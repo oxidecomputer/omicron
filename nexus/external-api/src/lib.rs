@@ -639,12 +639,7 @@ pub trait NexusExternalApi {
     async fn auth_settings_update_v2025_11_20_00(
         rqctx: RequestContext<Self::Context>,
         new_settings: TypedBody<v2025_11_20_00::silo::SiloAuthSettingsUpdate>,
-    ) -> Result<HttpResponseOk<v2025_11_20_00::silo::SiloAuthSettings>, HttpError>
-    {
-        Self::auth_settings_update(rqctx, new_settings.map(Into::into))
-            .await
-            .map(|response| response.map(From::from))
-    }
+    ) -> Result<HttpResponseOk<v2025_11_20_00::silo::SiloAuthSettings>, HttpError>;
 
     /// Fetch resource utilization for user's current silo
     #[endpoint {
