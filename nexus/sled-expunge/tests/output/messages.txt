@@ -19,6 +19,9 @@ a sled absent at creation, with one unidentified cubby:
 a sled absent at creation, with an unidentified cubby of each kind:
   This sled was not found when the request was created, and the system cannot yet confirm that it is gone: the baseboards of the sleds in cubbies 2, 5, 9 could not be identified, so the expunged sled may still be running in one of those cubbies. The system will keep retrying.
 
+a sled not seen in its recorded cubby, with one unidentified cubby:
+  This sled was not found in cubby 3, where it was last known to be, and the system cannot yet confirm that it is gone from the rack: the baseboard of the sled in cubby 2 could not be identified, so the expunged sled may still be running in that cubby. The system will keep retrying.
+
 a missing removal configuration:
   This request's rack membership change (version 2) could not be found, so the sled was not expunged. Contact Oxide support.
 
