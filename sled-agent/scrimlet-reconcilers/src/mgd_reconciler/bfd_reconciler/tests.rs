@@ -62,8 +62,8 @@ fn rack_config(bfd: Vec<BfdPeerConfig>) -> RackNetworkConfig {
         infra_ip_first: "10.0.0.1".parse().unwrap(),
         infra_ip_last: "10.0.0.100".parse().unwrap(),
         ports: any_uplink_ports(),
-        bgp: Vec::new(),
-        bfd,
+        bgp: BTreeSet::new(),
+        bfd: bfd.into_iter().collect(),
     }
 }
 

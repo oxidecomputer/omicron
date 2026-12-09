@@ -19,10 +19,20 @@ use crate::v47::early_networking::EmptyUplinkPortsError;
 use oxnet::Ipv6Net;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 #[derive(
-    Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash, JsonSchema,
+    Clone,
+    Debug,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    JsonSchema,
 )]
 pub struct PortConfig {
     /// The set of routes associated with this port.
@@ -88,7 +98,7 @@ impl From<PortConfig> for v47::PortConfig {
 
 /// A non-empty list of uplink [`PortConfig`]s.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct UplinkPorts(pub(crate) Vec<PortConfig>);
+pub struct UplinkPorts(pub(crate) BTreeSet<PortConfig>);
 
 impl UplinkPorts {
     /// Constructs an `UplinkPorts` from a list of ports, returning an error if
@@ -97,7 +107,7 @@ impl UplinkPorts {
         if ports.is_empty() {
             return Err(EmptyUplinkPortsError);
         }
-        Ok(Self(ports))
+        Ok(Self(ports.into_iter().collect()))
     }
 }
 
@@ -157,10 +167,12 @@ pub struct RackNetworkConfig {
     /// Uplinks for connecting the rack to external networks
     pub ports: UplinkPorts,
     /// BGP configurations for connecting the rack to external networks
-    pub bgp: Vec<v20::BgpConfig>,
+    #[schemars(with = "Vec<v20::BgpConfig>")]
+    pub bgp: BTreeSet<v20::BgpConfig>,
     /// BFD configuration for connecting the rack to external networks
     #[serde(default)]
-    pub bfd: Vec<v1::BfdPeerConfig>,
+    #[schemars(with = "Vec<v1::BfdPeerConfig>")]
+    pub bfd: BTreeSet<v1::BfdPeerConfig>,
 }
 
 impl From<v47::RackNetworkConfig> for RackNetworkConfig {
@@ -170,8 +182,8 @@ impl From<v47::RackNetworkConfig> for RackNetworkConfig {
             infra_ip_first: old.infra_ip_first,
             infra_ip_last: old.infra_ip_last,
             ports: old.ports.into(),
-            bgp: old.bgp,
-            bfd: old.bfd,
+            bgp: old.bgp.into_iter().collect(),
+            bfd: old.bfd.into_iter().collect(),
         }
     }
 }
@@ -183,8 +195,8 @@ impl From<RackNetworkConfig> for v47::RackNetworkConfig {
             infra_ip_first: new.infra_ip_first,
             infra_ip_last: new.infra_ip_last,
             ports: new.ports.into(),
-            bgp: new.bgp,
-            bfd: new.bfd,
+            bgp: new.bgp.into_iter().collect(),
+            bfd: new.bfd.into_iter().collect(),
         }
     }
 }

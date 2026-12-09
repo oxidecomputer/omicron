@@ -10,6 +10,7 @@ use sled_agent_types::early_networking::PortConfig;
 use sled_agent_types::early_networking::RackNetworkConfig;
 use sled_agent_types::early_networking::SwitchSlot;
 use sled_agent_types::early_networking::UplinkPorts;
+use std::collections::BTreeSet;
 use std::mem;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -92,8 +93,8 @@ fn test_system_networking_config_1() -> SystemNetworkingConfig {
             infra_ip_first: "192.0.2.10".parse().unwrap(),
             infra_ip_last: "192.0.2.100".parse().unwrap(),
             ports: any_uplink_ports(),
-            bgp: Vec::new(),
-            bfd: Vec::new(),
+            bgp: BTreeSet::new(),
+            bfd: BTreeSet::new(),
         },
         blueprint_external_networking_config: None,
     }
@@ -106,8 +107,8 @@ fn test_system_networking_config_2() -> SystemNetworkingConfig {
             infra_ip_first: "192.0.2.20".parse().unwrap(),
             infra_ip_last: "192.0.2.200".parse().unwrap(),
             ports: any_uplink_ports(),
-            bgp: Vec::new(),
-            bfd: Vec::new(),
+            bgp: BTreeSet::new(),
+            bfd: BTreeSet::new(),
         },
         blueprint_external_networking_config: None,
     }
