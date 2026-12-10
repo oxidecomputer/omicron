@@ -135,3 +135,5 @@ pub mod v2026_12_02_00;
 pub mod v2026_12_02_01;
 #[path = "expunge_precheck_control_plane/mod.rs"]
 pub mod v2026_12_07_00;
+#[path = "add_physical_disk_location/mod.rs"]
+pub mod v2026_12_07_01;
