@@ -4488,6 +4488,14 @@ dependencies = [
 [[package]]
 name = "gateway-ereport-messages"
 version = "0.1.0"
+source = "git+https://github.com/oxidecomputer/management-gateway-service?rev=b6a653c535ddbc46b3b33eb8188ae553aa3734d8#b6a653c535ddbc46b3b33eb8188ae553aa3734d8"
+dependencies = [
+ "zerocopy 0.8.55",
+]
+
+[[package]]
+name = "gateway-ereport-messages"
+version = "0.1.0"
 source = "git+https://github.com/oxidecomputer/management-gateway-service?rev=c29e6832c4b230e361253bc9b5e1ae73413a124f#c29e6832c4b230e361253bc9b5e1ae73413a124f"
 dependencies = [
  "hubpack",
@@ -4501,7 +4509,7 @@ version = "0.1.0"
 source = "git+https://github.com/oxidecomputer/management-gateway-service?rev=c29e6832c4b230e361253bc9b5e1ae73413a124f#c29e6832c4b230e361253bc9b5e1ae73413a124f"
 dependencies = [
  "bitflags 2.11.0",
- "gateway-ereport-messages",
+ "gateway-ereport-messages 0.1.0 (git+https://github.com/oxidecomputer/management-gateway-service?rev=c29e6832c4b230e361253bc9b5e1ae73413a124f)",
  "hubpack",
  "serde",
  "serde-big-array",
@@ -4524,7 +4532,7 @@ dependencies = [
  "base64 0.22.1",
  "futures",
  "fxhash",
- "gateway-ereport-messages",
+ "gateway-ereport-messages 0.1.0 (git+https://github.com/oxidecomputer/management-gateway-service?rev=c29e6832c4b230e361253bc9b5e1ae73413a124f)",
  "gateway-messages",
  "hex",
  "hubpack",
@@ -15849,7 +15857,7 @@ dependencies = [
  "clap",
  "dropshot",
  "futures",
- "gateway-ereport-messages",
+ "gateway-ereport-messages 0.1.0 (git+https://github.com/oxidecomputer/management-gateway-service?rev=b6a653c535ddbc46b3b33eb8188ae553aa3734d8)",
  "gateway-messages",
  "gateway-types",
  "hex",
