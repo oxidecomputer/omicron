@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Version `STABILIZE_LLDP_AND_LINK_STATE_TYPES` of the nexus API.
 //!
 //! This version locks two previously-untracked sets of types into the
@@ -15,7 +19,7 @@
 //! ### Switch state
 //!
 //! Nexus previously used `serde_json::Value` to report switch status.
-//! It was properly documented as "unstable", but this is now stable
+//! It was properly documented as "unstable", but it's now stable
 //! enough that API consistency outweighs iteration cost.
 
 pub mod networking;

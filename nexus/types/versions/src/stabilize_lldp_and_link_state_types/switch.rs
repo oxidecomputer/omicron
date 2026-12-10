@@ -72,7 +72,7 @@ pub enum LinkState {
     Up,
     /// The link is down.
     Down,
-    /// The Link is offline due to a fault.
+    /// The link is offline due to a fault.
     Faulted(String),
     /// The link's state is not known.
     Unknown,
@@ -92,22 +92,25 @@ pub enum PortMedia {
 }
 
 /// Transceiver monitor information.
+///
+/// A field may be omitted if the module doesn't implement it.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct XcvrMonitors {
     /// The measured input optical power in milliwatts.
-    ///
-    /// Note that due to a limitation in the SFF-8636 specification, it's
-    /// possible for receiver power to be zero.
-    pub receiver_power: Vec<ReceiverPower>,
+    pub receiver_power: Option<Vec<ReceiverPower>>,
 
     /// The output laser bias current in milliamps.
-    pub transmitter_bias_current: Vec<f32>,
+    pub transmitter_bias_current: Option<Vec<f32>>,
 
     /// The measured output optical power in milliwatts.
-    pub transmitter_power: Vec<f32>,
+    pub transmitter_power: Option<Vec<f32>>,
 }
 
 /// A transceiver power measurement.
+///
+/// The SFF-8636 spec does not differentiate between "peak-to-peak amplitude
+/// stays constant", "not implemented", and "no information", so a value of
+/// zero may mean there is no measurement.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum ReceiverPower {
@@ -171,9 +174,10 @@ impl From<SwitchLinkState> for crate::v2025_11_20_00::switch::SwitchLinkState {
         }
 
         let monitors = monitors.map(|m| {
-            let pwr = m
+            let rx_pwr = m
                 .receiver_power
-                .iter()
+                .unwrap_or_default()
+                .into_iter()
                 .map(|p| match p {
                     ReceiverPower::Average(mw) => json!({ "average": mw }),
                     ReceiverPower::PeakToPeak(mw) => {
@@ -181,11 +185,13 @@ impl From<SwitchLinkState> for crate::v2025_11_20_00::switch::SwitchLinkState {
                     }
                 })
                 .collect::<Vec<_>>();
+            let tx_pwr = m.transmitter_power.unwrap_or_default();
+            let bias = m.transmitter_bias_current.unwrap_or_default();
 
             json!({
-                "receiver_power": pwr,
-                "transmitter_bias_current": m.transmitter_bias_current,
-                "transmitter_power": m.transmitter_power,
+                "receiver_power": rx_pwr,
+                "transmitter_bias_current": bias,
+                "transmitter_power": tx_pwr,
             })
         });
 
@@ -325,24 +331,24 @@ mod switch_type_tests {
                 media: PortMedia::Optical,
             },
             monitors: Some(XcvrMonitors {
-                receiver_power: vec![
+                receiver_power: Some(vec![
                     ReceiverPower::Average(1.0734000205993652),
                     ReceiverPower::Average(1.0712000131607056),
                     ReceiverPower::Average(1.0529999732971191),
                     ReceiverPower::Average(0.9973000288009644),
-                ],
-                transmitter_bias_current: vec![
+                ]),
+                transmitter_bias_current: Some(vec![
                     47.880001068115234,
                     47.880001068115234,
                     47.880001068115234,
                     47.880001068115234,
-                ],
-                transmitter_power: vec![
+                ]),
+                transmitter_power: Some(vec![
                     0.9277000427246094,
                     0.8987000584602356,
                     0.9284000396728516,
                     0.9650999903678894,
-                ],
+                ]),
             }),
         };
 

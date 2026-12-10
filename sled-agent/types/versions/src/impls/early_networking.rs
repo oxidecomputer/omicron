@@ -328,12 +328,64 @@ impl fmt::Display for LinkSpeed {
     }
 }
 
+impl From<dpd_types::port::PortSpeed> for LinkSpeed {
+    fn from(value: dpd_types::port::PortSpeed) -> Self {
+        match value {
+            dpd_types::port::PortSpeed::Speed0G => LinkSpeed::Speed0G,
+            dpd_types::port::PortSpeed::Speed1G => LinkSpeed::Speed1G,
+            dpd_types::port::PortSpeed::Speed10G => LinkSpeed::Speed10G,
+            dpd_types::port::PortSpeed::Speed25G => LinkSpeed::Speed25G,
+            dpd_types::port::PortSpeed::Speed40G => LinkSpeed::Speed40G,
+            dpd_types::port::PortSpeed::Speed50G => LinkSpeed::Speed50G,
+            dpd_types::port::PortSpeed::Speed100G => LinkSpeed::Speed100G,
+            dpd_types::port::PortSpeed::Speed200G => LinkSpeed::Speed200G,
+            dpd_types::port::PortSpeed::Speed400G => LinkSpeed::Speed400G,
+        }
+    }
+}
+
+impl From<LinkSpeed> for dpd_types::port::PortSpeed {
+    fn from(value: LinkSpeed) -> Self {
+        match value {
+            LinkSpeed::Speed0G => dpd_types::port::PortSpeed::Speed0G,
+            LinkSpeed::Speed1G => dpd_types::port::PortSpeed::Speed1G,
+            LinkSpeed::Speed10G => dpd_types::port::PortSpeed::Speed10G,
+            LinkSpeed::Speed25G => dpd_types::port::PortSpeed::Speed25G,
+            LinkSpeed::Speed40G => dpd_types::port::PortSpeed::Speed40G,
+            LinkSpeed::Speed50G => dpd_types::port::PortSpeed::Speed50G,
+            LinkSpeed::Speed100G => dpd_types::port::PortSpeed::Speed100G,
+            LinkSpeed::Speed200G => dpd_types::port::PortSpeed::Speed200G,
+            LinkSpeed::Speed400G => dpd_types::port::PortSpeed::Speed400G,
+        }
+    }
+}
+
 impl fmt::Display for LinkFec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LinkFec::Firecode => write!(f, "Firecode R-FEC"),
             LinkFec::None => write!(f, "None"),
             LinkFec::Rs => write!(f, "RS-FEC"),
+        }
+    }
+}
+
+impl From<dpd_types::port::PortFec> for LinkFec {
+    fn from(value: dpd_types::port::PortFec) -> Self {
+        match value {
+            dpd_types::port::PortFec::None => LinkFec::None,
+            dpd_types::port::PortFec::RS => LinkFec::Rs,
+            dpd_types::port::PortFec::Firecode => LinkFec::Firecode,
+        }
+    }
+}
+
+impl From<LinkFec> for dpd_types::port::PortFec {
+    fn from(value: LinkFec) -> Self {
+        match value {
+            LinkFec::None => dpd_types::port::PortFec::None,
+            LinkFec::Rs => dpd_types::port::PortFec::RS,
+            LinkFec::Firecode => dpd_types::port::PortFec::Firecode,
         }
     }
 }

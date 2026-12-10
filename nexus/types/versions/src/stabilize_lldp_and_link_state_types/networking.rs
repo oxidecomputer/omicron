@@ -76,8 +76,6 @@ pub enum LldpNetworkAddress {
     IpAddr(IpAddr),
 
     /// Includes all 802 media plus Ethernet "canonical format".
-    // This suggests that we need to be prepared for any 802 address, not just
-    // MAC addresses.
     Ieee802(Vec<u8>),
 }
 

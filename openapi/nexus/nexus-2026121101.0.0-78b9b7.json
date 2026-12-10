@@ -26278,7 +26278,7 @@
             ]
           },
           {
-            "description": "The Link is offline due to a fault.",
+            "description": "The link is offline due to a fault.",
             "type": "object",
             "properties": {
               "type": {
@@ -28835,7 +28835,7 @@
         "format": "uuid"
       },
       "ReceiverPower": {
-        "description": "A transceiver power measurement.",
+        "description": "A transceiver power measurement.\n\nThe SFF-8636 spec does not differentiate between \"peak-to-peak amplitude stays constant\", \"not implemented\", and \"no information\", so a value of zero may mean there is no measurement.",
         "oneOf": [
           {
             "description": "Average optical power in milliwatts.",
@@ -35305,17 +35305,19 @@
         ]
       },
       "XcvrMonitors": {
-        "description": "Transceiver monitor information.",
+        "description": "Transceiver monitor information.\n\nA field may be omitted if the module doesn't implement it.",
         "type": "object",
         "properties": {
           "receiver_power": {
-            "description": "The measured input optical power in milliwatts.\n\nNote that due to a limitation in the SFF-8636 specification, it's possible for receiver power to be zero.",
+            "nullable": true,
+            "description": "The measured input optical power in milliwatts.",
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ReceiverPower"
             }
           },
           "transmitter_bias_current": {
+            "nullable": true,
             "description": "The output laser bias current in milliamps.",
             "type": "array",
             "items": {
@@ -35324,6 +35326,7 @@
             }
           },
           "transmitter_power": {
+            "nullable": true,
             "description": "The measured output optical power in milliwatts.",
             "type": "array",
             "items": {
@@ -35331,12 +35334,7 @@
               "format": "float"
             }
           }
-        },
-        "required": [
-          "receiver_power",
-          "transmitter_bias_current",
-          "transmitter_power"
-        ]
+        }
       },
       "NameOrIdSortMode": {
         "description": "Supported set of sort modes for scanning by name or id",

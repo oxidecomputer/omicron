@@ -1804,11 +1804,11 @@ dependencies = [
 [[package]]
 name = "common"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/dendrite?rev=ec3d83e5c6b59a8938efc0835be51e88fb6cc406#ec3d83e5c6b59a8938efc0835be51e88fb6cc406"
+source = "git+https://github.com/oxidecomputer/dendrite?rev=84867e9596d0d95f044c46da80ef3217cfca3b2c#84867e9596d0d95f044c46da80ef3217cfca3b2c"
 dependencies = [
  "anyhow",
  "chrono",
- "dpd-types 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=ec3d83e5c6b59a8938efc0835be51e88fb6cc406)",
+ "dpd-types 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=84867e9596d0d95f044c46da80ef3217cfca3b2c)",
  "oxnet",
  "rand 0.9.2",
  "schemars 0.8.22",
@@ -3389,12 +3389,12 @@ dependencies = [
 [[package]]
 name = "dpd-client"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/dendrite?rev=ec3d83e5c6b59a8938efc0835be51e88fb6cc406#ec3d83e5c6b59a8938efc0835be51e88fb6cc406"
+source = "git+https://github.com/oxidecomputer/dendrite?rev=84867e9596d0d95f044c46da80ef3217cfca3b2c#84867e9596d0d95f044c46da80ef3217cfca3b2c"
 dependencies = [
  "async-trait",
  "chrono",
- "common 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=ec3d83e5c6b59a8938efc0835be51e88fb6cc406)",
- "dpd-types-versions 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=ec3d83e5c6b59a8938efc0835be51e88fb6cc406)",
+ "common 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=84867e9596d0d95f044c46da80ef3217cfca3b2c)",
+ "dpd-types-versions 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=84867e9596d0d95f044c46da80ef3217cfca3b2c)",
  "futures",
  "http",
  "oxnet",
@@ -3422,9 +3422,9 @@ dependencies = [
 [[package]]
 name = "dpd-types"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/dendrite?rev=ec3d83e5c6b59a8938efc0835be51e88fb6cc406#ec3d83e5c6b59a8938efc0835be51e88fb6cc406"
+source = "git+https://github.com/oxidecomputer/dendrite?rev=84867e9596d0d95f044c46da80ef3217cfca3b2c#84867e9596d0d95f044c46da80ef3217cfca3b2c"
 dependencies = [
- "dpd-types-versions 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=ec3d83e5c6b59a8938efc0835be51e88fb6cc406)",
+ "dpd-types-versions 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=84867e9596d0d95f044c46da80ef3217cfca3b2c)",
 ]
 
 [[package]]
@@ -3446,7 +3446,7 @@ dependencies = [
 [[package]]
 name = "dpd-types-versions"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/dendrite?rev=ec3d83e5c6b59a8938efc0835be51e88fb6cc406#ec3d83e5c6b59a8938efc0835be51e88fb6cc406"
+source = "git+https://github.com/oxidecomputer/dendrite?rev=84867e9596d0d95f044c46da80ef3217cfca3b2c#84867e9596d0d95f044c46da80ef3217cfca3b2c"
 dependencies = [
  "chrono",
  "oxnet",
@@ -8676,7 +8676,7 @@ dependencies = [
  "chrono",
  "crucible-agent-client",
  "dns-service-client",
- "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=ec3d83e5c6b59a8938efc0835be51e88fb6cc406)",
+ "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=84867e9596d0d95f044c46da80ef3217cfca3b2c)",
  "dropshot",
  "fmd-adm-sys",
  "futures",
@@ -8836,6 +8836,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "daft",
+ "dpd-types 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=84867e9596d0d95f044c46da80ef3217cfca3b2c)",
  "http",
  "lldpd-types",
  "mg-admin-client",
@@ -9761,7 +9762,7 @@ dependencies = [
  "display-error-chain",
  "dns-server",
  "dns-service-client",
- "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=ec3d83e5c6b59a8938efc0835be51e88fb6cc406)",
+ "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=84867e9596d0d95f044c46da80ef3217cfca3b2c)",
  "dropshot",
  "ereport-types",
  "expectorate",
@@ -15355,7 +15356,7 @@ dependencies = [
  "daft",
  "ddm-admin-client",
  "ddm-api-types",
- "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=ec3d83e5c6b59a8938efc0835be51e88fb6cc406)",
+ "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=84867e9596d0d95f044c46da80ef3217cfca3b2c)",
  "dropshot",
  "either",
  "futures",
@@ -15435,6 +15436,7 @@ dependencies = [
  "camino",
  "chrono",
  "daft",
+ "dpd-types 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=84867e9596d0d95f044c46da80ef3217cfca3b2c)",
  "expectorate",
  "iddqd",
  "indent_write",
@@ -18807,7 +18809,7 @@ name = "wicket-common"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=ec3d83e5c6b59a8938efc0835be51e88fb6cc406)",
+ "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=84867e9596d0d95f044c46da80ef3217cfca3b2c)",
  "dropshot",
  "gateway-client",
  "gateway-types",
@@ -18874,7 +18876,7 @@ dependencies = [
  "clap",
  "debug-ignore",
  "display-error-chain",
- "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=ec3d83e5c6b59a8938efc0835be51e88fb6cc406)",
+ "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=84867e9596d0d95f044c46da80ef3217cfca3b2c)",
  "dropshot",
  "either",
  "expectorate",

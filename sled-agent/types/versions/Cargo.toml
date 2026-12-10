@@ -15,6 +15,7 @@ byte-wrapper.workspace = true
 camino.workspace = true
 chrono.workspace = true
 daft.workspace = true
+dpd-types.workspace = true
 iddqd.workspace = true
 indent_write.workspace = true
 ipnetwork.workspace = true
