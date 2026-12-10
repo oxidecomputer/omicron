@@ -202,10 +202,10 @@ pub mod instance {
 
     pub use crate::v2026_11_30_00::instance::StopTimeoutSeconds;
 
-    pub use crate::v2026_12_10_00::instance::Instance;
-    pub use crate::v2026_12_10_00::instance::InstanceCpuPlatform;
-    pub use crate::v2026_12_10_00::instance::InstanceCreate;
-    pub use crate::v2026_12_10_00::instance::InstanceUpdate;
+    pub use crate::v2026_12_10_01::instance::Instance;
+    pub use crate::v2026_12_10_01::instance::InstanceCpuPlatform;
+    pub use crate::v2026_12_10_01::instance::InstanceCreate;
+    pub use crate::v2026_12_10_01::instance::InstanceUpdate;
 }
 
 pub mod internet_gateway {
@@ -429,8 +429,6 @@ pub mod silo {
     pub use crate::v2025_11_20_00::silo::AuthenticationMode;
     pub use crate::v2025_11_20_00::silo::OptionalSiloSelector;
     pub use crate::v2025_11_20_00::silo::Silo;
-    pub use crate::v2025_11_20_00::silo::SiloAuthSettings;
-    pub use crate::v2025_11_20_00::silo::SiloAuthSettingsUpdate;
     pub use crate::v2025_11_20_00::silo::SiloIdentityMode;
     pub use crate::v2025_11_20_00::silo::SiloQuotas;
     pub use crate::v2025_11_20_00::silo::SiloQuotasCreate;
@@ -442,6 +440,9 @@ pub mod silo {
     pub use crate::v2025_11_20_00::silo::VirtualResourceCounts;
 
     pub use crate::v2026_09_15_00::silo::SiloCreate;
+    pub use crate::v2026_12_10_00::silo::SiloAuthSettings;
+    pub use crate::v2026_12_10_00::silo::SiloAuthSettingsUpdate;
+    pub use crate::v2026_12_10_00::silo::SiloLoginAgreement;
 }
 
 pub mod snapshot {
