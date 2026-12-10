@@ -1304,6 +1304,11 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         .set_extended_cache_parameters(Some(levels.as_slice()))
         .expect("can set leaf 8000_001Dh");
 
+    let zeroed_topo_info = ProcessorTopologyInfo::empty();
+    cpuid
+        .set_processor_topology_info(Some(zeroed_topo_info))
+        .expect("can set leaf 8000_001Eh");
+
     Ok(cpuid.into_source())
 }
 
@@ -1716,7 +1721,7 @@ mod test {
 
     // Turin V3, like Turin V2 before it, is a function of VM shape. Leaves
     // generally match, except for additional cache information in 0x8000_001D.
-    const TURIN_V3_CPUID: [CpuidEntry; 31] = [
+    const TURIN_V3_CPUID: [CpuidEntry; 32] = [
         cpuid_leaf!(0x0, 0x0000000D, 0x68747541, 0x444D4163, 0x69746E65),
         cpuid_leaf!(0x1, 0x00B00F21, 0x00000800, 0xF6F83203, 0x078BFBFF),
         cpuid_leaf!(0x5, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
@@ -1773,6 +1778,7 @@ mod test {
         cpuid_subleaf!(
             0x8000001D, 0x3, 0x00000163, 0x03C0003F, 0x00001FFF, 0x00000001
         ),
+        cpuid_leaf!(0x8000001E, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x8000001F, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
         cpuid_leaf!(0x80000021, 0x411DCC47, 0x00000000, 0x00000000, 0x00000000),
     ];
