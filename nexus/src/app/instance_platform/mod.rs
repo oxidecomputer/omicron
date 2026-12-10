@@ -81,13 +81,13 @@ use super::LOCAL_STORAGE_WORKERS;
 use crate::db::datastore::Disk;
 use nexus_db_queries::db;
 use omicron_common::api::external::Error;
-use sled_agent_client::types::VirtioSocket;
+use sled_agent_client::CpuTopology;
 use sled_agent_client::types::{
     BlobStorageBackend, Board, BootOrderEntry, BootSettings, Chipset,
     Component, Cpuid, CpuidVendor, CrucibleStorageBackend, FileStorageBackend,
     I440Fx, InstanceSpec, NvmeDisk, PciPath, QemuPvpanic, SerialPort,
     SerialPortNumber, SpecKey, VirtioDisk, VirtioNetworkBackend, VirtioNic,
-    VmmSpec,
+    VirtioSocket, VmmSpec,
 };
 use sled_agent_types::inventory::NetworkInterface;
 use uuid::Uuid;
@@ -527,14 +527,6 @@ impl super::Nexus {
         ssh_keys: &[db::model::SshKey],
     ) -> Result<VmmSpec, Error> {
         let cpus = instance.ncpus.0.0;
-        // TODO: we should be able to pass the u16 directly to Propolis, but
-        // we'll need to adjust propolis-server's Board for the wider cpu count.
-        let cpus_u8 = u8::try_from(cpus).map_err(|c| {
-            Error::invalid_value(
-                c.to_string(),
-                "failed to convert instance CPU count to a u8",
-            )
-        })?;
 
         let mut builder = DisksByIdBuilder::new();
 
@@ -625,9 +617,10 @@ impl super::Nexus {
             board: Board {
                 chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
                 cpuid,
-                cpus: cpus_u8,
+                cpus,
                 guest_hv_interface: None,
                 memory_mb: instance.memory.to_whole_mebibytes(),
+                cpu_topology: CpuTopology::legacy_single_thread_sockets(cpus),
             },
             components: components.0,
             smbios: None,

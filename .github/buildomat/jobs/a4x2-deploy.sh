@@ -5,7 +5,7 @@
 #:
 #: name = "a4x2-deploy"
 #: variety = "basic"
-#: target = "lab-3.0-opte-0.40"
+#: target = "lab-3.0-opte-0.46"
 #: output_rules = [
 #:	"/out/falcon/*.log",
 #:	"/out/falcon/*.err",

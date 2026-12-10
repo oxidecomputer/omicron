@@ -15,6 +15,7 @@ use nexus_switch_config::{
     RackNetworkConfigInput, collapse_bgp_configs,
 };
 use omicron_common::api::external::Error;
+use omicron_uuid_kinds::RackUuid;
 use sled_agent_types::early_networking::BfdPeerConfig;
 use sled_agent_types::early_networking::RouteConfig;
 use sled_agent_types::early_networking::SwitchSlot;
@@ -23,12 +24,13 @@ use slog::Logger;
 use slog::warn;
 use std::net::IpAddr;
 
-/// Read the bootstore network config inputs from the database and assemble them
-/// into a [`RackNetworkConfigInput`].
+/// Read the bootstore network config inputs for `rack_id` from the database and
+/// assemble them into a [`RackNetworkConfigInput`].
 pub async fn read_and_assemble(
     datastore: &DataStore,
     opctx: &OpContext,
     log: &Logger,
+    rack_id: RackUuid,
     rack_subnet: Option<IpNetwork>,
 ) -> Result<RackNetworkConfigInput, Error> {
     let SwitchConfigData {
@@ -37,7 +39,7 @@ pub async fn read_and_assemble(
         infra_blocks,
         bfd_sessions,
         bootstore_generation,
-    } = datastore.switch_config_read(opctx).await?;
+    } = datastore.switch_config_read(opctx, rack_id).await?;
 
     // Each `(switch, BGP config)` association a peer makes.
     //
@@ -150,7 +152,7 @@ pub fn assemble(
     infra_ip_first: IpAddr,
     infra_ip_last: IpAddr,
     bfd: Vec<BfdPeerConfig>,
-    bootstore_generation: Option<i64>,
+    bootstore_generation: i64,
 ) -> RackNetworkConfigInput {
     // Collapse the per-switch BGP associations into one `SwitchBgpConfig` per
     // switch, flagging conflicting entries.

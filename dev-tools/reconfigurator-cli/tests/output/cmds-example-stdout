@@ -26,7 +26,7 @@ cockroachdb settings:
     preserve downgrade:   (not set)
 planner config:
     disruption policy : terminate
-    sled update reboot policy: immediate (no evacuation)
+    sled update reboot policy: evacuate
 
 
 
@@ -734,6 +734,7 @@ generated blueprint 86db3308-f817-4626-8838-4085949a6a41 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for MUPdate resolution
 planning report:
+* processing of MGS updates is blocked on verification of reference measurements
 * zone adds and updates are blocked:
   - sleds have deployment units with image sources not set to Artifact:
     - sled 89d02b1b-478c-401a-8e28-7a26f74fa41b: 18 zones
@@ -2216,6 +2217,7 @@ generated blueprint 86db3308-f817-4626-8838-4085949a6a41 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Waiting for MUPdate resolution
 planning report:
+* processing of MGS updates is blocked on verification of reference measurements
 * zone adds and updates are blocked:
   - sleds have deployment units with image sources not set to Artifact:
     - sled 2eb69596-f081-4e2d-9425-9994926e0832: 4 zones

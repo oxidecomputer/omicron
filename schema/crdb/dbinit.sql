@@ -4214,8 +4214,13 @@ CREATE TABLE IF NOT EXISTS omicron.public.switch_port_settings_address_config (
 );
 
 CREATE TABLE IF NOT EXISTS omicron.public.bootstore_keys (
-    key TEXT NOT NULL PRIMARY KEY,
-    generation INT8 NOT NULL
+    key TEXT NOT NULL,
+    generation INT8 NOT NULL,
+    rack_id UUID NOT NULL,
+
+    -- We use an explicitly-named primary key index to ensure idempotency in the
+    -- schema migration step that changed the primary key of this table.
+    CONSTRAINT bootstore_keys_pkey_rack_id PRIMARY KEY (rack_id, key)
 );
 
 /*
@@ -7281,10 +7286,15 @@ CREATE INDEX IF NOT EXISTS rack_initialized ON omicron.public.rack (initialized)
 CREATE TABLE IF NOT EXISTS omicron.public.bootstore_config (
     key TEXT NOT NULL,
     generation INT8 NOT NULL,
-    PRIMARY KEY (key, generation),
     data JSONB NOT NULL,
     time_created TIMESTAMPTZ NOT NULL,
-    time_deleted TIMESTAMPTZ
+    time_deleted TIMESTAMPTZ,
+    rack_id UUID NOT NULL,
+
+    -- We use an explicitly-named primary key index to ensure idempotency in the
+    -- schema migration step that changed the primary key of this table.
+    CONSTRAINT bootstore_config_pkey_rack_id
+        PRIMARY KEY (rack_id, key, generation)
 );
 
 CREATE INDEX IF NOT EXISTS address_lot_names ON omicron.public.address_lot(name);
@@ -10654,7 +10664,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '331.0.0', NULL)
+    (TRUE, NOW(), NOW(), '334.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;

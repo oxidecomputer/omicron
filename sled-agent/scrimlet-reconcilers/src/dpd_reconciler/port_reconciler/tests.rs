@@ -914,7 +914,9 @@ async fn proptest_full_reconciliation() {
             tag: OMICRON_DPD_TAG.to_owned(),
             log: logctx.log.clone(),
         },
-    );
+    )
+    .expect("DPD client init");
+
     let rt = tokio::runtime::Handle::current();
 
     let reconciler = Mutex::new(PortReconciler::default());
