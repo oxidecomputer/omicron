@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
         (state = 'aborted') = (abort_kind IS NOT NULL)
     ),
     CONSTRAINT abort_kind_is_known CHECK (
-        abort_kind != 'unknown'
+        abort_kind != 'prehistoric'
     ),
     CONSTRAINT power_off_outcome_matches_state CHECK (
         (state IN ('waiting_for_trust_quorum', 'powering_off', 'aborted')

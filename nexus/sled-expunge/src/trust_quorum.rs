@@ -24,11 +24,11 @@ pub enum TqDecision {
         kind: SledExpungeAbortKind,
         reason: String,
     },
-    /// The removal was aborted with the `Unknown` kind.
+    /// The removal was aborted with the `Prehistoric` kind.
     ///
     /// This can only exist for rows added before sled expunge requests were
     /// introduced, so the presence of these is an invariant violation.
-    AbortKindUnknown,
+    AbortKindPrehistoric,
 }
 
 impl TqDecision {
@@ -57,8 +57,8 @@ impl TqDecision {
                             reason,
                         }
                     }
-                    TrustQuorumAbortKind::Unknown => {
-                        TqDecision::AbortKindUnknown
+                    TrustQuorumAbortKind::Prehistoric => {
+                        TqDecision::AbortKindPrehistoric
                     }
                 }
             }
@@ -150,14 +150,14 @@ mod tests {
                 },
             },
             TqCase {
-                description: "a removal aborted with an unknown kind is an \
-                              invariant violation",
+                description: "a removal aborted with the prehistoric kind \
+                              is an invariant violation",
                 status: SledTqRemovalStatus::RemovalAborted {
-                    kind: TrustQuorumAbortKind::Unknown,
+                    kind: TrustQuorumAbortKind::Prehistoric,
                     reason: "aborted long ago".to_string(),
                 },
                 age: TimeDelta::zero(),
-                expected: TqDecision::AbortKindUnknown,
+                expected: TqDecision::AbortKindPrehistoric,
             },
             TqCase {
                 description: "a preparing removal one second before the \

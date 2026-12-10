@@ -65,7 +65,7 @@ async fn after_impl(ctx: &MigrationContext<'_>) {
         observed,
         vec![
             (1, "committed", None),
-            (2, "aborted", Some("unknown")),
+            (2, "aborted", Some("prehistoric")),
             (3, "preparing", None),
         ],
     );

@@ -1608,7 +1608,7 @@ mod tests {
             (
                 ABORT_KIND_IS_KNOWN,
                 DbSledExpungeRequest {
-                    abort_kind: Some(DbTrustQuorumAbortKind::Unknown),
+                    abort_kind: Some(DbTrustQuorumAbortKind::Prehistoric),
                     ..valid(SledExpungeRequestStateKind::Aborted)
                 },
             ),

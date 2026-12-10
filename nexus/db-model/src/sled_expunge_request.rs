@@ -381,7 +381,7 @@ pub struct SledExpungeRequest {
     /// The `kind` field of [`SledExpungeRequestState::Aborted`].
     ///
     /// The column's type is shared with trust quorum, and the
-    /// `abort_kind_is_known` CHECK constraint rejects `unknown` (which only
+    /// `abort_kind_is_known` CHECK constraint rejects `prehistoric` (which only
     /// exists for TQ reconfiguration rows before sled expunge requests were
     /// supported).
     pub abort_kind: Option<DbTrustQuorumAbortKind>,
@@ -554,7 +554,7 @@ impl SledExpungeRequestStateColumns {
             Some(DbTrustQuorumAbortKind::CoordinatorNotInService) => {
                 Some(SledExpungeAbortKind::CoordinatorNotInService)
             }
-            Some(DbTrustQuorumAbortKind::Unknown) => return None,
+            Some(DbTrustQuorumAbortKind::Prehistoric) => return None,
         };
         match self.state {
             DbSledExpungeRequestState::WaitingForTrustQuorum => {

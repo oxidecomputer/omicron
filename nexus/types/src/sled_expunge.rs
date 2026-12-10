@@ -191,10 +191,10 @@ impl SledExpungeRefusal {
                 epoch,
             } => Error::invalid_request(format!(
                 "Cannot expunge sled {sled_id}: its baseboard {sled} is not a \
-                 member of the current rack membership for rack {rack_id} \
-                 (version {epoch}). This API only expunges sleds that are rack \
-                 members. If this sled has already left the rack membership, \
-                 contact Oxide support to expunge it.",
+                 member of rack {rack_id} (rack membership version {epoch}). \
+                 This API only expunges sleds that are rack members. If this \
+                 sled was already removed from the rack membership, contact \
+                 Oxide support to expunge it.",
             )),
             Self::TooFewTrustQuorumMembers {
                 sled_id,

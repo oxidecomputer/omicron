@@ -435,11 +435,11 @@ impl SledExpunge {
                     WriteOutcome::Stopped(activity) => activity,
                 }
             }
-            TqDecision::AbortKindUnknown => {
+            TqDecision::AbortKindPrehistoric => {
                 error!(
                     log,
                     "the rack membership change to remove this sled was \
-                     aborted with an unknown abort kind (only aborts \
+                     aborted with the prehistoric abort kind (only aborts \
                      recorded before sled expunge requests existed can have \
                      this kind)"
                 );
@@ -447,7 +447,7 @@ impl SledExpunge {
                     opctx,
                     log,
                     request,
-                    InvariantViolationReason::TqRemovalAbortKindUnknown {
+                    InvariantViolationReason::TqRemovalAbortKindPrehistoric {
                         tq_epoch: request.tq_epoch,
                     },
                     progress,

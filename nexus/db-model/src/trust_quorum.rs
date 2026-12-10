@@ -86,7 +86,7 @@ impl_enum_type!(
     pub enum DbTrustQuorumAbortKind;
 
     // Enum values
-    Unknown => b"unknown"
+    Prehistoric => b"prehistoric"
     Operator => b"operator"
     CoordinatorNotInService => b"coordinator_not_in_service"
 );
@@ -94,7 +94,7 @@ impl_enum_type!(
 impl From<DbTrustQuorumAbortKind> for TrustQuorumAbortKind {
     fn from(value: DbTrustQuorumAbortKind) -> Self {
         match value {
-            DbTrustQuorumAbortKind::Unknown => Self::Unknown,
+            DbTrustQuorumAbortKind::Prehistoric => Self::Prehistoric,
             DbTrustQuorumAbortKind::Operator => Self::Operator,
             DbTrustQuorumAbortKind::CoordinatorNotInService => {
                 Self::CoordinatorNotInService
@@ -106,7 +106,7 @@ impl From<DbTrustQuorumAbortKind> for TrustQuorumAbortKind {
 impl From<TrustQuorumAbortKind> for DbTrustQuorumAbortKind {
     fn from(value: TrustQuorumAbortKind) -> Self {
         match value {
-            TrustQuorumAbortKind::Unknown => Self::Unknown,
+            TrustQuorumAbortKind::Prehistoric => Self::Prehistoric,
             TrustQuorumAbortKind::Operator => Self::Operator,
             TrustQuorumAbortKind::CoordinatorNotInService => {
                 Self::CoordinatorNotInService

@@ -71,11 +71,11 @@ pub enum InvariantViolationReason {
         tq_epoch: Epoch,
     },
     /// The removal was aborted, but trust quorum recorded the
-    /// `Unknown` abort kind.
+    /// `Prehistoric` abort kind.
     ///
     /// Only configurations aborted before sled expunge requests were added can
-    /// have the `Unknown` kind.
-    TqRemovalAbortKindUnknown {
+    /// have the `Prehistoric` kind.
+    TqRemovalAbortKindPrehistoric {
         tq_epoch: Epoch,
     },
     /// The sled had already been expunged outside this request.
@@ -105,7 +105,7 @@ impl fmt::Display for InvariantViolationReason {
                      Contact Oxide support."
                 )
             }
-            InvariantViolationReason::TqRemovalAbortKindUnknown {
+            InvariantViolationReason::TqRemovalAbortKindPrehistoric {
                 tq_epoch,
             } => {
                 write!(
@@ -579,8 +579,8 @@ mod tests {
                 InvariantViolationReason::TqRemovalConfigMissing { tq_epoch },
             ),
             (
-                "a removal configuration aborted with an unknown kind",
-                InvariantViolationReason::TqRemovalAbortKindUnknown {
+                "a removal configuration aborted with the prehistoric kind",
+                InvariantViolationReason::TqRemovalAbortKindPrehistoric {
                     tq_epoch,
                 },
             ),

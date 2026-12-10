@@ -31,7 +31,7 @@ pub struct SledExpungeParams {
 /// external API
 ///
 /// If the total number exceeds this limit, the expunge request will be refused.
-/// See `Nexus::sled_expunge_check_limits()` for details.
+/// See `DataStore::sled_expunge_check_limits()` for details.
 ///
 /// The chosen value here is not very precise.  It's chosen to be large enough
 /// to support certain desired customer use cases while still giving us
@@ -202,8 +202,8 @@ pub enum SledExpungeRequestState {
     },
     /// The request was aborted.
     ///
-    /// The rack membership change that removes the sled was aborted while the
-    /// request was waiting for it. Either an operator aborted it with
+    /// The rack membership change that would have removed the sled was aborted
+    /// while the request was waiting for it. Either an operator aborted it with
     /// `rack_membership_abort`, or the system aborted it automatically because
     /// the sled coordinating the change was no longer in service.
     ///
@@ -246,8 +246,7 @@ pub enum SledExpungeRequestState {
     },
 }
 
-/// Why the rack membership change that removes the sled of an aborted expunge
-/// request was aborted
+/// Why a sled expunge request was aborted
 #[derive(
     Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq,
 )]
@@ -256,7 +255,7 @@ pub enum SledExpungeAbortReason {
     /// An operator aborted the rack membership change with
     /// `rack_membership_abort`.
     Operator,
-    /// The system aborted the rack membership change because the sled
+    /// The system aborted the rack membership change, because the sled
     /// coordinating it was no longer in service.
     CoordinatingSledNotInService,
 }

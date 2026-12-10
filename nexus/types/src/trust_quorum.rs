@@ -66,12 +66,12 @@ impl TrustQuorumConfigState {
 pub enum TrustQuorumAbortKind {
     /// The configuration was aborted before the kind was recorded. This is a
     /// legacy value — new rows do not have this kind.
-    Unknown,
+    Prehistoric,
     /// An operator aborted the configuration through the
     /// `rack_membership_abort` endpoint.
     Operator,
     /// The trust quorum background task aborted the configuration because its
-    /// coordinator was no longer an in-service sled.
+    /// coordinator sled was no longer in service.
     CoordinatorNotInService,
 }
 

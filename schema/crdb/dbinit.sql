@@ -9789,7 +9789,7 @@ CREATE TYPE IF NOT EXISTS omicron.public.trust_quorum_configuration_state AS ENU
 -- See `TrustQuorumAbortKind` in nexus-types.
 CREATE TYPE IF NOT EXISTS omicron.public.trust_quorum_abort_kind AS ENUM (
     -- Legacy kind for rows before we started recording the kind.
-    'unknown',
+    'prehistoric',
     'operator',
     'coordinator_not_in_service'
 );
@@ -10585,7 +10585,7 @@ CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
     ),
 
     CONSTRAINT abort_kind_is_known CHECK (
-        abort_kind != 'unknown'
+        abort_kind != 'prehistoric'
     ),
 
     -- An `invariant_violation` request may or may not have an outcome, because
