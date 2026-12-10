@@ -54,7 +54,7 @@ use std::sync::Arc;
 #[repr(u32)]
 pub enum ProblemCode {
     UnhealthyZpool = 1,
-    SmfSvcsInMaintainence = 2,
+    SmfSvcsInMaintenance = 2,
 }
 
 macro_rules! problem_descriptions {
@@ -95,8 +95,8 @@ problem_descriptions! {
         added_in: semver::Version::new(24, 0, 0),
         retired_in: None,
     },
-    SmfSvcsInMaintainence {
-        title: "Service in Maintainence",
+    SmfSvcsInMaintenance {
+        title: "Service in Maintenance",
         class: System,
         added_in: semver::Version::new(24, 0, 0),
         retired_in: None,

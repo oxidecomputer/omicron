@@ -993,7 +993,7 @@ async fn insert_example_sitrep(
 ) -> SitrepUuid {
     use nexus_types::fm::ereport::{Ena, EreportData, EreportId, Reporter};
     use nexus_types::fm::problem::ProblemCode::{
-        SmfSvcsInMaintainence, UnhealthyZpool,
+        SmfSvcsInMaintenance, UnhealthyZpool,
     };
 
     // Cases and their contents are displayed in ID order, so the IDs are
@@ -1324,16 +1324,16 @@ async fn insert_example_sitrep(
             revision(
                 1,
                 earlier_sitrep_id,
-                SmfSvcsInMaintainence,
+                SmfSvcsInMaintenance,
                 false,
-                "1 control plane service on sled BRM42220014 in maintainence",
+                "1 control plane service on sled BRM42220014 in maintenance",
             ),
             revision(
                 2,
                 sitrep_id,
-                SmfSvcsInMaintainence,
+                SmfSvcsInMaintenance,
                 false,
-                "3 control plane services on sled BRM42220014 in maintainence",
+                "3 control plane services on sled BRM42220014 in maintenance",
             ),
         ],
     );
@@ -1344,9 +1344,9 @@ async fn insert_example_sitrep(
         vec![revision(
             1,
             earlier_sitrep_id,
-            SmfSvcsInMaintainence,
+            SmfSvcsInMaintenance,
             false,
-            "NTP service on sled BRM42220008 in maintainence",
+            "NTP service on sled BRM42220008 in maintenance",
         )],
     );
     linked_problem
@@ -1365,9 +1365,9 @@ async fn insert_example_sitrep(
         vec![revision(
             1,
             sitrep_id,
-            SmfSvcsInMaintainence,
+            SmfSvcsInMaintenance,
             true,
-            "Internal DNS service on sled BRM42220019 in maintainence",
+            "Internal DNS service on sled BRM42220019 in maintenance",
         )],
     );
     let problems = fm::AllProblems::try_from_iter([
