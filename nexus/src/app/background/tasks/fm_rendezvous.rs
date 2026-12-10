@@ -255,7 +255,7 @@ impl FmRendezvous {
 
         // We want to avoid sending alerts that might reference the ID of a
         // problem when the problem referenced doesn't exist yet. Therefore, we
-        // must wait to publish alerts until we have created any
+        // must wait to create alerts until we have published any
         // newly-requested problems.
         let problems = problems.await.expect(TASKS_SHOULDNT_FAIL);
         let ensured_problems = problems.details.clone();
@@ -340,16 +340,21 @@ impl FmRendezvous {
     ///
     /// This step runs after `ensure_problems`, and takes the
     /// [`ProblemRendezvousStatus`] as an input. If an alert is linked to any
-    /// problems that aren't in the set of ensured problems, this function skips
-    /// creating it. This is necessary because an alert payload generated for a
-    /// newly-created problem may include the problem's UUID, and clients may
-    /// then attempt to look up that problem by ID. We want to ensure the
-    /// referenced problem is visible in the API before publishing any alerts
-    /// that reference it.
+    /// problem which problem rendezvous could not ensure has been published, it
+    /// will not be created in this activation. This is necessary because an
+    /// alert payload generated for a newly-created problem may include the
+    /// problem's UUID, and clients may then attempt to look up that problem by
+    /// ID. We want to ensure the referenced problem is visible in the API
+    /// before creating any alerts that reference it.
     ///
-    /// If this operation does not create an alert because a problem it depends
-    /// on has not yet been published, the alert will be retried in subsequent
-    /// activations.
+    /// Depending on whether the problem is *definitely* known to not yet be
+    /// published (i.e. due to an error publishing it), or if its status is
+    /// unknown (i.e. because of an error determining if it exists, or if
+    /// problem rendezvous was aborted before getting to that problem), the
+    /// alert is counted either in
+    /// [`AlertCreationStatus::waiting_for_unpublished_problems`], or
+    /// [`AlertCreationStatus::waiting_for_unknown_problems`] respectively.
+    /// Either way, the alert will be retried in subsequent activations.
     async fn create_requested_alerts(
         self,
         sitrep: CurrentSitrep,
@@ -850,9 +855,13 @@ impl FmRendezvous {
             let problem_id = problem.id;
             let mut problem_status = ProblemStatus::new(problem_id);
 
-            // Attempt to create or fetch the problem, and publish any of its
-            // revisions that aren't already published. On success or failure,
-            // `ensure_problem` records what it did in `problem_status`.
+            // Attempt to create or fetch the problem in order to ensure it
+            // exists. If any requested revisions have not yet been created or
+            // made current, this function will attempt to create them. The
+            // state of the problem is recorded in the `problem_status` and can
+            // be used by other rendezvous ops to determine whether the problem
+            // is published enough for resources depending on it to also be
+            // rendezvoused.
             let ensured = self
                 .ensure_problem(
                     &opctx,
@@ -876,7 +885,9 @@ impl FmRendezvous {
                             %expected_problem_generation,
                     );
                     result = OpResult::StaleSitrep;
-                    // Since ntohing was created, we needn't record a
+                    // If the sitrep is stale, bail out early. We will have no
+                    // status to report for this problem, because we didn't do
+                    // anything related to it in this activation.
                     break;
                 }
 
@@ -958,26 +969,31 @@ impl FmRendezvous {
     }
 
     /// Ensures that a problem requested by the current sitrep exists, and
-    /// publishes any of its revisions that haven't already been published.
+    /// attempts to create and make current any requested revisions that don't
+    /// already exist.
     ///
     /// The problem is created if it doesn't exist, as long as the sitrep is not
     /// stale (i.e., we are sure that the reason it doesn't exist is *not* that
-    /// it was created and then deleted later). If an earlier activationalready
-    /// created the problem, this function fetches it to find out how many of
-    /// its revisions are already published, and then publishes any requested
-    /// revisions that do not yet exist with [`Self::ensure_problem_revisions`].
+    /// it was created and then deleted later). If an earlier activation already
+    /// created the problem, this function fetches the problem record to ensure
+    /// it has not been deleted, and determine its current revision (which is
+    /// used to decide what additional revisions must be created). Any requested
+    /// revisions are then created by [`Self::ensure_problem_revisions`].
     ///
     /// Whether this succeeds or fails, `status` describes any records that were
-    /// created, including whether the problem is published. If the problem
-    /// turns out to have been deleted at any point, it's marked as deleted, and
-    /// this function returns `Ok`.
+    /// created, including whether the problem has been published. If the
+    /// problem turns out to have been deleted at any point, the status is
+    /// marked as deleted, and this function returns `Ok`, since this is not a
+    /// failure, but does indicate that no more work needs to be done for this
+    /// problem. Deleted problems are still considered to have been published
+    /// when deciding whether objects that depend on them can be created.
     ///
     /// # Errors
     ///
     /// - [`EnsureProblemError::StaleSitrep`] if the sitrep is out of date. In
     ///   that case, nothing was done for this problem.
     /// - [`EnsureProblemError::Other`] if any other error occurred. Some of
-    ///   the problem's revisions may still have been published before the
+    ///   the problem's revisions may still have been made current before the
     ///   error, and this is indicated by `status`.
     async fn ensure_problem(
         &self,
@@ -1008,7 +1024,7 @@ impl FmRendezvous {
         let was_created = created.is_some();
 
         // Okay, the problem itself is either newly-created or already existed.
-        // Now, publish its revisions.
+        // Now, create its revisions and make them current.
         //
         // Every operation in here fails with `ObjectNotFound` if the problem
         // has been soft-deleted or does not exist, so that's handled in one
@@ -1056,7 +1072,7 @@ impl FmRendezvous {
         // `ensure_problem_revisions` method returned an error, the problem may
         // still have been published, either because ensuring its revisions
         // created *some* revisions of it successfully, or because a previous
-        // activation created 
+        // activation created it.
         status.record = match current_revision {
             Some(current_revision) if was_created => {
                 ProblemRecord::Created { current_revision }
@@ -3430,12 +3446,12 @@ mod tests {
         logctx.cleanup_successful();
     }
 
-    /// Tests that an alert linked to an unpublished problem isn't created,
-    /// while an unlinked alert is.
+    /// Tests that an alert linked to a problem that problem rendezvous didn't
+    /// get to isn't created, while an unlinked alert is.
     ///
     /// We give the task a sitrep with a stale `problem_generation` and a
-    /// current `alert_generation`, so that it can't publish the problem but
-    /// can still create alerts.
+    /// current `alert_generation`, so that problem rendezvous stops before it
+    /// learns anything about the problem, but alert rendezvous still runs.
     #[tokio::test]
     async fn test_alerts_wait_for_unknown_problems() {
         let logctx =
