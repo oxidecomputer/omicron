@@ -108,6 +108,7 @@ mod sled_add_checks;
 mod sled_expunge_mgs;
 mod sled_expunge_request;
 mod sled_instance;
+mod sled_reboot;
 mod snapshot;
 mod ssh_key;
 mod subnet_pool;

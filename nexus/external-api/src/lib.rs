@@ -106,6 +106,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_10_00, SLED_REBOOT),
     (2026_12_08_00, SLED_EXPUNGE_REQUESTS),
     (2026_12_07_00, EXPUNGE_PRECHECK_CONTROL_PLANE),
     (2026_12_02_01, WICKET_SSH_AUTH),
@@ -8397,6 +8398,41 @@ pub trait NexusExternalApi {
         rqctx: RequestContext<Self::Context>,
         path_params: Path<latest::path_params::SledExpungeRequestPath>,
     ) -> Result<HttpResponseOk<latest::sled::SledExpungeRequest>, HttpError>;
+
+    /// Reboot sled
+    ///
+    /// Reboots the specified sled by resetting its service processor (SP).
+    /// Resetting the SP also resets the sled's host. This call returns once the
+    /// SP has come back from the reset, at which point the host is still
+    /// booting.
+    ///
+    /// A sled that is powered off can't be rebooted with this operation,
+    /// because resetting its SP would power it on.
+    ///
+    /// Rebooting a sled interrupts everything that runs on it:
+    ///
+    /// - Instances on the sled stop. They are restarted according to their
+    ///   auto-restart policies.
+    /// - Control plane services on the sled are down until it boots. If another
+    ///   copy of one of those services is also down, that service can lose
+    ///   quorum.
+    /// - Distributed disks lose the copy of their data that is stored on the
+    ///   sled. If another copy is also unavailable, I/O to those disks stops.
+    /// - If the sled manages one of the rack's switches, that switch is
+    ///   unmanaged until the sled boots.
+    ///
+    /// If the API server handling this request runs on the sled being rebooted,
+    /// it may never send a response, even though the reboot is under way.
+    #[endpoint {
+        method = POST,
+        path = "/v1/system/hardware/sleds/{sled_id}/reboot",
+        tags = ["system/hardware"],
+        versions = VERSION_SLED_REBOOT..,
+    }]
+    async fn sled_reboot(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<latest::path_params::SledPath>,
+    ) -> Result<HttpResponseUpdatedNoContent, HttpError>;
 
     /// List instances running on given sled
     #[endpoint {

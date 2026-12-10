@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "2026120800.0.0"
+    "version": "2026121000.0.0"
   },
   "paths": {
     "/device/auth": {
@@ -8786,6 +8786,39 @@
                 }
               }
             }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/system/hardware/sleds/{sled_id}/reboot": {
+      "post": {
+        "tags": [
+          "system/hardware"
+        ],
+        "summary": "Reboot sled",
+        "description": "Reboots the specified sled by resetting its service processor (SP). Resetting the SP also resets the sled's host. This call returns once the SP has come back from the reset, at which point the host is still booting.\n\nA sled that is powered off can't be rebooted with this operation, because resetting its SP would power it on.\n\nRebooting a sled interrupts everything that runs on it:\n\n- Instances on the sled stop. They are restarted according to their auto-restart policies. - Control plane services on the sled are down until it boots. If another copy of one of those services is also down, that service can lose quorum. - Distributed disks lose the copy of their data that is stored on the sled. If another copy is also unavailable, I/O to those disks stops. - If the sled manages one of the rack's switches, that switch is unmanaged until the sled boots.\n\nIf the API server handling this request runs on the sled being rebooted, it may never send a response, even though the reboot is under way.",
+        "operationId": "sled_reboot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sled_id",
+            "description": "ID of the sled",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "resource updated"
           },
           "4XX": {
             "$ref": "#/components/responses/Error"

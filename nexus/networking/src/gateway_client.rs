@@ -2,7 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use gateway_client::ClientInfo;
+use gateway_client::SpComponent;
 use gateway_client::types::IgnitionCommand;
+use gateway_client::types::SpComponentResetError;
 use gateway_types::component::PowerState;
 use gateway_types::component::SpIdentifier;
 use gateway_types::component::SpType;
@@ -13,6 +16,7 @@ use nexus_types::sled_expunge::CubbyUnidentifiedReason;
 use nexus_types::sled_expunge::IgnitionCommandFailure;
 use omicron_common::backoff::{self, BackoffError};
 use omicron_common::http_client::internal_http_client;
+use omicron_common::http_client::internal_http_client_builder;
 use omicron_uuid_kinds::RackUuid;
 use parallel_task_set::ParallelTaskSet;
 use sled_agent_types::early_networking::SwitchSlot;
@@ -150,6 +154,41 @@ impl GatewayClient {
             serial_number: state.serial_number,
         };
         Ok(SpReading { baseboard_id, power_state: state.power_state })
+    }
+
+    /// Resets the SP of type `sp_type` in slot `slot` through this MGS.
+    ///
+    /// For a sled, resetting the SP also resets the host.
+    pub async fn sp_reset(
+        &self,
+        sp_type: SpType,
+        slot: u16,
+    ) -> Result<(), GatewaySpResetError> {
+        // MGS waits up to 60 seconds for an SP to come back from a reset
+        // (`max_attempts_reset` times `per_attempt_timeout_millis` in its
+        // config). With the usual 15-second timeout, we'd report a reset that
+        // succeeded as a failure. mgs-updates uses 75 seconds for the same
+        // reason.
+        const SP_RESET_TIMEOUT: Duration = Duration::from_secs(75);
+        let http_client = internal_http_client_builder()
+            .connect_timeout(SP_RESET_TIMEOUT)
+            .timeout(SP_RESET_TIMEOUT)
+            .build()
+            .expect("built an HTTP client for the MGS reset request");
+        let client = gateway_client::Client::new_with_client(
+            self.client.baseurl(),
+            http_client,
+            self.client.inner().clone(),
+        );
+        client
+            .sp_component_reset(
+                &sp_type,
+                slot,
+                SpComponent::SP_ITSELF.const_as_str(),
+            )
+            .await
+            .map_err(GatewaySpResetError::from_reset_request)?;
+        Ok(())
     }
 
     /// Fetches this MGS's ignition list.
@@ -458,6 +497,77 @@ impl From<&GatewaySpError> for CubbyUnidentifiedReason {
     }
 }
 
+/// Why a request to reset an SP through MGS failed.
+///
+/// The variants are split by whether the reset could have reached the SP,
+/// because a caller can only try another MGS if it definitely didn't.
+#[derive(Debug, thiserror::Error)]
+pub enum GatewaySpResetError {
+    #[error("MGS refused to reset the SP, so the reset was not sent")]
+    Refused(#[source] SpResetRefusal),
+    /// The request failed in a way that doesn't rule out the SP having been
+    /// reset.
+    ///
+    /// This includes failures where MGS never sent the reset, because the
+    /// client can't tell them apart from failures where it did.
+    #[error("MGS reset request failed, so the SP may or may not have reset")]
+    MayHaveReset(#[source] gateway_client::Error<SpComponentResetError>),
+}
+
+impl GatewaySpResetError {
+    /// Classifies a failed reset request by whether the reset could have
+    /// reached the SP.
+    ///
+    /// mgs-updates classifies the same refusals, in its `RetryableMgsError`
+    /// impl for `GatewaySpComponentResetError`. That code also tries the next
+    /// MGS after a communication error, which works for updates because they're
+    /// retried as a whole. A reboot can't do the same, because it must not send
+    /// a second reset.
+    fn from_reset_request(
+        error: gateway_client::Error<SpComponentResetError>,
+    ) -> Self {
+        match &error {
+            gateway_client::Error::ErrorResponse(response) => {
+                match response.as_ref() {
+                    SpComponentResetError::ResetSpOfLocalSled => {
+                        GatewaySpResetError::Refused(SpResetRefusal::LocalSled)
+                    }
+                    SpComponentResetError::ResetSpOfLocalSwitch => {
+                        GatewaySpResetError::Refused(
+                            SpResetRefusal::LocalSwitch,
+                        )
+                    }
+                    SpComponentResetError::Other { .. } => {
+                        GatewaySpResetError::MayHaveReset(error)
+                    }
+                }
+            }
+            gateway_client::Error::InvalidRequest(_)
+            | gateway_client::Error::CommunicationError(_)
+            | gateway_client::Error::InvalidUpgrade(_)
+            | gateway_client::Error::ResponseBodyError(_)
+            | gateway_client::Error::InvalidResponsePayload(_, _)
+            | gateway_client::Error::UnexpectedResponse(_)
+            | gateway_client::Error::Custom(_) => {
+                GatewaySpResetError::MayHaveReset(error)
+            }
+        }
+    }
+}
+
+/// Why MGS refused to reset an SP.
+///
+/// In production, MGS won't reset the SP of its own sled or switch. After an
+/// update, the reset arms a watchdog that MGS has to disarm once the SP is
+/// back, and an MGS that has reset its own sled isn't running to disarm it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SpResetRefusal {
+    #[error("MGS won't reset the SP of the sled it runs on")]
+    LocalSled,
+    #[error("MGS won't reset the SP of its own switch")]
+    LocalSwitch,
+}
+
 /// Why an Ignition request through MGS failed.
 ///
 /// This has slightly different semantics from [`GatewaySpError`], because MGS
@@ -527,6 +637,55 @@ mod tests {
     use reqwest::header::HeaderMap;
 
     // --- MGS errors ---
+
+    #[test]
+    fn test_gateway_sp_reset_error_from_reset_request() {
+        let response = |error: SpComponentResetError| {
+            gateway_client::Error::ErrorResponse(ResponseValue::new(
+                error,
+                StatusCode::BAD_REQUEST,
+                HeaderMap::new(),
+            ))
+        };
+
+        for (error, expected) in [
+            (
+                SpComponentResetError::ResetSpOfLocalSled,
+                SpResetRefusal::LocalSled,
+            ),
+            (
+                SpComponentResetError::ResetSpOfLocalSwitch,
+                SpResetRefusal::LocalSwitch,
+            ),
+        ] {
+            match GatewaySpResetError::from_reset_request(response(error)) {
+                GatewaySpResetError::Refused(refusal) => {
+                    assert_eq!(refusal, expected);
+                }
+                other @ GatewaySpResetError::MayHaveReset(_) => {
+                    panic!("a local reset refusal is Refused: {other:?}");
+                }
+            }
+        }
+
+        // With any other failure, the reset may have reached the SP, so the
+        // failure must never be classified as a refusal. A refusal lets the
+        // caller send the reset again through another MGS.
+        for error in [
+            response(SpComponentResetError::Other {
+                error_code: Some("SpCommunicationFailed".to_owned()),
+                message: String::new(),
+            }),
+            gateway_client::Error::InvalidRequest(String::new()),
+        ] {
+            match GatewaySpResetError::from_reset_request(error) {
+                GatewaySpResetError::MayHaveReset(_) => {}
+                other @ GatewaySpResetError::Refused(_) => {
+                    panic!("other reset failures are MayHaveReset: {other:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_gateway_sp_error_from_client_error() {
