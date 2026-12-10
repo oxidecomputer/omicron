@@ -128,6 +128,7 @@ ip_pool_view                             GET      /v1/ip-pools/{pool}
 
 API operations found with tag "login"
 OPERATION ID                             METHOD   URL PATH
+login_agreement                          GET      /v1/login-agreement
 login_local                              POST     /v1/login/{silo_name}/local
 login_saml                               POST     /login/{silo_name}/saml/{provider_name}
 
@@ -220,6 +221,9 @@ rack_adopt                               POST     /v1/system/hardware/racks
 rack_list                                GET      /v1/system/hardware/racks
 rack_list_unadopted                      GET      /v1/system/hardware/racks-unadopted
 rack_view                                GET      /v1/system/hardware/racks/{rack_id}
+sled_expunge                             POST     /v1/system/hardware/sleds/{sled_id}/expunge
+sled_expunge_request_list                GET      /v1/system/hardware/sled-expunge-requests
+sled_expunge_request_view                GET      /v1/system/hardware/sled-expunge-requests/{sled_expunge_request_id}
 sled_instance_list                       GET      /v1/system/hardware/sleds/{sled_id}/instances
 sled_list                                GET      /v1/system/hardware/sleds
 sled_list_uninitialized                  GET      /v1/system/hardware/sleds-uninitialized

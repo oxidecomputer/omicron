@@ -144,7 +144,12 @@ impl super::Nexus {
                 },
                 system_name: n.system_info.system_name.clone(),
                 system_description: n.system_info.system_description.clone(),
-                management_ip: n.system_info.management_addresses.clone(),
+                management_ip: n
+                    .system_info
+                    .management_addresses
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
             })
             .collect())
     }

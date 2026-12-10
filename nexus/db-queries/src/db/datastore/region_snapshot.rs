@@ -6,7 +6,8 @@
 
 use super::DataStore;
 use super::count_to_u64;
-use super::physical_disk::ExpungedPhysicalDiskResourcesMap;
+use super::physical_disk::PhysicalDiskCrucibleResourcesMap;
+use super::physical_disk::PhysicalDiskSelection;
 use crate::context::OpContext;
 use crate::db::model::PhysicalDiskPolicy;
 use crate::db::model::RegionSnapshot;
@@ -125,16 +126,17 @@ impl DataStore {
             .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
     }
 
-    /// Counts the region snapshots on each expunged physical disk.
+    /// Counts the region snapshots on each of the selected physical disks.
     ///
-    /// This uses the same criteria as
+    /// For expunged disks, this uses the same criteria as
     /// `find_region_snapshots_on_expunged_physical_disks()`, but it returns
     /// only counts, grouped by physical disk.  Only physical disks that hold
     /// at least one region snapshot are included.
-    pub(super) async fn count_region_snapshots_on_expunged_physical_disks(
+    pub(super) async fn count_region_snapshots_on_physical_disks(
         &self,
         opctx: &OpContext,
-    ) -> Result<ExpungedPhysicalDiskResourcesMap, Error> {
+        disks: PhysicalDiskSelection,
+    ) -> Result<PhysicalDiskCrucibleResourcesMap, Error> {
         use nexus_db_schema::schema::crucible_dataset::dsl as dataset_dsl;
         use nexus_db_schema::schema::physical_disk::dsl as physical_disk_dsl;
         use nexus_db_schema::schema::region_snapshot::dsl as region_snapshot_dsl;
@@ -152,9 +154,7 @@ impl DataStore {
                 physical_disk_dsl::physical_disk
                     .on(zpool_dsl::physical_disk_id.eq(physical_disk_dsl::id)),
             )
-            .filter(
-                physical_disk_dsl::disk_policy.eq(PhysicalDiskPolicy::Expunged),
-            )
+            .filter(physical_disk_dsl::id.eq_any(disks.disk_ids_query()))
             .filter(dataset_dsl::time_deleted.is_null())
             .filter(zpool_dsl::time_deleted.is_null())
             .group_by((physical_disk_dsl::id, physical_disk_dsl::serial))
@@ -167,7 +167,7 @@ impl DataStore {
             .await
             .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
 
-        let mut rv = ExpungedPhysicalDiskResourcesMap::default();
+        let mut rv = PhysicalDiskCrucibleResourcesMap::default();
         for (disk_id, disk_serial, count) in rows {
             rv.add_region_snapshots(
                 PhysicalDiskUuid::from_untyped_uuid(disk_id),

@@ -307,9 +307,8 @@ pub struct SwitchConfigData {
     pub infra_blocks: Vec<AddressLotBlock>,
     /// The configured BFD sessions.
     pub bfd_sessions: Vec<BfdSession>,
-    /// The bootstore generation for `NETWORK_KEY`, or `None` if it has never
-    /// been bumped.
-    pub bootstore_generation: Option<i64>,
+    /// The rack's bootstore generation for `NETWORK_KEY`.
+    pub bootstore_generation: i64,
 }
 
 /// A BGP config, together with the announcements of the announce set it
@@ -608,10 +607,11 @@ impl DataStore {
     }
 
     /// Read every database record needed to build the bootstore rack network
-    /// config as a coherent snapshot.
+    /// config for `rack_id` as a coherent snapshot.
     pub async fn switch_config_read(
         &self,
         opctx: &OpContext,
+        rack_id: RackUuid,
     ) -> Result<SwitchConfigData, Error> {
         use nexus_db_schema::schema::address_lot::dsl as address_lot_dsl;
         use nexus_db_schema::schema::address_lot_block::dsl as address_lot_block_dsl;
@@ -625,12 +625,8 @@ impl DataStore {
             .transaction(&conn, |conn| {
                 let err = err.clone();
                 async move {
-                    // Every switch port.
-                    //
-                    // XXX this doesn't filter by rack yet. The bootstore config
-                    // is per-rack so we'll likely need to filter this by rack
-                    // in the future.
-                    let ports = load_all_switch_ports(&conn).await?;
+                    // The rack's switch ports.
+                    let ports = load_rack_switch_ports(&conn, rack_id).await?;
 
                     // For each port that has applied settings, read those
                     // settings on the same connection.
@@ -720,16 +716,30 @@ impl DataStore {
                         .await?;
 
                     // Every BFD session.
+                    //
+                    // TODO: Filter these by rack
                     let bfd_sessions = load_all_bfd_sessions(&conn).await?;
 
-                    // The bootstore generation.
+                    // The rack's bootstore generation.
                     let bootstore_generation =
                         bootstore_keys_dsl::bootstore_keys
+                            .filter(
+                                bootstore_keys_dsl::rack_id
+                                    .eq(to_db_typed_uuid(rack_id)),
+                            )
                             .filter(bootstore_keys_dsl::key.eq(NETWORK_KEY))
                             .select(bootstore_keys_dsl::generation)
                             .first_async::<i64>(&conn)
                             .await
-                            .optional()?;
+                            .optional()?
+                            .ok_or_else(|| {
+                                err.bail(
+                                    SwitchPortSettingsGetError::InternalError(
+                                        "rack has no bootstore generation"
+                                            .to_string(),
+                                    ),
+                                )
+                            })?;
 
                     Ok(SwitchConfigData {
                         applied_ports,
@@ -1282,19 +1292,21 @@ impl SwitchPortSettingsInternalError for SwitchPortSettingsGetError {
     }
 }
 
-/// Load every switch port on an existing connection.
-async fn load_all_switch_ports(
+/// Load `rack_id`'s switch ports on an existing connection.
+async fn load_rack_switch_ports(
     conn: &Connection<DTraceConnection<PgConnection>>,
+    rack_id: RackUuid,
 ) -> Result<Vec<SwitchPort>, diesel::result::Error> {
     // This is equivalent to `paginated` with a max limit, but is written in
     // this style because `paginated` seems to trigger super-linear behavior in
     // the Rust type checker in this context.
     //
     // If you're poking at this in the future, note that boxing the future
-    // returned by load_all_switch_ports seems to mitigate some of the blowup,
+    // returned by load_rack_switch_ports seems to mitigate some of the blowup,
     // though not as much as just inlining the pagination logic.
     use nexus_db_schema::schema::switch_port::dsl;
     dsl::switch_port
+        .filter(dsl::rack_id.eq(to_db_typed_uuid(rack_id)))
         .order(dsl::id.asc())
         .limit(i64::from(u32::MAX))
         .select(SwitchPort::as_select())
@@ -1306,7 +1318,7 @@ async fn load_all_switch_ports(
 async fn load_all_bfd_sessions(
     conn: &Connection<DTraceConnection<PgConnection>>,
 ) -> Result<Vec<BfdSession>, diesel::result::Error> {
-    // See the comment in load_all_switch_ports above.
+    // See the comment in load_rack_switch_ports above.
     use nexus_db_schema::schema::bfd_session::dsl;
     dsl::bfd_session
         .filter(dsl::time_deleted.is_null())
@@ -2370,7 +2382,7 @@ async fn do_switch_port_settings_delete(
 
 #[cfg(test)]
 mod test {
-    use crate::db::datastore::BootstoreGenerationBump;
+    use crate::db::datastore::DataStore;
     use crate::db::datastore::UpdatePrecondition;
     use crate::db::pub_test_utils::TestDatabase;
     use nexus_db_lookup::LookupPath;
@@ -2388,6 +2400,7 @@ mod test {
     };
     use omicron_test_utils::dev;
     use omicron_uuid_kinds::GenericUuid;
+    use omicron_uuid_kinds::RackUuid;
     use sled_agent_types::early_networking::BfdMode;
     use sled_agent_types::early_networking::ImportExportPolicy;
     use sled_agent_types::early_networking::NumberedRouter;
@@ -2955,17 +2968,20 @@ mod test {
         };
         datastore.bfd_session_create(&opctx, &bfd).await.unwrap();
 
-        // A bootstore generation.
-        let BootstoreGenerationBump::Bumped(generation) = datastore
-            .try_bump_bootstore_generation(opctx, NETWORK_KEY.into(), None)
-            .await
-            .unwrap()
-        else {
-            panic!("first bump succeeds");
-        };
+        // A bootstore generation for this rack.
+        let generation = 3;
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        DataStore::bootstore_keys_insert_conn(
+            &conn,
+            rack_id,
+            NETWORK_KEY.into(),
+            generation,
+        )
+        .await
+        .unwrap();
 
         // The read returns a coherent view of all of the above.
-        let data = datastore.switch_config_read(opctx).await.unwrap();
+        let data = datastore.switch_config_read(opctx, rack_id).await.unwrap();
 
         // The applied port, carrying its settings and BGP peer.
         assert_eq!(data.applied_ports.len(), 1);
@@ -3003,8 +3019,96 @@ mod test {
             "10.0.0.1".parse::<IpAddr>().unwrap(),
         );
 
-        // The bootstore generation.
-        assert_eq!(data.bootstore_generation, Some(generation));
+        // The rack's bootstore generation.
+        assert_eq!(data.bootstore_generation, generation);
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// `switch_config_read` only returns the switch ports and the bootstore
+    /// generation of the rack it's asked for.
+    #[tokio::test]
+    async fn test_switch_config_read_is_per_rack() {
+        let logctx = dev::test_setup_log("test_switch_config_read_is_per_rack");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+
+        let settings =
+            SwitchPortSettingsCreate::new(IdentityMetadataCreateParams {
+                name: "test-settings".parse().unwrap(),
+                description: "test settings".into(),
+            });
+        let settings_id = datastore
+            .switch_port_settings_create(opctx, &settings, None, false)
+            .await
+            .unwrap()
+            .settings
+            .id();
+
+        // Two racks with the same port name on the same switch slot.
+        let racks = [RackUuid::new_v4(), RackUuid::new_v4()];
+        let mut ports = Vec::new();
+        for rack_id in racks {
+            datastore
+                .rack_insert(opctx, &nexus_db_model::Rack::new(rack_id))
+                .await
+                .unwrap();
+            let port = datastore
+                .switch_port_create(
+                    opctx,
+                    rack_id,
+                    SwitchSlot::Switch0,
+                    "qsfp0".parse::<Name>().unwrap().into(),
+                )
+                .await
+                .unwrap();
+            datastore
+                .switch_port_set_settings_id(
+                    opctx,
+                    port.id,
+                    Some(settings_id),
+                    UpdatePrecondition::DontCare,
+                )
+                .await
+                .unwrap();
+            ports.push(port.id);
+        }
+
+        // The read needs an infra address lot.
+        let infra_lot = AddressLotCreate {
+            identity: IdentityMetadataCreateParams {
+                name: INFRA_LOT.parse().unwrap(),
+                description: "infra lot".into(),
+            },
+            kind: AddressLotKind::Infra,
+            blocks: vec![],
+        };
+        datastore.address_lot_create(opctx, &infra_lot).await.unwrap();
+
+        // A different bootstore generation for each rack.
+        let generations = [3, 7];
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        for (rack_id, generation) in racks.into_iter().zip(generations) {
+            DataStore::bootstore_keys_insert_conn(
+                &conn,
+                rack_id,
+                NETWORK_KEY.into(),
+                generation,
+            )
+            .await
+            .unwrap();
+        }
+
+        let data = datastore.switch_config_read(opctx, racks[0]).await.unwrap();
+        assert_eq!(data.applied_ports.len(), 1);
+        assert_eq!(data.applied_ports[0].0.id, ports[0]);
+        assert_eq!(data.bootstore_generation, generations[0]);
+
+        let data = datastore.switch_config_read(opctx, racks[1]).await.unwrap();
+        assert_eq!(data.applied_ports.len(), 1);
+        assert_eq!(data.applied_ports[0].0.id, ports[1]);
+        assert_eq!(data.bootstore_generation, generations[1]);
 
         db.terminate().await;
         logctx.cleanup_successful();

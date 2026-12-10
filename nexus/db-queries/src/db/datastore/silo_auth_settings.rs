@@ -5,18 +5,23 @@
 use super::DataStore;
 use crate::authz;
 use crate::context::OpContext;
+use crate::db::identity::Resource;
 use crate::db::model::to_db_typed_uuid;
+use crate::db::pagination::paginated;
 use async_bb8_diesel::AsyncRunQueryDsl;
 use diesel::prelude::*;
 use nexus_db_errors::ErrorHandler;
 use nexus_db_errors::public_error_from_diesel;
+use nexus_db_fixed_data::silo::INTERNAL_SILO;
 use nexus_db_lookup::DbConnection;
 use nexus_db_model::SiloAuthSettings;
 use nexus_db_model::SiloAuthSettingsUpdate;
+use omicron_common::api::external::DataPageParams;
 use omicron_common::api::external::DeleteResult;
 use omicron_common::api::external::Error;
 use omicron_common::api::external::ResourceType;
 use omicron_common::api::external::UpdateResult;
+use uuid::Uuid;
 
 // Directly modeled on settings query functions.
 
@@ -100,6 +105,21 @@ impl DataStore {
                     ),
                 )
             })
+    }
+
+    pub async fn silo_auth_settings_list_by_id(
+        &self,
+        opctx: &OpContext,
+        pagparams: &DataPageParams<'_, Uuid>,
+    ) -> Result<Vec<SiloAuthSettings>, Error> {
+        opctx.authorize(authz::Action::ListChildren, &authz::FLEET).await?;
+
+        use nexus_db_schema::schema::silo_auth_settings::dsl;
+        paginated(dsl::silo_auth_settings, dsl::silo_id, pagparams)
+            .filter(dsl::silo_id.ne(to_db_typed_uuid(INTERNAL_SILO.id())))
+            .load_async(&*self.pool_connection_authorized(opctx).await?)
+            .await
+            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
     }
 
     pub async fn silo_auth_settings_view(

@@ -550,7 +550,7 @@ digest = "0.10.7"
 dns-server = { path = "dns-server" }
 dns-server-api = { path = "dns-server-api" }
 dns-service-client = { path = "clients/dns-service-client" }
-dpd-client = { git = "https://github.com/oxidecomputer/dendrite", rev = "e577a94678bf0a8d64d719acd3e19edd965f66a3" }
+dpd-client = { git = "https://github.com/oxidecomputer/dendrite", rev = "ec3d83e5c6b59a8938efc0835be51e88fb6cc406" }
 dropshot = { version = "0.18.0", features = [ "usdt-probes" ] }
 dropshot-api-manager = "0.9.1"
 dropshot-api-manager-types = "0.9.1"
@@ -654,8 +654,8 @@ libnvme = { git = "https://github.com/oxidecomputer/libnvme", rev = "dd5bb221d32
 libtopo = "0.2.1"
 linear-map = "1.2.0"
 live-tests-macros = { path = "live-tests/macros" }
-lldpd_client = { git = "https://github.com/oxidecomputer/lldp", rev = "54b266174d4de9628bca9c97b0db176e16f12154", package = "lldpd-client" }
-lldp_protocol = { git = "https://github.com/oxidecomputer/lldp", rev = "54b266174d4de9628bca9c97b0db176e16f12154", package = "protocol" }
+lldpd_client = { git = "https://github.com/oxidecomputer/lldp", rev = "10f5fc8ba985bd23f7698d09222eb2923bb40863", package = "lldpd-client" }
+lldp_protocol = { git = "https://github.com/oxidecomputer/lldp", rev = "10f5fc8ba985bd23f7698d09222eb2923bb40863", package = "protocol" }
 lpc55_areas = { git = "https://github.com/oxidecomputer/lpc55_support" }
 omicron-deployment-graph = { path = "dev-tools/omicron-deployment-graph" }
 macaddr = { version = "1.0.1", features = ["serde_std"] }
@@ -805,11 +805,11 @@ progenitor-extras = "0.4.0"
 # NOTE: if you change the pinned revision of the `bhyve_api` and propolis
 # dependencies, you must also update the references in package-manifest.toml to
 # match the new revision.
-bhyve_api = { git = "https://github.com/oxidecomputer/propolis", rev = "d37f11bd60afa1abb122792282fa863a52fb4690" }
-propolis-api-types-versions = { git = "https://github.com/oxidecomputer/propolis", rev = "d37f11bd60afa1abb122792282fa863a52fb4690" }
-propolis_api_types = { git = "https://github.com/oxidecomputer/propolis", rev = "d37f11bd60afa1abb122792282fa863a52fb4690" }
-propolis-client = { git = "https://github.com/oxidecomputer/propolis", rev = "d37f11bd60afa1abb122792282fa863a52fb4690" }
-propolis-mock-server = { git = "https://github.com/oxidecomputer/propolis", rev = "d37f11bd60afa1abb122792282fa863a52fb4690" }
+bhyve_api = { git = "https://github.com/oxidecomputer/propolis", rev = "8cb7a6613c3451b8a99fd97379f7da1dbd62531e" }
+propolis-api-types-versions = { git = "https://github.com/oxidecomputer/propolis", rev = "8cb7a6613c3451b8a99fd97379f7da1dbd62531e" }
+propolis_api_types = { git = "https://github.com/oxidecomputer/propolis", rev = "8cb7a6613c3451b8a99fd97379f7da1dbd62531e" }
+propolis-client = { git = "https://github.com/oxidecomputer/propolis", rev = "8cb7a6613c3451b8a99fd97379f7da1dbd62531e" }
+propolis-mock-server = { git = "https://github.com/oxidecomputer/propolis", rev = "8cb7a6613c3451b8a99fd97379f7da1dbd62531e" }
 # NOTE: see above!
 proptest = "1.11.0"
 qorb = "0.4.1"

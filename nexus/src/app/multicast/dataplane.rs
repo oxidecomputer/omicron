@@ -40,20 +40,22 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::net::Ipv6Addr;
 
+use dpd_client::ExternalMulticastIp;
 use futures::future::try_join_all;
 use oxnet::MulticastMac;
 use slog::{Logger, debug, error, info};
 
-use dpd_client::Error as DpdError;
 use dpd_client::types::{
-    ExternalForwarding, InternalForwarding, IpSrc, MacAddr,
-    MulticastGroupCreateExternalEntry, MulticastGroupCreateUnderlayEntry,
-    MulticastGroupExternalResponse, MulticastGroupMember,
-    MulticastGroupResponse, MulticastGroupUnderlayResponse,
-    MulticastGroupUpdateExternalEntry, MulticastGroupUpdateUnderlayEntry,
-    MulticastTag, NatTarget, UnderlayMulticastIpv6, Vni,
+    ExternalForwarding, ExternalInternalForwarding, ExternalNatTarget, IpSrc,
+    MacAddr, MulticastGroupCreateExternalEntry,
+    MulticastGroupCreateUnderlayEntry, MulticastGroupExternalResponse,
+    MulticastGroupMember, MulticastGroupResponse,
+    MulticastGroupUnderlayResponse, MulticastGroupUpdateExternalEntry,
+    MulticastGroupUpdateUnderlayEntry, NatTarget,
 };
+use dpd_client::{Error as DpdError, MulticastTag, UnderlayMulticastIpv6};
 use internal_dns_resolver::Resolver;
 
 use nexus_db_model::{ExternalMulticastGroup, UnderlayMulticastGroup};
@@ -64,6 +66,7 @@ use omicron_common::api::external::Error;
 use sled_agent_types::early_networking::SwitchSlot;
 
 use crate::app::dpd_clients;
+use crate::app::network_conversions::VniType;
 
 /// Trait for extracting external responses from mixed DPD response types.
 trait IntoExternalResponse {
@@ -113,11 +116,37 @@ trait IntoUnderlayMulticast {
 impl IntoUnderlayMulticast for IpAddr {
     fn into_underlay_multicast(self) -> Result<UnderlayMulticastIpv6, Error> {
         match self {
-            IpAddr::V6(ipv6) => Ok(UnderlayMulticastIpv6(ipv6)),
-            IpAddr::V4(_) => Err(Error::invalid_request(
+            IpAddr::V6(ipv6) => ipv6.into_underlay_multicast(),
+            IpAddr::V4(_) => Err(Error::internal_error(
                 "underlay multicast groups must use IPv6 addresses",
             )),
         }
+    }
+}
+
+impl IntoUnderlayMulticast for Ipv6Addr {
+    fn into_underlay_multicast(self) -> Result<UnderlayMulticastIpv6, Error> {
+        UnderlayMulticastIpv6::new(self).map_err(|e| {
+            Error::internal_error(format!(
+                "{self} failed conversion into UnderlayMulticastIpv6: {e}"
+            ))
+        })
+    }
+}
+
+trait IntoExternalMulticastIp {
+    /// Converts to [`ExternalMulticastIp`] or returns an
+    /// omicron error on failure.
+    fn into_external_multicast_ip(self) -> Result<ExternalMulticastIp, Error>;
+}
+
+impl IntoExternalMulticastIp for IpAddr {
+    fn into_external_multicast_ip(self) -> Result<ExternalMulticastIp, Error> {
+        ExternalMulticastIp::new(self).map_err(|e| {
+            Error::internal_error(format!(
+                "{self} is not permitted as multicast group IP address: {e}"
+            ))
+        })
     }
 }
 
@@ -192,7 +221,7 @@ impl MulticastDataplaneClient {
         switch: &SwitchSlot,
     ) -> MulticastDataplaneResult<MulticastGroupUnderlayResponse> {
         let create = MulticastGroupCreateUnderlayEntry {
-            group_ip: ip.clone(),
+            group_ip: ip,
             members: Vec::new(),
             tag: Some(tag.to_string()),
         };
@@ -257,7 +286,7 @@ impl MulticastDataplaneClient {
                     "dpd_operation" => "dpd_ensure_external_created"
                 );
                 let response = client
-                    .multicast_group_get(&create.group_ip)
+                    .multicast_group_get(&create.group_ip.ip())
                     .await
                     .map_err(|e| {
                         error!(
@@ -296,7 +325,7 @@ impl MulticastDataplaneClient {
         switch: &SwitchSlot,
     ) -> MulticastDataplaneResult<MulticastGroupExternalResponse> {
         match client
-            .multicast_group_update_external(&group_ip, tag, update)
+            .multicast_group_update_external(&create.group_ip, tag, update)
             .await
         {
             Ok(r) => Ok(r.into_inner()),
@@ -396,22 +425,17 @@ impl MulticastDataplaneClient {
 
         let underlay_ip_admin =
             underlay_group.multicast_ip.ip().into_underlay_multicast()?;
-        let underlay_ipv6 = match underlay_group.multicast_ip.ip() {
-            IpAddr::V6(ipv6) => ipv6,
-            IpAddr::V4(_) => {
-                return Err(Error::internal_error(
-                    "underlay multicast groups must use IPv6 addresses",
-                ));
-            }
-        };
 
         let nat_target = NatTarget {
-            internal_ip: underlay_ipv6,
-            inner_mac: MacAddr { a: underlay_ipv6.derive_multicast_mac() },
-            vni: Vni::from(u32::from(external_group.vni.0)),
+            internal_ip: underlay_ip_admin.ip(),
+            inner_mac: MacAddr {
+                a: underlay_ip_admin.ip().derive_multicast_mac(),
+            },
+            vni: external_group.vni.0.into_vni(),
         };
 
         let external_group_ip = external_group.multicast_ip.ip();
+        let group_ip = external_group_ip.into_external_multicast_ip()?;
 
         // Source filtering per RFC 4607:
         // - SSM (232/8, ff3x::/32): always use specific sources. API
@@ -443,7 +467,6 @@ impl MulticastDataplaneClient {
                 let tag = tag.clone();
                 let nat_target = nat_target.clone();
                 let sources = sources_dpd.clone();
-                let underlay_ip_admin = underlay_ip_admin.clone();
                 async move {
                     // Ensure underlay is present idempotently
                     let underlay_response = self
@@ -459,12 +482,16 @@ impl MulticastDataplaneClient {
                     // yet supported. When egress support is added, this should
                     // be populated from group configuration.
                     let external_entry = MulticastGroupCreateExternalEntry {
-                        group_ip: external_group_ip,
+                        group_ip,
                         external_forwarding: ExternalForwarding {
                             vlan_id: None,
                         },
-                        internal_forwarding: InternalForwarding {
-                            nat_target: Some(nat_target),
+                        internal_forwarding: ExternalInternalForwarding {
+                            nat_target: ExternalNatTarget {
+                                inner_mac: nat_target.inner_mac,
+                                internal_ip: underlay_ip_admin,
+                                vni: nat_target.vni,
+                            },
                         },
                         tag: Some(tag.clone()),
                         sources,
@@ -553,19 +580,13 @@ impl MulticastDataplaneClient {
             .multicast_ip
             .ip()
             .into_underlay_multicast()?;
-        let underlay_ipv6 = match params.underlay_group.multicast_ip.ip() {
-            IpAddr::V6(ipv6) => ipv6,
-            IpAddr::V4(_) => {
-                return Err(Error::internal_error(
-                    "underlay multicast groups must use IPv6 addresses",
-                ));
-            }
-        };
 
         let nat_target = NatTarget {
-            internal_ip: underlay_ipv6,
-            inner_mac: MacAddr { a: underlay_ipv6.derive_multicast_mac() },
-            vni: Vni::from(u32::from(params.external_group.vni.0)),
+            internal_ip: underlay_ip_admin.ip(),
+            inner_mac: MacAddr {
+                a: underlay_ip_admin.ip().derive_multicast_mac(),
+            },
+            vni: params.external_group.vni.0.into_vni(),
         };
 
         let external_tag =
@@ -573,6 +594,7 @@ impl MulticastDataplaneClient {
                 Error::internal_error("multicast group missing tag")
             })?;
         let external_group_ip = params.external_group.multicast_ip.ip();
+        let group_ip = external_group_ip.into_external_multicast_ip()?;
 
         // Source filtering per RFC 4607:
         // - SSM (232/8, ff3x::/32): always use specific sources. API
@@ -606,7 +628,6 @@ impl MulticastDataplaneClient {
                 let external_tag = external_tag.clone();
                 let nat_target = nat_target.clone();
                 let sources = sources_dpd.clone();
-                let underlay_ip_admin = underlay_ip_admin.clone();
                 async move {
                     // Ensure/get underlay members, create if missing
                     let (members, existing_tag) = match client
@@ -634,7 +655,7 @@ impl MulticastDataplaneClient {
                             let created = self
                                 .dpd_ensure_underlay_created(
                                     client,
-                                    underlay_ip_admin.clone(),
+                                    underlay_ip_admin,
                                     db_tag,
                                     switch_slot,
                                 )
@@ -690,8 +711,13 @@ impl MulticastDataplaneClient {
                     // be populated from group configuration.
                     let external_forwarding =
                         ExternalForwarding { vlan_id: None };
-                    let internal_forwarding =
-                        InternalForwarding { nat_target: Some(nat_target) };
+                    let internal_forwarding = ExternalInternalForwarding {
+                        nat_target: ExternalNatTarget {
+                            inner_mac: nat_target.inner_mac,
+                            internal_ip: underlay_ip_admin,
+                            vni: nat_target.vni,
+                        },
+                    };
 
                     let update_entry = MulticastGroupUpdateExternalEntry {
                         external_forwarding: external_forwarding.clone(),
@@ -699,7 +725,7 @@ impl MulticastDataplaneClient {
                         sources: sources.clone(),
                     };
                     let create_entry = MulticastGroupCreateExternalEntry {
-                        group_ip: external_group_ip,
+                        group_ip,
                         external_forwarding,
                         internal_forwarding,
                         tag: Some(external_tag),
@@ -814,7 +840,7 @@ impl MulticastDataplaneClient {
                         );
 
                         let create_entry = MulticastGroupCreateUnderlayEntry {
-                            group_ip: underlay_ip_admin.clone(),
+                            group_ip: underlay_ip_admin,
                             members: Vec::new(),
                             tag: underlay_group.tag.clone(),
                         };

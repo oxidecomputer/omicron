@@ -64,6 +64,7 @@ planning report:
 * noop converting 7/7 install-dataset zones to artifact store on sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c
 * noop converting 6/6 install-dataset zones to artifact store on sled 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6
 * noop converting 6/6 install-dataset zones to artifact store on sled d81c6a84-79b8-4958-ae41-ea46c9b19763
+* processing of MGS updates is blocked on verification of reference measurements
 * zone updates waiting on reference measurement changes
 Measurement updates:
 3 modifications
@@ -323,6 +324,7 @@ generated blueprint 58d5e830-0884-47d8-a7cd-b2b3751adeb4 based on parent bluepri
 blueprint source: planner with report:
 operator status: summary: Changes in progress (details unavailable)
 planning report:
+* processing of MGS updates is blocked on verification of reference measurements
 * zone updates waiting on reference measurement changes
 Measurement updates:
 Sled 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c still using install dataset measurements

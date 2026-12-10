@@ -39,6 +39,7 @@ use nexus_db_lookup::LookupPath;
 use nexus_db_model::HwBaseboardId;
 use nexus_db_model::IncompleteNetworkInterface;
 use nexus_db_model::InitialDnsGroup;
+use nexus_db_model::NETWORK_KEY;
 use nexus_db_model::PasswordHashString;
 use nexus_db_model::SiloUser;
 use nexus_db_model::SiloUserPasswordHash;
@@ -76,6 +77,7 @@ use omicron_uuid_kinds::SiloUserUuid;
 use omicron_uuid_kinds::SledUuid;
 use omicron_uuid_kinds::ZpoolUuid;
 use sled_agent_types::inventory::NetworkInterface;
+use sled_agent_types::rack_init::rack_init_bootstore_generation;
 use slog_error_chain::InlineErrorChain;
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
@@ -263,16 +265,45 @@ impl DataStore {
         opctx: &OpContext,
         rack: &Rack,
     ) -> Result<Rack, Error> {
-        use nexus_db_schema::schema::rack::dsl;
+        let conn = self.pool_connection_authorized(opctx).await?;
 
-        diesel::insert_into(dsl::rack)
-            .values(rack.clone())
-            .on_conflict(dsl::id)
-            .do_update()
-            // This is a no-op, since we conflicted on the ID.
-            .set(dsl::id.eq(excluded(dsl::id)))
-            .returning(Rack::as_returning())
-            .get_result_async(&*self.pool_connection_authorized(opctx).await?)
+        Self::rack_insert_conn(&conn, rack).await.map_err(|e| {
+            public_error_from_diesel(
+                e,
+                ErrorHandler::Conflict(
+                    ResourceType::Rack,
+                    &rack.id().to_string(),
+                ),
+            )
+        })
+    }
+
+    /// Stores a rack adopted via multirack join, along with its latest
+    /// bootstore generation.
+    ///
+    /// If either entry already exists, it isn't changed.
+    pub async fn rack_insert_adopted(
+        &self,
+        opctx: &OpContext,
+        rack: &Rack,
+        bootstore_generation: i64,
+    ) -> Result<Rack, Error> {
+        let conn = self.pool_connection_authorized(opctx).await?;
+
+        self.transaction_retry_wrapper("rack_insert_adopted")
+            .transaction(&conn, |conn| async move {
+                let rack = Self::rack_insert_conn(&conn, rack).await?;
+
+                Self::bootstore_keys_insert_conn(
+                    &conn,
+                    rack.id(),
+                    NETWORK_KEY.into(),
+                    bootstore_generation,
+                )
+                .await?;
+
+                Ok(rack)
+            })
             .await
             .map_err(|e| {
                 public_error_from_diesel(
@@ -283,6 +314,24 @@ impl DataStore {
                     ),
                 )
             })
+    }
+
+    async fn rack_insert_conn(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        rack: &Rack,
+    ) -> Result<Rack, DieselError> {
+        use nexus_db_schema::schema::rack::dsl;
+
+        diesel::insert_into(dsl::rack)
+            .values(rack.clone())
+            .on_conflict(dsl::id)
+            .do_update()
+            // This is a no-op, since we conflicted on the ID. Using
+            // `do_update` to allow `returning` to return the existing row.
+            .set(dsl::id.eq(excluded(dsl::id)))
+            .returning(Rack::as_returning())
+            .get_result_async(conn)
+            .await
     }
 
     pub async fn update_rack_subnet(
@@ -1125,6 +1174,25 @@ impl DataStore {
                         })?;
                     }
 
+                    // Store the last bootstore generation written by RSS.
+                    Self::bootstore_keys_insert_conn(
+                        &conn,
+                        rack_id,
+                        NETWORK_KEY.into(),
+                        rack_init_bootstore_generation::RSS_FINAL as i64,
+                    )
+                    .await
+                    .map_err(|e| {
+                        error!(
+                            log,
+                            "Initializing Rack: Failed to set the initial \
+                             bootstore generation";
+                            InlineErrorChain::new(&e),
+                        );
+                        err.set(RackInitError::Database(e)).unwrap();
+                        DieselError::RollbackTransaction
+                    })?;
+
                     let rack = diesel::update(rack_dsl::rack)
                         .filter(rack_dsl::id.eq(to_db_typed_uuid(rack_id)))
                         .set((
@@ -1169,6 +1237,7 @@ impl DataStore {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::db::datastore::BootstoreGenerationBump;
     use crate::db::datastore::Discoverability;
     use crate::db::datastore::SledBpAvailabilityUpsertOutcome;
     use crate::db::datastore::SledBpAvailabilityWriteOutcome;
@@ -1222,6 +1291,7 @@ mod test {
     use omicron_uuid_kinds::BlueprintUuid;
     use omicron_uuid_kinds::GenericUuid;
     use omicron_uuid_kinds::SledUuid;
+    use rack_init_bootstore_generation::RSS_FINAL;
     use sled_agent_types::inventory::WicketSshAuth;
     use slog::Logger;
     use std::collections::{BTreeMap, HashMap};
@@ -1366,6 +1436,39 @@ mod test {
     }
 
     #[tokio::test]
+    async fn rack_insert_adopted_sets_bootstore_generation() {
+        let logctx = dev::test_setup_log(
+            "rack_insert_adopted_sets_bootstore_generation",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+
+        let rack = Rack::new(RackUuid::new_v4());
+        let bump = |expected| {
+            datastore.try_bump_bootstore_generation(
+                &opctx,
+                rack.id(),
+                NETWORK_KEY.into(),
+                expected,
+            )
+        };
+
+        let result =
+            datastore.rack_insert_adopted(&opctx, &rack, 7).await.unwrap();
+        assert_eq!(result.id(), rack.id());
+
+        // The rack's bootstore generation is the given one.
+        assert_eq!(bump(7).await.unwrap(), BootstoreGenerationBump::Bumped(8));
+
+        // Adopting again doesn't regress it.
+        datastore.rack_insert_adopted(&opctx, &rack, 7).await.unwrap();
+        assert_eq!(bump(8).await.unwrap(), BootstoreGenerationBump::Bumped(9));
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    #[tokio::test]
     async fn rack_set_initialized_empty() {
         let logctx = dev::test_setup_log("rack_set_initialized_empty");
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
@@ -1472,12 +1575,34 @@ mod test {
             .expect("Found no password hash");
         assert_eq!(hash.hash.0, rack_init.recovery_user_password_hash);
 
+        // The rack's last bootstore generation is `RSS_FINAL`.
+        let rack_id = rack_init.rack_id;
+        let rss_final = RSS_FINAL as i64;
+        let bump = |expected| {
+            datastore.try_bump_bootstore_generation(
+                &opctx,
+                rack_id,
+                NETWORK_KEY.into(),
+                expected,
+            )
+        };
+        assert_eq!(
+            bump(rss_final).await.unwrap(),
+            BootstoreGenerationBump::Bumped(rss_final + 1)
+        );
+
         // It should also be idempotent.
         let rack2 = datastore
             .rack_set_initialized(&opctx, rack_init)
             .await
             .expect("Failed to initialize rack");
         assert_eq!(rack.time_modified(), rack2.time_modified());
+
+        // Initializing again doesn't regress it.
+        assert_eq!(
+            bump(rss_final + 1).await.unwrap(),
+            BootstoreGenerationBump::Bumped(rss_final + 2)
+        );
 
         let dns_internal2 = datastore
             .dns_config_read(&opctx, DnsGroup::Internal)
