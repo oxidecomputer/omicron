@@ -8346,7 +8346,7 @@ pub trait NexusExternalApi {
     /// check `expunge_precheck_view` before expunging a sled that may still be
     /// working. This operation does not run that check itself. The effects on
     /// disks and control plane services are described in the [operator
-    /// documentation](https://docs.oxide.computer/guides/operator/sled-expungement).
+    /// documentation](https://docs.oxide.computer/guides/operator/sled-removal).
     ///
     /// The system imposes a limit on how many storage resources can be expunged
     /// at once using this API. This limit assumes that there are no in-progress
