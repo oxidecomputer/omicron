@@ -77,6 +77,7 @@ use nexus_types::external_api::snapshot::Snapshot;
 use nexus_types::external_api::ssh_key::SshKey;
 use nexus_types::external_api::user::{Group, User, UserBuiltin};
 use nexus_types::external_api::vpc::{Vpc, VpcRouter, VpcSubnet};
+use nexus_types::sled_expunge::SledExpungeRequestCreateError;
 use nexus_types_versions::v2025_11_20_00;
 use nexus_types_versions::v2026_01_01_00;
 use omicron_common::address::IpRange;
@@ -6913,6 +6914,89 @@ impl NexusExternalApi for NexusExternalApiImpl {
             Ok(HttpResponseOk(response))
         })
         .await
+    }
+
+    async fn sled_expunge(
+        rqctx: RequestContext<ApiContext>,
+        path_params: Path<path_params::SledPath>,
+        params: TypedBody<sled::SledExpungeParams>,
+    ) -> Result<HttpResponseAccepted<sled::SledExpungeResponse>, HttpError>
+    {
+        audit_and_time(&rqctx, |opctx, nexus| async move {
+            let path = path_params.into_inner();
+            let sled::SledExpungeParams { serial, override_limits } =
+                params.into_inner();
+            let response = nexus
+                .sled_expunge_request_create(
+                    &opctx,
+                    path.sled_id,
+                    &serial,
+                    &override_limits,
+                )
+                .await
+                .map_err(SledExpungeRequestCreateError::into_error)?;
+            Ok(HttpResponseAccepted(response))
+        })
+        .await
+    }
+
+    async fn sled_expunge_request_list(
+        rqctx: RequestContext<ApiContext>,
+        query_params: Query<PaginatedByTimeAndId>,
+    ) -> Result<HttpResponseOk<ResultsPage<sled::SledExpungeRequest>>, HttpError>
+    {
+        let apictx = rqctx.context();
+        let handler = async {
+            let nexus = &apictx.context.nexus;
+            let query = query_params.into_inner();
+            let opctx =
+                crate::context::op_context_for_external_api(&rqctx).await?;
+            let requests = nexus
+                .datastore()
+                .sled_expunge_request_list(
+                    &opctx,
+                    &data_page_params_for(&rqctx, &query)?,
+                )
+                .await?
+                .into_iter()
+                .map(sled::SledExpungeRequest::from)
+                .collect();
+            Ok(HttpResponseOk(ScanByTimeAndId::results_page(
+                &query,
+                requests,
+                &|_, request: &sled::SledExpungeRequest| {
+                    (request.time_created, request.id.into_untyped_uuid())
+                },
+            )?))
+        };
+        apictx
+            .context
+            .external_latencies
+            .instrument_dropshot_handler(&rqctx, handler)
+            .await
+    }
+
+    async fn sled_expunge_request_view(
+        rqctx: RequestContext<ApiContext>,
+        path_params: Path<path_params::SledExpungeRequestPath>,
+    ) -> Result<HttpResponseOk<sled::SledExpungeRequest>, HttpError> {
+        let apictx = rqctx.context();
+        let handler = async {
+            let nexus = &apictx.context.nexus;
+            let path = path_params.into_inner();
+            let opctx =
+                crate::context::op_context_for_external_api(&rqctx).await?;
+            let request = nexus
+                .datastore()
+                .sled_expunge_request_get(&opctx, path.sled_expunge_request_id)
+                .await?;
+            Ok(HttpResponseOk(request.into()))
+        };
+        apictx
+            .context
+            .external_latencies
+            .instrument_dropshot_handler(&rqctx, handler)
+            .await
     }
 
     async fn sled_instance_list(

@@ -3,6 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use crate::deployment::SledFilter;
+use crate::external_api::rack::RackMembershipVersion;
+use crate::external_api::sled;
 use crate::external_api::sled::SledPolicy;
 use crate::external_api::sled::SledState;
 use crate::internal_api::background::MgsPowerOffSuccess;
@@ -98,6 +100,11 @@ pub enum SledExpungeRefusal {
         rack_id: RackUuid,
         num_members: usize,
     },
+    TooManyCrucibleResources {
+        sled_id: SledUuid,
+        num_resources: u64,
+        limit: u32,
+    },
 }
 
 impl SledExpungeRefusal {
@@ -116,7 +123,10 @@ impl SledExpungeRefusal {
                  sled_expunge_request_view to follow its progress; its \
                  last_error says what, if anything, needs attention. If it is \
                  not making progress, contact Oxide support.",
-                baseboard_id, request_id, request_sled_id, request_state,
+                baseboard_id,
+                request_id,
+                request_sled_id,
+                sled::SledExpungeRequestStateKind::from(request_state),
             )),
             Self::NotExpungeable {
                 sled_id,
@@ -181,20 +191,29 @@ impl SledExpungeRefusal {
                 epoch,
             } => Error::invalid_request(format!(
                 "Cannot expunge sled {sled_id}: its baseboard {sled} is not a \
-                 member of the last committed trust quorum configuration for \
-                 rack {rack_id} (epoch {epoch}). This API only expunges sleds \
-                 that are trust quorum members. If this sled has already left \
-                 the trust quorum, contact Oxide support to expunge it.",
+                 member of rack {rack_id} (rack membership version {epoch}). \
+                 This API only expunges sleds that are rack members. If this \
+                 sled was already removed from the rack membership, contact \
+                 Oxide support to expunge it.",
             )),
             Self::TooFewTrustQuorumMembers {
                 sled_id,
                 rack_id,
                 num_members,
             } => Error::conflict(format!(
-                "Cannot expunge sled {sled_id}: the trust quorum for rack \
+                "Cannot expunge sled {sled_id}: the rack membership for rack \
                  {rack_id} has {num_members} sleds and must keep at least \
                  {TRUST_QUORUM_MIN_MEMBERS}, so this sled can't be removed \
                  from it. Contact Oxide support."
+            )),
+            Self::TooManyCrucibleResources {
+                sled_id,
+                num_resources,
+                limit,
+            } => Error::conflict(format!(
+                "Cannot expunge sled {sled_id}: its in-service physical disks \
+                 hold {num_resources} storage regions and region snapshots, \
+                 which exceeds the limit of {limit}. Contact Oxide support."
             )),
         }
     }
@@ -412,14 +431,43 @@ pub struct SledExpungeRequest {
     pub generation: SledExpungeRequestGeneration,
 }
 
+impl From<SledExpungeRequest> for sled::SledExpungeRequest {
+    fn from(request: SledExpungeRequest) -> Self {
+        let SledExpungeRequest {
+            id,
+            rack_id,
+            sled_id,
+            hw_baseboard_id: _,
+            baseboard_id,
+            tq_epoch,
+            state,
+            time_created,
+            time_modified,
+            time_state_updated,
+            generation: _,
+        } = request;
+        Self {
+            id,
+            rack_id,
+            sled_id,
+            baseboard_id,
+            status: state.into_view(time_state_updated),
+            rack_membership_version: RackMembershipVersion(tq_epoch.0),
+            time_created,
+            time_modified,
+            time_state_updated,
+        }
+    }
+}
+
 /// The state of a sled expunge request.
 ///
 /// In the unfinished states (which are ordered by progression), `last_error`
 /// describes a problem that the background task is retrying, if there is one.
 /// It is cleared when the request moves to its next state.
 ///
-/// `last_error` and the `reason` of `Aborted` and `InvariantViolation` are
-/// shown to operators as is, so they must not contain raw MGS or SQL errors.
+/// `last_error` and the `reason` of `InvariantViolation` are shown to operators
+/// as is, so they must not contain raw MGS or SQL errors.
 #[derive(Clone, Debug, PartialEq, Eq, strum::EnumDiscriminants)]
 #[strum_discriminants(name(SledExpungeRequestStateKind))]
 #[strum_discriminants(derive(
@@ -456,7 +504,13 @@ pub enum SledExpungeRequestState {
     /// Currently, this can only occur due to a trust quorum reconfiguration
     /// being cancelled at the Preparing state. Once trust quorum has moved past
     /// that state, sled expungement is irrevocable.
-    Aborted { cubby: Option<SledExpungeRecordedCubby>, reason: String },
+    Aborted {
+        cubby: Option<SledExpungeRecordedCubby>,
+        /// The trust quorum configuration's free-form abort reason.
+        ///
+        /// This is only visible through omdb.
+        reason: String,
+    },
     /// An invariant was broken while the request was being carried out.
     ///
     /// This can only occur due to:
@@ -522,6 +576,50 @@ impl SledExpungeRequestState {
             } => Some(*power_off),
         }
     }
+
+    /// Converts this state to its external view.
+    pub fn into_view(
+        self,
+        time_state_updated: DateTime<Utc>,
+    ) -> sled::SledExpungeRequestState {
+        match self {
+            Self::WaitingForTrustQuorum { cubby, last_error } => {
+                sled::SledExpungeRequestState::WaitingForRackMembershipChange {
+                    cubby: cubby.map(sled::SledExpungeCubby::from),
+                    last_error,
+                }
+            }
+            Self::PoweringOff { cubby, last_error } => {
+                sled::SledExpungeRequestState::PoweringOff {
+                    cubby: cubby.map(sled::SledExpungeCubby::from),
+                    last_error,
+                }
+            }
+            Self::Expunging { power_off, last_error } => {
+                sled::SledExpungeRequestState::Expunging {
+                    power_off: power_off.into(),
+                    last_error,
+                }
+            }
+            Self::Done { power_off } => sled::SledExpungeRequestState::Done {
+                power_off: power_off.into(),
+                time_completed: time_state_updated,
+            },
+            Self::Aborted { cubby, reason: _ } => {
+                sled::SledExpungeRequestState::Aborted {
+                    cubby: cubby.map(sled::SledExpungeCubby::from),
+                    time_completed: time_state_updated,
+                }
+            }
+            Self::InvariantViolation { power_off, reason } => {
+                sled::SledExpungeRequestState::Failed {
+                    failure_reason: reason,
+                    power_off: power_off.into(),
+                    time_completed: time_state_updated,
+                }
+            }
+        }
+    }
 }
 
 impl SledExpungeRequestStateKind {
@@ -572,6 +670,21 @@ impl SledExpungeRequestStateKind {
     }
 }
 
+impl From<SledExpungeRequestStateKind> for sled::SledExpungeRequestStateKind {
+    fn from(kind: SledExpungeRequestStateKind) -> Self {
+        match kind {
+            SledExpungeRequestStateKind::WaitingForTrustQuorum => {
+                Self::WaitingForRackMembershipChange
+            }
+            SledExpungeRequestStateKind::PoweringOff => Self::PoweringOff,
+            SledExpungeRequestStateKind::Expunging => Self::Expunging,
+            SledExpungeRequestStateKind::Done => Self::Done,
+            SledExpungeRequestStateKind::Aborted => Self::Aborted,
+            SledExpungeRequestStateKind::InvariantViolation => Self::Failed,
+        }
+    }
+}
+
 impl fmt::Display for SledExpungeRequestStateKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.label())
@@ -581,10 +694,8 @@ impl fmt::Display for SledExpungeRequestStateKind {
 /// The cubby that a request's sled was last known to be in, and the way in
 /// which we learned that.
 ///
-/// This is recorded at expunge request creation:
-///
-/// * From inventory, if present there.
-/// * Otherwise, from a live scan of the powered sled SPs via MGS.
+/// This is recorded at expunge request creation, from inventory, if the sled
+/// is present there.
 ///
 /// This can also be populated or updated during the powering-off step, if a
 /// sled that wasn't found at creation is seen again, or if the sled is found
@@ -599,6 +710,13 @@ pub struct SledExpungeRecordedCubby {
     pub source: SledExpungeSpSlotSource,
 }
 
+impl From<SledExpungeRecordedCubby> for sled::SledExpungeCubby {
+    fn from(cubby: SledExpungeRecordedCubby) -> Self {
+        let SledExpungeRecordedCubby { slot, source } = cubby;
+        Self { slot, source: source.into() }
+    }
+}
+
 /// The time at which we learned which cubby a request's sled is in.
 ///
 /// Only the most recent source is kept. For example, if a sled is found in a
@@ -609,8 +727,8 @@ pub struct SledExpungeRecordedCubby {
 pub enum SledExpungeSpSlotSource {
     /// The sled's cubby was found at expunge request creation.
     AtCreation(SledExpungeCreationSpSlotSource),
-    /// At creation, the sled wasn't found anywhere. It was found during the
-    /// powering-off step.
+    /// At creation, the sled wasn't in the latest inventory collection. It was
+    /// found during the powering-off step.
     FoundAfterAbsent,
     /// The powering-off step found the sled in a different cubby from the one
     /// recorded before.
@@ -626,9 +744,6 @@ pub enum SledExpungeSpSlotSource {
 pub enum SledExpungeCreationSpSlotSource {
     /// The sled was in the latest inventory collection.
     Inventory,
-    /// The sled wasn't in the latest inventory collection, but a scan of the
-    /// powered sled cubbies found it.
-    LiveScan,
 }
 
 impl fmt::Display for SledExpungeSpSlotSource {
@@ -637,12 +752,21 @@ impl fmt::Display for SledExpungeSpSlotSource {
             Self::AtCreation(SledExpungeCreationSpSlotSource::Inventory) => {
                 "inventory"
             }
-            Self::AtCreation(SledExpungeCreationSpSlotSource::LiveScan) => {
-                "live_scan"
-            }
             Self::FoundAfterAbsent => "found_after_absent",
             Self::Relocated => "relocated",
         })
+    }
+}
+
+impl From<SledExpungeSpSlotSource> for sled::SledExpungeCubbySource {
+    fn from(source: SledExpungeSpSlotSource) -> Self {
+        match source {
+            SledExpungeSpSlotSource::AtCreation(
+                SledExpungeCreationSpSlotSource::Inventory,
+            ) => Self::Inventory,
+            SledExpungeSpSlotSource::FoundAfterAbsent => Self::FoundAfterAbsent,
+            SledExpungeSpSlotSource::Relocated => Self::Relocated,
+        }
     }
 }
 
@@ -696,6 +820,25 @@ impl SledExpungePowerOff {
     }
 }
 
+impl From<SledExpungePowerOff> for sled::SledExpungePowerOffOutcome {
+    fn from(power_off: SledExpungePowerOff) -> Self {
+        match power_off {
+            SledExpungePowerOff::PoweredOff { cubby } => {
+                Self::PoweredOff { cubby: cubby.into() }
+            }
+            SledExpungePowerOff::AlreadyOff { cubby } => {
+                Self::AlreadyOff { cubby: cubby.into() }
+            }
+            SledExpungePowerOff::NotFound { last_known_cubby } => {
+                Self::NotFound {
+                    last_known_cubby: last_known_cubby
+                        .map(sled::SledExpungeCubby::from),
+                }
+            }
+        }
+    }
+}
+
 /// For a request that hit an invariant violation, how far the power-off step
 /// got.
 ///
@@ -718,6 +861,19 @@ impl SledExpungePowerOffProgress {
         match self {
             Self::Pending { cubby } => *cubby,
             Self::Settled(power_off) => power_off.cubby(),
+        }
+    }
+}
+
+impl From<SledExpungePowerOffProgress> for sled::SledExpungePowerOffProgress {
+    fn from(progress: SledExpungePowerOffProgress) -> Self {
+        match progress {
+            SledExpungePowerOffProgress::Pending { cubby } => {
+                Self::Pending { cubby: cubby.map(sled::SledExpungeCubby::from) }
+            }
+            SledExpungePowerOffProgress::Settled(power_off) => {
+                Self::Settled { outcome: power_off.into() }
+            }
         }
     }
 }
@@ -756,10 +912,10 @@ pub enum SledExpungeCreationPresence {
     Present {
         /// The SP slot where the sled was found.
         sp_slot: u16,
-        /// How the sled was found (inventory or live scan).
+        /// How the sled was found.
         source: SledExpungeCreationSpSlotSource,
     },
-    /// The sled was not found in any cubby.
+    /// The sled was not in the latest inventory collection.
     Absent,
 }
 
@@ -1098,6 +1254,13 @@ mod tests {
                     num_members: TRUST_QUORUM_MIN_MEMBERS,
                 }]
             }
+            SledExpungeRefusalKind::TooManyCrucibleResources => {
+                vec![SledExpungeRefusal::TooManyCrucibleResources {
+                    sled_id,
+                    num_resources: 51,
+                    limit: 50,
+                }]
+            }
         }
     }
 
@@ -1216,5 +1379,88 @@ mod tests {
             error.to_string(),
             "a list of unidentified sled cubbies must not be empty",
         );
+    }
+
+    // --- External views ---
+
+    /// Tests the external views of the `aborted` and `failed` states.
+    #[test]
+    fn test_sled_expunge_finished_state_views() {
+        const ABORT_REASON: &str = "the abort reason";
+        const FAILURE_REASON: &str = "the reason";
+        let time_completed: DateTime<Utc> = "2026-11-25T01:02:03Z"
+            .parse()
+            .expect("parsed the completion timestamp");
+        let cubby = SledExpungeRecordedCubby {
+            slot: 14,
+            source: SledExpungeSpSlotSource::AtCreation(
+                SledExpungeCreationSpSlotSource::Inventory,
+            ),
+        };
+        let cubby_view = sled::SledExpungeCubby {
+            slot: 14,
+            source: sled::SledExpungeCubbySource::Inventory,
+        };
+        let cases = [
+            (
+                SledExpungeRequestState::Aborted {
+                    cubby: Some(cubby),
+                    reason: ABORT_REASON.to_string(),
+                },
+                sled::SledExpungeRequestState::Aborted {
+                    cubby: Some(cubby_view),
+                    time_completed,
+                },
+            ),
+            (
+                SledExpungeRequestState::Aborted {
+                    cubby: None,
+                    reason: ABORT_REASON.to_string(),
+                },
+                sled::SledExpungeRequestState::Aborted {
+                    cubby: None,
+                    time_completed,
+                },
+            ),
+            (
+                SledExpungeRequestState::InvariantViolation {
+                    power_off: SledExpungePowerOffProgress::Pending {
+                        cubby: Some(cubby),
+                    },
+                    reason: FAILURE_REASON.to_string(),
+                },
+                sled::SledExpungeRequestState::Failed {
+                    failure_reason: FAILURE_REASON.to_string(),
+                    power_off: sled::SledExpungePowerOffProgress::Pending {
+                        cubby: Some(cubby_view),
+                    },
+                    time_completed,
+                },
+            ),
+            (
+                SledExpungeRequestState::InvariantViolation {
+                    power_off: SledExpungePowerOffProgress::Settled(
+                        SledExpungePowerOff::PoweredOff { cubby },
+                    ),
+                    reason: FAILURE_REASON.to_string(),
+                },
+                sled::SledExpungeRequestState::Failed {
+                    failure_reason: FAILURE_REASON.to_string(),
+                    power_off: sled::SledExpungePowerOffProgress::Settled {
+                        outcome: sled::SledExpungePowerOffOutcome::PoweredOff {
+                            cubby: cubby_view,
+                        },
+                    },
+                    time_completed,
+                },
+            ),
+        ];
+        for (state, expected) in cases {
+            assert_eq!(
+                state.clone().into_view(time_completed),
+                expected,
+                "{state:?}",
+            );
+        }
     }
 }
