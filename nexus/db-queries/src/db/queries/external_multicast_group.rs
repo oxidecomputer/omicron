@@ -128,10 +128,6 @@ impl NextExternalMulticastGroup {
 
         // The automatic subquery already excludes addresses used by live
         // groups. The join below checks availability for explicit addresses.
-        //
-        // On an `external_ip_unique` violation for `(ip, first_port)`,
-        // unicast reports the address as unavailable. Multicast maps
-        // all unique violations to name conflicts, however.
         out.push_sql(" FROM (");
         self.push_address_candidates_subquery(out.reborrow())?;
         out.push_sql(")");
@@ -412,12 +408,27 @@ mod tests {
             };
             let group = IncompleteExternalMulticastGroup::new(params);
             let query = NextExternalMulticastGroup::new(group);
-            let _ = query.explain_async(&conn).await.unwrap_or_else(|e| {
-                panic!(
-                    "Failed to explain query, is it valid \
-                    SQL?\nexplicit_address: {explicit_addr:?}\nerror: {e:#?}"
-                )
-            });
+            let plan =
+                query.explain_opt_async(&conn).await.unwrap_or_else(|e| {
+                    panic!(
+                        "Failed to explain query, is it valid \
+                        SQL?\nexplicit_address: {explicit_addr:?}\nerror: {e:#?}"
+                    )
+                });
+
+            if explicit_addr.is_none() {
+                assert!(
+                    plan.contains(
+                        "scan multicast_group@external_multicast_by_pool"
+                    ),
+                    "Expected automatic multicast allocation to scan \
+                     external_multicast_by_pool:\n{plan}"
+                );
+                assert!(
+                    !plan.contains("index-join multicast_group"),
+                    "Unexpected index join in automatic multicast allocation:\n{plan}"
+                );
+            }
         }
         db.terminate().await;
         logctx.cleanup_successful();

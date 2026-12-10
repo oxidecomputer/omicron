@@ -9550,7 +9550,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS lookup_external_multicast_by_ip ON omicron.pub
 -- Supports: SELECT ... WHERE ip_pool_id = ? AND time_deleted IS NULL
 CREATE INDEX IF NOT EXISTS external_multicast_by_pool ON omicron.public.multicast_group (
     ip_pool_id,
-    ip_pool_range_id
+    ip_pool_range_id,
+    multicast_ip
 ) WHERE time_deleted IS NULL;
 
 -- Underlay NAT group association
@@ -10652,7 +10653,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '331.0.0', NULL)
+    (TRUE, NOW(), NOW(), '332.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;

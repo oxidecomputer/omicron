@@ -1188,27 +1188,22 @@ mod tests {
             }
         };
 
-        use nexus_db_schema::schema::multicast_group::dsl;
-        let now = Utc::now();
-        // Seed the group directly because the generated tag for the
-        // maximum IPv6 address exceeds the 63-character column limit.
-        diesel::insert_into(dsl::multicast_group)
-            .values((
-                dsl::id.eq(Uuid::new_v4()),
-                dsl::name.eq(Name("top".parse().unwrap())),
-                dsl::description.eq(""),
-                dsl::time_created.eq(now),
-                dsl::time_modified.eq(now),
-                dsl::vni.eq(Vni(external::Vni::DEFAULT_MULTICAST_VNI)),
-                dsl::ip_pool_id.eq(ip_pool.id()),
-                dsl::ip_pool_range_id.eq(top_range.id),
-                dsl::multicast_ip.eq(IpNetwork::from(IpAddr::V6(top))),
-            ))
-            .execute_async(
-                &*datastore.pool_connection_authorized(&opctx).await.unwrap(),
+        let top_group = datastore
+            .multicast_group_create(
+                &opctx,
+                &MulticastGroupCreate {
+                    identity: IdentityMetadataCreateParams {
+                        name: "top".parse().unwrap(),
+                        description: String::new(),
+                    },
+                    multicast_ip: Some(IpAddr::V6(top)),
+                    has_sources: false,
+                    ip_version: None,
+                },
             )
             .await
-            .expect("Should seed a group at the last IPv6 address");
+            .expect("Should create a group at the last IPv6 address");
+        assert_eq!(top_group.ip_pool_range_id, top_range.id);
 
         let expected = [
             "ff05::1",
