@@ -876,10 +876,22 @@ impl DataStore {
                             db_pool.id(),
                             LookupType::ById(db_pool.id())
                         );
+                        opctx
+                            .authorize(authz::Action::CreateChild, &authz_pool)
+                            .await
+                            .map_err(|e| {
+                                error!(
+                                    log,
+                                    "Initializing Rack: Failed to add \
+                                     IP pool range";
+                                    &e,
+                                );
+                                err.set(RackInitError::AddingIp(e)).unwrap();
+                                DieselError::RollbackTransaction
+                            })?;
                         for range in pool_config.ranges() {
                             Self::ip_pool_add_range_on_connection(
                                 &conn,
-                                opctx,
                                 &authz_pool,
                                 &db_pool,
                                 &range,

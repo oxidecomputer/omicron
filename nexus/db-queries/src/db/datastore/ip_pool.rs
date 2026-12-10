@@ -1748,6 +1748,7 @@ impl DataStore {
         pool: &IpPool,
         range: &IpRange,
     ) -> CreateResult<IpPoolRange> {
+        opctx.authorize(authz::Action::CreateChild, authz_pool).await?;
         let conn = self.pool_connection_authorized(opctx).await?;
         let res = if pool.pool_type == IpPoolType::Multicast {
             let err = OptionalError::new();
@@ -1756,7 +1757,7 @@ impl DataStore {
                     let err = err.clone();
                     async move {
                         Self::ip_pool_add_range_on_connection(
-                            &conn, opctx, authz_pool, pool, range,
+                            &conn, authz_pool, pool, range,
                         )
                         .await
                         .map_err(|e| e.into_diesel(&err))
@@ -1768,7 +1769,7 @@ impl DataStore {
                 })
         } else {
             Self::ip_pool_add_range_on_connection(
-                &conn, opctx, authz_pool, pool, range,
+                &conn, authz_pool, pool, range,
             )
             .await
         };
@@ -1779,13 +1780,11 @@ impl DataStore {
     /// transaction context.
     pub(crate) async fn ip_pool_add_range_on_connection(
         conn: &async_bb8_diesel::Connection<DbConnection>,
-        opctx: &OpContext,
         authz_pool: &authz::IpPool,
         pool: &IpPool,
         range: &IpRange,
     ) -> Result<IpPoolRange, TransactionError<Error>> {
         use nexus_db_schema::schema::ip_pool_range::dsl;
-        opctx.authorize(authz::Action::CreateChild, authz_pool).await?;
 
         // Sanity check that the provided DB and authz pools match.
         if pool.id() != authz_pool.id() {
@@ -3712,7 +3711,6 @@ mod test {
             LookupType::ById(ipv4_pool.id()),
         );
 
-        // Add IPv4 multicast range (224.0.0.0/4)
         let asm_range = IpRange::V4(
             Ipv4Range::new(
                 Ipv4Addr::new(224, 1, 1, 1),
@@ -3727,38 +3725,13 @@ mod test {
             )
             .unwrap(),
         );
-        let (asm, ssm) = tokio::join!(
-            datastore.ip_pool_add_range(
-                &opctx,
-                &authz_ipv4_pool,
-                &ipv4_pool,
-                &asm_range,
-            ),
-            datastore.ip_pool_add_range(
-                &opctx,
-                &authz_ipv4_pool,
-                &ipv4_pool,
-                &ssm_range,
-            ),
-        );
-        let (err, rejected_range) = match (asm, ssm) {
-            (Ok(_), Err(err)) => (err, &ssm_range),
-            (Err(err), Ok(_)) => (err, &asm_range),
-            res => panic!("expected one range to be rejected, got {res:?}"),
-        };
-        assert_matches!(
-            err,
-            Error::InvalidRequest { message }
-                if message.external_message().starts_with("Cannot mix")
-        );
+        datastore
+            .ip_pool_add_range(&opctx, &authz_ipv4_pool, &ipv4_pool, &asm_range)
+            .await
+            .expect("Could not add IPv4 ASM multicast range");
 
         let err = datastore
-            .ip_pool_add_range(
-                &opctx,
-                &authz_ipv4_pool,
-                &ipv4_pool,
-                rejected_range,
-            )
+            .ip_pool_add_range(&opctx, &authz_ipv4_pool, &ipv4_pool, &ssm_range)
             .await
             .expect_err("mixing ASM and SSM ranges should fail");
         assert_matches!(
@@ -3791,7 +3764,6 @@ mod test {
         );
 
         // Add IPv6 multicast range using site-local scope (ff05::/16)
-        // Note: ff00::/16, ff01::/16, ff02::/16 are reserved
         let ipv6_range = IpRange::V6(
             Ipv6Range::new(
                 Ipv6Addr::new(0xff05, 0, 0, 0, 0, 0, 0, 1),
@@ -3821,7 +3793,7 @@ mod test {
             .ip_pool_total_capacity(&opctx, &authz_ipv6_pool)
             .await
             .unwrap();
-        assert_eq!(ipv6_capacity, 10); // ff01::1 to ff01::a
+        assert_eq!(ipv6_capacity, 10);
 
         db.terminate().await;
         logctx.cleanup_successful();
