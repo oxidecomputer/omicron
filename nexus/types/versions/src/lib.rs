@@ -139,3 +139,5 @@ pub mod v2026_12_07_00;
 pub mod v2026_12_08_00;
 #[path = "silo_login_agreement/mod.rs"]
 pub mod v2026_12_10_00;
+#[path = "instance_cpu_type_turin_v3/mod.rs"]
+pub mod v2026_12_10_01;
