@@ -4,7 +4,11 @@
 
 //! Tests for APIs against sled-based endpoints.
 
+use dropshot::HttpErrorResponseBody;
 use dropshot::test_util::ClientTestContext;
+use gateway_client::types::PowerState;
+use gateway_test_utils::setup::GatewayTestContext;
+use gateway_types::component::SpType;
 use http::Method;
 use http::StatusCode;
 use nexus_db_lookup::LookupPath;
@@ -21,6 +25,7 @@ use nexus_lockstep_client::types::SledSelector;
 use nexus_test_utils::SLED_AGENT_UUID;
 use nexus_test_utils::background::activate_background_task_with_timeout;
 use nexus_test_utils::background::run_inventory_collection;
+use nexus_test_utils::background::run_inventory_loader;
 use nexus_test_utils::http_testing::AuthnMode;
 use nexus_test_utils::http_testing::NexusRequest;
 use nexus_test_utils::http_testing::RequestBuilder;
@@ -50,6 +55,8 @@ use omicron_uuid_kinds::PhysicalDiskUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SledUuid;
 use sled_hardware_types::BaseboardId;
+use sp_sim::GimletPowerState;
+use sp_sim::SimulatedSp;
 use std::collections::BTreeSet;
 use std::str::FromStr;
 use std::time::Duration;
@@ -701,4 +708,133 @@ async fn test_rack_membership_abort_version(
     )
     .await;
     assert_abort_returned(result, &tq.config(3).await);
+}
+
+async fn sled_reboot_error_message(
+    cptestctx: &ControlPlaneTestContext,
+    sled_id: SledUuid,
+    status: StatusCode,
+) -> String {
+    let error: HttpErrorResponseBody = NexusRequest::expect_failure(
+        &cptestctx.external_client,
+        status,
+        Method::POST,
+        &format!("/v1/system/hardware/sleds/{sled_id}/reboot"),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute_and_parse_unwrap()
+    .await;
+    error.message
+}
+
+/// Finds the slot of the simulated gimlet with the given serial number.
+///
+/// Callers can pass any of the test's simulated MGS instances, because in a
+/// `nexus_test` they all share one simulated rack.
+async fn sim_gimlet_slot(gateway: &GatewayTestContext, serial: &str) -> u16 {
+    for (slot, gimlet) in gateway.simrack.gimlets.iter().enumerate() {
+        if gimlet.state().await.serial_number == serial {
+            return u16::try_from(slot).expect("slot fits in a u16");
+        }
+    }
+    panic!("some simulated gimlet has serial {serial}");
+}
+
+#[nexus_test(extra_sled_agents = 1)]
+async fn test_sled_reboot(cptestctx: &ControlPlaneTestContext) {
+    let opctx = test_opctx(cptestctx);
+    let sled_id = cptestctx.second_sled_id();
+    let sled = fetch_sled(cptestctx, &opctx, sled_id).await;
+
+    run_inventory_collection(&cptestctx.lockstep_client).await;
+    run_inventory_loader(&cptestctx.lockstep_client).await;
+
+    let gateway =
+        cptestctx.gateway.values().next().expect("test has a simulated MGS");
+    let slot = sim_gimlet_slot(gateway, sled.serial_number()).await;
+    let mut power_state_rx = gateway.simrack.gimlets[usize::from(slot)]
+        .power_state_rx()
+        .expect("simulated gimlet has a power state");
+    power_state_rx.mark_unchanged();
+
+    NexusRequest::new(
+        RequestBuilder::new(
+            &cptestctx.external_client,
+            Method::POST,
+            &format!("/v1/system/hardware/sleds/{sled_id}/reboot"),
+        )
+        .expect_status(Some(StatusCode::NO_CONTENT)),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute()
+    .await
+    .expect("rebooted the sled");
+
+    // A simulated SP reset moves the host to A2 and back to A0, so the watch
+    // channel for the power state sees a change.
+    assert!(
+        power_state_rx.has_changed().expect("simulated gimlet is running"),
+        "the simulated SP was reset",
+    );
+    let power_state = *power_state_rx.borrow();
+    match power_state {
+        GimletPowerState::A0(_) => {}
+        GimletPowerState::A2 => {
+            panic!("the simulated sled is back in A0 after its reset")
+        }
+    }
+}
+
+#[nexus_test(extra_sled_agents = 1)]
+async fn test_sled_reboot_refuses_powered_off_sled(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    let opctx = test_opctx(cptestctx);
+    let sled_id = cptestctx.second_sled_id();
+    let sled = fetch_sled(cptestctx, &opctx, sled_id).await;
+
+    run_inventory_collection(&cptestctx.lockstep_client).await;
+    run_inventory_loader(&cptestctx.lockstep_client).await;
+
+    let gateway =
+        cptestctx.gateway.values().next().expect("test has a simulated MGS");
+    let slot = sim_gimlet_slot(gateway, sled.serial_number()).await;
+    gateway
+        .client
+        .sp_power_state_set(&SpType::Sled, slot, PowerState::A2)
+        .await
+        .expect("powered off the simulated sled");
+
+    assert_eq!(
+        sled_reboot_error_message(cptestctx, sled_id, StatusCode::CONFLICT)
+            .await,
+        format!(
+            "cannot reboot sled {sled_id}: it is powered off (power state \
+             A2), and resetting its SP would power it on"
+        ),
+    );
+}
+
+#[nexus_test(extra_sled_agents = 1)]
+async fn test_sled_reboot_refuses_expunged_sled(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    let datastore = cptestctx.server.server_context().nexus.datastore();
+    let opctx = test_opctx(cptestctx);
+    let sled_id = cptestctx.second_sled_id();
+    let (authz_sled, ..) = LookupPath::new(&opctx, datastore)
+        .sled_id(sled_id)
+        .lookup_for(authz::Action::Modify)
+        .await
+        .expect("looked up sled");
+    datastore
+        .sled_set_policy_to_expunged(&opctx, &authz_sled)
+        .await
+        .expect("expunged sled");
+
+    assert_eq!(
+        sled_reboot_error_message(cptestctx, sled_id, StatusCode::CONFLICT)
+            .await,
+        format!("cannot reboot sled {sled_id}: it has been expunged"),
+    );
 }

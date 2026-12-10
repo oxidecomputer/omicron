@@ -91,6 +91,9 @@ pub const HARDWARE_UNINITIALIZED_SLEDS: &'static str =
     "/v1/system/hardware/sleds-uninitialized";
 pub static HARDWARE_SLED_URL: LazyLock<String> =
     LazyLock::new(|| format!("/v1/system/hardware/sleds/{}", SLED_AGENT_UUID));
+pub static HARDWARE_SLED_REBOOT_URL: LazyLock<String> = LazyLock::new(|| {
+    format!("/v1/system/hardware/sleds/{}/reboot", SLED_AGENT_UUID)
+});
 pub static HARDWARE_SLED_PROVISION_POLICY_URL: LazyLock<String> =
     LazyLock::new(|| {
         format!(
@@ -3132,6 +3135,14 @@ pub static VERIFY_ENDPOINTS: LazyLock<Vec<VerifyEndpoint>> = LazyLock::new(
                 visibility: Visibility::Protected,
                 unprivileged_access: UnprivilegedAccess::None,
                 allowed_methods: vec![AllowedMethod::GetNonexistent],
+            },
+            VerifyEndpoint {
+                url: &HARDWARE_SLED_REBOOT_URL,
+                visibility: Visibility::Protected,
+                unprivileged_access: UnprivilegedAccess::None,
+                allowed_methods: vec![AllowedMethod::Post(
+                    serde_json::Value::Null,
+                )],
             },
             VerifyEndpoint {
                 url: "/v1/system/hardware/switches",

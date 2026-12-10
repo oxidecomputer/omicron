@@ -6999,6 +6999,19 @@ impl NexusExternalApi for NexusExternalApiImpl {
             .await
     }
 
+    async fn sled_reboot(
+        rqctx: RequestContext<ApiContext>,
+        path_params: Path<path_params::SledPath>,
+    ) -> Result<HttpResponseUpdatedNoContent, HttpError> {
+        audit_and_time(&rqctx, |opctx, nexus| async move {
+            let path = path_params.into_inner();
+            let sled_lookup = nexus.sled_lookup(&opctx, &path.sled_id)?;
+            nexus.sled_reboot(&opctx, &sled_lookup).await?;
+            Ok(HttpResponseUpdatedNoContent())
+        })
+        .await
+    }
+
     async fn sled_instance_list(
         rqctx: RequestContext<ApiContext>,
         path_params: Path<path_params::SledPath>,
