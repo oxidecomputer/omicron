@@ -2218,6 +2218,8 @@ mod test {
                     instance_types::InstanceNetworkInterfaceAttachment::None,
                 boot_disk,
                 cpu_platform: None,
+                virtual_platform:
+                    instance_types::InstanceVirtualPlatform::GenericLatest,
                 disks: data_disks,
                 external_ips: vec![],
                 start: true,

@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "2026120700.0.0"
+    "version": "2026121000.0.0"
   },
   "paths": {
     "/device/auth": {
@@ -24189,7 +24189,7 @@
           },
           "boot_disk_id": {
             "nullable": true,
-            "description": "The ID of the disk used to boot this instance, if a specific one is assigned",
+            "description": "The ID of the disk used to boot this instance, if a specific one is assigned.",
             "type": "string",
             "format": "uuid"
           },
@@ -24206,12 +24206,21 @@
             "description": "Human-readable free-form text about a resource",
             "type": "string"
           },
+          "effective_virtual_platform": {
+            "nullable": true,
+            "description": "The virtual platform for this instance's virtual machine, if the instance is running. Otherwise, this is `null`.\n\nThis field expresses which `*_v<N>` value of `virtual_platform` was chosen at instance start time. If the value of `virtual_platform` selects a specific virtual platform version, this field will match `virtual_platform`. If the value of `virtual_platform` is a symbolic value, like `turin_latest`, this field will report which `InstanceVirtualPlatform`'s `turin_v<N>` was chosen for the instance's virtual machine.\n\nNote that for `*_latest` values in `virtual_platform`, this field may not reflect the current latest version of that virtual platform kind. This can occur if, for example, an instance is started while Oxide rack software is updating to a software version with additional virtual platform versions.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/InstanceVirtualPlatform"
+              }
+            ]
+          },
           "enable_jumbo_frames": {
             "description": "When true, this instance has opted in to jumbo frames (8500 byte MTU) on its primary network interface. The effective MTU also depends on the fleet-wide jumbo-frames opt-in; if that is disabled, the primary interface uses the default MTU regardless of this value. Changes only take effect on the next instance restart.",
             "type": "boolean"
           },
           "hostname": {
-            "description": "RFC1035-compliant hostname for the instance",
+            "description": "RFC1035-compliant hostname for the instance.",
             "type": "string"
           },
           "id": {
@@ -24220,7 +24229,7 @@
             "format": "uuid"
           },
           "memory": {
-            "description": "Memory allocated for this instance",
+            "description": "Memory allocated for this instance.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/ByteCount"
@@ -24236,7 +24245,7 @@
             ]
           },
           "ncpus": {
-            "description": "Number of CPUs allocated for this instance",
+            "description": "Number of CPUs allocated for this instance.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/InstanceCpuCount"
@@ -24278,6 +24287,14 @@
           "time_run_state_updated": {
             "type": "string",
             "format": "date-time"
+          },
+          "virtual_platform": {
+            "description": "The virtual platform for this instance.\n\nAn instance's virtual platform specifies guest software's perception of emulated hardware's identifiers, features, and in some cases, behavior. See the documentation of `InstanceVirtualPlatform` for more details.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/InstanceVirtualPlatform"
+              }
+            ]
           }
         },
         "required": [
@@ -24294,7 +24311,8 @@
           "stop_timeout_seconds",
           "time_created",
           "time_modified",
-          "time_run_state_updated"
+          "time_run_state_updated",
+          "virtual_platform"
         ]
       },
       "InstanceAutoRestartPolicy": {
@@ -24382,7 +24400,7 @@
           },
           "cpu_platform": {
             "nullable": true,
-            "description": "The CPU platform to be used for this instance. If this is `null`, the instance requires no particular CPU platform; when it is started the instance will have the most general CPU platform supported by the sled it is initially placed on.",
+            "description": "The CPU platform to be used for this instance. If this is `null`, the instance requires no particular CPU platform; when it is started the instance will have the most general CPU platform supported by the sled it is placed on when started.",
             "default": null,
             "allOf": [
               {
@@ -24415,7 +24433,7 @@
             }
           },
           "hostname": {
-            "description": "The hostname to be assigned to the instance",
+            "description": "The hostname to be assigned to the instance.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/Hostname"
@@ -24423,7 +24441,7 @@
             ]
           },
           "memory": {
-            "description": "The amount of RAM (in bytes) to be allocated to the instance",
+            "description": "The amount of RAM (in bytes) to be allocated to the instance.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/ByteCount"
@@ -24442,7 +24460,7 @@
             "$ref": "#/components/schemas/Name"
           },
           "ncpus": {
-            "description": "The number of vCPUs to be allocated to the instance",
+            "description": "The number of vCPUs to be allocated to the instance.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/InstanceCpuCount"
@@ -24487,6 +24505,14 @@
             "default": "",
             "type": "string",
             "format": "byte"
+          },
+          "virtual_platform": {
+            "description": "An instance's virtual platform specifies guest software's perception of emulated hardware's identifiers, features, and in some cases, behavior.\n\nSome combinations of vCPU count, CPU platform, and memory may require specific virtual platforms, or be incompatible with other virtual platforms.  See the documentation of `InstanceVirtualPlatform` for more details.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/InstanceVirtualPlatform"
+              }
+            ]
           }
         },
         "required": [
@@ -24494,7 +24520,8 @@
           "hostname",
           "memory",
           "name",
-          "ncpus"
+          "ncpus",
+          "virtual_platform"
         ]
       },
       "InstanceDiskAttachment": {
@@ -25029,7 +25056,7 @@
             "type": "boolean"
           },
           "memory": {
-            "description": "The amount of RAM (in bytes) to be allocated to the instance",
+            "description": "The amount of RAM (in bytes) to be allocated to the instance.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/ByteCount"
@@ -25046,7 +25073,7 @@
             }
           },
           "ncpus": {
-            "description": "The number of vCPUs to be allocated to the instance",
+            "description": "The number of vCPUs to be allocated to the instance.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/InstanceCpuCount"
@@ -25060,6 +25087,14 @@
                 "$ref": "#/components/schemas/StopTimeoutSeconds"
               }
             ]
+          },
+          "virtual_platform": {
+            "description": "An instance's virtual platform specifies guest software's perception of emulated hardware's identifiers, features, and in some cases, behavior.\n\nSome combinations of vCPU count, CPU platform, and memory may require specific virtual platforms, or be incompatible with other virtual platforms.  See the documentation of `InstanceVirtualPlatform` for more details.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/InstanceVirtualPlatform"
+              }
+            ]
           }
         },
         "required": [
@@ -25069,7 +25104,18 @@
           "enable_jumbo_frames",
           "memory",
           "ncpus",
-          "stop_timeout_seconds"
+          "stop_timeout_seconds",
+          "virtual_platform"
+        ]
+      },
+      "InstanceVirtualPlatform": {
+        "description": "The baseline configuration for an instance's emulated hardware.\n\nInstance virtual platforms specify guest software's perception of emulated hardware's identifiers, features, and in some cases, behavior. Virtual platform names have two parts: their \"kind\" (`Initial`, `Generic`, etc), and a \"version\". An instance that operates correctly on one kind of virtual platform is expected to operate correctly without operator intervention on a later version of that virtual platform. There are no compatibility expectations when changing an instance between kinds of virtual platform.\n\nVirtual platforms with the \"Latest\" version refer to whichever version of that kind is most recent. When an instance is started with a virtual platform of the \"Latest\" version, the latest specific version of that kind of platform is used, and the virtual machine continues to have that specific version of virtual platform until it is stopped.\n\n## Compatibility\n\nAs an example of the differences that can exist across kinds of virtual platform, the `Initial` virtual platform violates the NVMe specification in padding for controller identity fields, while other kinds of virtual platform pad these fields correctly. By changing NVMe serial number padding, guest software may see determine that device serial numbers have changed. As device's serial number should never change over its lifetime, there is no expectation guest software can tolerate this change autonomously, and this padding can only change across kinds of virtual platform.\n\nMany potential changes to virtual platforms are expected to be tolerated by guest software, and more appropriately included as different versions of a particular kind of virtual platform. For example, an emulated NVMe device may not generate asynchronous events on some version of a virtual platform, with a later virtual platform opting into the generation of asynchronous events.\n\nTODO: probably want kinds of virtual platforms (and advice in moving between them) in oxidecomputer/docs instead of here?",
+        "type": "string",
+        "enum": [
+          "initial_v1",
+          "initial_latest",
+          "generic_v1",
+          "generic_latest"
         ]
       },
       "InterfaceNum": {

@@ -26,6 +26,7 @@ use crate::db::model::InstanceRuntimeState;
 use crate::db::model::InstanceState;
 use crate::db::model::InstanceStateComputer;
 use crate::db::model::InstanceUpdate;
+use crate::db::model::InstanceVirtualPlatform;
 use crate::db::model::Migration;
 use crate::db::model::MigrationState;
 use crate::db::model::Name;
@@ -177,6 +178,7 @@ impl TryFrom<InstanceAndActiveVmm> for instance_types::Instance {
                 .expect("found invalid hostname in the database"),
             boot_disk_id: value.instance.boot_disk_id,
             cpu_platform: value.instance.cpu_platform.map(Into::into),
+            virtual_platform: value.instance.virtual_platform.into(),
             runtime: instance_types::InstanceRuntimeState {
                 run_state: value.effective_state(),
                 time_run_state_updated,
@@ -1121,6 +1123,7 @@ impl DataStore {
                     ncpus,
                     memory,
                     cpu_platform,
+                    virtual_platform,
                     enable_jumbo_frames,
                     shutdown_policy_action,
                     shutdown_policy_timeout,
@@ -1166,6 +1169,7 @@ impl DataStore {
                         ncpus,
                         memory,
                         cpu_platform,
+                        virtual_platform,
                     )
                     .await?;
 
@@ -1342,6 +1346,7 @@ impl DataStore {
     /// by a VMM to be changed. This is to ensure that if the instance is
     /// running, its real allocation and platform are aligned with the
     /// instance's database record.
+    #[allow(clippy::too_many_arguments)]
     async fn instance_set_cpu_and_mem_on_conn(
         &self,
         conn: &async_bb8_diesel::Connection<DbConnection>,
@@ -1350,6 +1355,7 @@ impl DataStore {
         ncpus: InstanceCpuCount,
         memory: ByteCount,
         cpu_platform: Option<InstanceCpuPlatform>,
+        virtual_platform: InstanceVirtualPlatform,
     ) -> Result<(), diesel::result::Error> {
         use nexus_db_schema::schema::instance::dsl as instance_dsl;
 
@@ -1367,14 +1373,16 @@ impl DataStore {
                     .ne(ncpus)
                     .or(instance_dsl::memory.ne(memory))
                     .or(instance_dsl::cpu_platform.ne(cpu_platform))
-                    .or(instance_dsl::cpu_platform.is_null()),
+                    .or(instance_dsl::cpu_platform.is_null())
+                    .or(instance_dsl::virtual_platform.ne(virtual_platform)),
             )
         } else {
             query.filter(
                 instance_dsl::ncpus
                     .ne(ncpus)
                     .or(instance_dsl::memory.ne(memory))
-                    .or(instance_dsl::cpu_platform.is_not_null()),
+                    .or(instance_dsl::cpu_platform.is_not_null())
+                    .or(instance_dsl::virtual_platform.ne(virtual_platform)),
             )
         };
 
@@ -1383,14 +1391,19 @@ impl DataStore {
                 instance_dsl::ncpus.eq(ncpus),
                 instance_dsl::memory.eq(memory),
                 instance_dsl::cpu_platform.eq(cpu_platform),
+                instance_dsl::virtual_platform.eq(virtual_platform),
             ))
             .check_if_exists::<Instance>(authz_instance.id())
             .execute_and_check(&conn)
             .await?;
         match r.status {
             UpdateStatus::NotUpdatedButExists => {
-                if (r.found.ncpus, r.found.memory, r.found.cpu_platform)
-                    == (ncpus, memory, cpu_platform)
+                if (
+                    r.found.ncpus,
+                    r.found.memory,
+                    r.found.cpu_platform,
+                    r.found.virtual_platform,
+                ) == (ncpus, memory, cpu_platform, virtual_platform)
                 {
                     // Not updated, because the update is no change..
                     return Ok(());
@@ -1413,6 +1426,7 @@ impl DataStore {
                     "new ncpus" => ?ncpus,
                     "new memory" => ?memory,
                     "new CPU platform" => ?cpu_platform,
+                    "new virtual platform" => ?virtual_platform,
                 );
                 return Err(err.bail(Error::internal_error(
                     "unable to change instance CPU or memory",
@@ -2380,6 +2394,7 @@ mod tests {
     use nexus_db_model::VmmCpuPlatform;
     use nexus_db_model::VmmFailureReason;
     use nexus_db_model::VmmState;
+    use nexus_db_model::VmmVirtualPlatform;
     use nexus_types::external_api::instance as instance_types;
     use nexus_types::external_api::project;
     use nexus_types::identity::Asset;
@@ -2444,6 +2459,8 @@ mod tests {
                         disks: Vec::new(),
                         boot_disk: None,
                         cpu_platform: None,
+                        virtual_platform:
+                            instance_types::InstanceVirtualPlatform::GenericLatest,
                         ssh_public_keys: None,
                         start: false,
                         auto_restart_policy: Default::default(),
@@ -2492,6 +2509,7 @@ mod tests {
                     propolis_ip: "10.1.9.42".parse().unwrap(),
                     propolis_port: 420.into(),
                     cpu_platform: VmmCpuPlatform::SledDefault,
+                    virtual_platform: VmmVirtualPlatform::InitialV1,
                     time_state_updated: Utc::now(),
                     generation: Generation::new(),
                     state,
@@ -3434,6 +3452,7 @@ mod tests {
                     propolis_ip: "10.1.9.32".parse().unwrap(),
                     propolis_port: 420.into(),
                     cpu_platform: VmmCpuPlatform::SledDefault,
+                    virtual_platform: VmmVirtualPlatform::InitialV1,
                     time_state_updated: Utc::now(),
                     generation: Generation::new(),
                     state: VmmState::Running,
@@ -3499,6 +3518,7 @@ mod tests {
                     propolis_ip: "10.1.9.42".parse().unwrap(),
                     propolis_port: 666.into(),
                     cpu_platform: VmmCpuPlatform::SledDefault,
+                    virtual_platform: VmmVirtualPlatform::InitialV1,
                     time_state_updated: Utc::now(),
                     generation: Generation::new(),
                     state: VmmState::Running,
@@ -3599,6 +3619,7 @@ mod tests {
                     propolis_ip: "10.1.9.32".parse().unwrap(),
                     propolis_port: 420.into(),
                     cpu_platform: VmmCpuPlatform::SledDefault,
+                    virtual_platform: VmmVirtualPlatform::InitialV1,
                     time_state_updated: Utc::now(),
                     generation: Generation::new(),
                     state: VmmState::Stopped,
@@ -3644,6 +3665,7 @@ mod tests {
                     propolis_ip: "10.1.9.42".parse().unwrap(),
                     propolis_port: 420.into(),
                     cpu_platform: VmmCpuPlatform::SledDefault,
+                    virtual_platform: VmmVirtualPlatform::InitialV1,
                     time_state_updated: Utc::now(),
                     generation: Generation::new(),
                     state: VmmState::Running,
@@ -3745,6 +3767,7 @@ mod tests {
                     propolis_ip: "10.1.9.42".parse().unwrap(),
                     propolis_port: 420.into(),
                     cpu_platform: VmmCpuPlatform::SledDefault,
+                    virtual_platform: VmmVirtualPlatform::InitialV1,
                     time_state_updated: Utc::now(),
                     generation: Generation::new(),
                     state: VmmState::Running,

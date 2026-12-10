@@ -1971,6 +1971,7 @@ mod tests {
     use nexus_types::external_api::instance::InstanceCpuCount;
     use nexus_types::external_api::instance::InstanceCreate;
     use nexus_types::external_api::instance::InstanceNetworkInterfaceAttachment;
+    use nexus_types::external_api::instance::InstanceVirtualPlatform;
     use nexus_types::external_api::instance::Ipv4Assignment;
     use nexus_types::external_api::instance::PrivateIpStackCreate;
     use nexus_types::external_api::instance::PrivateIpv4StackCreate;
@@ -2019,6 +2020,7 @@ mod tests {
             disks: vec![],
             boot_disk: None,
             cpu_platform: None,
+            virtual_platform: InstanceVirtualPlatform::GenericLatest,
             start: true,
             auto_restart_policy: Default::default(),
             anti_affinity_groups: Vec::new(),

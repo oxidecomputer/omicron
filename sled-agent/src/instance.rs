@@ -3183,7 +3183,6 @@ mod tests {
     use propolis_client::types::{
         InstanceMigrateStatusResponse, InstanceStateMonitorResponse,
     };
-    use sled_agent_client::CpuTopology;
     use sled_agent_config_reconciler::CurrentlyManagedZpoolsReceiver;
     use sled_agent_config_reconciler::UpdateDispositionReceiver;
     use sled_agent_types::attached_subnet::AttachedSubnetKind;
@@ -3387,7 +3386,9 @@ mod tests {
     fn fake_instance_initial_state(
         propolis_addr: SocketAddr,
     ) -> InstanceInitialState {
-        use propolis_client::instance_spec::{Board, InstanceSpec};
+        use propolis_client::instance_spec::{
+            Board, CpuTopology, InstanceSpec,
+        };
         let spec = VmmSpec(InstanceSpec {
             board: Board {
                 cpus: 1,
