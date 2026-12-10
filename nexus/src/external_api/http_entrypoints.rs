@@ -286,11 +286,7 @@ impl NexusExternalApi for NexusExternalApiImpl {
             let new_settings = new_settings.into_inner();
             let silo_lookup = nexus.current_silo_lookup(&opctx)?;
             let settings = nexus
-                .silo_update_auth_settings(
-                    &opctx,
-                    &silo_lookup,
-                    new_settings.into(),
-                )
+                .silo_update_auth_settings(&opctx, &silo_lookup, &new_settings)
                 .await?;
             Ok(HttpResponseOk(settings.into()))
         })
@@ -305,21 +301,15 @@ impl NexusExternalApi for NexusExternalApiImpl {
         audit_and_time(&rqctx, |opctx, nexus| async move {
             let new_settings = new_settings.into_inner();
             let silo_lookup = nexus.current_silo_lookup(&opctx)?;
-
-            // Clients at this version don't know about `agreement_text`, so we
-            // construct a DB update explicitly, to leave the field unchanged.
-            let update = nexus_db_model::SiloAuthSettingsUpdate {
-                device_token_max_ttl_seconds: Some(
-                    new_settings
-                        .device_token_max_ttl_seconds
-                        .map(|ttl| ttl.get().into()),
-                ),
-                agreement_text: None,
-                time_modified: chrono::Utc::now(),
-            };
-
+            // Clients at this version only know about one field. To avoid
+            // making them obliterate newer settings they don't know about with
+            // a PUT, we just update that field directly.
             let settings = nexus
-                .silo_update_auth_settings(&opctx, &silo_lookup, update)
+                .silo_update_device_token_max_ttl(
+                    &opctx,
+                    &silo_lookup,
+                    new_settings.device_token_max_ttl_seconds.0,
+                )
                 .await?;
             Ok(HttpResponseOk(silo::SiloAuthSettings::from(settings).into()))
         })
