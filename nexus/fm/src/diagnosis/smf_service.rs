@@ -182,6 +182,14 @@ pub(super) fn analyze(builder: &mut SitrepBuilder<'_>) -> anyhow::Result<()> {
                     case.id,
                     inv.time_done,
                     format!("cannot interpret case: {reason}"),
+                    // We don't know which service this case concerns. If
+                    // its service is still in maintenance, there is no case
+                    // for it in `cases`, so the loop that opens new cases
+                    // below will open one, with a new problem.
+                    "The system can no longer determine which service this \
+                     problem describes. If the service is still in \
+                     maintenance, a new active problem will be created for \
+                     it.",
                 );
                 continue;
             }
@@ -192,7 +200,13 @@ pub(super) fn analyze(builder: &mut SitrepBuilder<'_>) -> anyhow::Result<()> {
                 "duplicate of case {} for {}",
                 kept.case_id, kept.service,
             );
-            close_case(builder, case.id, inv.time_done, reason);
+            close_case(
+                builder,
+                case.id,
+                inv.time_done,
+                reason,
+                "Another active problem describes the same service.",
+            );
         }
     }
 
@@ -206,7 +220,13 @@ pub(super) fn analyze(builder: &mut SitrepBuilder<'_>) -> anyhow::Result<()> {
             // left maintenance, so use the time this collection finished.
             let reason =
                 format!("sled {} no longer in service", service.sled_id);
-            close_case(builder, parsed.case_id, inv.time_done, reason);
+            close_case(
+                builder,
+                parsed.case_id,
+                inv.time_done,
+                reason,
+                "The sled is no longer in service.",
+            );
             continue;
         }
         match observations.get(&service.sled_id) {
@@ -223,7 +243,13 @@ pub(super) fn analyze(builder: &mut SitrepBuilder<'_>) -> anyhow::Result<()> {
             {
                 let reason =
                     format!("{service} no longer reported in maintenance");
-                close_case(builder, parsed.case_id, *time_of_status, reason);
+                close_case(
+                    builder,
+                    parsed.case_id,
+                    *time_of_status,
+                    reason,
+                    "The service is no longer in maintenance.",
+                );
             }
             // The service is still in maintenance, or we can't tell whether
             // it has recovered, so the case stays open and should have an
@@ -346,11 +372,17 @@ fn request_problem(
 
 /// Closes the open case with ID `case_id`, and resolves any active problems
 /// linked to it at `time_resolved`.
+///
+/// `reason` is the internal comment recorded on the case and in the problems'
+/// debug logs. `resolution` is a paragraph for operators explaining why the
+/// problem is resolved, which is appended to each resolved problem's
+/// description.
 fn close_case(
     builder: &mut SitrepBuilder<'_>,
     case_id: CaseUuid,
     time_resolved: chrono::DateTime<chrono::Utc>,
     reason: String,
+    resolution: &str,
 ) {
     let mut case = builder
         .cases
@@ -366,7 +398,12 @@ fn close_case(
             continue;
         };
         if !problem.is_resolved() {
-            problem.resolve(time_resolved, &reason);
+            let description =
+                format!("{}\n\n{resolution}", problem.description());
+            problem
+                .set_description(description, &reason)
+                .set_action_required("None.", &reason)
+                .resolve(time_resolved, &reason);
         }
     }
     case.close(reason);
@@ -384,7 +421,7 @@ mod tests {
     use iddqd::IdOrdMap;
     use illumos_utils::zone::PROPOLIS_ZONE_PREFIX;
     use nexus_types::fm::Sitrep;
-    use nexus_types::fm::problem::SitrepProblem;
+    use nexus_types::fm::problem::{SitrepProblem, SitrepRevision};
     use nexus_types::inventory;
     use omicron_test_utils::dev;
     use omicron_uuid_kinds::{
@@ -592,6 +629,25 @@ mod tests {
             .by_id()
             .get(&links[0].problem_id)
             .expect("linked problem is in sitrep")
+    }
+
+    /// Asserts that `problem` was resolved by one new revision on top of
+    /// `before`, which appends `resolution` to the description as a new
+    /// paragraph and sets the required action to "None.".
+    #[track_caller]
+    fn assert_resolution_revision(
+        before: &SitrepRevision,
+        problem: &SitrepProblem,
+        resolution: &str,
+    ) {
+        let after = problem.current_revision();
+        assert_eq!(after.number, before.number.next());
+        assert_eq!(
+            after.description,
+            format!("{}\n\n{resolution}", before.description),
+        );
+        assert_eq!(after.action_required, "None.");
+        assert_eq!(after.summary, before.summary);
     }
 
     /// Runs the engine over `collection` with no parent sitrep, and returns
@@ -908,8 +964,8 @@ mod tests {
             rev.summary,
         );
         assert!(
-            rev.description.contains(ZONE),
-            "description should identify the zone: {}",
+            rev.description.contains(ZONE) && rev.description.contains(&serial),
+            "description should identify the zone and sled serial: {}",
             rev.description,
         );
         assert_eq!(rev.action_required, "Contact Oxide support.");
@@ -941,6 +997,7 @@ mod tests {
         set_maintenance(&mut collection, sleds[0]);
         let (first, case_id) = first_sitrep(&logctx.log, &collection, &sleds);
         let problem_id = linked_problem(&first, case_id).id;
+        let before = linked_problem(&first, case_id).current_revision().clone();
 
         set_services(&mut collection, sleds[0], &[], &[]);
         let status = &collection
@@ -964,6 +1021,11 @@ mod tests {
             Some(time_of_status),
             "the problem is resolved as of the sled's service status"
         );
+        assert_resolution_revision(
+            &before,
+            problem,
+            "The service is no longer in maintenance.",
+        );
         logctx.cleanup_successful();
     }
 
@@ -973,6 +1035,7 @@ mod tests {
         set_maintenance(&mut collection, sleds[0]);
         let (first, case_id) = first_sitrep(&logctx.log, &collection, &sleds);
         let problem_id = linked_problem(&first, case_id).id;
+        let before = linked_problem(&first, case_id).current_revision().clone();
 
         let time_done = collection.time_done;
         let input =
@@ -986,6 +1049,11 @@ mod tests {
             problem.current_revision().time_resolved,
             Some(time_done),
             "the problem is resolved as of the inventory collection"
+        );
+        assert_resolution_revision(
+            &before,
+            problem,
+            "The sled is no longer in service.",
         );
         logctx.cleanup_successful();
     }
@@ -1035,6 +1103,7 @@ mod tests {
         let mut duplicate_problem =
             SitrepProblem::clone(linked_problem(&parent, original_id));
         duplicate_problem.id = ProblemUuid::new_v4();
+        let before = duplicate_problem.current_revision().clone();
         let mut duplicate = make_case(
             parent.id(),
             [make_fact(parent.id(), collection.id, sleds[0], FMRI)],
@@ -1064,9 +1133,15 @@ mod tests {
         assert!(is_open(&second, kept));
         assert!(!is_open(&second, closed));
         assert!(!linked_problem(&second, kept).is_resolved());
+        let closed_problem = linked_problem(&second, closed);
         assert_eq!(
-            linked_problem(&second, closed).current_revision().time_resolved,
+            closed_problem.current_revision().time_resolved,
             Some(time_done),
+        );
+        assert_resolution_revision(
+            &before,
+            closed_problem,
+            "Another active problem describes the same service.",
         );
         logctx.cleanup_successful();
     }
