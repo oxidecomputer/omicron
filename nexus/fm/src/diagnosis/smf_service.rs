@@ -314,19 +314,17 @@ fn request_problem(
     comment: impl ToString,
 ) -> ProblemUuid {
     let ServiceKey { sled_id, zone_name, fmri } = service;
-    // Operators know sleds by their serial numbers, so use the serial if
-    // inventory has one. If the sled is missing from inventory, or reported no
-    // baseboard, fall back to the sled's ID, which the operator can look up in
-    // the API.
     let baseboard =
         inv.sled_agents.get(sled_id).and_then(|sa| sa.baseboard_id.as_ref());
     let sled = match baseboard {
-        Some(baseboard) => baseboard.serial_number.clone(),
+        Some(baseboard) => {
+            format!("{sled_id} (serial number {})", baseboard.serial_number)
+        }
         None => sled_id.to_string(),
     };
     let request = ActiveProblemRequest {
         code: ProblemCode::SmfSvcsInMaintenance,
-        summary: format!("Service {fmri} on sled {sled} is in maintenance"),
+        summary: format!("Service {fmri} on sled {sled_id} is in maintenance"),
         description: format!(
             "The control plane service {fmri} in zone {zone_name} on sled \
              {sled} has failed and will not be automatically restarted. \
@@ -903,9 +901,10 @@ mod tests {
         assert!(!problem.is_resolved());
         let rev = problem.current_revision();
         assert_eq!(rev.code, ProblemCode::SmfSvcsInMaintenance);
+        let sled_id = sleds[0].to_string();
         assert!(
-            rev.summary.contains(FMRI) && rev.summary.contains(&serial),
-            "summary should identify the service and sled: {}",
+            rev.summary.contains(FMRI) && rev.summary.contains(&sled_id),
+            "summary should identify the service and sled ID: {}",
             rev.summary,
         );
         assert!(
