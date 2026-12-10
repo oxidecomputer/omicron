@@ -1811,9 +1811,29 @@ pub mod fm_rendezvous {
         /// activation (the `SitrepGuardedInsert` short-circuited on the
         /// `rendezvous_alert_created` marker).
         pub alerts_already_existed: usize,
-        /// The number of alerts not created yet because they are linked to
-        /// problems that haven't been published.
-        pub waiting_for_missing_problems: usize,
+        /// The number of requested alerts not created because one or more
+        /// active problems they are linked to have not yet been published.
+        ///
+        /// This implies that the problem record was created successfully, but
+        /// its first revision could not be created for some reason, and it is
+        /// therefore not yet externally visible. Subsequent activations will
+        /// try to publish the problem again, and if that succeeds, the alerts
+        /// will be retried as well.
+        pub waiting_for_unpublished_problems: usize,
+
+        /// The number of requested alerts not created because this activation
+        /// *could not determine* whether one or more active problems they are
+        /// linked to have been published.
+        ///
+        /// This happens when the problem rendezvous operation either failed to
+        /// create or fetch the problem, or stopped early because its sitrep was
+        /// stale and did not ensure that the problem has been published. See
+        /// the problem rendezvous operation's errors for more details.
+        ///
+        /// Note that these problems may well have been published by an earlier
+        /// activation, and the alerts may also have already been created. This
+        /// activation, however, did not do anything with them.
+        pub waiting_for_unknown_problems: usize,
     }
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1839,15 +1859,6 @@ pub mod fm_rendezvous {
         pub record: ProblemRecord,
         /// The latest revision of the problem in the sitrep.
         pub latest_revision: ProblemRevNum,
-        /// The problem's current revision when this activation finished with
-        /// it, or `None` if the problem has been deleted or its state is
-        /// unknown because of an error.
-        ///
-        /// Rendezvous publishes a problem's revisions one at a time, so if
-        /// this is less than `latest_revision`, rendezvous published some, but
-        /// not all, of the problem's revisions, and the reason is in the
-        /// activation's errors.
-        pub current_revision: Option<ProblemRevNum>,
         /// The number of revisions this activation created.
         pub revisions_created: usize,
         /// The number of revisions this activation made current.
@@ -1861,10 +1872,6 @@ pub mod fm_rendezvous {
         /// Rendezvous doesn't create these links, and reports each of them in
         /// the activation's errors.
         pub records_for_missing_revisions: usize,
-        /// `true` if the problem has a current revision, or had one before it
-        /// was deleted. We don't create alerts linked to a problem until it's
-        /// published.
-        pub published: bool,
     }
 
     impl ProblemStatus {
@@ -1873,13 +1880,11 @@ pub mod fm_rendezvous {
                 problem_id,
                 record: ProblemRecord::Unknown,
                 latest_revision: ProblemRevNum::ZERO,
-                current_revision: None,
                 revisions_created: 0,
                 revisions_made_current: 0,
                 alert_links_created: 0,
                 support_bundle_links_created: 0,
                 records_for_missing_revisions: 0,
-                published: false,
             }
         }
     }
@@ -1893,18 +1898,66 @@ pub mod fm_rendezvous {
         id_upcast!();
     }
 
+    /// The state of the externally visible problem record as understood
+    /// by this activation.
+    ///
+    /// The `current_revision` field in the `Created` and `AlreadyCreated`
+    /// variants contains the most recent revision number made current when this
+    /// activation finished work related to the problem. This may be less than
+    /// the problem's highest requested revision number in the sitrep, if some
+    /// revisions were not created and made current successfully.
     #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
     pub enum ProblemRecord {
         /// This activation created the problem record.
-        Created,
-        /// An earlier activation created the problem record.
-        AlreadyCreated,
+        Created { current_revision: ProblemRevNum },
+        /// An earlier activation (or another Nexus) created the problem
+        /// record, and this activation fetched it.
+        AlreadyCreated { current_revision: ProblemRevNum },
         /// The problem has been deleted, so we stopped creating records for
         /// it.
         Deleted,
-        /// The state of the problem record is unknown, because an error
-        /// occurred while attempting to create or look it up.
+        /// This activation doesn't know the problem record's current
+        /// revision, because an error occurred while creating or fetching
+        /// the record. See the errors for this activation for more details.
         Unknown,
+    }
+
+    impl ProblemRecord {
+        /// Returns the problem's current revision, if it is known.
+        pub fn current_revision(&self) -> Option<ProblemRevNum> {
+            match *self {
+                Self::Created { current_revision }
+                | Self::AlreadyCreated { current_revision } => {
+                    Some(current_revision)
+                }
+                Self::Deleted | Self::Unknown => None,
+            }
+        }
+
+        /// Returns `true` if this activation was able to ensure that that the
+        /// problem has been *published*.
+        ///
+        /// A problem is considered published if it has been visible in the
+        /// external API at some point. This is the case if either the problem
+        /// record exists and has a non-zero current revision which also exists,
+        /// or if the problem record was previously published and has since been
+        /// deleted. If a problem has been published, any other external API
+        /// objects which depend on it may be created.
+        ///
+        /// If this returns `false`, either the problem record has been created
+        /// but has not been published yet (its current revision is zero), or,
+        /// if the record is [`ProblemRecord::Unknown`], this activation was
+        /// unable to ensure the record exists.
+        pub fn has_been_published(&self) -> bool {
+            match *self {
+                Self::Deleted => true,
+                Self::Created { current_revision }
+                | Self::AlreadyCreated { current_revision } => {
+                    current_revision > ProblemRevNum::ZERO
+                }
+                Self::Unknown => false,
+            }
+        }
     }
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
