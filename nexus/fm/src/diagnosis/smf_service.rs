@@ -10,12 +10,15 @@
 //! Propolis zones.
 
 use crate::SitrepBuilder;
+use crate::builder::{ActiveProblemRequest, ProblemSetBuilder};
 use iddqd::{BiHashItem, BiHashMap, bi_upcast};
 use nexus_types::fm;
 use nexus_types::fm::DiagnosisEngineKind;
+use nexus_types::fm::problem::ProblemCode;
 use nexus_types::fm::{SmfServiceFact, SmfServiceFactPayload};
+use nexus_types::inventory;
 use nexus_types::inventory::is_propolis_zone;
-use omicron_uuid_kinds::{CaseUuid, SledUuid};
+use omicron_uuid_kinds::{CaseUuid, ProblemUuid, SledUuid};
 use sled_agent_types::inventory::SvcEnabledNotOnlineState;
 use sled_agent_types::inventory::SvcsEnabledNotOnlineResult;
 use std::collections::BTreeMap;
@@ -174,24 +177,22 @@ pub(super) fn analyze(builder: &mut SitrepBuilder<'_>) -> anyhow::Result<()> {
                     .kv("case_id", case.id)
                     .kv("reason", reason.to_string())
                     .finish();
-                builder
-                    .cases
-                    .case_mut(&case.id)
-                    .expect("case_id came from builder's open cases")
-                    .close(format!("cannot interpret case: {reason}"));
+                close_case(
+                    builder,
+                    case.id,
+                    inv.time_done,
+                    format!("cannot interpret case: {reason}"),
+                );
                 continue;
             }
         };
         if let Err(dup) = cases.insert_unique(parsed) {
             let kept = dup.duplicates()[0];
-            builder
-                .cases
-                .case_mut(&case.id)
-                .expect("case_id came from builder's open cases")
-                .close(format!(
-                    "duplicate of case {} for {}",
-                    kept.case_id, kept.service,
-                ));
+            let reason = format!(
+                "duplicate of case {} for {}",
+                kept.case_id, kept.service,
+            );
+            close_case(builder, case.id, inv.time_done, reason);
         }
     }
 
@@ -200,31 +201,58 @@ pub(super) fn analyze(builder: &mut SitrepBuilder<'_>) -> anyhow::Result<()> {
     // unknown, is not evidence of recovery.
     for parsed in cases.iter() {
         let service = &parsed.service;
-        let reason = if !in_service_sleds.contains(&service.sled_id) {
-            format!("sled {} no longer in service", service.sled_id)
-        } else {
-            match observations.get(&service.sled_id) {
-                // Unparseable lines could hide this service, so absence from
-                // a partial listing is not evidence of recovery.
-                Some(SledObservation::Observed {
-                    in_maintenance,
-                    parse_errors: 0,
-                    ..
-                }) if !in_maintenance.contains(&(
-                    service.zone_name.as_str(),
-                    service.fmri.as_str(),
-                )) =>
-                {
-                    format!("{service} no longer reported in maintenance")
-                }
-                _ => continue,
+        if !in_service_sleds.contains(&service.sled_id) {
+            // Inventory has no observation of the service that says when it
+            // left maintenance, so use the time this collection finished.
+            let reason =
+                format!("sled {} no longer in service", service.sled_id);
+            close_case(builder, parsed.case_id, inv.time_done, reason);
+            continue;
+        }
+        match observations.get(&service.sled_id) {
+            // Unparseable lines could hide this service, so absence from
+            // a partial listing is not evidence of recovery.
+            Some(SledObservation::Observed {
+                in_maintenance,
+                parse_errors: 0,
+                time_of_status,
+            }) if !in_maintenance.contains(&(
+                service.zone_name.as_str(),
+                service.fmri.as_str(),
+            )) =>
+            {
+                let reason =
+                    format!("{service} no longer reported in maintenance");
+                close_case(builder, parsed.case_id, *time_of_status, reason);
             }
-        };
-        builder
-            .cases
-            .case_mut(&parsed.case_id)
-            .expect("case_id came from builder's open cases")
-            .close(reason);
+            // The service is still in maintenance, or we can't tell whether
+            // it has recovered, so the case stays open and should have an
+            // active problem. Cases opened by older versions of this engine
+            // have no linked problem, so request one if it's missing.
+            _ => {
+                let mut case = builder
+                    .cases
+                    .case_mut(&parsed.case_id)
+                    .expect("case_id came from builder's open cases");
+                let has_active_problem = case.problems.iter().any(|link| {
+                    builder
+                        .active_problems
+                        .contains_active_problem(&link.problem_id)
+                });
+                if !has_active_problem {
+                    let comment = format!(
+                        "open case for {service} had no active problem"
+                    );
+                    let problem_id = request_problem(
+                        &mut builder.active_problems,
+                        inv,
+                        service,
+                        &comment,
+                    );
+                    case.link_active_problem(problem_id, comment);
+                }
+            }
+        }
     }
 
     // Open a case for each service in maintenance on an in-service sled that
@@ -263,10 +291,87 @@ pub(super) fn analyze(builder: &mut SitrepBuilder<'_>) -> anyhow::Result<()> {
                 }),
                 format!("{service} in maintenance"),
             );
+            let comment = format!("{service} is in maintenance");
+            let problem_id = request_problem(
+                &mut builder.active_problems,
+                inv,
+                &service,
+                &comment,
+            );
+            case.link_active_problem(problem_id, comment);
         }
     }
 
     Ok(())
+}
+
+/// Requests a new active problem for `service` being in maintenance, and return
+/// returns the problem's ID.
+fn request_problem(
+    problems: &mut ProblemSetBuilder<'_>,
+    inv: &inventory::Collection,
+    service: &ServiceKey,
+    comment: impl ToString,
+) -> ProblemUuid {
+    let ServiceKey { sled_id, zone_name, fmri } = service;
+    // Operators know sleds by their serial numbers, so use the serial if
+    // inventory has one. If the sled is missing from inventory, or reported no
+    // baseboard, fall back to the sled's ID, which the operator can look up in
+    // the API.
+    let baseboard =
+        inv.sled_agents.get(sled_id).and_then(|sa| sa.baseboard_id.as_ref());
+    let sled = match baseboard {
+        Some(baseboard) => baseboard.serial_number.clone(),
+        None => sled_id.to_string(),
+    };
+    let request = ActiveProblemRequest {
+        code: ProblemCode::SmfSvcsInMaintenance,
+        summary: format!("Service {fmri} on sled {sled} is in maintenance"),
+        description: format!(
+            "The control plane service {fmri} in zone {zone_name} on sled \
+             {sled} has failed and will not be automatically restarted. \
+             Depending on the service, running instances, distributed disks, \
+             networking, or control plane functionality may be degraded or \
+             unavailable. If the service is redundant, there may be no \
+             user- or operator-visible impact."
+        ),
+        action_required: "Contact Oxide support.".to_string(),
+    };
+    problems
+        .request_active_problem(
+            DiagnosisEngineKind::SmfService,
+            request,
+            comment,
+        )
+        .id()
+}
+
+/// Closes the open case with ID `case_id`, and resolves any active problems
+/// linked to it at `time_resolved`.
+fn close_case(
+    builder: &mut SitrepBuilder<'_>,
+    case_id: CaseUuid,
+    time_resolved: chrono::DateTime<chrono::Utc>,
+    reason: String,
+) {
+    let mut case = builder
+        .cases
+        .case_mut(&case_id)
+        .expect("case_id came from builder's open cases");
+    for link in case.problems.iter() {
+        // `revise` returns `None` if the problem was already resolved in the
+        // parent sitrep, or is no longer carried forward at all.
+        let Some(mut problem) = builder
+            .active_problems
+            .revise(DiagnosisEngineKind::SmfService, &link.problem_id)
+        else {
+            continue;
+        };
+        if !problem.is_resolved() {
+            problem.resolve(time_resolved, &reason);
+        }
+    }
+    case.close(reason);
 }
 
 #[cfg(test)]
@@ -275,11 +380,13 @@ mod tests {
     use crate::analysis_input::Input;
     use crate::test_util::{
         FmTest, make_parent_sitrep, make_zpool_degraded_fact, run_analyze,
+        run_analyze_with_seed,
     };
     use chrono::Utc;
     use iddqd::IdOrdMap;
     use illumos_utils::zone::PROPOLIS_ZONE_PREFIX;
     use nexus_types::fm::Sitrep;
+    use nexus_types::fm::problem::SitrepProblem;
     use nexus_types::inventory;
     use omicron_test_utils::dev;
     use omicron_uuid_kinds::{
@@ -461,6 +568,47 @@ mod tests {
 
     fn is_open(sitrep: &Sitrep, case_id: CaseUuid) -> bool {
         sitrep.cases.get(&case_id).expect("case is in sitrep").is_open()
+    }
+
+    fn smf_problems(sitrep: &Sitrep) -> Vec<&Arc<SitrepProblem>> {
+        sitrep
+            .problems
+            .by_code()
+            .get(&ProblemCode::SmfSvcsInMaintenance)
+            .map(|problems| problems.iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// Returns the problem linked to the case with ID `case_id`, panicking
+    /// unless the case is linked to exactly one problem in `sitrep`.
+    #[track_caller]
+    fn linked_problem(
+        sitrep: &Sitrep,
+        case_id: CaseUuid,
+    ) -> &Arc<SitrepProblem> {
+        let case = sitrep.cases.get(&case_id).expect("case is in sitrep");
+        let links: Vec<_> = case.problems.iter().collect();
+        assert_eq!(links.len(), 1, "case {case_id} should link one problem");
+        sitrep
+            .problems
+            .by_id()
+            .get(&links[0].problem_id)
+            .expect("linked problem is in sitrep")
+    }
+
+    /// Runs the engine over `collection` with no parent sitrep, and returns
+    /// the resulting sitrep and the ID of its one open SMF service case.
+    fn first_sitrep(
+        log: &slog::Logger,
+        collection: &inventory::Collection,
+        sleds: &[SledUuid],
+    ) -> (Sitrep, CaseUuid) {
+        let input = build_input(collection.clone(), None, sleds.to_vec());
+        let (sitrep, _) = run_analyze_with_seed(log, &input, "first");
+        let cases = open_smf_cases(&sitrep);
+        assert_eq!(cases.len(), 1);
+        let case_id = cases[0].id;
+        (sitrep, case_id)
     }
 
     #[test]
@@ -729,6 +877,198 @@ mod tests {
         assert!(!is_open(&sitrep, ids[2]));
         assert!(!is_open(&sitrep, ids[3]));
         assert!(!is_open(&sitrep, ids[4]));
+        // Only the surviving case gets a problem.
+        assert_eq!(smf_problems(&sitrep).len(), 1);
+        assert!(!linked_problem(&sitrep, ids[0].min(ids[1])).is_resolved());
+        logctx.cleanup_successful();
+    }
+
+    #[test]
+    fn requests_problem_for_new_case() {
+        let (logctx, mut collection, sleds) = setup("smf_requests_problem");
+        set_maintenance(&mut collection, sleds[0]);
+        let serial = collection
+            .sled_agents
+            .get(&sleds[0])
+            .expect("sled is in collection")
+            .baseboard_id
+            .as_ref()
+            .expect("example system sleds have baseboards")
+            .serial_number
+            .clone();
+
+        let (sitrep, case_id) = first_sitrep(&logctx.log, &collection, &sleds);
+        assert_eq!(smf_problems(&sitrep).len(), 1);
+        let problem = linked_problem(&sitrep, case_id);
+        assert!(!problem.is_resolved());
+        let rev = problem.current_revision();
+        assert_eq!(rev.code, ProblemCode::SmfSvcsInMaintenance);
+        assert!(
+            rev.summary.contains(FMRI) && rev.summary.contains(&serial),
+            "summary should identify the service and sled: {}",
+            rev.summary,
+        );
+        assert!(
+            rev.description.contains(ZONE),
+            "description should identify the zone: {}",
+            rev.description,
+        );
+        assert_eq!(rev.action_required, "Contact Oxide support.");
+        logctx.cleanup_successful();
+    }
+
+    #[test]
+    fn keeps_problem_while_still_in_maintenance() {
+        let (logctx, mut collection, sleds) = setup("smf_keeps_problem");
+        set_maintenance(&mut collection, sleds[0]);
+        let (first, case_id) = first_sitrep(&logctx.log, &collection, &sleds);
+        let problem = linked_problem(&first, case_id).clone();
+
+        let input = build_input(collection, Some(first), sleds.clone());
+        let (second, _) = run_analyze_with_seed(&logctx.log, &input, "second");
+        assert!(is_open(&second, case_id));
+        assert_eq!(
+            linked_problem(&second, case_id),
+            &problem,
+            "the problem is carried forward unchanged"
+        );
+        assert_eq!(smf_problems(&second).len(), 1);
+        logctx.cleanup_successful();
+    }
+
+    #[test]
+    fn resolves_problem_when_service_recovers() {
+        let (logctx, mut collection, sleds) = setup("smf_resolves_recovered");
+        set_maintenance(&mut collection, sleds[0]);
+        let (first, case_id) = first_sitrep(&logctx.log, &collection, &sleds);
+        let problem_id = linked_problem(&first, case_id).id;
+
+        set_services(&mut collection, sleds[0], &[], &[]);
+        let status = &collection
+            .sled_agents
+            .get(&sleds[0])
+            .expect("sled is in collection")
+            .smf_services_enabled_not_online;
+        let SvcsEnabledNotOnlineResult::SvcsEnabledNotOnline(svcs) = status
+        else {
+            panic!("set_services sets an `SvcsEnabledNotOnline` result");
+        };
+        let time_of_status = svcs.time_of_status;
+        let input = build_input(collection, Some(first), sleds.clone());
+        let (second, _) = run_analyze_with_seed(&logctx.log, &input, "second");
+
+        assert!(!is_open(&second, case_id));
+        let problem = linked_problem(&second, case_id);
+        assert_eq!(problem.id, problem_id);
+        assert_eq!(
+            problem.current_revision().time_resolved,
+            Some(time_of_status),
+            "the problem is resolved as of the sled's service status"
+        );
+        logctx.cleanup_successful();
+    }
+
+    #[test]
+    fn resolves_problem_when_sled_leaves_service() {
+        let (logctx, mut collection, sleds) = setup("smf_resolves_expunged");
+        set_maintenance(&mut collection, sleds[0]);
+        let (first, case_id) = first_sitrep(&logctx.log, &collection, &sleds);
+        let problem_id = linked_problem(&first, case_id).id;
+
+        let time_done = collection.time_done;
+        let input =
+            build_input(collection, Some(first), sleds.iter().copied().skip(1));
+        let (second, _) = run_analyze_with_seed(&logctx.log, &input, "second");
+
+        assert!(!is_open(&second, case_id));
+        let problem = linked_problem(&second, case_id);
+        assert_eq!(problem.id, problem_id);
+        assert_eq!(
+            problem.current_revision().time_resolved,
+            Some(time_done),
+            "the problem is resolved as of the inventory collection"
+        );
+        logctx.cleanup_successful();
+    }
+
+    #[test]
+    fn requests_problem_for_existing_case_without_one() {
+        let (logctx, mut collection, sleds) = setup("smf_backfills_problem");
+        set_maintenance(&mut collection, sleds[0]);
+        let (parent, case_id) = parent_with_case(&collection, sleds[0]);
+        let input = build_input(collection, Some(parent), sleds.clone());
+
+        let (sitrep, _) = run_analyze(&logctx.log, &input);
+        assert!(is_open(&sitrep, case_id));
+        assert!(!linked_problem(&sitrep, case_id).is_resolved());
+        assert_eq!(smf_problems(&sitrep).len(), 1);
+        logctx.cleanup_successful();
+    }
+
+    /// A case for a service whose current state is unknown stays open, so it
+    /// still needs an active problem.
+    #[test]
+    fn requests_problem_for_existing_case_when_status_unknown() {
+        let (logctx, mut collection, sleds) = setup("smf_backfills_unknown");
+        let (parent, case_id) = parent_with_case(&collection, sleds[0]);
+        set_result(
+            &mut collection,
+            sleds[0],
+            SvcsEnabledNotOnlineResult::DataUnavailable,
+        );
+        let input = build_input(collection, Some(parent), sleds.clone());
+
+        let (sitrep, _) = run_analyze(&logctx.log, &input);
+        assert!(is_open(&sitrep, case_id));
+        assert!(!linked_problem(&sitrep, case_id).is_resolved());
+        logctx.cleanup_successful();
+    }
+
+    #[test]
+    fn resolves_problem_of_closed_duplicate_case() {
+        let (logctx, mut collection, sleds) = setup("smf_resolves_duplicate");
+        set_maintenance(&mut collection, sleds[0]);
+        let (mut parent, original_id) =
+            first_sitrep(&logctx.log, &collection, &sleds);
+
+        // Add a second case for the same service to the parent, linked to its
+        // own problem.
+        let mut duplicate_problem =
+            SitrepProblem::clone(linked_problem(&parent, original_id));
+        duplicate_problem.id = ProblemUuid::new_v4();
+        let mut duplicate = make_case(
+            parent.id(),
+            [make_fact(parent.id(), collection.id, sleds[0], FMRI)],
+        );
+        duplicate
+            .problems
+            .insert_unique(fm::case::CaseProblem {
+                problem_id: duplicate_problem.id,
+                linked_sitrep_id: parent.id(),
+                comment: "a duplicate problem".to_string(),
+            })
+            .unwrap();
+        let duplicate_id = duplicate.id;
+        parent.problems.insert_unique(duplicate_problem).unwrap();
+        parent.cases.insert_unique(duplicate).unwrap();
+
+        let time_done = collection.time_done;
+        let input = build_input(collection, Some(parent), sleds.clone());
+        let (second, _) = run_analyze_with_seed(&logctx.log, &input, "second");
+
+        // Open cases are visited in case ID order, so the lower ID survives.
+        let (kept, closed) = if original_id < duplicate_id {
+            (original_id, duplicate_id)
+        } else {
+            (duplicate_id, original_id)
+        };
+        assert!(is_open(&second, kept));
+        assert!(!is_open(&second, closed));
+        assert!(!linked_problem(&second, kept).is_resolved());
+        assert_eq!(
+            linked_problem(&second, closed).current_revision().time_resolved,
+            Some(time_done),
+        );
         logctx.cleanup_successful();
     }
 }
