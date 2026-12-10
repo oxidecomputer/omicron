@@ -458,8 +458,10 @@ impl super::Nexus {
                 &DataPageParams::max_page(),
             )
             .await?;
-        let current_group_ids: HashSet<_> =
-            current_memberships.iter().map(|m| m.external_group_id).collect();
+        let current_group_ids: HashSet<_> = current_memberships
+            .iter()
+            .map(|m| m.external_group_id().into_untyped_uuid())
+            .collect();
 
         debug!(
             opctx.log,
@@ -1962,12 +1964,7 @@ impl super::Nexus {
                 // Get the group details for this membership
                 if let Ok(group) = self
                     .db_datastore
-                    .multicast_group_fetch(
-                        opctx,
-                        omicron_uuid_kinds::MulticastGroupUuid::from_untyped_uuid(
-                            member.external_group_id,
-                        ),
-                    )
+                    .multicast_group_fetch(opctx, member.external_group_id())
                     .await
                 {
                     // Source IPs are per-member, not per-group

@@ -2592,7 +2592,7 @@ impl NexusExternalApi for NexusExternalApiImpl {
             let members = apictx
                 .context
                 .nexus
-                .multicast_group_members_list(
+                .multicast_group_instance_members_list(
                     &opctx,
                     &group_lookup,
                     &pag_params,
@@ -2600,8 +2600,8 @@ impl NexusExternalApi for NexusExternalApiImpl {
                 .await?;
             let results = members
                 .into_iter()
-                .map(multicast::MulticastGroupMember::try_from)
-                .collect::<Result<Vec<_>, _>>()?;
+                .map(multicast::MulticastGroupMember::from)
+                .collect::<Vec<_>>();
             Ok(HttpResponseOk(ScanById::results_page(
                 &query,
                 results,
@@ -5464,8 +5464,8 @@ impl NexusExternalApi for NexusExternalApiImpl {
                 .await?;
             let results = members
                 .into_iter()
-                .map(multicast::MulticastGroupMember::try_from)
-                .collect::<Result<Vec<_>, _>>()?;
+                .map(multicast::MulticastGroupMember::from)
+                .collect::<Vec<_>>();
             Ok(HttpResponseOk(ScanById::results_page(
                 &query,
                 results,
@@ -5510,9 +5510,9 @@ impl NexusExternalApi for NexusExternalApiImpl {
                     body.ip_version,
                 )
                 .await?;
-            Ok(HttpResponseCreated(multicast::MulticastGroupMember::try_from(
+            Ok(HttpResponseCreated(multicast::MulticastGroupMember::from(
                 result,
-            )?))
+            )))
         })
         .await
     }
@@ -5593,7 +5593,7 @@ impl NexusExternalApi for NexusExternalApiImpl {
                     None, // Old API version doesn't support ip_version
                 )
                 .await?;
-            let member = multicast::MulticastGroupMember::try_from(result)?;
+            let member = multicast::MulticastGroupMember::from(result);
             Ok(HttpResponseCreated(member.into()))
         };
         apictx

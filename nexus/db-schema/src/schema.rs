@@ -3227,6 +3227,23 @@ table! {
 }
 
 table! {
+    instance_multicast_group_member (id) {
+        id -> Uuid,
+        time_created -> Timestamptz,
+        time_modified -> Timestamptz,
+        time_deleted -> Nullable<Timestamptz>,
+        external_group_id -> Uuid,
+        instance_id -> Uuid,
+        sled_id -> Nullable<Uuid>,
+        state -> crate::enums::MulticastGroupMemberStateEnum,
+        version_added -> Int8,
+        version_removed -> Nullable<Int8>,
+        multicast_ip -> Inet,
+        source_ips -> Array<Inet>,
+    }
+}
+
+table! {
     underlay_multicast_group (id) {
         id -> Uuid,
         time_created -> Timestamptz,

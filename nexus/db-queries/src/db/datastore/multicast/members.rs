@@ -31,8 +31,9 @@ use crate::context::OpContext;
 use crate::db::datastore::DataStore;
 use crate::db::datastore::multicast::ops;
 use crate::db::model::{
-    DbTypedUuid, MulticastGroupMember, MulticastGroupMemberParentKind,
-    MulticastGroupMemberState,
+    DbTypedUuid, InstanceMulticastGroupMember, MulticastGroupMember,
+    MulticastGroupMemberParentKind, MulticastGroupMemberState,
+    to_db_typed_uuid,
 };
 use crate::db::pagination::paginated;
 
@@ -94,16 +95,13 @@ impl DataStore {
         opctx: &OpContext,
         group_id: MulticastGroupUuid,
         pagparams: &DataPageParams<'_, Uuid>,
-    ) -> ListResultVec<MulticastGroupMember> {
-        use nexus_db_schema::schema::multicast_group_member::dsl;
+    ) -> ListResultVec<InstanceMulticastGroupMember> {
+        use nexus_db_schema::schema::instance_multicast_group_member::dsl;
 
-        paginated(dsl::multicast_group_member, dsl::id, pagparams)
+        paginated(dsl::instance_multicast_group_member, dsl::id, pagparams)
             .filter(dsl::time_deleted.is_null())
-            .filter(dsl::external_group_id.eq(group_id.into_untyped_uuid()))
-            .filter(
-                dsl::parent_kind.eq(MulticastGroupMemberParentKind::Instance),
-            )
-            .select(MulticastGroupMember::as_select())
+            .filter(dsl::external_group_id.eq(to_db_typed_uuid(group_id)))
+            .select(InstanceMulticastGroupMember::as_select())
             .get_results_async(&*self.pool_connection_authorized(opctx).await?)
             .await
             .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
@@ -131,7 +129,7 @@ impl DataStore {
         group_id: MulticastGroupUuid,
         instance_id: InstanceUuid,
         source_ips: Option<&[IpAddr]>,
-    ) -> CreateResult<MulticastGroupMember> {
+    ) -> CreateResult<InstanceMulticastGroupMember> {
         let conn = self.pool_connection_authorized(opctx).await?;
 
         // Convert IpAddr to IpNetwork for storage
@@ -143,8 +141,8 @@ impl DataStore {
         // record
         let attach_result =
             ops::member_attach::AttachMemberToGroupStatement::new(
-                group_id.into_untyped_uuid(),
-                instance_id.into_untyped_uuid(),
+                group_id,
+                instance_id,
                 Uuid::new_v4(),
                 source_networks,
             )
@@ -152,7 +150,7 @@ impl DataStore {
             .await
             .map_err(external::Error::from)?;
 
-        Ok(attach_result.member)
+        InstanceMulticastGroupMember::try_from(attach_result.member)
     }
 
     /// Delete a multicast group member by group ID.
@@ -364,16 +362,13 @@ impl DataStore {
         opctx: &OpContext,
         instance_id: InstanceUuid,
         pagparams: &DataPageParams<'_, Uuid>,
-    ) -> ListResultVec<MulticastGroupMember> {
-        use nexus_db_schema::schema::multicast_group_member::dsl;
+    ) -> ListResultVec<InstanceMulticastGroupMember> {
+        use nexus_db_schema::schema::instance_multicast_group_member::dsl;
 
-        paginated(dsl::multicast_group_member, dsl::id, pagparams)
+        paginated(dsl::instance_multicast_group_member, dsl::id, pagparams)
             .filter(dsl::time_deleted.is_null())
-            .filter(dsl::parent_id.eq(instance_id.into_untyped_uuid()))
-            .filter(
-                dsl::parent_kind.eq(MulticastGroupMemberParentKind::Instance),
-            )
-            .select(MulticastGroupMember::as_select())
+            .filter(dsl::instance_id.eq(to_db_typed_uuid(instance_id)))
+            .select(InstanceMulticastGroupMember::as_select())
             .get_results_async(&*self.pool_connection_authorized(opctx).await?)
             .await
             .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
@@ -1020,15 +1015,15 @@ mod tests {
             direction: dropshot::PaginationOrder::Ascending,
         };
         let group_id = MulticastGroupUuid::from_untyped_uuid(group_id);
-        let ids = |members: &[MulticastGroupMember]| {
-            members.iter().map(|member| member.id.as_u128()).collect::<Vec<_>>()
-        };
+        fn ids(ids: impl IntoIterator<Item = Uuid>) -> Vec<u128> {
+            ids.into_iter().map(|id| id.as_u128()).collect()
+        }
 
         let first_page = datastore
             .multicast_group_instance_members_list(&opctx, group_id, &pagparams)
             .await
             .unwrap();
-        assert_eq!(ids(&first_page), vec![2, 4]);
+        assert_eq!(ids(first_page.iter().map(|m| m.id)), vec![2, 4]);
 
         let second_page = datastore
             .multicast_group_instance_members_list(
@@ -1042,7 +1037,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(ids(&second_page), vec![5]);
+        assert_eq!(ids(second_page.iter().map(|m| m.id)), vec![5]);
 
         let instance_members = datastore
             .multicast_group_members_list_by_instance(
@@ -1052,16 +1047,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(ids(&instance_members), vec![2, 7]);
-
-        for member in
-            first_page.into_iter().chain(second_page).chain(instance_members)
-        {
-            nexus_types::external_api::multicast::MulticastGroupMember::try_from(
-                member,
-            )
-            .unwrap();
-        }
+        assert_eq!(ids(instance_members.iter().map(|m| m.id)), vec![2, 7]);
 
         let all_members = datastore
             .multicast_group_members_list(
@@ -1071,7 +1057,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(ids(&all_members), vec![1, 2, 3, 4, 5]);
+        assert_eq!(ids(all_members.iter().map(|m| m.id)), vec![1, 2, 3, 4, 5]);
 
         let other_group_id =
             MulticastGroupUuid::from_untyped_uuid(other_group_id);
@@ -1108,7 +1094,7 @@ mod tests {
             ops::member_reconcile::ReconcileAction::NotFound
         );
 
-        datastore
+        let set_state_err = datastore
             .multicast_group_member_set_state(
                 &opctx,
                 other_group_id,
@@ -1117,6 +1103,10 @@ mod tests {
             )
             .await
             .expect_err("set_state should not match the probe row");
+        assert!(
+            matches!(set_state_err, external::Error::ObjectNotFound { .. }),
+            "Received {set_state_err:?}"
+        );
 
         assert!(
             !datastore
@@ -1154,6 +1144,43 @@ mod tests {
                 .await
                 .unwrap()
         );
+        assert!(
+            !datastore
+                .multicast_group_member_to_left_if_current(
+                    &opctx,
+                    other_group_id,
+                    instance_id,
+                    MulticastGroupMemberState::Joining,
+                )
+                .await
+                .unwrap()
+        );
+        datastore
+            .multicast_group_member_update_sled_id(
+                &opctx,
+                instance_id,
+                Some(sled_id),
+            )
+            .await
+            .unwrap();
+        datastore
+            .multicast_group_member_set_instance_sled(
+                &opctx,
+                instance_id,
+                sled_id,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !datastore
+                .multicast_group_member_detach_by_group_and_instance(
+                    &opctx,
+                    other_group_id,
+                    instance_id,
+                )
+                .await
+                .unwrap()
+        );
         assert_eq!(
             datastore
                 .multicast_group_member_get_by_id(&opctx, probe_id, false)
@@ -1185,6 +1212,93 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(probe_after_cleanup, Some(probe));
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    #[tokio::test]
+    async fn test_multicast_attach_omits_probe_with_instance_id() {
+        use nexus_db_schema::schema::multicast_group_member::dsl;
+
+        let logctx = dev::test_setup_log(
+            "test_multicast_attach_omits_probe_with_instance_id",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+
+        let setup = multicast::create_test_setup(
+            &opctx,
+            &datastore,
+            "probe-conflict-pool",
+            "probe-conflict-project",
+        )
+        .await;
+        let group = multicast::create_test_group_with_state(
+            &opctx,
+            &datastore,
+            "probe-conflict-group",
+            "224.10.1.5",
+            true,
+        )
+        .await;
+        let (instance, _vmm) = create_instance_with_vmm(
+            &opctx,
+            &datastore,
+            &setup.authz_project,
+            "probe-conflict-instance",
+            setup.sled_id,
+        )
+        .await;
+
+        // A "Left" probe row sharing the instance's ID is the row the upsert
+        // could reactivate.
+        let probe_id = Uuid::new_v4();
+        let now = Utc::now();
+        diesel::insert_into(dsl::multicast_group_member)
+            .values(MulticastGroupMemberValues {
+                id: probe_id,
+                time_created: now,
+                time_modified: now,
+                time_deleted: None,
+                external_group_id: group.id(),
+                parent_id: *instance.as_untyped_uuid(),
+                sled_id: None,
+                state: MulticastGroupMemberState::Left,
+                multicast_ip: group.multicast_ip,
+                source_ips: vec![],
+                parent_kind: MulticastGroupMemberParentKind::Probe,
+            })
+            .execute_async(
+                &*datastore.pool_connection_authorized(&opctx).await.unwrap(),
+            )
+            .await
+            .unwrap();
+        let probe = datastore
+            .multicast_group_member_get_by_id(&opctx, probe_id, false)
+            .await
+            .unwrap()
+            .expect("probe row should exist");
+
+        let err = datastore
+            .multicast_group_member_attach_to_instance(
+                &opctx,
+                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                instance,
+                None,
+            )
+            .await
+            .expect_err("attach should not reactivate the probe row");
+        assert!(
+            matches!(err, external::Error::InternalError { .. }),
+            "Received {err:?}"
+        );
+
+        let probe_after = datastore
+            .multicast_group_member_get_by_id(&opctx, probe_id, false)
+            .await
+            .unwrap();
+        assert_eq!(probe_after, Some(probe));
 
         db.terminate().await;
         logctx.cleanup_successful();
@@ -1268,10 +1382,13 @@ mod tests {
             .expect("Should attach instance to active group");
 
         assert_eq!(member.state, MulticastGroupMemberState::Joining);
-        assert_eq!(member.sled_id, Some(setup.sled_id.into()));
-        assert_eq!(member.external_group_id, active_group.id());
+        assert_eq!(member.sled_id(), Some(setup.sled_id));
+        assert_eq!(
+            member.external_group_id().into_untyped_uuid(),
+            active_group.id()
+        );
         assert_eq!(member.multicast_ip, active_group.multicast_ip);
-        assert_eq!(member.parent_id, instance_id);
+        assert_eq!(member.instance_id().into_untyped_uuid(), instance_id);
         assert!(member.time_deleted.is_none());
         assert!(member.time_created <= member.time_modified);
         assert_eq!(member.source_ips, Vec::<ipnetwork::IpNetwork>::new());
@@ -1387,7 +1504,7 @@ mod tests {
             reactivated_member.state,
             MulticastGroupMemberState::Joining
         );
-        assert_eq!(reactivated_member.sled_id, Some(setup.sled_id.into()));
+        assert_eq!(reactivated_member.sled_id(), Some(setup.sled_id));
         assert!(
             reactivated_member.time_modified >= time_after_left,
             "Reactivation should advance time_modified"
@@ -1522,9 +1639,9 @@ mod tests {
             .expect("Should add instance2 to group1");
 
         // Verify all memberships exist
-        assert_eq!(member1_1.parent_id, *instance1_id);
-        assert_eq!(member1_2.parent_id, *instance1_id);
-        assert_eq!(member2_1.parent_id, *instance2_id);
+        assert_eq!(member1_1.instance_id().into_untyped_uuid(), *instance1_id);
+        assert_eq!(member1_2.instance_id().into_untyped_uuid(), *instance1_id);
+        assert_eq!(member2_1.instance_id().into_untyped_uuid(), *instance2_id);
 
         // Detach all memberships for instance1 (transitions to "Left", does not set time_deleted)
         datastore
@@ -1667,9 +1784,9 @@ mod tests {
             .await
             .expect("Should add instance as member");
 
-        // Verify member has correct parent_id
-        assert_eq!(member.parent_id, *instance_id);
-        assert_eq!(member.external_group_id, group.id());
+        // Verify member has correct instance_id
+        assert_eq!(member.instance_id().into_untyped_uuid(), *instance_id);
+        assert_eq!(member.external_group_id().into_untyped_uuid(), group.id());
         assert_eq!(member.state, MulticastGroupMemberState::Joining);
 
         // Test member lookup by parent_id
@@ -1688,8 +1805,14 @@ mod tests {
             .expect("Should list memberships for instance");
 
         assert_eq!(member_memberships.len(), 1);
-        assert_eq!(member_memberships[0].parent_id, *instance_id);
-        assert_eq!(member_memberships[0].external_group_id, group.id());
+        assert_eq!(
+            member_memberships[0].instance_id().into_untyped_uuid(),
+            *instance_id
+        );
+        assert_eq!(
+            member_memberships[0].external_group_id().into_untyped_uuid(),
+            group.id()
+        );
 
         db.terminate().await;
         logctx.cleanup_successful();
@@ -1769,7 +1892,7 @@ mod tests {
 
         // Should return the same member
         assert_eq!(member1.id, member2.id);
-        assert_eq!(member1.parent_id, member2.parent_id);
+        assert_eq!(member1.instance_id(), member2.instance_id());
 
         db.terminate().await;
         logctx.cleanup_successful();
@@ -1829,7 +1952,7 @@ mod tests {
             .expect("Should create member record");
 
         // Member initially has no sled_id (created in "Joining" state)
-        assert_eq!(member.sled_id, None);
+        assert_eq!(member.sled_id(), None);
 
         // Instance start - Update sled_id from NULL to actual sled
         datastore
@@ -2462,7 +2585,7 @@ mod tests {
 
         // Verify initial state: "Joining" with no sled_id
         assert_eq!(member.state, MulticastGroupMemberState::Joining);
-        assert!(member.sled_id.is_none());
+        assert!(member.sled_id().is_none());
 
         // Simulate first-time instance start - use update_sled_id for "Joining" members
         datastore
@@ -3626,7 +3749,7 @@ mod tests {
         // Filter to our group
         let our_members: Vec<_> = members
             .iter()
-            .filter(|m| m.external_group_id == group.id())
+            .filter(|m| m.external_group_id().into_untyped_uuid() == group.id())
             .collect();
 
         assert_eq!(our_members.len(), 1, "Should have exactly one member");

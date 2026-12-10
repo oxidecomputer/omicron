@@ -89,13 +89,17 @@ use uuid::Uuid;
 
 use db_macros::Resource;
 use nexus_db_schema::schema::{
-    multicast_group, multicast_group_member, underlay_multicast_group,
+    instance_multicast_group_member, multicast_group, multicast_group_member,
+    underlay_multicast_group,
 };
 use nexus_types::external_api::multicast as multicast_types;
 use omicron_common::api::external::{self, IdentityMetadata};
-use omicron_uuid_kinds::{GenericUuid, InstanceUuid, ProbeUuid, SledKind};
+use omicron_uuid_kinds::{
+    GenericUuid, InstanceKind, InstanceUuid, MulticastGroupKind,
+    MulticastGroupUuid, ProbeUuid, SledKind, SledUuid,
+};
 
-use crate::typed_uuid::DbTypedUuid;
+use crate::typed_uuid::{DbTypedUuid, to_db_typed_uuid};
 use crate::{Generation, Name, SqlU8, Vni, impl_enum_type};
 
 impl_enum_type!(
@@ -267,7 +271,7 @@ pub struct MulticastGroupMember {
     pub time_deleted: Option<DateTime<Utc>>,
     /// External multicast group this member belongs to.
     pub external_group_id: Uuid,
-    /// Parent instance or service that receives multicast traffic.
+    /// Parent instance or probe that receives multicast traffic.
     pub parent_id: Uuid,
     /// Sled hosting the parent.
     pub sled_id: Option<DbTypedUuid<SledKind>>,
@@ -286,44 +290,96 @@ pub struct MulticastGroupMember {
     pub parent_kind: MulticastGroupMemberParentKind,
 }
 
-// Conversions to external API views
+#[derive(Queryable, Selectable, Clone, Debug, PartialEq, Eq)]
+#[diesel(table_name = instance_multicast_group_member)]
+pub struct InstanceMulticastGroupMember {
+    pub id: Uuid,
+    pub time_created: DateTime<Utc>,
+    pub time_modified: DateTime<Utc>,
+    pub time_deleted: Option<DateTime<Utc>>,
+    external_group_id: DbTypedUuid<MulticastGroupKind>,
+    instance_id: DbTypedUuid<InstanceKind>,
+    sled_id: Option<DbTypedUuid<SledKind>>,
+    pub state: MulticastGroupMemberState,
+    pub version_added: Generation,
+    pub version_removed: Option<Generation>,
+    pub multicast_ip: IpNetwork,
+    pub source_ips: Vec<IpNetwork>,
+}
 
-impl TryFrom<MulticastGroupMember> for multicast_types::MulticastGroupMember {
+impl InstanceMulticastGroupMember {
+    pub fn external_group_id(&self) -> MulticastGroupUuid {
+        self.external_group_id.into()
+    }
+
+    pub fn instance_id(&self) -> InstanceUuid {
+        self.instance_id.into()
+    }
+
+    pub fn sled_id(&self) -> Option<SledUuid> {
+        self.sled_id.map(Into::into)
+    }
+}
+
+impl TryFrom<MulticastGroupMember> for InstanceMulticastGroupMember {
     type Error = external::Error;
 
     fn try_from(member: MulticastGroupMember) -> Result<Self, Self::Error> {
         let instance_id = match member.parent_ref() {
-            MemberParentRef::Instance(id) => id.into_untyped_uuid(),
+            MemberParentRef::Instance(id) => to_db_typed_uuid(id),
             MemberParentRef::Probe(id) => {
                 return Err(external::Error::internal_error(&format!(
-                    "multicast group member {} has probe parent {id}, \
-                     which has no instance view",
-                    member.id
+                    "multicast group member {} of group {} has probe \
+                     parent {id}, expected an instance",
+                    member.id, member.external_group_id
                 )));
             }
         };
-        Ok(multicast_types::MulticastGroupMember {
+        Ok(Self {
+            id: member.id,
+            time_created: member.time_created,
+            time_modified: member.time_modified,
+            time_deleted: member.time_deleted,
+            external_group_id: to_db_typed_uuid(
+                MulticastGroupUuid::from_untyped_uuid(member.external_group_id),
+            ),
+            instance_id,
+            sled_id: member.sled_id,
+            state: member.state,
+            version_added: member.version_added,
+            version_removed: member.version_removed,
+            multicast_ip: member.multicast_ip,
+            source_ips: member.source_ips,
+        })
+    }
+}
+
+// Conversions to external API views
+
+impl From<InstanceMulticastGroupMember>
+    for multicast_types::MulticastGroupMember
+{
+    fn from(member: InstanceMulticastGroupMember) -> Self {
+        multicast_types::MulticastGroupMember {
             identity: IdentityMetadata {
                 id: member.id,
-                name: format!("member-{}", member.id).parse().map_err(|e| {
-                    external::Error::internal_error(&format!(
-                        "generated member name is invalid: {e}"
-                    ))
-                })?,
+                name: format!("member-{}", member.id)
+                    .parse()
+                    .expect("member-{uuid} is a valid name"),
                 description: format!("multicast group member {}", member.id),
                 time_created: member.time_created,
                 time_modified: member.time_modified,
             },
-            multicast_group_id: member.external_group_id,
+            multicast_group_id: member.external_group_id().into_untyped_uuid(),
             multicast_ip: member.multicast_ip.ip(),
-            instance_id,
+            instance_id: member.instance_id().into_untyped_uuid(),
             source_ips: member
                 .source_ips
                 .into_iter()
                 .map(|ip| ip.ip())
                 .collect(),
             state: member.state.to_string(),
-        })
+        }
     }
 }
 
@@ -498,4 +554,48 @@ pub struct UnderlayMulticastGroup {
     pub version_added: Generation,
     /// Version when this group was removed.
     pub version_removed: Option<Generation>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_instance_member_rejects_probe_parent() {
+        let multicast_ip = IpNetwork::from(IpAddr::from([224, 1, 1, 1]));
+        let instance_id = InstanceUuid::new_v4();
+        let instance_member =
+            InstanceMulticastGroupMember::try_from(MulticastGroupMember::new(
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                multicast_ip,
+                MemberParentRef::Instance(instance_id),
+                None,
+                Vec::new(),
+            ))
+            .expect("instance parent should convert");
+        assert_eq!(instance_member.instance_id(), instance_id);
+
+        let probe_member = MulticastGroupMember::new(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            multicast_ip,
+            MemberParentRef::Probe(ProbeUuid::new_v4()),
+            None,
+            Vec::new(),
+        );
+        assert!(matches!(
+            InstanceMulticastGroupMember::try_from(probe_member),
+            Err(external::Error::InternalError { .. })
+        ));
+    }
+
+    #[test]
+    fn test_generated_member_name_is_valid() {
+        for id in [Uuid::nil(), Uuid::max(), Uuid::new_v4()] {
+            format!("member-{id}").parse::<external::Name>().unwrap_or_else(
+                |e| panic!("member-{id} is not a valid name: {e}"),
+            );
+        }
+    }
 }

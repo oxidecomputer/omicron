@@ -318,7 +318,7 @@ impl super::Nexus {
         instance_lookup: &lookup::Instance<'_>,
         source_ips: Option<&[IpAddr]>,
         ip_version: Option<external::IpVersion>,
-    ) -> CreateResult<db::model::MulticastGroupMember> {
+    ) -> CreateResult<db::model::InstanceMulticastGroupMember> {
         // Check if multicast is enabled
         if !self.multicast_enabled() {
             return Err(external::Error::invalid_request(
@@ -764,12 +764,12 @@ impl super::Nexus {
     /// Note: When unauthorized users attempt to add/remove instances they don't
     /// have access to, the instance lookup fails with 404 (not 403) to prevent
     /// information leakage about instances in inaccessible projects.
-    pub(crate) async fn multicast_group_members_list(
+    pub(crate) async fn multicast_group_instance_members_list(
         &self,
         opctx: &OpContext,
         group_lookup: &lookup::MulticastGroup<'_>,
         pagparams: &DataPageParams<'_, uuid::Uuid>,
-    ) -> ListResultVec<db::model::MulticastGroupMember> {
+    ) -> ListResultVec<db::model::InstanceMulticastGroupMember> {
         let (.., group_id) =
             group_lookup.lookup_for(authz::Action::ListChildren).await?;
         self.db_datastore
@@ -792,7 +792,7 @@ impl super::Nexus {
         opctx: &OpContext,
         instance_lookup: &lookup::Instance<'_>,
         pagparams: &DataPageParams<'_, uuid::Uuid>,
-    ) -> ListResultVec<db::model::MulticastGroupMember> {
+    ) -> ListResultVec<db::model::InstanceMulticastGroupMember> {
         let (.., authz_instance) =
             instance_lookup.lookup_for(authz::Action::Read).await?;
         self.db_datastore
