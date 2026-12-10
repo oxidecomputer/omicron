@@ -585,7 +585,11 @@ impl<'parent> ProblemSetBuilder<'parent> {
         }
         self.parent_problems
             .and_then(|p| p.by_id().get(id))
+<<<<<<< HEAD
             .is_some_and(|p| !p.state().is_resolved())
+=======
+            .is_some_and(|p| !p.is_resolved())
+>>>>>>> b75ec51361 ([fm] add `SitrepBuilder::contains_active_problem`)
     }
 
     /// Builds the set of problems for the new sitrep, along with a report for
