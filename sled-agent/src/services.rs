@@ -2791,6 +2791,11 @@ impl ServiceManager {
                     let mut tfport_config = PropertyGroupBuilder::new("config");
 
                     tfport_config = tfport_config
+                        // tfportd constructs a client address via
+                        // `format!("http://{dpd_host}:{dpd_port}")` with these
+                        // two properties, so we need the `[]`s around the
+                        // localhost IP (in contrast to mg-ddm's `dpd_host`
+                        // property).
                         .add_property(
                             "dpd_host",
                             "astring",
@@ -3058,15 +3063,17 @@ impl ServiceManager {
                         );
                     }
 
-                    if real_sidecar {
-                        mg_ddm_config = mg_ddm_config
-                            .add_property("dpd_host", "astring", "[::1]")
-                            .add_property(
-                                "dpd_port",
-                                "astring",
-                                &DENDRITE_PORT.to_string(),
-                            )
-                    }
+                    // mg-ddm calls `(dpd_host, dpd_port).to_socket_addrs()`,
+                    // which means the `dpd_host` here needs to be a bare IP
+                    // address without enclosing `[]`s (in contrast to tfportd's
+                    // `dpd_host` property).
+                    mg_ddm_config = mg_ddm_config
+                        .add_property("dpd_host", "astring", "::1")
+                        .add_property(
+                            "dpd_port",
+                            "astring",
+                            &DENDRITE_PORT.to_string(),
+                        );
 
                     mg_ddm_service = mg_ddm_service.add_instance(
                         ServiceInstanceBuilder::new("default")

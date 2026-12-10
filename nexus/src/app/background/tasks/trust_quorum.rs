@@ -22,7 +22,8 @@ use nexus_networking::{
 };
 use nexus_types::internal_api::background::TrustQuorumManagerStatus;
 use nexus_types::trust_quorum::{
-    TrustQuorumConfig as NexusTrustQuorumConfig, TrustQuorumMemberState,
+    TrustQuorumAbortKind, TrustQuorumConfig as NexusTrustQuorumConfig,
+    TrustQuorumMemberState,
 };
 use omicron_common::address::{Ipv6Subnet, RACK_PREFIX_LENGTH, get_64_subnet};
 use omicron_common::http_client::internal_http_client_builder;
@@ -466,6 +467,7 @@ async fn abort_config_with_coordinator_not_in_service(
             opctx,
             authz::TrustQuorumConfig::for_rack_id(config.rack_id),
             config.epoch,
+            TrustQuorumAbortKind::CoordinatorNotInService,
             reason,
         )
         .await

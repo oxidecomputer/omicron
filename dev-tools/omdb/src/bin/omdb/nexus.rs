@@ -3439,11 +3439,7 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                     )?;
                 }
                 SledExpungeRequestActivity::Aborted { reason } => {
-                    writeln!(
-                        f,
-                        "        {ACTIVITY:<WIDTH$}aborted (the removal was \
-                         aborted)"
-                    )?;
+                    writeln!(f, "        {ACTIVITY:<WIDTH$}aborted")?;
                     writeln!(f, "        {REASON:<WIDTH$}{reason}")?;
                 }
                 SledExpungeRequestActivity::InvariantViolation { reason } => {
@@ -7001,7 +6997,7 @@ mod tests {
                         slot: 3,
                         provenance: SledExpungeCubbyProvenance::Recorded {
                             source: SledExpungeSpSlotSource::AtCreation(
-                                SledExpungeCreationSpSlotSource::LiveScan,
+                                SledExpungeCreationSpSlotSource::Inventory,
                             ),
                         },
                         failed_attempts: id_ord_map! {

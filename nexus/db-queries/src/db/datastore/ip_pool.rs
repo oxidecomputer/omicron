@@ -1778,6 +1778,8 @@ impl DataStore {
 
     /// Variant of [Self::ip_pool_add_range] which may be called from a
     /// transaction context.
+    ///
+    /// The caller is responsible for authorizing the operation.
     pub(crate) async fn ip_pool_add_range_on_connection(
         conn: &async_bb8_diesel::Connection<DbConnection>,
         authz_pool: &authz::IpPool,

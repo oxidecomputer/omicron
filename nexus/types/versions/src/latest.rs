@@ -429,8 +429,6 @@ pub mod silo {
     pub use crate::v2025_11_20_00::silo::AuthenticationMode;
     pub use crate::v2025_11_20_00::silo::OptionalSiloSelector;
     pub use crate::v2025_11_20_00::silo::Silo;
-    pub use crate::v2025_11_20_00::silo::SiloAuthSettings;
-    pub use crate::v2025_11_20_00::silo::SiloAuthSettingsUpdate;
     pub use crate::v2025_11_20_00::silo::SiloIdentityMode;
     pub use crate::v2025_11_20_00::silo::SiloQuotas;
     pub use crate::v2025_11_20_00::silo::SiloQuotasCreate;
@@ -442,6 +440,9 @@ pub mod silo {
     pub use crate::v2025_11_20_00::silo::VirtualResourceCounts;
 
     pub use crate::v2026_09_15_00::silo::SiloCreate;
+    pub use crate::v2026_12_10_00::silo::SiloAuthSettings;
+    pub use crate::v2026_12_10_00::silo::SiloAuthSettingsUpdate;
+    pub use crate::v2026_12_10_00::silo::SiloLoginAgreement;
 }
 
 pub mod snapshot {
@@ -610,7 +611,21 @@ pub mod sled {
     pub use crate::v2025_11_20_00::sled::SledSelector;
     pub use crate::v2025_11_20_00::sled::SledState;
     pub use crate::v2025_11_20_00::sled::SwitchSelector;
+
     pub use crate::v2026_08_12_00::sled::Sled;
+
+    pub use crate::v2026_12_08_00::sled::DEFAULT_MAX_CRUCIBLE_RESOURCES;
+    pub use crate::v2026_12_08_00::sled::SledExpungeCubby;
+    pub use crate::v2026_12_08_00::sled::SledExpungeCubbySource;
+    pub use crate::v2026_12_08_00::sled::SledExpungeLimitOverrides;
+    pub use crate::v2026_12_08_00::sled::SledExpungeParams;
+    pub use crate::v2026_12_08_00::sled::SledExpungePowerOffOutcome;
+    pub use crate::v2026_12_08_00::sled::SledExpungePowerOffProgress;
+    pub use crate::v2026_12_08_00::sled::SledExpungeRequest;
+    pub use crate::v2026_12_08_00::sled::SledExpungeRequestState;
+    pub use crate::v2026_12_08_00::sled::SledExpungeRequestStateKind;
+    pub use crate::v2026_12_08_00::sled::SledExpungeResponse;
+    pub use crate::v2026_12_08_00::sled::SledExpungeResponseOutcome;
 }
 
 pub mod ssh_key {
@@ -666,6 +681,7 @@ pub mod path_params {
     pub use crate::v2025_11_20_00::path_params::TufTrustRootPath;
     pub use crate::v2025_11_20_00::path_params::UserPath;
     pub use crate::v2025_11_20_00::path_params::VpcPath;
+    pub use crate::v2026_12_08_00::path_params::SledExpungeRequestPath;
 }
 
 pub mod wicket_ssh_auth {

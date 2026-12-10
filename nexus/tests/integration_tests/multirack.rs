@@ -286,6 +286,11 @@ async fn test_rack_adopt() {
     let adopted: Rack = object_create(client, RACKS_URL, &request).await;
     assert_eq!(adopted.identity.id, rack_id.into_untyped_uuid());
 
+    // The rack's bootstore generation should be the one returned by the
+    // join service
+    let config = datastore.switch_config_read(&opctx, rack_id).await.unwrap();
+    assert_eq!(config.bootstore_generation, 1);
+
     // The rack should now be visible as a regular rack, and no longer listed
     // as unadopted
     let rack: Rack =

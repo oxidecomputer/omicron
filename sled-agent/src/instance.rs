@@ -3183,6 +3183,7 @@ mod tests {
     use propolis_client::types::{
         InstanceMigrateStatusResponse, InstanceStateMonitorResponse,
     };
+    use sled_agent_client::CpuTopology;
     use sled_agent_config_reconciler::CurrentlyManagedZpoolsReceiver;
     use sled_agent_config_reconciler::UpdateDispositionReceiver;
     use sled_agent_types::attached_subnet::AttachedSubnetKind;
@@ -3394,6 +3395,7 @@ mod tests {
                 chipset: Default::default(),
                 guest_hv_interface: Default::default(),
                 cpuid: None,
+                cpu_topology: CpuTopology::legacy_single_thread_sockets(1),
             },
             components: Default::default(),
             smbios: None,
