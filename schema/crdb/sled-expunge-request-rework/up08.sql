@@ -14,16 +14,9 @@ CREATE TABLE IF NOT EXISTS omicron.public.sled_expunge_request (
     power_off_outcome omicron.public.sled_expunge_power_off_outcome,
     last_error TEXT,
     stop_reason TEXT,
-    abort_kind omicron.public.trust_quorum_abort_kind,
     CONSTRAINT stop_reason_iff_aborted_or_invariant_violation CHECK (
         (state IN ('aborted', 'invariant_violation'))
         = (stop_reason IS NOT NULL)
-    ),
-    CONSTRAINT abort_kind_iff_aborted CHECK (
-        (state = 'aborted') = (abort_kind IS NOT NULL)
-    ),
-    CONSTRAINT abort_kind_is_known CHECK (
-        abort_kind != 'prehistoric'
     ),
     CONSTRAINT power_off_outcome_matches_state CHECK (
         (state IN ('waiting_for_trust_quorum', 'powering_off', 'aborted')

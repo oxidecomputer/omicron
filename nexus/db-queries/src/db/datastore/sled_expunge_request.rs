@@ -42,7 +42,6 @@ use nexus_types::external_api::sled::SledExpungeLimitOverrides;
 use nexus_types::external_api::sled::SledPolicy;
 use nexus_types::identity::Asset;
 use nexus_types::sled_expunge::FinishedSledExpungeRequest;
-use nexus_types::sled_expunge::SledExpungeAbortKind;
 use nexus_types::sled_expunge::SledExpungeCreationPresence;
 use nexus_types::sled_expunge::SledExpungePowerOffOutcome;
 use nexus_types::sled_expunge::SledExpungeRecordedCubby;
@@ -922,13 +921,12 @@ impl DataStore {
         &self,
         opctx: &OpContext,
         request: &SledExpungeRequest,
-        kind: SledExpungeAbortKind,
         reason: String,
     ) -> Result<SledExpungeRequestUpdateOutcome, Error> {
         self.sled_expunge_request_transition(
             opctx,
             request,
-            SledExpungeRequestTransition::Abort { kind, reason },
+            SledExpungeRequestTransition::Abort { reason },
         )
         .await
     }
@@ -1417,7 +1415,6 @@ mod tests {
     use crate::db::pub_test_utils::helpers::ensure_hw_baseboard_id;
     use crate::db::pub_test_utils::helpers::expect_constraint_violation;
     use crate::db::pub_test_utils::helpers::insert_sled_for_baseboard;
-    use crate::db::pub_test_utils::sled_expunge_request::TEST_ABORT_KIND;
     use crate::db::pub_test_utils::sled_expunge_request::TEST_ABORT_REASON;
     use crate::db::pub_test_utils::sled_expunge_request::TEST_INVARIANT_VIOLATION_REASON;
     use crate::db::pub_test_utils::sled_expunge_request::TEST_SP_SLOT;
@@ -1431,7 +1428,6 @@ mod tests {
     use itertools::iproduct;
     use nexus_db_model::DbSledExpungePowerOffOutcome;
     use nexus_db_model::DbSledExpungeSpSlotSource;
-    use nexus_db_model::DbTrustQuorumAbortKind;
     use nexus_db_model::SledExpungeRequestIdentity;
     use nexus_db_model::SpMgsSlot;
     use nexus_types::external_api::sled::SledProvisionPolicy;
@@ -1528,8 +1524,6 @@ mod tests {
         "power_off_outcome_matches_sp_slot";
     const STOP_REASON_IFF_ABORTED_OR_INVARIANT_VIOLATION: &str =
         "stop_reason_iff_aborted_or_invariant_violation";
-    const ABORT_KIND_IFF_ABORTED: &str = "abort_kind_iff_aborted";
-    const ABORT_KIND_IS_KNOWN: &str = "abort_kind_is_known";
     const POWER_OFF_OUTCOME_MATCHES_STATE: &str =
         "power_off_outcome_matches_state";
     const LAST_ERROR_ONLY_IF_UNFINISHED: &str = "last_error_only_if_unfinished";
@@ -1588,27 +1582,6 @@ mod tests {
                 STOP_REASON_IFF_ABORTED_OR_INVARIANT_VIOLATION,
                 DbSledExpungeRequest {
                     stop_reason: None,
-                    ..valid(SledExpungeRequestStateKind::Aborted)
-                },
-            ),
-            (
-                ABORT_KIND_IFF_ABORTED,
-                DbSledExpungeRequest {
-                    abort_kind: None,
-                    ..valid(SledExpungeRequestStateKind::Aborted)
-                },
-            ),
-            (
-                ABORT_KIND_IFF_ABORTED,
-                DbSledExpungeRequest {
-                    abort_kind: Some(DbTrustQuorumAbortKind::Operator),
-                    ..valid(SledExpungeRequestStateKind::InvariantViolation)
-                },
-            ),
-            (
-                ABORT_KIND_IS_KNOWN,
-                DbSledExpungeRequest {
-                    abort_kind: Some(DbTrustQuorumAbortKind::Prehistoric),
                     ..valid(SledExpungeRequestStateKind::Aborted)
                 },
             ),
@@ -1756,9 +1729,6 @@ mod tests {
                     .map(Some),
             )
             .collect();
-        let abort_kinds: Vec<_> = std::iter::once(None)
-            .chain(DbTrustQuorumAbortKind::VARIANTS.iter().copied().map(Some))
-            .collect();
 
         let mut combination_count = 0;
         let mut decoded_states: Vec<SledExpungeRequestState> = Vec::new();
@@ -1768,14 +1738,12 @@ mod tests {
             &power_off_outcome,
             last_error,
             stop_reason,
-            &abort_kind,
         ) in iproduct!(
             DbSledExpungeRequestState::VARIANTS,
             &cubby_columns,
             &outcomes,
             [None, Some("test last error".to_string())],
-            [None, Some(TEST_INVARIANT_VIOLATION_REASON.to_string())],
-            &abort_kinds
+            [None, Some(TEST_INVARIANT_VIOLATION_REASON.to_string())]
         ) {
             combination_count += 1;
             // Each row gets its own ID, sled and baseboard so that the unique
@@ -1790,7 +1758,6 @@ mod tests {
                 power_off_outcome,
                 last_error,
                 stop_reason,
-                abort_kind,
                 ..DbSledExpungeRequest::new(
                     RackUuid::new_v4(),
                     SledUuid::new_v4(),
@@ -1851,7 +1818,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(combination_count, 1536);
+        assert_eq!(combination_count, 384);
 
         for (index, state) in decoded_states.iter().enumerate() {
             for other in &decoded_states[index + 1..] {
@@ -2131,7 +2098,6 @@ mod tests {
                 .sled_expunge_request_abort(
                     &opctx,
                     &request,
-                    TEST_ABORT_KIND,
                     TEST_ABORT_REASON.to_string(),
                 )
                 .await,
@@ -3341,7 +3307,6 @@ mod tests {
             .sled_expunge_request_abort(
                 opctx,
                 &before,
-                TEST_ABORT_KIND,
                 TEST_ABORT_REASON.to_string(),
             )
             .await
@@ -3353,7 +3318,6 @@ mod tests {
             &before,
             SledExpungeRequestState::Aborted {
                 cubby,
-                kind: TEST_ABORT_KIND,
                 reason: TEST_ABORT_REASON.to_string(),
             },
             UpdateKind::Transition,
@@ -3501,7 +3465,6 @@ mod tests {
             .sled_expunge_request_abort(
                 opctx,
                 &powering_off,
-                TEST_ABORT_KIND,
                 TEST_ABORT_REASON.to_string(),
             )
             .await;

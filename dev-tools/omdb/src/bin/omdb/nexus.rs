@@ -3438,13 +3438,8 @@ impl fmt::Display for SledExpungeStatusDisplay<'_> {
                         "        {ACTIVITY:<WIDTH$}expunged the sled; done"
                     )?;
                 }
-                SledExpungeRequestActivity::Aborted { abort_kind, reason } => {
-                    writeln!(
-                        f,
-                        "        {ACTIVITY:<WIDTH$}aborted (the removal was \
-                         aborted: {})",
-                        abort_kind.label(),
-                    )?;
+                SledExpungeRequestActivity::Aborted { reason } => {
+                    writeln!(f, "        {ACTIVITY:<WIDTH$}aborted")?;
                     writeln!(f, "        {REASON:<WIDTH$}{reason}")?;
                 }
                 SledExpungeRequestActivity::InvariantViolation { reason } => {
@@ -6716,7 +6711,6 @@ mod tests {
     use nexus_types::sled_expunge::IgnitionCommandFailure;
     use nexus_types::sled_expunge::MgsPowerOffFailure;
     use nexus_types::sled_expunge::SledCubbyBaseboard;
-    use nexus_types::sled_expunge::SledExpungeAbortKind;
     use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
     use nexus_types::sled_expunge::SledExpungeMgsReadFailure;
     use nexus_types::sled_expunge::SledExpungeRequestStateKind;
@@ -6984,7 +6978,6 @@ mod tests {
             status(
                 waiting,
                 SledExpungeRequestActivity::Aborted {
-                    abort_kind: SledExpungeAbortKind::Operator,
                     reason: "aborted by an operator".to_string(),
                 },
             ),

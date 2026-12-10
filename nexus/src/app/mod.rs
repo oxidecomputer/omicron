@@ -90,6 +90,7 @@ mod lldp;
 mod login;
 mod metrics;
 pub(crate) mod multicast;
+mod network_conversions;
 mod network_interface;
 pub(crate) mod oximeter;
 mod probe;

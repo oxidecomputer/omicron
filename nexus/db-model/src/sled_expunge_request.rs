@@ -3,7 +3,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use super::impl_enum_type;
-use crate::DbTrustQuorumAbortKind;
 use crate::HwBaseboardId;
 use crate::SpMgsSlot;
 use crate::typed_generation::DbTypedGeneration;
@@ -14,7 +13,6 @@ use chrono::Utc;
 use db_macros::Asset;
 use iddqd::IdOrdMap;
 use nexus_db_schema::schema::sled_expunge_request;
-use nexus_types::sled_expunge::SledExpungeAbortKind;
 use nexus_types::sled_expunge::SledExpungeCreationSpSlotSource;
 use nexus_types::sled_expunge::SledExpungePowerOff;
 use nexus_types::sled_expunge::SledExpungePowerOffOutcome;
@@ -218,17 +216,6 @@ impl From<SledExpungePowerOffOutcome> for DbSledExpungePowerOffOutcome {
     }
 }
 
-impl From<SledExpungeAbortKind> for DbTrustQuorumAbortKind {
-    fn from(kind: SledExpungeAbortKind) -> Self {
-        match kind {
-            SledExpungeAbortKind::Operator => Self::Operator,
-            SledExpungeAbortKind::CoordinatorNotInService => {
-                Self::CoordinatorNotInService
-            }
-        }
-    }
-}
-
 /// The columns changed by an update to a request row other than `time_modified`
 /// and `generation`.
 ///
@@ -243,7 +230,6 @@ pub struct SledExpungeRequestChanges {
     state: Option<DbSledExpungeRequestState>,
     power_off_outcome: Option<DbSledExpungePowerOffOutcome>,
     stop_reason: Option<Option<String>>,
-    abort_kind: Option<Option<DbTrustQuorumAbortKind>>,
     last_error: Option<Option<String>>,
     time_state_updated: Option<DateTime<Utc>>,
     sp_slot: Option<Option<SpMgsSlot>>,
@@ -268,7 +254,6 @@ impl SledExpungeRequestChanges {
         let state = DbSledExpungeRequestState::from(transition.target_kind());
         let mut power_off_outcome = None;
         let mut stop_reason = None;
-        let mut abort_kind = None;
         match transition {
             SledExpungeRequestTransition::ToPoweringOff => {}
             SledExpungeRequestTransition::ToExpunging { outcome } => {
@@ -276,9 +261,8 @@ impl SledExpungeRequestChanges {
                     Some(DbSledExpungePowerOffOutcome::from(outcome));
             }
             SledExpungeRequestTransition::Done => {}
-            SledExpungeRequestTransition::Abort { kind, reason } => {
+            SledExpungeRequestTransition::Abort { reason } => {
                 stop_reason = Some(reason);
-                abort_kind = Some(DbTrustQuorumAbortKind::from(kind));
             }
             SledExpungeRequestTransition::InvariantViolation { reason } => {
                 stop_reason = Some(reason);
@@ -288,7 +272,6 @@ impl SledExpungeRequestChanges {
             state: Some(state),
             power_off_outcome,
             stop_reason: Some(stop_reason),
-            abort_kind: Some(abort_kind),
             last_error: Some(None),
             time_state_updated: Some(now),
             sp_slot: None,
@@ -378,13 +361,6 @@ pub struct SledExpungeRequest {
     /// The `reason` field of [`SledExpungeRequestState::Aborted`] and
     /// [`SledExpungeRequestState::InvariantViolation`].
     pub stop_reason: Option<String>,
-    /// The `kind` field of [`SledExpungeRequestState::Aborted`].
-    ///
-    /// The column's type is shared with trust quorum, and the
-    /// `abort_kind_is_known` CHECK constraint rejects `prehistoric` (which only
-    /// exists for TQ reconfiguration rows before sled expunge requests were
-    /// supported).
-    pub abort_kind: Option<DbTrustQuorumAbortKind>,
 }
 
 impl SledExpungeRequest {
@@ -419,7 +395,6 @@ impl SledExpungeRequest {
             power_off_outcome: None,
             last_error: None,
             stop_reason: None,
-            abort_kind: None,
         })
     }
 
@@ -447,7 +422,6 @@ impl SledExpungeRequest {
             power_off_outcome,
             last_error,
             stop_reason,
-            abort_kind,
         } = self;
         let id = SledExpungeRequestUuid::from(id);
         let hw_baseboard_id = DbBaseboardUuid::from(hw_baseboard_id);
@@ -470,7 +444,6 @@ impl SledExpungeRequest {
             power_off_outcome,
             last_error,
             stop_reason,
-            abort_kind,
         };
         let state = columns.decode().ok_or_else(|| {
             Error::internal_error(format!(
@@ -505,7 +478,6 @@ struct SledExpungeRequestStateColumns {
     power_off_outcome: Option<DbSledExpungePowerOffOutcome>,
     last_error: Option<String>,
     stop_reason: Option<String>,
-    abort_kind: Option<DbTrustQuorumAbortKind>,
 }
 
 impl SledExpungeRequestStateColumns {
@@ -546,21 +518,9 @@ impl SledExpungeRequestStateColumns {
                 None,
             ) => return None,
         };
-        let abort_kind = match self.abort_kind {
-            None => None,
-            Some(DbTrustQuorumAbortKind::Operator) => {
-                Some(SledExpungeAbortKind::Operator)
-            }
-            Some(DbTrustQuorumAbortKind::CoordinatorNotInService) => {
-                Some(SledExpungeAbortKind::CoordinatorNotInService)
-            }
-            Some(DbTrustQuorumAbortKind::Prehistoric) => return None,
-        };
         match self.state {
             DbSledExpungeRequestState::WaitingForTrustQuorum => {
-                let (None, None, None) =
-                    (power_off, &self.stop_reason, abort_kind)
-                else {
+                let (None, None) = (power_off, &self.stop_reason) else {
                     return None;
                 };
                 Some(SledExpungeRequestState::WaitingForTrustQuorum {
@@ -569,9 +529,7 @@ impl SledExpungeRequestStateColumns {
                 })
             }
             DbSledExpungeRequestState::PoweringOff => {
-                let (None, None, None) =
-                    (power_off, &self.stop_reason, abort_kind)
-                else {
+                let (None, None) = (power_off, &self.stop_reason) else {
                     return None;
                 };
                 Some(SledExpungeRequestState::PoweringOff {
@@ -580,8 +538,7 @@ impl SledExpungeRequestStateColumns {
                 })
             }
             DbSledExpungeRequestState::Expunging => {
-                let (Some(power_off), None, None) =
-                    (power_off, &self.stop_reason, abort_kind)
+                let (Some(power_off), None) = (power_off, &self.stop_reason)
                 else {
                     return None;
                 };
@@ -591,34 +548,27 @@ impl SledExpungeRequestStateColumns {
                 })
             }
             DbSledExpungeRequestState::Done => {
-                let (Some(power_off), None, None, None) = (
-                    power_off,
-                    &self.last_error,
-                    &self.stop_reason,
-                    abort_kind,
-                ) else {
+                let (Some(power_off), None, None) =
+                    (power_off, &self.last_error, &self.stop_reason)
+                else {
                     return None;
                 };
                 Some(SledExpungeRequestState::Done { power_off })
             }
             DbSledExpungeRequestState::Aborted => {
-                let (None, None, Some(reason), Some(kind)) = (
-                    power_off,
-                    &self.last_error,
-                    &self.stop_reason,
-                    abort_kind,
-                ) else {
+                let (None, None, Some(reason)) =
+                    (power_off, &self.last_error, &self.stop_reason)
+                else {
                     return None;
                 };
                 Some(SledExpungeRequestState::Aborted {
                     cubby,
-                    kind,
                     reason: reason.clone(),
                 })
             }
             DbSledExpungeRequestState::InvariantViolation => {
-                let (None, Some(reason), None) =
-                    (&self.last_error, &self.stop_reason, abort_kind)
+                let (None, Some(reason)) =
+                    (&self.last_error, &self.stop_reason)
                 else {
                     return None;
                 };

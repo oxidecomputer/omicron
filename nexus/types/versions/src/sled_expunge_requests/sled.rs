@@ -202,10 +202,9 @@ pub enum SledExpungeRequestState {
     },
     /// The request was aborted.
     ///
-    /// The rack membership change that would have removed the sled was aborted
-    /// while the request was waiting for it. Either an operator aborted it with
-    /// `rack_membership_abort`, or the system aborted it automatically because
-    /// the sled coordinating the change was no longer in service.
+    /// An operator aborted the rack membership change that would have removed
+    /// the sled, with `rack_membership_abort`, while the request was waiting
+    /// for it.
     ///
     /// The sled was not powered off or expunged, and it is still a member of
     /// the rack.
@@ -217,8 +216,6 @@ pub enum SledExpungeRequestState {
         ///
         /// This is absent if the sled was not found at that time.
         cubby: Option<SledExpungeCubby>,
-        /// Why the rack membership change that removes the sled was aborted
-        abort_reason: SledExpungeAbortReason,
         /// Timestamp when the request moved to `aborted`
         ///
         /// This can be later than when the rack membership change was aborted.
@@ -244,20 +241,6 @@ pub enum SledExpungeRequestState {
         /// Timestamp when the request failed
         time_completed: DateTime<Utc>,
     },
-}
-
-/// Why a sled expunge request was aborted
-#[derive(
-    Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum SledExpungeAbortReason {
-    /// An operator aborted the rack membership change with
-    /// `rack_membership_abort`.
-    Operator,
-    /// The system aborted the rack membership change, because the sled
-    /// coordinating it was no longer in service.
-    CoordinatingSledNotInService,
 }
 
 /// For a failed request, whether the power-off step finished before the request

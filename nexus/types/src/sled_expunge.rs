@@ -506,7 +506,6 @@ pub enum SledExpungeRequestState {
     /// that state, sled expungement is irrevocable.
     Aborted {
         cubby: Option<SledExpungeRecordedCubby>,
-        kind: SledExpungeAbortKind,
         /// The trust quorum configuration's free-form abort reason.
         ///
         /// This is only visible through omdb.
@@ -538,7 +537,7 @@ impl SledExpungeRequestState {
         match self {
             Self::WaitingForTrustQuorum { cubby, last_error: _ }
             | Self::PoweringOff { cubby, last_error: _ }
-            | Self::Aborted { cubby, kind: _, reason: _ } => *cubby,
+            | Self::Aborted { cubby, reason: _ } => *cubby,
             Self::Expunging { power_off, last_error: _ }
             | Self::Done { power_off } => power_off.cubby(),
             Self::InvariantViolation { power_off, reason: _ } => {
@@ -555,7 +554,7 @@ impl SledExpungeRequestState {
                 last_error.as_deref()
             }
             Self::Done { power_off: _ }
-            | Self::Aborted { cubby: _, kind: _, reason: _ }
+            | Self::Aborted { cubby: _, reason: _ }
             | Self::InvariantViolation { power_off: _, reason: _ } => None,
         }
     }
@@ -564,7 +563,7 @@ impl SledExpungeRequestState {
         match self {
             Self::WaitingForTrustQuorum { cubby: _, last_error: _ }
             | Self::PoweringOff { cubby: _, last_error: _ }
-            | Self::Aborted { cubby: _, kind: _, reason: _ }
+            | Self::Aborted { cubby: _, reason: _ }
             | Self::InvariantViolation {
                 power_off: SledExpungePowerOffProgress::Pending { cubby: _ },
                 reason: _,
@@ -606,10 +605,9 @@ impl SledExpungeRequestState {
                 power_off: power_off.into(),
                 time_completed: time_state_updated,
             },
-            Self::Aborted { cubby, kind, reason: _ } => {
+            Self::Aborted { cubby, reason: _ } => {
                 sled::SledExpungeRequestState::Aborted {
                     cubby: cubby.map(sled::SledExpungeCubby::from),
-                    abort_reason: kind.into(),
                     time_completed: time_state_updated,
                 }
             }
@@ -941,43 +939,6 @@ impl SledExpungePowerOffOutcome {
     }
 }
 
-/// Who or what aborted the rack membership change corresponding to a sled
-/// expungement.
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    PartialEq,
-    Eq,
-    Deserialize,
-    Serialize,
-    strum::VariantArray,
-    strum::IntoStaticStr,
-)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum SledExpungeAbortKind {
-    Operator,
-    CoordinatorNotInService,
-}
-
-impl SledExpungeAbortKind {
-    pub fn label(&self) -> &'static str {
-        self.into()
-    }
-}
-
-impl From<SledExpungeAbortKind> for sled::SledExpungeAbortReason {
-    fn from(kind: SledExpungeAbortKind) -> Self {
-        match kind {
-            SledExpungeAbortKind::Operator => Self::Operator,
-            SledExpungeAbortKind::CoordinatorNotInService => {
-                Self::CoordinatingSledNotInService
-            }
-        }
-    }
-}
-
 /// A change of a sled expunge request's state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SledExpungeRequestTransition {
@@ -994,7 +955,7 @@ pub enum SledExpungeRequestTransition {
     /// Abort the request.
     ///
     /// This is only valid if the current state is `waiting_for_trust_quorum`.
-    Abort { kind: SledExpungeAbortKind, reason: String },
+    Abort { reason: String },
     /// Record an invariant violation.
     ///
     /// This is valid from any unfinished state.
@@ -1013,7 +974,7 @@ impl SledExpungeRequestTransition {
                 kind == SledExpungeRequestStateKind::PoweringOff
             }
             Self::Done => kind == SledExpungeRequestStateKind::Expunging,
-            Self::Abort { kind: _, reason: _ } => {
+            Self::Abort { reason: _ } => {
                 kind == SledExpungeRequestStateKind::WaitingForTrustQuorum
             }
             Self::InvariantViolation { reason: _ } => !kind.is_finished(),
@@ -1028,9 +989,7 @@ impl SledExpungeRequestTransition {
                 SledExpungeRequestStateKind::Expunging
             }
             Self::Done => SledExpungeRequestStateKind::Done,
-            Self::Abort { kind: _, reason: _ } => {
-                SledExpungeRequestStateKind::Aborted
-            }
+            Self::Abort { reason: _ } => SledExpungeRequestStateKind::Aborted,
             Self::InvariantViolation { reason: _ } => {
                 SledExpungeRequestStateKind::InvariantViolation
             }
@@ -1351,7 +1310,6 @@ mod tests {
             },
             SledExpungeRequestState::Aborted {
                 cubby: None,
-                kind: SledExpungeAbortKind::Operator,
                 reason: "reason".to_string(),
             },
             SledExpungeRequestState::InvariantViolation {
@@ -1376,7 +1334,6 @@ mod tests {
             ),
             (
                 SledExpungeRequestTransition::Abort {
-                    kind: SledExpungeAbortKind::Operator,
                     reason: "reason".to_string(),
                 },
                 vec![SledExpungeRequestStateKind::WaitingForTrustQuorum],
@@ -1448,25 +1405,20 @@ mod tests {
             (
                 SledExpungeRequestState::Aborted {
                     cubby: Some(cubby),
-                    kind: SledExpungeAbortKind::Operator,
                     reason: ABORT_REASON.to_string(),
                 },
                 sled::SledExpungeRequestState::Aborted {
                     cubby: Some(cubby_view),
-                    abort_reason: sled::SledExpungeAbortReason::Operator,
                     time_completed,
                 },
             ),
             (
                 SledExpungeRequestState::Aborted {
                     cubby: None,
-                    kind: SledExpungeAbortKind::CoordinatorNotInService,
                     reason: ABORT_REASON.to_string(),
                 },
                 sled::SledExpungeRequestState::Aborted {
                     cubby: None,
-                    abort_reason:
-                        sled::SledExpungeAbortReason::CoordinatingSledNotInService,
                     time_completed,
                 },
             ),

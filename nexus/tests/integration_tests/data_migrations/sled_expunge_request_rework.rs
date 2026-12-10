@@ -10,9 +10,9 @@ use futures::future::BoxFuture;
 use pretty_assertions::assert_eq;
 use uuid::Uuid;
 
-const RACK_ID: Uuid = Uuid::from_u128(0x33200001_0000_0000_0000_000000000001);
+const RACK_ID: Uuid = Uuid::from_u128(0x33400001_0000_0000_0000_000000000001);
 const COORDINATOR_ID: Uuid =
-    Uuid::from_u128(0x33200002_0000_0000_0000_000000000001);
+    Uuid::from_u128(0x33400002_0000_0000_0000_000000000001);
 
 async fn before_impl(ctx: &MigrationContext<'_>) {
     ctx.client

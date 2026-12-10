@@ -30104,25 +30104,6 @@
           }
         }
       },
-      "SledExpungeAbortReason": {
-        "description": "Why a sled expunge request was aborted",
-        "oneOf": [
-          {
-            "description": "An operator aborted the rack membership change with `rack_membership_abort`.",
-            "type": "string",
-            "enum": [
-              "operator"
-            ]
-          },
-          {
-            "description": "The system aborted the rack membership change, because the sled coordinating it was no longer in service.",
-            "type": "string",
-            "enum": [
-              "coordinating_sled_not_in_service"
-            ]
-          }
-        ]
-      },
       "SledExpungeCubby": {
         "description": "Cubby where the sled being expunged was last known to be, and how the system learned that",
         "type": "object",
@@ -30562,17 +30543,9 @@
             ]
           },
           {
-            "description": "The request was aborted.\n\nThe rack membership change that would have removed the sled was aborted while the request was waiting for it. Either an operator aborted it with `rack_membership_abort`, or the system aborted it automatically because the sled coordinating the change was no longer in service.\n\nThe sled was not powered off or expunged, and it is still a member of the rack.\n\nTo retry the expunge, submit a new expunge request.",
+            "description": "The request was aborted.\n\nAn operator aborted the rack membership change that would have removed the sled, with `rack_membership_abort`, while the request was waiting for it.\n\nThe sled was not powered off or expunged, and it is still a member of the rack.\n\nTo retry the expunge, submit a new expunge request.",
             "type": "object",
             "properties": {
-              "abort_reason": {
-                "description": "Why the rack membership change that removes the sled was aborted",
-                "allOf": [
-                  {
-                    "$ref": "#/components/schemas/SledExpungeAbortReason"
-                  }
-                ]
-              },
               "cubby": {
                 "nullable": true,
                 "description": "Cubby where the sled's service processor was found when the request was created\n\nThis is absent if the sled was not found at that time.",
@@ -30595,7 +30568,6 @@
               }
             },
             "required": [
-              "abort_reason",
               "state",
               "time_completed"
             ]

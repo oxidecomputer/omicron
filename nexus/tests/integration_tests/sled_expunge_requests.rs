@@ -60,7 +60,6 @@ use nexus_test_utils::resource_helpers::object_get;
 use nexus_test_utils::trust_quorum::commission_fake_trust_quorum_member;
 use nexus_types::external_api::rack::RackMembershipVersion;
 use nexus_types::external_api::sled::DEFAULT_MAX_CRUCIBLE_RESOURCES;
-use nexus_types::external_api::sled::SledExpungeAbortReason;
 use nexus_types::external_api::sled::SledExpungeCubby;
 use nexus_types::external_api::sled::SledExpungeCubbySource;
 use nexus_types::external_api::sled::SledExpungeLimitOverrides;
@@ -364,7 +363,6 @@ async fn test_sled_expunge_outcomes() {
         SledExpungeRequest {
             status: SledExpungeRequestState::Aborted {
                 cubby: Some(inventory_cubby),
-                abort_reason: SledExpungeAbortReason::Operator,
                 time_completed: aborted.time_modified,
             },
             time_modified: aborted.time_modified,

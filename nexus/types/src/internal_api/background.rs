@@ -6,7 +6,6 @@ use crate::deployment::PlanningReport;
 use crate::external_api::alert;
 use crate::sled_expunge::MgsPowerOffFailure;
 use crate::sled_expunge::SledCubbyBaseboard;
-use crate::sled_expunge::SledExpungeAbortKind;
 use crate::sled_expunge::SledExpungeMgsReadFailure;
 use crate::sled_expunge::SledExpungeRequest;
 use crate::sled_expunge::SledExpungeRequestStateKind;
@@ -2363,7 +2362,7 @@ pub enum SledExpungeRequestActivity {
     /// was aborted.
     ///
     /// `Aborted` is a terminal state.
-    Aborted { abort_kind: SledExpungeAbortKind, reason: String },
+    Aborted { reason: String },
     /// An invariant violation occurred, and as a result the expunge request
     /// was unsuccessful.
     ///

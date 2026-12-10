@@ -28,6 +28,9 @@ a missing removal configuration:
 a removal configuration aborted with the prehistoric kind:
   This request's rack membership change (version 2) was aborted, but the system could not determine how it was aborted. The sled was not expunged. Contact Oxide support.
 
+a removal configuration aborted because the coordinator was not in service:
+  This request's rack membership change (version 2) was aborted because the sled coordinating it was no longer in service. This should not be possible through operator-supported mechanisms. The sled was not expunged. Contact Oxide support.
+
 a sled expunged elsewhere after Nexus powered it off:
   The sled was expunged outside this request while the request was in progress (rack membership version 2), so it was not expunged by this request. The sled had been powered off. Contact Oxide support.
 

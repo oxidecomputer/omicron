@@ -2,8 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use crate::DbTypedUuid;
 use chrono::{DateTime, Utc};
 use nexus_db_schema::schema::{bootstore_config, bootstore_keys};
+use omicron_uuid_kinds::RackKind;
 use serde::{Deserialize, Serialize};
 
 pub const NETWORK_KEY: &str = "network_key";
@@ -15,6 +17,7 @@ pub const NETWORK_KEY: &str = "network_key";
 pub struct BootstoreKeys {
     pub key: String,
     pub generation: i64,
+    pub rack_id: DbTypedUuid<RackKind>,
 }
 
 /// BootstoreConfig is a key-value store for bootstrapping data.
@@ -30,4 +33,5 @@ pub struct BootstoreConfig {
     pub data: serde_json::Value,
     pub time_created: DateTime<Utc>,
     pub time_deleted: Option<DateTime<Utc>>,
+    pub rack_id: DbTypedUuid<RackKind>,
 }
