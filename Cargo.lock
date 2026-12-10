@@ -671,7 +671,7 @@ dependencies = [
 [[package]]
 name = "bhyve_api"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=e863687117b970b189028101dcfb54bde365a10b#e863687117b970b189028101dcfb54bde365a10b"
+source = "git+https://github.com/oxidecomputer/propolis?rev=8cb7a6613c3451b8a99fd97379f7da1dbd62531e#8cb7a6613c3451b8a99fd97379f7da1dbd62531e"
 dependencies = [
  "bhyve_api_sys",
  "libc",
@@ -681,7 +681,7 @@ dependencies = [
 [[package]]
 name = "bhyve_api_sys"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=e863687117b970b189028101dcfb54bde365a10b#e863687117b970b189028101dcfb54bde365a10b"
+source = "git+https://github.com/oxidecomputer/propolis?rev=8cb7a6613c3451b8a99fd97379f7da1dbd62531e#8cb7a6613c3451b8a99fd97379f7da1dbd62531e"
 dependencies = [
  "libc",
  "strum 0.26.3",
@@ -12875,7 +12875,7 @@ dependencies = [
 [[package]]
 name = "propolis-api-types-versions"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=e863687117b970b189028101dcfb54bde365a10b#e863687117b970b189028101dcfb54bde365a10b"
+source = "git+https://github.com/oxidecomputer/propolis?rev=8cb7a6613c3451b8a99fd97379f7da1dbd62531e#8cb7a6613c3451b8a99fd97379f7da1dbd62531e"
 dependencies = [
  "crucible-client-types",
  "propolis_types",
@@ -12888,7 +12888,7 @@ dependencies = [
 [[package]]
 name = "propolis-client"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=e863687117b970b189028101dcfb54bde365a10b#e863687117b970b189028101dcfb54bde365a10b"
+source = "git+https://github.com/oxidecomputer/propolis?rev=8cb7a6613c3451b8a99fd97379f7da1dbd62531e#8cb7a6613c3451b8a99fd97379f7da1dbd62531e"
 dependencies = [
  "async-trait",
  "base64 0.21.7",
@@ -12912,7 +12912,7 @@ dependencies = [
 [[package]]
 name = "propolis-mock-server"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=e863687117b970b189028101dcfb54bde365a10b#e863687117b970b189028101dcfb54bde365a10b"
+source = "git+https://github.com/oxidecomputer/propolis?rev=8cb7a6613c3451b8a99fd97379f7da1dbd62531e#8cb7a6613c3451b8a99fd97379f7da1dbd62531e"
 dependencies = [
  "anyhow",
  "base64 0.21.7",
@@ -12944,7 +12944,7 @@ dependencies = [
 [[package]]
 name = "propolis_api_types"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=e863687117b970b189028101dcfb54bde365a10b#e863687117b970b189028101dcfb54bde365a10b"
+source = "git+https://github.com/oxidecomputer/propolis?rev=8cb7a6613c3451b8a99fd97379f7da1dbd62531e#8cb7a6613c3451b8a99fd97379f7da1dbd62531e"
 dependencies = [
  "crucible-client-types",
  "propolis-api-types-versions",
@@ -12953,7 +12953,7 @@ dependencies = [
 [[package]]
 name = "propolis_types"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=e863687117b970b189028101dcfb54bde365a10b#e863687117b970b189028101dcfb54bde365a10b"
+source = "git+https://github.com/oxidecomputer/propolis?rev=8cb7a6613c3451b8a99fd97379f7da1dbd62531e#8cb7a6613c3451b8a99fd97379f7da1dbd62531e"
 dependencies = [
  "schemars 0.8.22",
  "serde",
