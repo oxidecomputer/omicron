@@ -100,8 +100,8 @@ impl super::Nexus {
         {
             warn!(
                 opctx.log,
-                "failed to send sled expunge removal config to its \
-                 coordinator";
+                "failed to send sled expunge removal config to the \
+                 trust quorum coordinator";
                 "sled_id" => %sled_id,
                 "rack_id" => %removal_config.rack_id,
                 "request_id" => %request.id,

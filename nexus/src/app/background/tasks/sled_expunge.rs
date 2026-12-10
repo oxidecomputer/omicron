@@ -439,7 +439,9 @@ impl SledExpunge {
                 error!(
                     log,
                     "the rack membership change to remove this sled was \
-                     aborted with an unknown abort kind"
+                     aborted with an unknown abort kind (only aborts \
+                     recorded before sled expunge requests existed can have \
+                     this kind)"
                 );
                 self.record_invariant_violation(
                     opctx,

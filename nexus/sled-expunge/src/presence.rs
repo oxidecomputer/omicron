@@ -273,9 +273,9 @@ impl SledExpungeInventoryPresence {
     /// Reads the sled from the latest collection using the baseboard ID.
     /// (`sled_id` is only used for error reporting.)
     ///
-    /// Returns an error if the collection has the sled's baseboard on a switch
-    /// or PSC SP. That indicates this collection is corrupt, so we treat it as
-    /// a 500.
+    /// Returns an error if the collection indicates that the sled's baseboard
+    /// ID belongs to a switch or PSC SP. That indicates this collection is
+    /// corrupt, so we treat it as a 500.
     pub fn for_collection(
         collection: &Collection,
         rack_id: RackUuid,
@@ -303,9 +303,7 @@ impl SledExpungeInventoryPresence {
                     sp_slot: sp.sp_slot,
                 }),
                 SpType::Switch => Err(not_in_sled_cubby("switch", sp.sp_slot)),
-                SpType::Power => {
-                    Err(not_in_sled_cubby("power shelf", sp.sp_slot))
-                }
+                SpType::Power => Err(not_in_sled_cubby("PSC", sp.sp_slot)),
             },
             None => Ok(Self::NotInInventory),
         }
@@ -684,13 +682,13 @@ mod tests {
                 )),
             ),
             (
-                "our baseboard on a power shelf SP is an internal error",
+                "our baseboard on a PSC SP is an internal error",
                 &on_power_shelf,
                 Err(SledExpungeRequestCreateError::Other(
                     Error::internal_error(format!(
                         "sled expunge inventory presence for sled \
                          {EXAMPLE_SLED_ID}: inventory collection {} has the \
-                         sled's baseboard {ours} on a power shelf SP in slot \
+                         sled's baseboard {ours} on a PSC SP in slot \
                          0, but a sled's baseboard can only be on a sled SP",
                         on_power_shelf.id,
                     )),

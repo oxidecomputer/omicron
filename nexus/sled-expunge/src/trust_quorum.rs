@@ -26,7 +26,7 @@ pub enum TqDecision {
     },
     /// The removal was aborted with the `Unknown` kind.
     ///
-    /// This can only exists for rows added before sled expunge requests were
+    /// This can only exist for rows added before sled expunge requests were
     /// introduced, so the presence of these is an invariant violation.
     AbortKindUnknown,
 }
@@ -111,8 +111,8 @@ mod tests {
                 expected: TqDecision::AdvanceToPoweringOff,
             },
             TqCase {
-                description: "an operator-aborted removal aborts with its \
-                              kind and reason",
+                description: "a request aborts when the operator aborts \
+                              the TQ removal",
                 status: SledTqRemovalStatus::RemovalAborted {
                     kind: TrustQuorumAbortKind::Operator,
                     reason: "operator gave up".to_string(),
@@ -124,8 +124,8 @@ mod tests {
                 },
             },
             TqCase {
-                description: "a removal aborted because the coordinator is \
-                              not in service aborts with its kind and reason",
+                description: "a request aborts because the coordinator is \
+                              not in service",
                 status: SledTqRemovalStatus::RemovalAborted {
                     kind: TrustQuorumAbortKind::CoordinatorNotInService,
                     reason: "coordinator gave up".to_string(),
