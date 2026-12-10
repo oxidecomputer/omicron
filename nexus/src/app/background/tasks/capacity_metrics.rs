@@ -32,6 +32,7 @@ use nexus_types::deployment::DiskFilter;
 use nexus_types::deployment::SledFilter;
 use nexus_types::external_api::sled::SledProvisionPolicy;
 use nexus_types::identity::Asset;
+use nexus_types::identity::Resource;
 use nexus_types::internal_api::background::CapacityMetricsStatus;
 use omicron_common::api::external::http_pagination::PaginatedBy;
 use omicron_uuid_kinds::GenericUuid;
@@ -50,10 +51,14 @@ oximeter::use_timeseries!("silo-quota.toml");
 oximeter::use_timeseries!("project-quota.toml");
 oximeter::use_timeseries!("sled-utilization.toml");
 oximeter::use_timeseries!("zpool-utilization.toml");
+oximeter::use_timeseries!("ip-pool-utilization.toml");
+oximeter::use_timeseries!("subnet-pool-utilization.toml");
 
+use ip_pool_utilization::IpPoolUtilization;
 use project_quota::ProjectQuota;
 use silo_quota::SiloQuota;
 use sled_utilization::SledUtilization;
+use subnet_pool_utilization::SubnetPoolUtilization;
 use zpool_utilization::ZpoolUtilization;
 
 const QUEUE_SIZE: usize = 8192;
@@ -88,6 +93,8 @@ impl CapacityMetrics {
             project_samples: 0,
             sled_samples: 0,
             zpool_samples: 0,
+            ip_pool_samples: 0,
+            subnet_pool_samples: 0,
         };
 
         match self.fetch_silo_samples(opctx, nexus_id, now).await {
@@ -142,6 +149,26 @@ impl CapacityMetrics {
             }
             Err(error) => {
                 slog::warn!(opctx.log, "failed to list sleds"; "error" => format!("{error:#}"));
+            }
+        };
+
+        match self.fetch_ip_pool_samples(opctx, nexus_id, now).await {
+            Ok(samples) => {
+                status.ip_pool_samples = samples.len();
+                self.enqueue_samples(opctx, samples);
+            }
+            Err(error) => {
+                slog::warn!(opctx.log, "failed to collect ip pool metrics"; "error" => format!("{error:#}"));
+            }
+        };
+
+        match self.fetch_subnet_pool_samples(opctx, nexus_id, now).await {
+            Ok(samples) => {
+                status.subnet_pool_samples = samples.len();
+                self.enqueue_samples(opctx, samples);
+            }
+            Err(error) => {
+                slog::warn!(opctx.log, "failed to collect subnet pool metrics"; "error" => format!("{error:#}"));
             }
         };
 
@@ -532,6 +559,123 @@ impl CapacityMetrics {
                         "error" => %error,
                     ),
                 }
+            }
+        }
+
+        Ok(samples)
+    }
+
+    async fn fetch_ip_pool_samples(
+        &self,
+        opctx: &OpContext,
+        nexus_id: Uuid,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<Vec<Sample>> {
+        let mut samples = Vec::<Sample>::new();
+
+        let mut paginator =
+            Paginator::new(SQL_BATCH_SIZE, PaginationOrder::Ascending);
+        while let Some(p) = paginator.next() {
+            let pools = self
+                .datastore
+                .ip_pools_list_with_utilization(
+                    opctx,
+                    &PaginatedBy::Id(p.current_pagparams()),
+                )
+                .await?;
+            paginator = p.found_batch(&pools, &|pool| pool.ip_pool.id());
+
+            for pool in pools {
+                let target = IpPoolUtilization {
+                    ip_pool_id: pool.ip_pool.id(),
+                    ip_version: pool.ip_pool.ip_version.to_string().into(),
+                    pool_type: pool.ip_pool.pool_type.to_string().into(),
+                    assignment: pool.ip_pool.assignment.to_string().into(),
+                    nexus_id,
+                };
+                samples.extend([
+                    Sample::new_with_timestamp(
+                        now,
+                        &target,
+                        &ip_pool_utilization::Capacity {
+                            datum: pool.capacity as f64,
+                        },
+                    )?,
+                    Sample::new_with_timestamp(
+                        now,
+                        &target,
+                        &ip_pool_utilization::Allocated {
+                            datum: pool.allocated as f64,
+                        },
+                    )?,
+                ]);
+            }
+        }
+
+        Ok(samples)
+    }
+
+    async fn fetch_subnet_pool_samples(
+        &self,
+        opctx: &OpContext,
+        nexus_id: Uuid,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<Vec<Sample>> {
+        let mut samples = Vec::<Sample>::new();
+
+        let mut paginator =
+            Paginator::new(SQL_BATCH_SIZE, PaginationOrder::Ascending);
+        while let Some(p) = paginator.next() {
+            let pools = self
+                .datastore
+                .list_subnet_pools_with_utilization(
+                    opctx,
+                    &PaginatedBy::Id(p.current_pagparams()),
+                )
+                .await?;
+            paginator = p.found_batch(&pools, &|pool| {
+                pool.subnet_pool.id().into_untyped_uuid()
+            });
+
+            for pool in pools {
+                let target = SubnetPoolUtilization {
+                    subnet_pool_id: pool.subnet_pool.id().into_untyped_uuid(),
+                    ip_version: pool.subnet_pool.ip_version.to_string().into(),
+                    nexus_id,
+                };
+                // Note: we count the number of allocated addresses, but because
+                // of fragmentation both within a subnet pool member and across
+                // members, the availability of some number of addresses doesn't
+                // guarantee that an external subnet of that same size can be
+                // allocated.
+                //
+                // For example, a subnet pool with two members, each of size
+                // /24, has a capacity of 512 addresses, but because an external
+                // subnet can't span two pool members, it can't really fit a
+                // /23. Similarly, a pool of size /24 that contains /26 and /28
+                // external subnets might appear to have room for a /25, but in
+                // reality can only fit that /25 if both existing subnets fall
+                // within the same half of the /24.
+                //
+                // We can consider adding a new metric (and field in the
+                // corresponding nexus endpoint) showing largest allocatable
+                // range if the current metrics prove inadequate.
+                samples.extend([
+                    Sample::new_with_timestamp(
+                        now,
+                        &target,
+                        &subnet_pool_utilization::Capacity {
+                            datum: pool.capacity,
+                        },
+                    )?,
+                    Sample::new_with_timestamp(
+                        now,
+                        &target,
+                        &subnet_pool_utilization::Allocated {
+                            datum: pool.allocated,
+                        },
+                    )?,
+                ]);
             }
         }
 
@@ -1007,6 +1151,270 @@ mod tests {
                     (
                         fields["sled_cpu_family"].value.clone(),
                         fields["sled_provision_policy"].value.clone(),
+                        sample.measurement.datum().clone(),
+                    ),
+                )
+            })
+            .collect();
+        assert_eq!(actual, expected);
+        assert!(
+            collect_samples(&registry).is_empty(),
+            "produce must drain the buffer"
+        );
+    }
+
+    #[nexus_test(server = crate::Server)]
+    async fn test_ip_pool_metrics(cptestctx: &ControlPlaneTestContext) {
+        use nexus_test_utils::resource_helpers::{
+            create_floating_ip, create_ip_pool, create_project, link_ip_pool,
+            object_create,
+        };
+        use nexus_types::external_api::floating_ip::AddressAllocator;
+        use nexus_types::external_api::ip_pool::{
+            IpPoolRange, IpRange, PoolSelector,
+        };
+        use std::net::{Ipv4Addr, Ipv6Addr};
+
+        let client = &cptestctx.external_client;
+        let datastore = cptestctx.server.server_context().nexus.datastore();
+        let opctx = OpContext::for_tests(
+            cptestctx.logctx.log.clone(),
+            datastore.clone(),
+        );
+
+        // Insert pool, range, and address records.
+        let (v4_pool, _) = create_ip_pool(
+            client,
+            "metrics-v4",
+            Some(
+                IpRange::try_from((
+                    Ipv4Addr::new(10, 0, 0, 1),
+                    Ipv4Addr::new(10, 0, 0, 10),
+                ))
+                .unwrap(),
+            ),
+        )
+        .await;
+        object_create::<_, IpPoolRange>(
+            client,
+            "/v1/system/ip-pools/metrics-v4/ranges/add",
+            &IpRange::try_from((
+                Ipv4Addr::new(10, 0, 1, 1),
+                Ipv4Addr::new(10, 0, 1, 5),
+            ))
+            .unwrap(),
+        )
+        .await;
+        let (v6_pool, _) = create_ip_pool(
+            client,
+            "metrics-v6",
+            Some(
+                IpRange::try_from((
+                    Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0),
+                    Ipv6Addr::new(
+                        0xfd00, 0, 0, 0, 0xffff, 0xffff, 0xffff, 0xffff,
+                    ),
+                ))
+                .unwrap(),
+            ),
+        )
+        .await;
+        link_ip_pool(
+            client,
+            "metrics-v4",
+            &nexus_types::silo::DEFAULT_SILO_ID.into_untyped_uuid(),
+            false,
+        )
+        .await;
+        create_project(client, "capacity-metrics-project").await;
+        for name in ["fip-1", "fip-2"] {
+            create_floating_ip(
+                client,
+                name,
+                "capacity-metrics-project",
+                AddressAllocator::Auto {
+                    pool_selector: PoolSelector::Explicit {
+                        pool: v4_pool.identity.name.clone().into(),
+                    },
+                },
+            )
+            .await;
+        }
+
+        let mut expected = BTreeMap::new();
+        for (pool_id, ip_version, capacity, allocated) in [
+            (v4_pool.identity.id, "v4", 15.0, 2.0),
+            (v6_pool.identity.id, "v6", 2f64.powi(64), 0.0),
+        ] {
+            for (metric, value) in [
+                ("ip_pool_utilization:capacity", capacity),
+                ("ip_pool_utilization:allocated", allocated),
+            ] {
+                expected.insert(
+                    (pool_id, metric.to_string()),
+                    (
+                        FieldValue::String(ip_version.into()),
+                        FieldValue::String("unicast".into()),
+                        FieldValue::String("silos".into()),
+                        Datum::F64(value),
+                    ),
+                );
+            }
+        }
+
+        let registry = ProducerRegistry::new();
+        let mut task = CapacityMetrics::new(
+            datastore.clone(),
+            &registry,
+            OmicronZoneUuid::new_v4(),
+        );
+        assert!(collect_samples(&registry).is_empty());
+
+        task.activate(&opctx).await;
+
+        // Assert expected samples.
+        let pool_ids: BTreeSet<Uuid> =
+            expected.keys().map(|(pool_id, _)| *pool_id).collect();
+        let samples: Vec<_> = collect_samples(&registry)
+            .into_iter()
+            .filter(|sample| {
+                sample.target_name() == "ip_pool_utilization"
+                    && matches!(
+                        sample.sorted_target_fields()["ip_pool_id"].value,
+                        FieldValue::Uuid(pool_id) if pool_ids.contains(&pool_id)
+                    )
+            })
+            .collect();
+        assert_eq!(samples.len(), 4);
+
+        let actual: BTreeMap<_, _> = samples
+            .iter()
+            .map(|sample| {
+                let fields = sample.sorted_target_fields();
+                let FieldValue::Uuid(pool_id) = fields["ip_pool_id"].value
+                else {
+                    panic!("expected ip_pool_id to be a uuid");
+                };
+                (
+                    (pool_id, sample.timeseries_name.to_string()),
+                    (
+                        fields["ip_version"].value.clone(),
+                        fields["pool_type"].value.clone(),
+                        fields["assignment"].value.clone(),
+                        sample.measurement.datum().clone(),
+                    ),
+                )
+            })
+            .collect();
+        assert_eq!(actual, expected);
+        assert!(
+            collect_samples(&registry).is_empty(),
+            "produce must drain the buffer"
+        );
+    }
+
+    #[nexus_test(server = crate::Server)]
+    async fn test_subnet_pool_metrics(cptestctx: &ControlPlaneTestContext) {
+        use nexus_test_utils::resource_helpers::{
+            create_default_subnet_pool, create_external_subnet_in_pool,
+            create_project, create_subnet_pool, create_subnet_pool_member,
+        };
+        use nexus_types::external_api::ip_pool::IpVersion;
+
+        let client = &cptestctx.external_client;
+        let datastore = cptestctx.server.server_context().nexus.datastore();
+        let opctx = OpContext::for_tests(
+            cptestctx.logctx.log.clone(),
+            datastore.clone(),
+        );
+
+        // Insert pool, member, and subnet records.
+        let v4_pool =
+            create_default_subnet_pool(client, "metrics-v4", IpVersion::V4)
+                .await;
+        create_subnet_pool_member(
+            client,
+            "metrics-v4",
+            "8.8.8.0/24".parse().unwrap(),
+        )
+        .await;
+        create_subnet_pool_member(
+            client,
+            "metrics-v4",
+            "8.8.9.0/25".parse().unwrap(),
+        )
+        .await;
+        let v6_pool =
+            create_subnet_pool(client, "metrics-v6", IpVersion::V6).await;
+        create_subnet_pool_member(
+            client,
+            "metrics-v6",
+            "fd00::/64".parse().unwrap(),
+        )
+        .await;
+        create_project(client, "capacity-metrics-project").await;
+        create_external_subnet_in_pool(
+            client,
+            "metrics-v4",
+            "capacity-metrics-project",
+            "subnet-1",
+            28,
+        )
+        .await;
+
+        let mut expected = BTreeMap::new();
+        for (pool_id, ip_version, capacity, allocated) in [
+            (v4_pool.identity.id, "v4", 384.0, 16.0),
+            (v6_pool.identity.id, "v6", 2f64.powi(64), 0.0),
+        ] {
+            for (metric, value) in [
+                ("subnet_pool_utilization:capacity", capacity),
+                ("subnet_pool_utilization:allocated", allocated),
+            ] {
+                expected.insert(
+                    (pool_id, metric.to_string()),
+                    (FieldValue::String(ip_version.into()), Datum::F64(value)),
+                );
+            }
+        }
+
+        let registry = ProducerRegistry::new();
+        let mut task = CapacityMetrics::new(
+            datastore.clone(),
+            &registry,
+            OmicronZoneUuid::new_v4(),
+        );
+        assert!(collect_samples(&registry).is_empty());
+
+        task.activate(&opctx).await;
+
+        // Assert expected samples.
+        let pool_ids: BTreeSet<Uuid> =
+            expected.keys().map(|(pool_id, _)| *pool_id).collect();
+        let samples: Vec<_> = collect_samples(&registry)
+            .into_iter()
+            .filter(|sample| {
+                sample.target_name() == "subnet_pool_utilization"
+                    && matches!(
+                        sample.sorted_target_fields()["subnet_pool_id"].value,
+                        FieldValue::Uuid(pool_id) if pool_ids.contains(&pool_id)
+                    )
+            })
+            .collect();
+        assert_eq!(samples.len(), 4);
+
+        let actual: BTreeMap<_, _> = samples
+            .iter()
+            .map(|sample| {
+                let fields = sample.sorted_target_fields();
+                let FieldValue::Uuid(pool_id) = fields["subnet_pool_id"].value
+                else {
+                    panic!("expected subnet_pool_id to be a uuid");
+                };
+                (
+                    (pool_id, sample.timeseries_name.to_string()),
+                    (
+                        fields["ip_version"].value.clone(),
                         sample.measurement.datum().clone(),
                     ),
                 )

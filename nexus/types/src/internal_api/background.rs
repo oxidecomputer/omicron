@@ -60,6 +60,10 @@ pub struct CapacityMetricsStatus {
     pub sled_samples: usize,
     /// Number of zpool capacity samples retrieved.
     pub zpool_samples: usize,
+    /// Number of IP pool utilization samples retrieved.
+    pub ip_pool_samples: usize,
+    /// Number of subnet pool utilization samples retrieved.
+    pub subnet_pool_samples: usize,
 }
 
 /// The status of a `region_replacement` background task activation

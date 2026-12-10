@@ -530,6 +530,8 @@ async fn test_omdb_success_cases() {
     // many sleds happened to register with Nexus before its first activation.
     redactor.field("sled samples:", r"\d+");
     redactor.field("zpool samples:", r"\d+");
+    redactor.field("ip pool samples:", r"\d+");
+    redactor.field("subnet pool samples:", r"\d+");
 
     // The `fm_analysis` task's input report includes a line comparing the
     // current inventory collection against the parent sitrep's collection,
