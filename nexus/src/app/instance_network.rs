@@ -4,6 +4,7 @@
 
 //! Routines that manage instance-related networking state.
 
+use crate::app::network_conversions::VniType;
 use crate::app::switch_port;
 use nexus_background_task_interface::BackgroundTasks;
 use nexus_db_lookup::LookupPath;
@@ -496,7 +497,7 @@ pub(crate) async fn instance_ensure_dpd_config(
                     a: network_interface.mac.into_array(),
                 },
                 internal_ip: *sled_ip_address.ip(),
-                vni: dpd_client::types::Vni(network_interface.vni.into()),
+                vni: network_interface.vni.into_vni(),
             };
             let _ = instance_send_attached_subnets_to_dendrite(
                 datastore,
