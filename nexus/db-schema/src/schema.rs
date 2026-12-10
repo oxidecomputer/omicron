@@ -3785,6 +3785,7 @@ table! {
         time_committed -> Nullable<Timestamptz>,
         time_aborted -> Nullable<Timestamptz>,
         abort_reason -> Nullable<Text>,
+        abort_kind -> Nullable<crate::enums::TrustQuorumAbortKindEnum>,
     }
 }
 

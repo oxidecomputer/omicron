@@ -9798,6 +9798,14 @@ CREATE TYPE IF NOT EXISTS omicron.public.trust_quorum_configuration_state AS ENU
     'aborted'
 );
 
+-- See `TrustQuorumAbortKind` in nexus-types.
+CREATE TYPE IF NOT EXISTS omicron.public.trust_quorum_abort_kind AS ENUM (
+    -- Legacy kind for rows before we started recording the kind.
+    'prehistoric',
+    'operator',
+    'coordinator_not_in_service'
+);
+
 -- Information for tracking trust quorum memberships over time
 CREATE TABLE IF NOT EXISTS omicron.public.trust_quorum_configuration (
     -- Foreign key into the rack table
@@ -9853,6 +9861,9 @@ CREATE TABLE IF NOT EXISTS omicron.public.trust_quorum_configuration (
     time_aborted TIMESTAMPTZ,
     abort_reason TEXT,
 
+    -- For an aborted configuration, who or what aborted it.
+    abort_kind omicron.public.trust_quorum_abort_kind,
+
     CONSTRAINT encrypted_rack_secrets_both_or_neither_null CHECK (
         (encrypted_rack_secrets_salt IS NULL
             AND encrypted_rack_secrets IS NULL)
@@ -9881,6 +9892,10 @@ CREATE TABLE IF NOT EXISTS omicron.public.trust_quorum_configuration (
        (time_aborted IS NULL AND abort_reason IS NULL AND state != 'aborted')
        OR
        (time_aborted IS NOT NULL AND abort_reason IS NOT NULL AND state = 'aborted')
+    ),
+
+    CONSTRAINT abort_kind_iff_aborted CHECK (
+        (state = 'aborted') = (abort_kind IS NOT NULL)
     ),
 
     -- Each rack has its own trust quorum
@@ -10512,7 +10527,6 @@ CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_power_off_outcome AS ENUM 
 -- for information on what each variant means.
 CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_sp_slot_source AS ENUM (
     'inventory',
-    'live_scan',
     'found_after_absent',
     'relocated'
 );

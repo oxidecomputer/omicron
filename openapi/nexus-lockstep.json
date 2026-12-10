@@ -10622,9 +10622,43 @@
         "format": "uint64",
         "minimum": 0
       },
+      "TrustQuorumAbortKind": {
+        "description": "Who or what aborted a trust quorum configuration.",
+        "oneOf": [
+          {
+            "description": "The configuration was aborted before the kind was recorded. This is a legacy value — new rows do not have this kind.",
+            "type": "string",
+            "enum": [
+              "prehistoric"
+            ]
+          },
+          {
+            "description": "An operator aborted the configuration through the `rack_membership_abort` endpoint.",
+            "type": "string",
+            "enum": [
+              "operator"
+            ]
+          },
+          {
+            "description": "The trust quorum background task aborted the configuration because its coordinator sled was no longer in service.",
+            "type": "string",
+            "enum": [
+              "coordinator_not_in_service"
+            ]
+          }
+        ]
+      },
       "TrustQuorumConfig": {
         "type": "object",
         "properties": {
+          "abort_kind": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TrustQuorumAbortKind"
+              }
+            ]
+          },
           "abort_reason": {
             "nullable": true,
             "type": "string"
