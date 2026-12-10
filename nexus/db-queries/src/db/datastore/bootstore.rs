@@ -10,6 +10,7 @@ use diesel::ExpressionMethods;
 use diesel::SelectableHelper;
 use diesel::prelude::*;
 use nexus_db_errors::{ErrorHandler, public_error_from_diesel};
+use nexus_db_lookup::DbConnection;
 use nexus_db_model::{BootstoreConfig, BootstoreKeys};
 use omicron_common::api::external::{CreateResult, Error, LookupResult};
 use omicron_uuid_kinds::RackUuid;
@@ -86,6 +87,30 @@ impl DataStore {
             Some(generation) => BootstoreGenerationBump::Bumped(generation),
             None => BootstoreGenerationBump::UnexpectedGeneration,
         })
+    }
+
+    /// Inserts `rack_id`'s bootstore `generation` for `key`, unless it already
+    /// has one.
+    pub(crate) async fn bootstore_keys_insert_conn(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        rack_id: RackUuid,
+        key: String,
+        generation: i64,
+    ) -> Result<(), diesel::result::Error> {
+        use nexus_db_schema::schema::bootstore_keys::dsl;
+
+        diesel::insert_into(dsl::bootstore_keys)
+            .values(BootstoreKeys {
+                key,
+                generation,
+                rack_id: to_db_typed_uuid(rack_id),
+            })
+            .on_conflict((dsl::rack_id, dsl::key))
+            .do_nothing()
+            .execute_async(conn)
+            .await?;
+
+        Ok(())
     }
 
     pub async fn ensure_bootstore_config(
