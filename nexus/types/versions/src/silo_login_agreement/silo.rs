@@ -45,6 +45,8 @@ pub struct SiloAuthSettingsUpdate {
     /// Agreement text to display on local login pages. Users must agree before
     /// proceeding. Not intended to be shown on SAML login pages, as we expect
     /// the identity provider's login page to provide this text.
+    ///
+    /// Changes may take up to about a minute to appear on login pages.
     pub agreement_text: Nullable<String>,
 }
 
