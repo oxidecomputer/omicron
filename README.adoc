@@ -127,7 +127,7 @@ cargo nextest run
 
 === Using Jujutsu
 
-If you use https://jj-vcs.github.io/jj/[Jujutsu] (`jj`) with Omicron, run this once in your checkout:
+If you use https://docs.jj-vcs.dev[Jujutsu] (`jj`) with Omicron, run this once in your checkout:
 
 ```
 jj config set --repo snapshot.max-new-file-size 2097152
