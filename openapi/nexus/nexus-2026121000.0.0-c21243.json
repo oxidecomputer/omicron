@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "2026120800.0.0"
+    "version": "2026121000.0.0"
   },
   "paths": {
     "/device/auth": {
@@ -5743,6 +5743,34 @@
         "responses": {
           "204": {
             "description": "resource updated"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/login-agreement": {
+      "get": {
+        "tags": [
+          "login"
+        ],
+        "summary": "Fetch silo login agreement",
+        "description": "Returns the terms users must agree to before logging in with username/password (with SAML, IdPs provide the text). No authentication required, so this endpoint can be called to show on login pages.",
+        "operationId": "login_agreement",
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiloLoginAgreement"
+                }
+              }
+            }
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -29497,6 +29525,11 @@
         "description": "View of silo authentication settings",
         "type": "object",
         "properties": {
+          "agreement_text": {
+            "nullable": true,
+            "description": "Agreement text to display on local login pages. Users must agree before proceeding. Not intended to be shown on SAML login pages, as we expect the identity provider's login page to provide this text.",
+            "type": "string"
+          },
           "device_token_max_ttl_seconds": {
             "nullable": true,
             "description": "Maximum lifetime of a device token in seconds. If set to null, users will be able to create tokens that do not expire.",
@@ -29517,6 +29550,11 @@
         "description": "Updateable properties of a silo's settings.",
         "type": "object",
         "properties": {
+          "agreement_text": {
+            "nullable": true,
+            "description": "Agreement text to display on local login pages. Users must agree before proceeding. Not intended to be shown on SAML login pages, as we expect the identity provider's login page to provide this text.\n\nChanges may take up to about a minute to appear on login pages.",
+            "type": "string"
+          },
           "device_token_max_ttl_seconds": {
             "nullable": true,
             "description": "Maximum lifetime of a device token in seconds. If set to null, users will be able to create tokens that do not expire.",
@@ -29526,6 +29564,7 @@
           }
         },
         "required": [
+          "agreement_text",
           "device_token_max_ttl_seconds"
         ]
       },
@@ -29692,6 +29731,17 @@
         "required": [
           "items"
         ]
+      },
+      "SiloLoginAgreement": {
+        "description": "Login agreement for a silo.",
+        "type": "object",
+        "properties": {
+          "agreement_text": {
+            "nullable": true,
+            "description": "Agreement text to display on local login pages. Users must agree before proceeding. Not intended to be shown on SAML login pages, as we expect the identity provider's login page to provide this text.",
+            "type": "string"
+          }
+        }
       },
       "SiloQuotas": {
         "description": "A collection of resource counts used to set the virtual capacity of a silo",
