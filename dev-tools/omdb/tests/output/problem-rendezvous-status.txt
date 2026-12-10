@@ -33,12 +33,12 @@
         revisions created:             2
         revisions made current:        1
       problem 00000000-0000-0000-0000-000000000005: created
-/!\     not yet published successfully!
+/!\     has not been published yet!
 /!\     current revision:              0
         latest requested revision:     1
       problem 00000000-0000-0000-0000-000000000006: deleted
       problem 00000000-0000-0000-0000-000000000007: unknown (see errors)
-/!\     not yet published successfully!
+/!\     may not have been published!
       problem 00000000-0000-0000-0000-000000000008: already created
         current revision:              2
         revisions created:             1
