@@ -4,6 +4,114 @@
 
 //! Background task for executing requested state changes in the fault
 //! management blueprint.
+//!
+//! # Problem Rendezvous
+//!
+//! Fault management rendezvous is responsible for creating and updating
+//! externally-visible database records for active problems (see [RFD 699]).
+//! This operation can be somewhat complex, so it may be useful to describe, at
+//! a high level, the theory behind its operation.
+//!
+//! **Note**: This documentation assumes the reader is broadly familiar with the
+//! concepts discussed in the ["Problem Lifecycle" documentation][1] in
+//! `nexus_db_queries`. You may want to refer to that documentation prior to
+//! reading this.
+//!
+//! In order to reconcile the externally-visible database records for an active
+//! problem with the requested state in the sitrep, we must do the following:
+//!
+//! 1. Create the problem record itself, if it does not already exist and has
+//!    not been deleted. This, alone, does not make the problem visible in the
+//!    external API, since problems are visible only if they have a current
+//!    revision.
+//!
+//! 2. For each revision requested by the sitrep that has not already been
+//!    created, we must:
+//!
+//!     a. Create the revision record itself.
+//!     b. Create other records that are part of the revision, such as
+//!        association table records that attach alerts and support bundles to
+//!        a problem, impact list entries, and so on.
+//!     c. Make the newly-created revision the problem's current revision,
+//!        provided that the current revision number is less than the revision
+//!        number of the revision we just created.
+//!
+//! A revision may only be made current once every record of that revision, *and
+//! of every earlier revision*, has been created. Otherwise, readers will see an
+//! inconsistent view of the problem's history where data from earlier revisions
+//! blinks into existence surprisingly while the problem is already at a later
+//! revision.
+//!
+//! All of these operations are conditional on the problem not having been
+//! deleted. Fortunately, the rules described in the [problem lifecycle][1] make
+//! this relatively straightforward: since a problem may only be deleted once it
+//! has been resolved, we can assume that if a problem that has *not* been
+//! resolved does not exist, that means it has yet to be created. The operations
+//! that create revision records and make a revision current are all conditional
+//! on the continued existence of the problem record. Thus, we can rely on the
+//! [`SitrepGuardedInsert`] in [`DataStore::problem_create`] to avoid re-creating
+//! records for deleted problems. It may have one of the following outcomes:
+//!
+//! - There is no creation marker for the problem, so it has never been
+//!   created. In this case, we create the problem record and continue on to
+//!   create revisions.
+//!
+//! - There is a creation marker, so the problem was created by another
+//!   rendezvous activation (either an earlier one or concurrently by another
+//!   Nexus), and may since have been deleted. In this case, we fetch the
+//!   problem record to determine whether the problem exists and load its
+//!   current revision. If it still exists, we continue on to create any
+//!   requested revisions that have not already been created. If it has been
+//!   deleted, we do not create any other records for this problem.
+//!
+//! - The sitrep we are executing is _stale_, because its problem generation is
+//!   behind that of the current sitrep in the database. In this case, nothing
+//!   is created, and problem rendezvous is aborted until a newer sitrep is
+//!   loaded.
+//!
+//! Where things become more complex is when we consider potential
+//! *dependencies* on a problem and how they interact with error handling. Other
+//! externally-visible API objects also created by rendezvous may reference a
+//! problem by ID, and we wish to ensure that those references are not made
+//! visible until the problem itself is visible. For instance, a diagnosis
+//! engine may link alerts to a problem, and those alerts' payloads may include
+//! the problem's UUID. We do not want to create any such alerts until we are
+//! sure that a caller who then attempts to look up the problem by the UUID
+//! received in the alert payload will not get a surprising 404 error. At the
+//! same time, we do not want to abort the whole rendezvous process due to a
+//! single error encountered while creating one problem, so that one invalid
+//! request does not prevent the state of other valid requests from proceeding.
+//!
+//! To reason about this, we introduce the term _published_ to refer to a
+//! problem that is visible in the external API. A problem is published if it
+//! has a non-zero current revision number and the revision record for that
+//! revision exists. If a problem has been deleted by an operator, this implies
+//! that it has been published, since problems cannot be deleted until they have
+//! been resolved, which requires creating a revision that resolves the problem.
+//! Note that if the problem has been deleted, any references to the problem's
+//! ID will also 404, but in this case, that behavior is expected since, well,
+//! the problem has been deleted.
+//!
+//! Thus, we shall describe the rendezvous operation for problems as *ensuring*
+//! that they have been published. either by creating them, loading them from
+//! the database to confirm their existence, or confirming that they were
+//! created and have since been deleted, as described above. If we have ensured
+//! that a problem has been published, we may also publish any alerts that
+//! depend on that problem. Otherwise, if a particular rendezvous activation
+//! cannot ensure that a given problem has been published, it cannot publish any
+//! alerts that depend on that problem, but unrelated alerts may still be
+//! published (provided that any problems *they* depend on have been ensured).
+//!
+//! Relatedly, on the subject of error handling, we also choose to create each
+//! requested revision of a problem sequentially by revision number. This way,
+//! even if a later revision is invalid, or we fail to create something due to a
+//! transient database error, we may still be able toat least advance the
+//! externally-visible state to a *newer* revision, even if it is not the
+//! *newest* one.
+//!
+//! [1]: nexus_db_queries::db::datastore::problem#problem-lifecycle
+//! [RFD 699]: https://rfd.shared.oxide.computer/rfd/0699
+//! [`SitrepGuardedInsert`]: nexus_db_queries::db::sitrep_guard::SitrepGuardedInsert
 
 use crate::app::background::BackgroundTask;
 
