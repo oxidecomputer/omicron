@@ -618,7 +618,6 @@ pub mod sled {
     pub use crate::v2026_12_08_00::sled::SledExpungeCubby;
     pub use crate::v2026_12_08_00::sled::SledExpungeCubbySource;
     pub use crate::v2026_12_08_00::sled::SledExpungeLimitOverrides;
-    pub use crate::v2026_12_08_00::sled::SledExpungeParams;
     pub use crate::v2026_12_08_00::sled::SledExpungePowerOffOutcome;
     pub use crate::v2026_12_08_00::sled::SledExpungePowerOffProgress;
     pub use crate::v2026_12_08_00::sled::SledExpungeRequest;
@@ -626,6 +625,8 @@ pub mod sled {
     pub use crate::v2026_12_08_00::sled::SledExpungeRequestStateKind;
     pub use crate::v2026_12_08_00::sled::SledExpungeResponse;
     pub use crate::v2026_12_08_00::sled::SledExpungeResponseOutcome;
+
+    pub use crate::v2026_12_11_00::sled::SledExpunge;
 }
 
 pub mod ssh_key {

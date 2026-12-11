@@ -46,6 +46,7 @@ use nexus_types_versions::v2026_08_14_00;
 use nexus_types_versions::v2026_11_11_00;
 use nexus_types_versions::v2026_11_24_00;
 use nexus_types_versions::v2026_11_30_00;
+use nexus_types_versions::v2026_12_08_00;
 
 use omicron_common::address::IpRange;
 use omicron_common::api::external::{
@@ -107,6 +108,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_11_00, RENAME_SLED_EXPUNGE_PARAMS),
     (2026_12_10_01, INSTANCE_CPU_TYPE_TURIN_V3),
     (2026_12_10_00, SILO_LOGIN_AGREEMENT),
     (2026_12_08_00, SLED_EXPUNGE_REQUESTS),
@@ -8571,16 +8573,64 @@ pub trait NexusExternalApi {
         method = POST,
         path = "/v1/system/hardware/sleds/{sled_id}/expunge",
         tags = ["system/hardware"],
-        versions = VERSION_SLED_EXPUNGE_REQUESTS..,
+        versions = VERSION_RENAME_SLED_EXPUNGE_PARAMS..,
     }]
     async fn sled_expunge(
         rqctx: RequestContext<Self::Context>,
         path_params: Path<latest::path_params::SledPath>,
-        params: TypedBody<latest::sled::SledExpungeParams>,
+        params: TypedBody<latest::sled::SledExpunge>,
     ) -> Result<
         HttpResponseAccepted<latest::sled::SledExpungeResponse>,
         HttpError,
     >;
+
+    /// Expunge sled
+    ///
+    /// Instructs the system to permanently stop using the specified sled and
+    /// its physical disks, and to begin recovery. Use this operation if the
+    /// sled has failed, or if it needs to be removed from the system for some
+    /// other reason. A sled can be expunged whether or not it has already been
+    /// physically removed from the rack. Expunging a sled can't be undone. To
+    /// use the sled again, it must be wiped and added as a new sled.
+    ///
+    /// The expunge is carried out asynchronously, through a sled expunge
+    /// request that this call creates and returns. To follow the request, poll
+    /// `sled_expunge_request_view` until its state is `done`, `aborted` or
+    /// `failed`. The request can be aborted with `rack_membership_abort`, but
+    /// only until the rack membership change that removes the sled starts
+    /// committing.
+    ///
+    /// Each expunged sled counts as one failure until recovery finishes, so
+    /// check `expunge_precheck_view` before expunging a sled that may still be
+    /// working. This operation does not run that check itself. The effects on
+    /// disks and control plane services are described in the [operator
+    /// documentation](https://docs.oxide.computer/guides/operator/sled-removal).
+    ///
+    /// The system imposes a limit on how many storage resources can be expunged
+    /// at once using this API. This limit assumes that there are no in-progress
+    /// repairs when the expunge operation happens (see
+    /// `expunge_precheck_view`). Oxide support may be required to expunge disks
+    /// with more storage resources or when repairs are ongoing from a previous
+    /// expungement.
+    #[endpoint {
+        operation_id = "sled_expunge",
+        method = POST,
+        path = "/v1/system/hardware/sleds/{sled_id}/expunge",
+        tags = ["system/hardware"],
+        versions =
+            VERSION_SLED_EXPUNGE_REQUESTS..VERSION_RENAME_SLED_EXPUNGE_PARAMS,
+    }]
+    async fn sled_expunge_v2026_12_08_00(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<v2025_11_20_00::path_params::SledPath>,
+        params: TypedBody<v2026_12_08_00::sled::SledExpungeParams>,
+    ) -> Result<
+        HttpResponseAccepted<v2026_12_08_00::sled::SledExpungeResponse>,
+        HttpError,
+    > {
+        let params = params.map(Into::into);
+        Self::sled_expunge(rqctx, path_params, params).await
+    }
 
     /// List sled expunge requests
     ///
