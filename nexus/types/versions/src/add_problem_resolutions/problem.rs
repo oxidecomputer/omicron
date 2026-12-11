@@ -2,22 +2,21 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Problem types for version `ADD_PROBLEM_RESOLUTION`.
+//! Problem types for version `ADD_PROBLEM_RESOLUTIONS`.
 
 use chrono::{DateTime, Utc};
-use omicron_uuid_kinds::ProblemUuid;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::v2025_11_20_00::asset::AssetIdentityMetadata;
+use crate::v2026_11_05_00;
 
 /// An active or resolved problem detected by the fault management subsystem.
 ///
 /// Problems describe conditions in which some aspect of the system's operation
 /// is degraded. A problem is either *active*, if the condition is still
 /// ongoing, or *resolved*, once the fault management system has determined that
-/// the system is no longer impacted. The `state` field indicates whether a
+/// the system is no longer impacted. The `status` field indicates whether a
 /// given problem is active or has been resolved. Resolved problems remain
 /// accessible for historical purposes.
 ///
@@ -55,12 +54,6 @@ pub struct Problem {
     pub identity: AssetIdentityMetadata,
     /// The current state of this problem.
     pub status: ProblemStatus,
-    /// The time at which this problem entered its current `state`.
-    ///
-    /// For an active problem, this is the time at which the problem was first
-    /// detected. For a resolved problem, this is the time at which the problem
-    /// was determined to be resolved.
-    pub time_state_changed: DateTime<Utc>,
     /// The current revision number of this problem.
     ///
     /// The revision number is incremented each time the problem is
@@ -106,20 +99,9 @@ pub struct Problem {
     pub action_required: String,
 }
 
-/// The state of a problem.
-#[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    strum::EnumDiscriminants,
-)]
+/// The state of a problem, and any details specific to that state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
-#[strum_discriminants(derive(Serialize, Deserialize, JsonSchema))]
-#[strum_discriminants(name(ProblemStateFilter))]
 pub enum ProblemStatus {
     /// The condition represented by the problem is still ongoing.
     Active,
@@ -130,10 +112,61 @@ pub enum ProblemStatus {
     ///
     /// Resolved problems are retained for historical purposes.
     Resolved {
-        /// The time at which this problem was resolved.
+        /// The system's best estimate of the time at which the condition
+        /// represented by this problem ended.
+        ///
+        /// This may be earlier than the problem's `time_modified`, which is the
+        /// time at which the system *recorded* that the problem was resolved.
         time_resolved: DateTime<Utc>,
         /// A human-readable description of why the system determined that this
         /// problem has been resolved.
         resolution: String,
     },
+}
+
+// Note that `ProblemStatus` does *not* wholly supplant `ProblemState`, as
+// `ProblemState` is used to filter problem lists by state, and the "related
+// problems" (causes and conseqences) APIs. Thus, we must be able to determine
+// the _state_ of a problem given its _status_.
+impl From<&ProblemStatus> for v2026_11_05_00::problem::ProblemState {
+    fn from(status: &ProblemStatus) -> Self {
+        match status {
+            ProblemStatus::Active => Self::Active,
+            ProblemStatus::Resolved { .. } => Self::Resolved,
+        }
+    }
+}
+
+impl From<Problem> for v2026_11_05_00::problem::Problem {
+    fn from(new: Problem) -> Self {
+        let Problem {
+            identity,
+            status,
+            revision,
+            code,
+            class,
+            summary,
+            description,
+            action_required,
+        } = new;
+        let state = v2026_11_05_00::problem::ProblemState::from(&status);
+        let time_state_changed = match status {
+            ProblemStatus::Resolved { time_resolved, resolution: _ } => {
+                time_resolved
+            }
+            // A problem becomes active when it is created.
+            ProblemStatus::Active => identity.time_created,
+        };
+        Self {
+            identity,
+            state,
+            time_state_changed,
+            revision,
+            code,
+            class,
+            summary,
+            description,
+            action_required,
+        }
+    }
 }

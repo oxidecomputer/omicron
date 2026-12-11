@@ -10330,8 +10330,22 @@ CREATE TABLE IF NOT EXISTS omicron.public.fm_problem_revision_request (
     -- actions required to address this problem.
     action_required STRING NOT NULL,
 
+    -- A human-readable string describing why the system believes this problem
+    -- no longer exists. This is copied to the `resolution` column of the
+    -- corresponding `omicron.public.problem_revision` record.
+    --
+    -- This is non-NULL if, and only if, `time_resolved` is non-NULL.
+    resolution STRING,
+
     CONSTRAINT revision_is_non_zero CHECK (revision > 0),
     CONSTRAINT problem_code_is_non_negative CHECK (code >= 0),
+
+    -- A resolved problem must have a resolution, while an un-resolved problem
+    -- must not have one.
+    CONSTRAINT resolution_iff_resolved CHECK (
+        (time_resolved IS NOT NULL AND resolution IS NOT NULL) OR
+        (time_resolved IS NULL AND resolution IS NULL)
+    ),
 
     PRIMARY KEY (sitrep_id, problem_id, revision)
 );
@@ -10693,7 +10707,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '337.0.0', NULL)
+    (TRUE, NOW(), NOW(), '338.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;
