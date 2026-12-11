@@ -318,7 +318,7 @@ impl super::Nexus {
         instance_lookup: &lookup::Instance<'_>,
         source_ips: Option<&[IpAddr]>,
         ip_version: Option<external::IpVersion>,
-    ) -> CreateResult<db::model::InstanceMulticastGroupMember> {
+    ) -> CreateResult<db::model::MulticastGroupMember> {
         // Check if multicast is enabled
         if !self.multicast_enabled() {
             return Err(external::Error::invalid_request(
@@ -749,12 +749,13 @@ impl super::Nexus {
         Ok(())
     }
 
-    /// List members of a multicast group.
+    /// List members of a multicast group, both instances and instrumentation
+    /// probes.
     ///
     /// # Authorization
     ///
-    /// Requires `Read` on the multicast group (fleet-scoped). Does not check
-    /// permissions on individual member instances.
+    /// Requires `ListChildren` on the multicast group (fleet-scoped). Does not
+    /// check permissions on the instance or probe behind each member.
     ///
     /// This asymmetry is intentional:
     /// - **Listing members**: Allows discovery of group membership across projects
@@ -764,16 +765,16 @@ impl super::Nexus {
     /// Note: When unauthorized users attempt to add/remove instances they don't
     /// have access to, the instance lookup fails with 404 (not 403) to prevent
     /// information leakage about instances in inaccessible projects.
-    pub(crate) async fn multicast_group_instance_members_list(
+    pub(crate) async fn multicast_group_members_list(
         &self,
         opctx: &OpContext,
         group_lookup: &lookup::MulticastGroup<'_>,
         pagparams: &DataPageParams<'_, uuid::Uuid>,
-    ) -> ListResultVec<db::model::InstanceMulticastGroupMember> {
+    ) -> ListResultVec<db::model::MulticastGroupMember> {
         let (.., group_id) =
             group_lookup.lookup_for(authz::Action::ListChildren).await?;
         self.db_datastore
-            .multicast_group_instance_members_list(
+            .multicast_group_members_list(
                 opctx,
                 MulticastGroupUuid::from_untyped_uuid(group_id.id()),
                 pagparams,
@@ -792,7 +793,7 @@ impl super::Nexus {
         opctx: &OpContext,
         instance_lookup: &lookup::Instance<'_>,
         pagparams: &DataPageParams<'_, uuid::Uuid>,
-    ) -> ListResultVec<db::model::InstanceMulticastGroupMember> {
+    ) -> ListResultVec<db::model::MulticastGroupMember> {
         let (.., authz_instance) =
             instance_lookup.lookup_for(authz::Action::Read).await?;
         self.db_datastore

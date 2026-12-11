@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "2026120700.0.0"
+    "version": "2026121100.0.0"
   },
   "paths": {
     "/device/auth": {
@@ -4452,7 +4452,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MulticastGroupMemberResultsPage"
+                  "$ref": "#/components/schemas/InstanceMulticastMemberResultsPage"
                 }
               }
             }
@@ -4475,7 +4475,7 @@
           "experimental"
         ],
         "summary": "Join multicast group by name, IP address, or UUID",
-        "description": "Groups can be referenced by name, IP address, or UUID. If the group doesn't exist, it's implicitly created with an auto-allocated IP from a multicast pool linked to the caller's silo. When referencing by UUID, the group must already exist.\n\nSource IPs are optional for ASM addresses but required for SSM addresses (232.0.0.0/8 for IPv4, ff3x::/32 for IPv6). Duplicate IPs in the request are automatically deduplicated, with a maximum of 64 source IPs allowed.",
+        "description": "Groups can be referenced by name, IP address, or UUID. A missing group referenced by name is created with an IP allocated from a multicast pool linked to the caller's silo. A missing group referenced by IP is created at that address if a linked pool contains it. A UUID must refer to an existing group.\n\nSource IPs are optional for ASM addresses but required for SSM addresses (232.0.0.0/8 for IPv4, ff3x::/32 for IPv6).",
         "operationId": "instance_multicast_group_join",
         "parameters": [
           {
@@ -4521,7 +4521,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MulticastGroupMember"
+                  "$ref": "#/components/schemas/InstanceMulticastMember"
                 }
               }
             }
@@ -24593,6 +24593,99 @@
           }
         }
       },
+      "InstanceMulticastMember": {
+        "description": "View of an instance's membership in a multicast group.",
+        "type": "object",
+        "properties": {
+          "description": {
+            "description": "Human-readable free-form text about a resource",
+            "type": "string"
+          },
+          "id": {
+            "description": "Unique, immutable, system-controlled identifier for each resource",
+            "type": "string",
+            "format": "uuid"
+          },
+          "instance_id": {
+            "description": "The ID of the instance that is a member of this group.",
+            "type": "string",
+            "format": "uuid"
+          },
+          "multicast_group_id": {
+            "description": "The ID of the multicast group this member belongs to.",
+            "type": "string",
+            "format": "uuid"
+          },
+          "multicast_ip": {
+            "description": "The multicast IP address of the group this member belongs to.",
+            "type": "string",
+            "format": "ip"
+          },
+          "name": {
+            "description": "Unique, mutable, user-controlled identifier for each resource",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              }
+            ]
+          },
+          "source_ips": {
+            "description": "Source IP addresses for this member's multicast subscription.\n\n- **ASM**: Sources are optional. Empty array means any source is allowed. Non-empty array enables source filtering (IGMPv3/MLDv2). - **SSM**: Sources are required for SSM addresses (232/8, ff3x::/32).",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "ip"
+            }
+          },
+          "state": {
+            "description": "Current state of the multicast group membership.",
+            "type": "string"
+          },
+          "time_created": {
+            "description": "Timestamp when this resource was created",
+            "type": "string",
+            "format": "date-time"
+          },
+          "time_modified": {
+            "description": "Timestamp when this resource was last modified",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "description",
+          "id",
+          "instance_id",
+          "multicast_group_id",
+          "multicast_ip",
+          "name",
+          "source_ips",
+          "state",
+          "time_created",
+          "time_modified"
+        ]
+      },
+      "InstanceMulticastMemberResultsPage": {
+        "description": "A single page of results",
+        "type": "object",
+        "properties": {
+          "items": {
+            "description": "list of items on this page of results",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstanceMulticastMember"
+            }
+          },
+          "next_page": {
+            "nullable": true,
+            "description": "token used to fetch the next page of results (if any)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
       "InstanceNetworkInterface": {
         "description": "An `InstanceNetworkInterface` represents a virtual network interface device attached to an instance.",
         "type": "object",
@@ -26608,75 +26701,166 @@
         ]
       },
       "MulticastGroupMember": {
-        "description": "View of a Multicast Group Member (instance belonging to a multicast group)",
-        "type": "object",
-        "properties": {
-          "description": {
-            "description": "Human-readable free-form text about a resource",
-            "type": "string"
-          },
-          "id": {
-            "description": "Unique, immutable, system-controlled identifier for each resource",
-            "type": "string",
-            "format": "uuid"
-          },
-          "instance_id": {
-            "description": "The ID of the instance that is a member of this group.",
-            "type": "string",
-            "format": "uuid"
-          },
-          "multicast_group_id": {
-            "description": "The ID of the multicast group this member belongs to.",
-            "type": "string",
-            "format": "uuid"
-          },
-          "multicast_ip": {
-            "description": "The multicast IP address of the group this member belongs to.",
-            "type": "string",
-            "format": "ip"
-          },
-          "name": {
-            "description": "Unique, mutable, user-controlled identifier for each resource",
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Name"
+        "description": "View of a multicast group member.\n\nA member is either an instance or an instrumentation probe. The `kind` field is `instance` or `probe` and determines whether the member has an `instance_id` or a `probe_id`.",
+        "oneOf": [
+          {
+            "description": "Instance member.",
+            "type": "object",
+            "properties": {
+              "description": {
+                "description": "Human-readable free-form text about a resource",
+                "type": "string"
+              },
+              "id": {
+                "description": "Unique, immutable, system-controlled identifier for each resource",
+                "type": "string",
+                "format": "uuid"
+              },
+              "instance_id": {
+                "description": "The ID of the instance that is a member of this group.",
+                "type": "string",
+                "format": "uuid"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "instance"
+                ]
+              },
+              "multicast_group_id": {
+                "description": "The ID of the multicast group this member belongs to.",
+                "type": "string",
+                "format": "uuid"
+              },
+              "multicast_ip": {
+                "description": "The multicast IP address of the group this member belongs to.",
+                "type": "string",
+                "format": "ip"
+              },
+              "name": {
+                "description": "Unique, mutable, user-controlled identifier for each resource",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/Name"
+                  }
+                ]
+              },
+              "source_ips": {
+                "description": "Source IP addresses for this member's multicast subscription.\n\n- **ASM**: Sources are optional. Empty array means any source is allowed. Non-empty array enables source filtering (IGMPv3/MLDv2). - **SSM**: Sources are required for SSM addresses (232/8, ff3x::/32).",
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "ip"
+                }
+              },
+              "state": {
+                "description": "Current state of the multicast group membership.",
+                "type": "string"
+              },
+              "time_created": {
+                "description": "Timestamp when this resource was created",
+                "type": "string",
+                "format": "date-time"
+              },
+              "time_modified": {
+                "description": "Timestamp when this resource was last modified",
+                "type": "string",
+                "format": "date-time"
               }
+            },
+            "required": [
+              "description",
+              "id",
+              "instance_id",
+              "kind",
+              "multicast_group_id",
+              "multicast_ip",
+              "name",
+              "source_ips",
+              "state",
+              "time_created",
+              "time_modified"
             ]
           },
-          "source_ips": {
-            "description": "Source IP addresses for this member's multicast subscription.\n\n- **ASM**: Sources are optional. Empty array means any source is allowed. Non-empty array enables source filtering (IGMPv3/MLDv2). - **SSM**: Sources are required for SSM addresses (232/8, ff3x::/32).",
-            "type": "array",
-            "items": {
-              "type": "string",
-              "format": "ip"
-            }
-          },
-          "state": {
-            "description": "Current state of the multicast group membership.",
-            "type": "string"
-          },
-          "time_created": {
-            "description": "Timestamp when this resource was created",
-            "type": "string",
-            "format": "date-time"
-          },
-          "time_modified": {
-            "description": "Timestamp when this resource was last modified",
-            "type": "string",
-            "format": "date-time"
+          {
+            "description": "Instrumentation probe member.",
+            "type": "object",
+            "properties": {
+              "description": {
+                "description": "Human-readable free-form text about a resource",
+                "type": "string"
+              },
+              "id": {
+                "description": "Unique, immutable, system-controlled identifier for each resource",
+                "type": "string",
+                "format": "uuid"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "probe"
+                ]
+              },
+              "multicast_group_id": {
+                "description": "The ID of the multicast group this member belongs to.",
+                "type": "string",
+                "format": "uuid"
+              },
+              "multicast_ip": {
+                "description": "The multicast IP address of the group this member belongs to.",
+                "type": "string",
+                "format": "ip"
+              },
+              "name": {
+                "description": "Unique, mutable, user-controlled identifier for each resource",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/Name"
+                  }
+                ]
+              },
+              "probe_id": {
+                "description": "The ID of the instrumentation probe that is a member of this group.",
+                "type": "string",
+                "format": "uuid"
+              },
+              "source_ips": {
+                "description": "Source IP addresses for this member's multicast subscription.\n\n- **ASM**: Sources are optional. Empty array means any source is allowed. Non-empty array enables source filtering (IGMPv3/MLDv2). - **SSM**: Sources are required for SSM addresses (232/8, ff3x::/32).",
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "ip"
+                }
+              },
+              "state": {
+                "description": "Current state of the multicast group membership.",
+                "type": "string"
+              },
+              "time_created": {
+                "description": "Timestamp when this resource was created",
+                "type": "string",
+                "format": "date-time"
+              },
+              "time_modified": {
+                "description": "Timestamp when this resource was last modified",
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "description",
+              "id",
+              "kind",
+              "multicast_group_id",
+              "multicast_ip",
+              "name",
+              "probe_id",
+              "source_ips",
+              "state",
+              "time_created",
+              "time_modified"
+            ]
           }
-        },
-        "required": [
-          "description",
-          "id",
-          "instance_id",
-          "multicast_group_id",
-          "multicast_ip",
-          "name",
-          "source_ips",
-          "state",
-          "time_created",
-          "time_modified"
         ]
       },
       "MulticastGroupMemberResultsPage": {

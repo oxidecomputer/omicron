@@ -6,6 +6,11 @@
 
 use oxnet::{Ipv4Net, Ipv6Net};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use uuid::Uuid;
+
+use crate::latest::multicast::{
+    InstanceMulticastMember, MulticastGroupMember, ProbeMulticastMember,
+};
 
 /// Validate that an IP address is suitable for use as a SSM source.
 ///
@@ -128,6 +133,27 @@ const fn is_unicast_v4(ip: &Ipv4Addr) -> bool {
 
 const fn is_unicast_v6(ip: &Ipv6Addr) -> bool {
     !ip.is_multicast()
+}
+
+impl MulticastGroupMember {
+    /// Return the member's ID for either parent kind.
+    pub fn id(&self) -> Uuid {
+        match self {
+            Self::Instance(member) => member.identity.id,
+            Self::Probe(member) => member.identity.id,
+        }
+    }
+}
+
+impl TryFrom<MulticastGroupMember> for InstanceMulticastMember {
+    type Error = ProbeMulticastMember;
+
+    fn try_from(member: MulticastGroupMember) -> Result<Self, Self::Error> {
+        match member {
+            MulticastGroupMember::Instance(member) => Ok(member),
+            MulticastGroupMember::Probe(member) => Err(member),
+        }
+    }
 }
 
 #[cfg(test)]
