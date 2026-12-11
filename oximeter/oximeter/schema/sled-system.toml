@@ -30,7 +30,7 @@ description = "Serial number of the sled"
 
 [[metrics]]
 name = "boot_time"
-description = "Boot time of the sled, in seconds since the epoch"
+description = "Time of the sled's most recent boot, in seconds since the epoch"
 units = "seconds"
 datum_type = "u64"
 versions = [
