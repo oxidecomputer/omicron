@@ -848,8 +848,7 @@ impl super::Nexus {
     /// Return the list of sleds that are inserted into an initialized rack
     /// but not yet initialized as part of a rack.
     //
-    // TODO-multirack: We currently limit sleds to a single rack and we also
-    // retrieve the `rack_uuid` from the Nexus instance used.
+    // TODO-multirack: We currently limit sleds to a single rack.
     pub(crate) async fn sled_list_uninitialized(
         &self,
         opctx: &OpContext,
@@ -890,7 +889,7 @@ impl super::Nexus {
                                 part: k.part_number.clone(),
                                 revision: v.baseboard_revision,
                             },
-                            rack_id: self.rack_id.into_untyped_uuid(),
+                            rack_id: v.rack_id.into_untyped_uuid(),
                             cubby: v.sp_slot,
                         })
                     } else {
