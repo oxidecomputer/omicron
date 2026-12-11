@@ -693,7 +693,6 @@ impl DataStore {
 mod tests {
     use super::*;
     use crate::db::explain::ExplainableAsync;
-    use crate::db::pagination::Paginator;
     use crate::db::pub_test_utils::TestDatabase;
     use crate::db::pub_test_utils::problem;
     use crate::db::raw_query_builder::expectorate_query_contents;
@@ -1174,23 +1173,6 @@ mod tests {
         logctx.cleanup_successful();
     }
 
-    /// Creates an alert that is not associated with any FM case.
-    async fn create_alert(
-        opctx: &OpContext,
-        datastore: &DataStore,
-    ) -> AlertUuid {
-        let alert = crate::db::model::Alert::new(
-            AlertUuid::new_v4(),
-            &nexus_types::alert::test_alerts::Foo(serde_json::json!({})),
-        )
-        .unwrap();
-        datastore
-            .alert_create(opctx, alert)
-            .await
-            .expect("creating an alert should succeed")
-            .id()
-    }
-
     fn alert_link_request(alert_id: AlertUuid, revision: u32) -> AlertLink {
         AlertLink {
             alert_id,
@@ -1198,44 +1180,6 @@ mod tests {
             linked_sitrep_id: SitrepUuid::new_v4(),
             comment: "test alert link".to_string(),
         }
-    }
-
-    /// Lists the alerts attached to a problem, fetching multiple pages until
-    /// there are no results to return.
-    async fn list_attached_alerts(
-        opctx: &OpContext,
-        datastore: &DataStore,
-        authz_problem: &authz::Problem,
-    ) -> BTreeSet<AlertUuid> {
-        let filters = AlertFilters::new().for_problem(authz_problem);
-
-        let mut alerts = BTreeSet::new();
-        let mut paginator = Paginator::new(
-            // Use a page size of 1 to ensure that any time we list more than
-            // one alert, pagination is also exercised.
-            NonZeroU32::new(1).unwrap(),
-            PaginationOrder::Ascending,
-        );
-        while let Some(p) = paginator.next() {
-            let page = datastore
-                .alert_list_matching(opctx, &filters, &p.current_pagparams())
-                .await
-                .expect("listing alerts should succeed");
-            paginator = p.found_batch(&page, &|(alert, _)| {
-                (alert.time_created(), alert.id().into_untyped_uuid())
-            });
-            // This also ensures that the loop terminates if the query ignores
-            // the pagination marker and returns the same page again.
-            for (alert, _) in page {
-                let id = alert.id();
-                assert!(
-                    alerts.insert(id),
-                    "alert {id} was returned on more than one page \
-                     (already listed: {alerts:?})",
-                );
-            }
-        }
-        alerts
     }
 
     /// Tests that a problem's alert list includes alerts attached at its
@@ -1260,11 +1204,11 @@ mod tests {
             problem::create_with_revisions(opctx, datastore, 2).await;
         let (other_problem, _) =
             problem::create_with_revisions(opctx, datastore, 1).await;
-        let rev1_alert = create_alert(opctx, datastore).await;
-        let rev2_alert = create_alert(opctx, datastore).await;
-        let other_alert = create_alert(opctx, datastore).await;
+        let rev1_alert = problem::create_alert(opctx, datastore).await;
+        let rev2_alert = problem::create_alert(opctx, datastore).await;
+        let other_alert = problem::create_alert(opctx, datastore).await;
         // An alert that is not attached to any problem at all.
-        create_alert(opctx, datastore).await;
+        problem::create_alert(opctx, datastore).await;
 
         let attached = datastore
             .problem_attach_alerts(
@@ -1292,7 +1236,8 @@ mod tests {
         assert_eq!(attached, 1, "the attachment should be inserted");
 
         assert_eq!(
-            list_attached_alerts(opctx, datastore, &authz_problem).await,
+            problem::list_attached_alerts(opctx, datastore, &authz_problem)
+                .await,
             BTreeSet::new(),
             "a problem at revision zero should have no visible alerts",
         );
@@ -1306,7 +1251,8 @@ mod tests {
             .await
             .expect("making revision 1 current should succeed");
         assert_eq!(
-            list_attached_alerts(opctx, datastore, &authz_problem).await,
+            problem::list_attached_alerts(opctx, datastore, &authz_problem)
+                .await,
             BTreeSet::from([rev1_alert]),
             "an alert attached at a revision which is not yet current \
              should not be visible",
@@ -1321,7 +1267,8 @@ mod tests {
             .await
             .expect("making revision 2 current should succeed");
         assert_eq!(
-            list_attached_alerts(opctx, datastore, &authz_problem).await,
+            problem::list_attached_alerts(opctx, datastore, &authz_problem)
+                .await,
             BTreeSet::from([rev1_alert, rev2_alert]),
             "alerts attached at earlier revisions should remain attached",
         );
@@ -1356,8 +1303,8 @@ mod tests {
             )
             .await
             .expect("making revision 1 current should succeed");
-        let first = create_alert(opctx, datastore).await;
-        let second = create_alert(opctx, datastore).await;
+        let first = problem::create_alert(opctx, datastore).await;
+        let second = problem::create_alert(opctx, datastore).await;
 
         let attached = datastore
             .problem_attach_alerts(opctx, &authz_problem, &[])
@@ -1403,7 +1350,8 @@ mod tests {
             "an existing attachment should not be re-created"
         );
         assert_eq!(
-            list_attached_alerts(opctx, datastore, &authz_problem).await,
+            problem::list_attached_alerts(opctx, datastore, &authz_problem)
+                .await,
             BTreeSet::from([first, second]),
             "re-attaching an alert at a different revision should not \
              modify the existing attachment",
@@ -1470,34 +1418,39 @@ mod tests {
             0
         );
 
-        // A soft-deleted problem. Its existing attachment is left alone, and
-        // no new attachment may be inserted.
-        let (soft_deleted, _) =
-            problem::create_with_revisions(opctx, datastore, 1).await;
+        // A deleted problem. Its existing attachment is left alone, and no
+        // new attachment may be inserted.
+        let deleted = problem::create_published(
+            opctx,
+            datastore,
+            omicron_common::now_db_precision(),
+            true,
+        )
+        .await;
         let attached = datastore
             .problem_attach_alerts(
                 opctx,
-                &soft_deleted,
+                &deleted,
                 &[alert_link_request(first, 1)],
             )
             .await
             .expect("attaching an alert to a live problem should succeed");
         assert_eq!(attached, 1);
-        problem::soft_delete(datastore, &soft_deleted).await;
+        datastore
+            .problem_delete(opctx, &deleted)
+            .await
+            .expect("deleting a resolved problem should succeed");
         let err = datastore
             .problem_attach_alerts(
                 opctx,
-                &soft_deleted,
+                &deleted,
                 &[alert_link_request(first, 1), alert_link_request(second, 1)],
             )
             .await
-            .expect_err(
-                "attaching alerts to a soft-deleted problem should fail",
-            );
+            .expect_err("attaching alerts to a deleted problem should fail");
         assert_matches!(err, Error::ObjectNotFound { .. });
         assert_eq!(
-            problem::count_alert_attachments(datastore, soft_deleted.id())
-                .await,
+            problem::count_alert_attachments(datastore, deleted.id()).await,
             1,
             "only the attachment from before the problem was deleted should \
              exist",
