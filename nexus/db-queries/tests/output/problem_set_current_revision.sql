@@ -40,7 +40,8 @@ WITH
               problem_revision.code,
               problem_revision.summary,
               problem_revision.description,
-              problem_revision.action_required
+              problem_revision.action_required,
+              problem_revision.resolution
             FROM
               problem_revision
             WHERE

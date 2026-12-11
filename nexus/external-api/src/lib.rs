@@ -43,6 +43,7 @@ use nexus_types_versions::v2026_05_20_00;
 use nexus_types_versions::v2026_06_05_00;
 use nexus_types_versions::v2026_06_08_00;
 use nexus_types_versions::v2026_08_14_00;
+use nexus_types_versions::v2026_11_05_00;
 use nexus_types_versions::v2026_11_11_00;
 use nexus_types_versions::v2026_11_24_00;
 use nexus_types_versions::v2026_11_30_00;
@@ -108,6 +109,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_11_01, ADD_PROBLEM_RESOLUTIONS),
     (2026_12_11_00, RENAME_SLED_EXPUNGE_PARAMS),
     (2026_12_10_01, INSTANCE_CPU_TYPE_TURIN_V3),
     (2026_12_10_00, SILO_LOGIN_AGREEMENT),
@@ -10487,7 +10489,7 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/system/problems",
         tags = ["system/problems"],
-        versions = VERSION_PROBLEMS..,
+        versions = VERSION_ADD_PROBLEM_RESOLUTIONS..,
     }]
     async fn problem_list(
         rqctx: RequestContext<Self::Context>,
@@ -10496,17 +10498,57 @@ pub trait NexusExternalApi {
         >,
     ) -> Result<HttpResponseOk<ResultsPage<latest::problem::Problem>>, HttpError>;
 
+    #[endpoint {
+        operation_id = "problem_list",
+        method = GET,
+        path = "/v1/system/problems",
+        tags = ["system/problems"],
+        versions = VERSION_PROBLEMS..VERSION_ADD_PROBLEM_RESOLUTIONS,
+    }]
+    async fn problem_list_v2026_11_05_00(
+        rqctx: RequestContext<Self::Context>,
+        pagination: Query<
+            PaginatedByTimeAndId<latest::problem::ProblemListParams>,
+        >,
+    ) -> Result<
+        HttpResponseOk<ResultsPage<v2026_11_05_00::problem::Problem>>,
+        HttpError,
+    > {
+        let resp = Self::problem_list(rqctx, pagination).await?;
+        let inner = resp.0;
+        Ok(HttpResponseOk(ResultsPage {
+            items: inner.items.into_iter().map(Into::into).collect(),
+            next_page: inner.next_page,
+        }))
+    }
+
     /// Fetch problem
     #[endpoint {
         method = GET,
         path = "/v1/system/problems/{problem_id}",
         tags = ["system/problems"],
-        versions = VERSION_PROBLEMS..,
+        versions = VERSION_ADD_PROBLEM_RESOLUTIONS..,
     }]
     async fn problem_view(
         rqctx: RequestContext<Self::Context>,
         path_params: Path<latest::problem::ProblemSelector>,
     ) -> Result<HttpResponseOk<latest::problem::Problem>, HttpError>;
+
+    #[endpoint {
+        operation_id = "problem_view",
+        method = GET,
+        path = "/v1/system/problems/{problem_id}",
+        tags = ["system/problems"],
+        versions = VERSION_PROBLEMS..VERSION_ADD_PROBLEM_RESOLUTIONS,
+    }]
+    async fn problem_view_v2026_11_05_00(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<latest::problem::ProblemSelector>,
+    ) -> Result<HttpResponseOk<v2026_11_05_00::problem::Problem>, HttpError>
+    {
+        let resp = Self::problem_view(rqctx, path_params).await?;
+        Ok(HttpResponseOk(resp.0.into()))
+    }
 
     /// List causes of problem
     ///

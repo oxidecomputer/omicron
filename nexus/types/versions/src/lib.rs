@@ -143,3 +143,5 @@ pub mod v2026_12_10_00;
 pub mod v2026_12_10_01;
 #[path = "rename_sled_expunge_params/mod.rs"]
 pub mod v2026_12_11_00;
+#[path = "add_problem_resolutions/mod.rs"]
+pub mod v2026_12_11_01;

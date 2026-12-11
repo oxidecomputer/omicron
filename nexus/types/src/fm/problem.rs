@@ -408,8 +408,8 @@ impl<'de> Deserialize<'de> for AllProblems {
 /// A problem is carried forward into subsequent sitreps until *both* the
 /// following conditions are true:
 ///
-/// 1. The problem reaches the `resolved` state (i.e., its most recent revision
-///    has a non-`None` [`SitrepRevision::time_resolved`]).
+/// 1. The problem reaches the `resolved` state (i.e., its most recent
+///    revision's [`SitrepRevision::state`] is [`ProblemState::Resolved`]).
 /// 2. Rendezvous has created every requested externally visible record
 ///    associated with that problem (including any revisions, alert links,
 ///    support bundle records, or impact list records in those revisions).
@@ -471,8 +471,8 @@ impl SitrepProblem {
         self.current_revision().code
     }
 
-    pub fn is_resolved(&self) -> bool {
-        self.current_revision().time_resolved.is_some()
+    pub fn state(&self) -> &ProblemState {
+        &self.current_revision().state
     }
 
     pub fn display_summary(
@@ -577,7 +577,7 @@ impl fmt::Display for DisplayProblemSummary<'_> {
         const RESOLVED: &str = "resolved";
         const STATE_WIDTH: usize = display::const_max_len(&[ACTIVE, RESOLVED]);
 
-        let is_resolved = current_rev.time_resolved.is_some();
+        let is_resolved = current_rev.state.is_resolved();
         let state = if is_resolved {
             styles.normal().style(RESOLVED)
         } else {
@@ -636,8 +636,8 @@ impl fmt::Display for DisplayProblemSummary<'_> {
 /// externally-visible revision records.
 ///
 /// Diagnosis engines may not request a revision that un-resolves a resolved
-/// problem: if a problem's current revision has a `time_resolved`, the sitrep
-/// builder should not permit further revisions of that problem.
+/// problem: if a problem's current revision is resolved, the sitrep builder
+/// should not permit further revisions of that problem.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct SitrepRevision {
     /// The revision number.
@@ -648,12 +648,8 @@ pub struct SitrepRevision {
     pub number: ProblemRevNum,
     /// The sitrep in which a diagnosis engine first requested this revision.
     pub requested_sitrep_id: SitrepUuid,
-    /// The time at which the problem was resolved, if it is resolved as of
-    /// this revision.
-    ///
-    /// If this is `None`, the problem is active as of this revision; if it is
-    /// `Some`, the problem is resolved.
-    pub time_resolved: Option<DateTime<Utc>>,
+    /// Whether the problem is active or resolved as of this revision.
+    pub state: ProblemState,
     /// The problem's problem code as of this revision.
     ///
     /// This determines the problem's class, as well as its documentation.
@@ -680,16 +676,92 @@ impl iddqd::IdOrdItem for SitrepRevision {
 
 impl SitrepRevision {
     pub fn report_state(&self) -> super::analysis_reports::ProblemState {
-        match self.time_resolved {
-            Some(time_resolved) => {
+        match self.state {
+            ProblemState::Resolved(Resolution { time_resolved, .. }) => {
                 super::analysis_reports::ProblemState::Resolved {
                     sitrep_id: self.requested_sitrep_id,
                     time_resolved,
                 }
             }
-            None => super::analysis_reports::ProblemState::Active,
+            ProblemState::Active => {
+                super::analysis_reports::ProblemState::Active
+            }
         }
     }
+}
+
+/// The state of a problem as of a particular revision.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProblemState {
+    /// The condition represented by the problem is ongoing.
+    Active,
+    /// The system has determined that the problem no longer exists.
+    ///
+    /// A resolved problem never becomes active again.
+    Resolved(Resolution),
+}
+
+impl ProblemState {
+    /// Constructs a `ProblemState` from the nullable `time_resolved` and
+    /// `resolution` columns of a problem revision record.
+    ///
+    /// # Errors
+    ///
+    /// Returns an internal error if exactly one of `time_resolved` and
+    /// `resolution` is `Some`. The database's `resolution_iff_resolved`
+    /// constraint should prevent this, so a record that violates it is either
+    /// corrupt or was read with a mismatched schema.
+    pub fn from_columns(
+        time_resolved: Option<DateTime<Utc>>,
+        resolution: Option<String>,
+    ) -> Result<Self, Error> {
+        match (time_resolved, resolution) {
+            (Some(time_resolved), Some(message)) => {
+                Ok(Self::Resolved(Resolution { time_resolved, message }))
+            }
+            (None, None) => Ok(Self::Active),
+            (time_resolved, resolution) => Err(Error::internal_error(format!(
+                "a problem revision must have both a `time_resolved` and a \
+                 `resolution`, or neither (found time_resolved = \
+                 {time_resolved:?}, resolution = {resolution:?})",
+            ))),
+        }
+    }
+
+    pub fn is_resolved(&self) -> bool {
+        matches!(self, Self::Resolved(_))
+    }
+}
+
+impl From<Resolution> for ProblemState {
+    fn from(resolution: Resolution) -> Self {
+        Self::Resolved(resolution)
+    }
+}
+
+impl From<ProblemState> for crate::external_api::problem::ProblemStatus {
+    fn from(state: ProblemState) -> Self {
+        match state {
+            ProblemState::Resolved(Resolution { time_resolved, message }) => {
+                Self::Resolved { time_resolved, resolution: message }
+            }
+            ProblemState::Active => Self::Active,
+        }
+    }
+}
+
+/// A description of when and why a problem was resolved.
+///
+/// Both fields are part of the externally visible problem revision.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct Resolution {
+    /// The diagnosis engine's best estimate of the time at which the condition
+    /// represented by the problem cleared.
+    pub time_resolved: DateTime<Utc>,
+    /// An operator-facing, human-readable explanation of why the system
+    /// believes the problem no longer exists.
+    pub message: String,
 }
 
 /// A link between a problem and an alert.
@@ -894,7 +966,7 @@ mod tests {
             revs.insert_unique(SitrepRevision {
                 number: ProblemRevNum::from_u32(number),
                 requested_sitrep_id: sitrep_id,
-                time_resolved: None,
+                state: ProblemState::Active,
                 code: ProblemCode::UnhealthyZpool,
                 summary: format!("revision {number}"),
                 description: format!("description of revision {number}"),
