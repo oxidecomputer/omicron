@@ -450,7 +450,7 @@ mod test {
                 boot_disk: None,
                 cpu_platform: None,
                 virtual_platform:
-                    instance::InstanceVirtualPlatform::GenericLatest,
+                    instance::InstanceVirtualPlatform::GenericV1Latest,
                 ssh_public_keys: None,
                 start: state == InstanceState::Vmm,
                 auto_restart_policy,

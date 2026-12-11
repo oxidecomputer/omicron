@@ -211,14 +211,6 @@ impl InstanceCpuPlatform {
             InstanceCpuPlatform::AmdTurinV2 => "amd_turin_v2",
         }
     }
-
-    pub fn supports_x2apic(&self) -> bool {
-        match self {
-            InstanceCpuPlatform::AmdMilan => false,
-            InstanceCpuPlatform::AmdTurin => false,
-            InstanceCpuPlatform::AmdTurinV2 => false,
-        }
-    }
 }
 
 impl Display for InstanceCpuPlatform {
@@ -230,10 +222,10 @@ impl Display for InstanceCpuPlatform {
 impl InstanceVirtualPlatform {
     pub fn name(&self) -> &'static str {
         match self {
-            InstanceVirtualPlatform::InitialV1 => "initial_v1",
-            InstanceVirtualPlatform::InitialLatest => "initial_latest",
-            InstanceVirtualPlatform::GenericV1 => "generic_v1",
-            InstanceVirtualPlatform::GenericLatest => "generic_latest",
+            InstanceVirtualPlatform::InitialV1P0 => "initial_v1p0",
+            InstanceVirtualPlatform::InitialV1Latest => "initial_latest",
+            InstanceVirtualPlatform::GenericV1P0 => "generic_v1p0",
+            InstanceVirtualPlatform::GenericV1Latest => "generic_latest",
         }
     }
 }

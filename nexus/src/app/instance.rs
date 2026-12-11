@@ -3375,50 +3375,17 @@ fn check_instance_settings(
     // allows a config we reject here... try again then?
     let db_platform =
         crate::db::model::InstanceVirtualPlatform::from(virtual_platform);
+    let db_cpu_platform =
+        cpu_platform.map(crate::db::model::InstanceCpuPlatform::from);
     let effective_platform = db_platform.select_vmm_platform();
     let platform_definition =
         crate::app::instance_platform::PlatformDefinition::definition_for(
+            db_platform,
             effective_platform,
+            db_cpu_platform.map(Into::into),
         );
 
-    fn virtual_platform_desc(
-        actual_platform: crate::db::model::InstanceVirtualPlatform,
-        effective_platform: crate::db::model::VmmVirtualPlatform,
-    ) -> String {
-        if actual_platform == effective_platform.into() {
-            actual_platform.name().to_string()
-        } else {
-            format!(
-                "{} (currently: {})",
-                actual_platform.name(),
-                effective_platform.name()
-            )
-        }
-    }
-
-    let platform_max_vcpus = platform_definition.max_cpus(cpu_platform);
-    if ncpus.0 > platform_max_vcpus {
-        return Err(Error::invalid_value(
-            "ncpus",
-            format!(
-                "virtual platform {} does not support more than {} vCPUs",
-                virtual_platform_desc(db_platform, effective_platform),
-                platform_max_vcpus,
-            ),
-        ));
-    }
-
-    if platform_definition.has_smt() {
-        if !ncpus.0.is_multiple_of(2) {
-            return Err(Error::invalid_value(
-                "ncpus",
-                format!(
-                    "virtual platform {} does not support odd vCPU counts",
-                    virtual_platform_desc(db_platform, effective_platform),
-                ),
-            ));
-        }
-    }
+    platform_definition.check_cpus(ncpus.0)?;
 
     Ok(())
 }
@@ -3659,7 +3626,7 @@ mod tests {
             disks: vec![],
             boot_disk: None,
             cpu_platform: None,
-            virtual_platform: InstanceVirtualPlatform::GenericLatest,
+            virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
             ssh_public_keys: None,
             start: false,
             auto_restart_policy: Default::default(),
@@ -4021,7 +3988,7 @@ mod tests {
             disks: vec![],
             boot_disk: None,
             cpu_platform: None,
-            virtual_platform: InstanceVirtualPlatform::GenericLatest,
+            virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
             ssh_public_keys: None,
             start: false,
             auto_restart_policy: Default::default(),

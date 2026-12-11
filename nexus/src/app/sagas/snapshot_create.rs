@@ -2219,7 +2219,7 @@ mod test {
                 boot_disk,
                 cpu_platform: None,
                 virtual_platform:
-                    instance_types::InstanceVirtualPlatform::GenericLatest,
+                    instance_types::InstanceVirtualPlatform::GenericV1Latest,
                 disks: data_disks,
                 external_ips: vec![],
                 start: true,

@@ -24,19 +24,19 @@ impl_enum_type!(
     )]
     pub enum InstanceVirtualPlatform;
 
-    InitialV1 => b"initial_v1"
-    InitialLatest => b"initial_latest"
-    GenericV1 => b"generic_v1"
-    GenericLatest => b"generic_latest"
+    InitialV1P0 => b"initial_v1p0"
+    InitialV1Latest => b"initial_v1_latest"
+    GenericV1P0 => b"generic_v1p0"
+    GenericV1Latest => b"generic_v1_latest"
 );
 
 impl InstanceVirtualPlatform {
     pub fn name(&self) -> &'static str {
         match self {
-            InstanceVirtualPlatform::InitialV1 => "initial_v1",
-            InstanceVirtualPlatform::InitialLatest => "initial_latest",
-            InstanceVirtualPlatform::GenericV1 => "generic_v1",
-            InstanceVirtualPlatform::GenericLatest => "generic_latest",
+            InstanceVirtualPlatform::InitialV1P0 => "initial_v1p0",
+            InstanceVirtualPlatform::InitialV1Latest => "initial_v1_latest",
+            InstanceVirtualPlatform::GenericV1P0 => "generic_v1p0",
+            InstanceVirtualPlatform::GenericV1Latest => "generic_v1_latest",
         }
     }
 }
@@ -45,10 +45,10 @@ impl From<instance_api::InstanceVirtualPlatform> for InstanceVirtualPlatform {
     fn from(value: instance_api::InstanceVirtualPlatform) -> Self {
         use instance_api::InstanceVirtualPlatform as ApiPlatform;
         match value {
-            ApiPlatform::InitialV1 => Self::InitialV1,
-            ApiPlatform::InitialLatest => Self::InitialLatest,
-            ApiPlatform::GenericV1 => Self::GenericV1,
-            ApiPlatform::GenericLatest => Self::GenericLatest,
+            ApiPlatform::InitialV1P0 => Self::InitialV1P0,
+            ApiPlatform::InitialV1Latest => Self::InitialV1Latest,
+            ApiPlatform::GenericV1P0 => Self::GenericV1P0,
+            ApiPlatform::GenericV1Latest => Self::GenericV1Latest,
         }
     }
 }
@@ -56,10 +56,10 @@ impl From<instance_api::InstanceVirtualPlatform> for InstanceVirtualPlatform {
 impl From<InstanceVirtualPlatform> for instance_api::InstanceVirtualPlatform {
     fn from(value: InstanceVirtualPlatform) -> Self {
         match value {
-            InstanceVirtualPlatform::InitialV1 => Self::InitialV1,
-            InstanceVirtualPlatform::InitialLatest => Self::InitialLatest,
-            InstanceVirtualPlatform::GenericV1 => Self::GenericV1,
-            InstanceVirtualPlatform::GenericLatest => Self::GenericLatest,
+            InstanceVirtualPlatform::InitialV1P0 => Self::InitialV1P0,
+            InstanceVirtualPlatform::InitialV1Latest => Self::InitialV1Latest,
+            InstanceVirtualPlatform::GenericV1P0 => Self::GenericV1P0,
+            InstanceVirtualPlatform::GenericV1Latest => Self::GenericV1Latest,
         }
     }
 }
@@ -78,13 +78,13 @@ impl From<InstanceVirtualPlatform> for instance_api::InstanceVirtualPlatform {
 impl InstanceVirtualPlatform {
     pub fn select_vmm_platform(&self) -> VmmVirtualPlatform {
         match self {
-            InstanceVirtualPlatform::InitialV1 => VmmVirtualPlatform::InitialV1,
-            InstanceVirtualPlatform::InitialLatest => {
-                VmmVirtualPlatform::InitialV1
+            InstanceVirtualPlatform::InitialV1P0 => VmmVirtualPlatform::InitialV1P0,
+            InstanceVirtualPlatform::InitialV1Latest => {
+                VmmVirtualPlatform::InitialV1P0
             }
-            InstanceVirtualPlatform::GenericV1 => VmmVirtualPlatform::GenericV1,
-            InstanceVirtualPlatform::GenericLatest => {
-                VmmVirtualPlatform::GenericV1
+            InstanceVirtualPlatform::GenericV1P0 => VmmVirtualPlatform::GenericV1P0,
+            InstanceVirtualPlatform::GenericV1Latest => {
+                VmmVirtualPlatform::GenericV1P0
             }
         }
     }

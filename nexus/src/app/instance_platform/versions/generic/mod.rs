@@ -461,7 +461,7 @@ pub(crate) async fn generate_vmm_spec(
             cpus,
             guest_hv_interface: None,
             memory_mb: instance.memory.to_whole_mebibytes(),
-            cpu_topology: CpuTopology::single_socket_smt(),
+            cpu_topology: CpuTopology::single_socket_zen3_zen5(),
         },
         components: components.0,
         smbios: Some(smbios),

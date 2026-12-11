@@ -42,7 +42,7 @@ impl InstanceCreateBuilder {
             disks: Vec::new(),
             boot_disk: None,
             cpu_platform: None,
-            virtual_platform: InstanceVirtualPlatform::GenericLatest,
+            virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
             start: true,
             auto_restart_policy: None,
             anti_affinity_groups: Vec::new(),

@@ -58,6 +58,29 @@ impl VmmCpuPlatform {
             Self::SledDefault => &[],
         }
     }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            VmmCpuPlatform::AmdMilan => "amd_milan",
+            VmmCpuPlatform::AmdTurin => "amd_turin",
+            VmmCpuPlatform::AmdTurinV2 => "amd_turin_v2",
+            VmmCpuPlatform::SledDefault => "sled_default",
+        }
+    }
+
+    pub fn supports_x2apic(&self) -> bool {
+        match self {
+            VmmCpuPlatform::AmdMilan => false,
+            VmmCpuPlatform::AmdTurin => false,
+            VmmCpuPlatform::AmdTurinV2 => false,
+
+            // Most hardware supports x2APIC. It's technically possible some
+            // custom lab environments might have old OS bits where Propolis
+            // guests cannot usefully switch to x2APIC. Please update your
+            // Helios!
+            VmmCpuPlatform::SledDefault => true,
+        }
+    }
 }
 
 /// An InstanceCpuPlatform is an instance's request for how it wants vCPUs to

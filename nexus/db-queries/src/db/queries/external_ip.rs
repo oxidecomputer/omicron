@@ -1136,7 +1136,7 @@ mod tests {
                 boot_disk: None,
                 cpu_platform: None,
                 virtual_platform:
-                    instance::InstanceVirtualPlatform::GenericLatest,
+                    instance::InstanceVirtualPlatform::GenericV1Latest,
                 start: false,
                 auto_restart_policy: Default::default(),
                 anti_affinity_groups: Vec::new(),
@@ -2692,7 +2692,7 @@ mod tests {
             disks: vec![],
             boot_disk: None,
             cpu_platform: None,
-            virtual_platform: InstanceVirtualPlatform::GenericLatest,
+            virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
             start: false,
             auto_restart_policy: Default::default(),
             anti_affinity_groups: Vec::new(),

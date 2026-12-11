@@ -31,45 +31,55 @@ use crate::v2026_11_30_00::instance::StopTimeoutSeconds;
 ///
 /// Instance virtual platforms specify guest software's perception of emulated
 /// hardware's identifiers, features, and in some cases, behavior. Virtual
-/// platform names have two parts: their "kind" (`Initial`, `Generic`, etc), and
-/// a "version". An instance that operates correctly on one kind of virtual
-/// platform is expected to operate correctly without operator intervention on a
-/// later version of that virtual platform. There are no compatibility
-/// expectations when changing an instance between kinds of virtual platform.
+/// platforms are versioned, and a virtual platform of a specific version will
+/// not change across rack software updates.
 ///
-/// Virtual platforms with the "Latest" version refer to whichever version of
-/// that kind is most recent. When an instance is started with a virtual
-/// platform of the "Latest" version, the latest specific version of that kind
-/// of platform is used, and the virtual machine continues to have that specific
+/// Virtual platform names have two parts: their "kind" (`Initial`, `Generic`,
+/// etc), and a "version". Different kinds of virtual platform reflect
+/// substantially different virtual platforms, which may require guest software
+/// changes to understand.
+///
+/// An example of changes across "kinds" of virtual is the change between the
+/// `Initial` and `Generic` virtual platforms' CPU topologies. Under the
+/// `Initial` virtual platform, guest CPUs are presented as a collection of
+/// single-thread sockets, where `Generic` presents a CPU topology of one socket
+/// with SMT siblings. In many cases guest software will probably seamlessly
+/// tolerate this change, but it should be an informed decision if and when
+/// changes are made.
+///
+/// Virtual platform "versions" follow a "major.minor" strategy. The major
+/// version of a virtual platform kind is similar in scope to the virtual
+/// platform's kind - when changing major versions of a virtual platform, it may
+/// be necessary to consider guest software compatibility. Where a "kind" may
+/// imply different use cases or intentions for an instance, a major version
+/// simply indicates change(s) which may need further cosideration beyond
+/// autonomously updating.
+///
+/// A virtual platform's minor version is used to describe changes which are
+/// expected to be guest-compatible, where guest incompatibilities are either a
+/// guest software bug or Oxide software issue. For example, a new minor version
+/// of a virtual platform may include advertising a new VirtIO feature which
+/// requires guest driver participation to activate.
+///
+/// In addition to "kind" and "major.minor" aspects of a virtual platform name,
+/// the "minor version" can also be "latest". An instance specifying a platform
+/// like "GenericV1Latest" declares it must be instantiated with whatever the
+/// most recent `generic_v1` virtual platform is, expecting that minor version
+/// changes of that virtual platform will not introduce incompatibilities.
+///
+/// When an instance is started with a virtual platform of the "Latest" version,
+/// the virtual machine continues to have that specific kind, major, and minor
 /// version of virtual platform until it is stopped.
-///
-/// ## Compatibility
-///
-/// As an example of the differences that can exist across kinds of virtual
-/// platform, the `Initial` virtual platform violates the NVMe specification in
-/// padding for controller identity fields, while other kinds of virtual
-/// platform pad these fields correctly. By changing NVMe serial number padding,
-/// guest software may see determine that device serial numbers have changed. As
-/// device's serial number should never change over its lifetime, there is no
-/// expectation guest software can tolerate this change autonomously, and this
-/// padding can only change across kinds of virtual platform.
-///
-/// Many potential changes to virtual platforms are expected to be tolerated by
-/// guest software, and more appropriately included as different versions of a
-/// particular kind of virtual platform. For example, an emulated NVMe device
-/// may not generate asynchronous events on some version of a virtual platform,
-/// with a later virtual platform opting into the generation of asynchronous
-/// events.
 ///
 /// TODO: probably want kinds of virtual platforms (and advice in moving between
 /// them) in oxidecomputer/docs instead of here?
 #[derive(Copy, Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InstanceVirtualPlatform {
-    InitialV1,
-    InitialLatest,
-    GenericV1,
-    GenericLatest,
+    InitialV1P0,
+    InitialV1Latest,
+    GenericV1P0,
+    GenericV1Latest,
 }
 
 /// View of an Instance
@@ -88,24 +98,6 @@ pub struct Instance {
     /// emulated hardware's identifiers, features, and in some cases, behavior.
     /// See the documentation of `InstanceVirtualPlatform` for more details.
     pub virtual_platform: InstanceVirtualPlatform,
-
-    /// The virtual platform for this instance's virtual machine, if the
-    /// instance is running. Otherwise, this is `null`.
-    ///
-    /// This field expresses which `*_v<N>` value of `virtual_platform` was
-    /// chosen at instance start time. If the value of `virtual_platform`
-    /// selects a specific virtual platform version, this field will match
-    /// `virtual_platform`. If the value of `virtual_platform` is a symbolic
-    /// value, like `turin_latest`, this field will report which
-    /// `InstanceVirtualPlatform`'s `turin_v<N>` was chosen for the instance's
-    /// virtual machine.
-    ///
-    /// Note that for `*_latest` values in `virtual_platform`, this field may
-    /// not reflect the current latest version of that virtual platform kind.
-    /// This can occur if, for example, an instance is started while Oxide rack
-    /// software is updating to a software version with additional virtual
-    /// platform versions.
-    pub effective_virtual_platform: Option<InstanceVirtualPlatform>,
 
     /// Number of CPUs allocated for this instance.
     pub ncpus: InstanceCpuCount,
@@ -160,8 +152,7 @@ impl From<v2026_11_30_00::instance::Instance> for Instance {
             runtime: value.runtime,
             auto_restart_status: value.auto_restart_status,
             cpu_platform: value.cpu_platform,
-            virtual_platform: InstanceVirtualPlatform::InitialLatest,
-            effective_virtual_platform: panic!("TODO: when do we convert old instances to new?"),
+            virtual_platform: InstanceVirtualPlatform::InitialV1Latest,
             enable_jumbo_frames: value.enable_jumbo_frames,
             stop_timeout_seconds: value.stop_timeout_seconds,
         }
@@ -172,7 +163,7 @@ impl TryFrom<Instance> for v2026_11_30_00::instance::Instance {
     type Error = Unrepresentable;
 
     fn try_from(value: Instance) -> Result<Self, Self::Error> {
-        if value.virtual_platform != InstanceVirtualPlatform::InitialLatest {
+        if value.virtual_platform != InstanceVirtualPlatform::InitialV1Latest {
             return Err(Unrepresentable {
                 what: "a virtual platform other than \"initial_latest\"",
             });
@@ -324,7 +315,7 @@ impl From<v2026_11_30_00::instance::InstanceCreate> for InstanceCreate {
     fn from(old: v2026_11_30_00::instance::InstanceCreate) -> Self {
         InstanceCreate {
             identity: old.identity,
-            virtual_platform: InstanceVirtualPlatform::InitialLatest,
+            virtual_platform: InstanceVirtualPlatform::InitialV1Latest,
             ncpus: old.ncpus,
             memory: old.memory,
             hostname: old.hostname,
@@ -442,7 +433,7 @@ pub struct InstanceUpdate {
 impl From<v2026_11_30_00::instance::InstanceUpdate> for InstanceUpdate {
     fn from(old: v2026_11_30_00::instance::InstanceUpdate) -> Self {
         Self {
-            virtual_platform: InstanceVirtualPlatform::InitialLatest,
+            virtual_platform: InstanceVirtualPlatform::InitialV1Latest,
             ncpus: old.ncpus,
             memory: old.memory,
             boot_disk: old.boot_disk,

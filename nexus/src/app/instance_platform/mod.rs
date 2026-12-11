@@ -74,7 +74,9 @@ mod cpu_platform;
 mod versions;
 
 use crate::app::instance::InstanceRegisterReason;
-use nexus_db_model::VmmVirtualPlatform;
+use nexus_db_model::{
+    InstanceVirtualPlatform, VmmCpuPlatform, VmmVirtualPlatform,
+};
 
 use nexus_db_queries::db;
 use nexus_types::external_api::instance;
@@ -91,40 +93,63 @@ const MAX_CPUS_NO_X2APIC: u16 = 254;
 const MAX_CPUS_X2APIC: u16 = 254;
 
 #[derive(Debug, Copy, Clone, PartialEq)]
-pub enum PlatformDefinition {
-    Initial,
-    Generic,
+pub struct PlatformDefinition {
+    user_virtual_platform: InstanceVirtualPlatform,
+    virtual_platform: VmmVirtualPlatform,
+    cpu_platform: Option<VmmCpuPlatform>,
 }
 
 impl PlatformDefinition {
-    pub fn definition_for(virtual_platform: VmmVirtualPlatform) -> Self {
-        match virtual_platform {
-            VmmVirtualPlatform::InitialV1 => Self::Initial,
-            VmmVirtualPlatform::GenericV1 => Self::Generic,
-        }
+    pub fn definition_for(
+        user_virtual_platform: InstanceVirtualPlatform,
+        virtual_platform: VmmVirtualPlatform,
+        cpu_platform: Option<VmmCpuPlatform>,
+    ) -> Self {
+        Self { user_virtual_platform, virtual_platform, cpu_platform }
     }
 
     /// Does this platform definition describe vCPUs as being SMT siblings?
     //
     // This is distinct from if a particular CPU platform happens to, as a bug,
     // report some SMT-like characteristics to guest software.
-    pub fn has_smt(&self) -> bool {
-        match self {
+    fn has_smt(&self) -> bool {
+        match self.virtual_platform {
             // `CpuPlatform::AmdMilan` in the initial platform happens to report
             // L1 and L2 caches as being shared as if there was SMT, but the
             // rest of the CPU topology does not indicate SMT.
-            PlatformDefinition::Initial => false,
-            PlatformDefinition::Generic => true,
+            VmmVirtualPlatform::InitialV1P0 => false,
+            VmmVirtualPlatform::GenericV1P0 => true,
+        }
+    }
+
+    fn virtual_platform_desc(&self) -> String {
+        if self.user_virtual_platform == self.virtual_platform.into() {
+            self.user_virtual_platform.name().to_string()
+        } else {
+            format!(
+                "{} (currently: {})",
+                self.user_virtual_platform.name(),
+                self.virtual_platform.name()
+            )
         }
     }
 
     /// Return the upper limit of vCPUs that can be requested by an instance
     /// using this virtual platform and, if available, CPU platform.
-    pub fn max_cpus(
-        &self,
-        cpu_platform: Option<instance::InstanceCpuPlatform>,
-    ) -> u16 {
-        match self {
+    pub fn check_cpus(&self, num_cpus: u16) -> Result<(), Error> {
+        // TODO: make has_smt a Result too?
+        if self.has_smt() {
+            if !num_cpus.is_multiple_of(2) {
+                return Err(Error::invalid_value(
+                    "ncpus",
+                    format!(
+                        "virtual platform {} does not support odd vCPU counts",
+                        self.virtual_platform_desc()
+                    ),
+                ));
+            }
+        }
+        match self.virtual_platform {
             // The `Initial` virtual platform has a somehat bogus CPU topology
             // of "one thread per socket". Some guests don't even tolerate 64
             // sockets well (see Propolis#1147). It's possible that guest CPU
@@ -132,21 +157,56 @@ impl PlatformDefinition {
             // socket) counts, but we don't (and probably won't) test such
             // configurations. Lets just avoid the problem entirely until
             // someone asks:
-            PlatformDefinition::Initial => MAX_CPUS_NO_X2APIC,
-            PlatformDefinition::Generic => {
+            VmmVirtualPlatform::InitialV1P0 => {
+                if num_cpus > MAX_CPUS_NO_X2APIC {
+                    return Err(Error::invalid_value(
+                        "ncpus",
+                        format!(
+                            "virtual platform {} does not support vCPU counts above {}",
+                            self.virtual_platform_desc(),
+                            MAX_CPUS_NO_X2APIC,
+                        ),
+                    ));
+                }
+            }
+            VmmVirtualPlatform::GenericV1P0 => {
                 // A pessimistic assumption, but practically speaking "None"
                 // means the caller will later choose `amd_milan` as the "most
                 // generic" platform at instance-start-time.
-                let supports_x2apic = cpu_platform
+                let supports_x2apic = self
+                    .cpu_platform
                     .map(|plat| plat.supports_x2apic())
                     .unwrap_or(false);
                 if supports_x2apic {
-                    MAX_CPUS_X2APIC
+                    if num_cpus > MAX_CPUS_X2APIC {
+                        return Err(Error::invalid_value(
+                            "ncpus",
+                            format!(
+                                "virtual platform {} does not support vCPU counts above {}",
+                                self.virtual_platform_desc(),
+                                MAX_CPUS_X2APIC,
+                            ),
+                        ));
+                    }
                 } else {
-                    MAX_CPUS_NO_X2APIC
+                    if num_cpus > MAX_CPUS_NO_X2APIC {
+                        return Err(Error::invalid_value(
+                            "ncpus",
+                            format!(
+                                "CPU platform {} does not support vCPU \
+                                counts above {}",
+                                self.cpu_platform
+                                    .map(|p| p.name())
+                                    .unwrap_or_else(|| { "default" }),
+                                MAX_CPUS_X2APIC,
+                            ),
+                        ));
+                    }
                 }
             }
         }
+
+        Ok(())
     }
 }
 
@@ -163,13 +223,13 @@ impl super::Nexus {
         ssh_keys: &[db::model::SshKey],
     ) -> Result<VmmSpec, Error> {
         match vmm.virtual_platform {
-            db::model::VmmVirtualPlatform::InitialV1 => {
+            db::model::VmmVirtualPlatform::InitialV1P0 => {
                 versions::initial::generate_vmm_spec(
                     self, reason, instance, vmm, disks, nics, ssh_keys,
                 )
                 .await
             }
-            db::model::VmmVirtualPlatform::GenericV1 => {
+            db::model::VmmVirtualPlatform::GenericV1P0 => {
                 versions::generic::generate_vmm_spec(
                     self, reason, instance, vmm, disks, nics, ssh_keys,
                 )

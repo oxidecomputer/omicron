@@ -5822,7 +5822,7 @@ async fn test_updating_missing_instance_is_not_found(
             boot_disk: Nullable(None),
             auto_restart_policy: Nullable(None),
             cpu_platform: Nullable(None),
-            virtual_platform: InstanceVirtualPlatform::GenericLatest,
+            virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
             ncpus: InstanceCpuCount::try_from(0).unwrap(),
             memory: ByteCount::from_gibibytes_u32(0),
             multicast_groups: None,
@@ -7425,10 +7425,10 @@ async fn test_can_start_instance_with_virtual_platform(
     // The test instance configuration is expected to be suitable for all of
     // them.
     const TEST_PLATFORMS: &'static [InstanceVirtualPlatform] = &[
-        InstanceVirtualPlatform::InitialV1,
-        InstanceVirtualPlatform::InitialLatest,
-        InstanceVirtualPlatform::GenericV1,
-        InstanceVirtualPlatform::GenericLatest,
+        InstanceVirtualPlatform::InitialV1P0,
+        InstanceVirtualPlatform::InitialV1Latest,
+        InstanceVirtualPlatform::GenericV1P0,
+        InstanceVirtualPlatform::GenericV1Latest,
     ];
 
     for platform in TEST_PLATFORMS.iter() {
@@ -7488,7 +7488,7 @@ async fn test_instance_virtual_platform_shape_constraints(
     let instance_params = InstanceCreateBuilder::new("test")
         .with_ncpus(InstanceCpuCount(3))
         .with_memory(ByteCount::from_gibibytes_u32(4))
-        .with_virtual_platform(InstanceVirtualPlatform::GenericLatest)
+        .with_virtual_platform(InstanceVirtualPlatform::GenericV1Latest)
         .with_start(false)
         .finish();
     let url_instances = get_instances_url();
@@ -7513,7 +7513,7 @@ async fn test_instance_virtual_platform_shape_constraints(
     let instance_params = InstanceCreateBuilder::new("test")
         .with_ncpus(InstanceCpuCount(2))
         .with_memory(ByteCount::from_gibibytes_u32(4))
-        .with_virtual_platform(InstanceVirtualPlatform::GenericLatest)
+        .with_virtual_platform(InstanceVirtualPlatform::GenericV1Latest)
         .with_start(false)
         .finish();
     let url_instances = get_instances_url();
