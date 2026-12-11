@@ -236,10 +236,11 @@ resource Certificate {
 	permissions = [ "read", "modify" ];
 	relations = { parent_silo: Silo, parent_fleet: Fleet };
 
-	# Fleet-level and silo-level roles both grant privileges on certificates.
+	# Fleet and silo roles both grant privileges on certificates, but note
+	# the asymmetry: read requires admin on silo but only viewer on fleet.
 	"read" if "admin" on "parent_silo";
 	"modify" if "admin" on "parent_silo";
-	"read" if "admin" on "parent_fleet";
+	"read" if "viewer" on "parent_fleet";
 	"modify" if "admin" on "parent_fleet";
 }
 has_relation(silo: Silo, "parent_silo", certificate: Certificate)
@@ -666,10 +667,10 @@ resource SiloCertificateList {
 
 	relations = { parent_silo: Silo, parent_fleet: Fleet };
 
-	# Both Fleet and Silo administrators can see and modify the Silo's
-	# certificates.
+	# Fleet viewers and Silo administrators can list a Silo's certificates;
+	# Fleet and Silo administrators can create them.
 	"list_children" if "admin" on "parent_silo";
-	"list_children" if "admin" on "parent_fleet";
+	"list_children" if "viewer" on "parent_fleet";
 	"create_child" if "admin" on "parent_silo";
 	"create_child" if "admin" on "parent_fleet";
 }
