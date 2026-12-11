@@ -1242,7 +1242,8 @@ CREATE TABLE IF NOT EXISTS omicron.public.silo_auth_settings (
     time_modified TIMESTAMPTZ NOT NULL,
 
     -- null means no max: users can tokens that never expire
-    device_token_max_ttl_seconds INT8 CHECK (device_token_max_ttl_seconds > 0)
+    device_token_max_ttl_seconds INT8 CHECK (device_token_max_ttl_seconds > 0),
+    agreement_text STRING(8192)
 );
 
 /*
@@ -1410,7 +1411,8 @@ CREATE TYPE IF NOT EXISTS omicron.public.instance_auto_restart AS ENUM (
 CREATE TYPE IF NOT EXISTS omicron.public.instance_cpu_platform AS ENUM (
   'amd_milan',
   'amd_turin',
-  'amd_turin_v2'
+  'amd_turin_v2',
+  'amd_turin_v3'
 );
 
 /*
@@ -4213,8 +4215,13 @@ CREATE TABLE IF NOT EXISTS omicron.public.switch_port_settings_address_config (
 );
 
 CREATE TABLE IF NOT EXISTS omicron.public.bootstore_keys (
-    key TEXT NOT NULL PRIMARY KEY,
-    generation INT8 NOT NULL
+    key TEXT NOT NULL,
+    generation INT8 NOT NULL,
+    rack_id UUID NOT NULL,
+
+    -- We use an explicitly-named primary key index to ensure idempotency in the
+    -- schema migration step that changed the primary key of this table.
+    CONSTRAINT bootstore_keys_pkey_rack_id PRIMARY KEY (rack_id, key)
 );
 
 /*
@@ -6901,7 +6908,8 @@ CREATE TYPE IF NOT EXISTS omicron.public.vmm_cpu_platform AS ENUM (
   'sled_default',
   'amd_milan',
   'amd_turin',
-  'amd_turin_v2'
+  'amd_turin_v2',
+  'amd_turin_v3'
 );
 
 /* Describes why a VMM record is in the 'failed' `vmm_state`. */
@@ -7279,10 +7287,15 @@ CREATE INDEX IF NOT EXISTS rack_initialized ON omicron.public.rack (initialized)
 CREATE TABLE IF NOT EXISTS omicron.public.bootstore_config (
     key TEXT NOT NULL,
     generation INT8 NOT NULL,
-    PRIMARY KEY (key, generation),
     data JSONB NOT NULL,
     time_created TIMESTAMPTZ NOT NULL,
-    time_deleted TIMESTAMPTZ
+    time_deleted TIMESTAMPTZ,
+    rack_id UUID NOT NULL,
+
+    -- We use an explicitly-named primary key index to ensure idempotency in the
+    -- schema migration step that changed the primary key of this table.
+    CONSTRAINT bootstore_config_pkey_rack_id
+        PRIMARY KEY (rack_id, key, generation)
 );
 
 CREATE INDEX IF NOT EXISTS address_lot_names ON omicron.public.address_lot(name);
@@ -9561,7 +9574,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS lookup_external_multicast_by_ip ON omicron.pub
 -- Supports: SELECT ... WHERE ip_pool_id = ? AND time_deleted IS NULL
 CREATE INDEX IF NOT EXISTS external_multicast_by_pool ON omicron.public.multicast_group (
     ip_pool_id,
-    ip_pool_range_id
+    ip_pool_range_id,
+    multicast_ip
 ) WHERE time_deleted IS NULL;
 
 -- Underlay NAT group association
@@ -9798,6 +9812,14 @@ CREATE TYPE IF NOT EXISTS omicron.public.trust_quorum_configuration_state AS ENU
     'aborted'
 );
 
+-- See `TrustQuorumAbortKind` in nexus-types.
+CREATE TYPE IF NOT EXISTS omicron.public.trust_quorum_abort_kind AS ENUM (
+    -- Legacy kind for rows before we started recording the kind.
+    'prehistoric',
+    'operator',
+    'coordinator_not_in_service'
+);
+
 -- Information for tracking trust quorum memberships over time
 CREATE TABLE IF NOT EXISTS omicron.public.trust_quorum_configuration (
     -- Foreign key into the rack table
@@ -9853,6 +9875,9 @@ CREATE TABLE IF NOT EXISTS omicron.public.trust_quorum_configuration (
     time_aborted TIMESTAMPTZ,
     abort_reason TEXT,
 
+    -- For an aborted configuration, who or what aborted it.
+    abort_kind omicron.public.trust_quorum_abort_kind,
+
     CONSTRAINT encrypted_rack_secrets_both_or_neither_null CHECK (
         (encrypted_rack_secrets_salt IS NULL
             AND encrypted_rack_secrets IS NULL)
@@ -9881,6 +9906,10 @@ CREATE TABLE IF NOT EXISTS omicron.public.trust_quorum_configuration (
        (time_aborted IS NULL AND abort_reason IS NULL AND state != 'aborted')
        OR
        (time_aborted IS NOT NULL AND abort_reason IS NOT NULL AND state = 'aborted')
+    ),
+
+    CONSTRAINT abort_kind_iff_aborted CHECK (
+        (state = 'aborted') = (abort_kind IS NOT NULL)
     ),
 
     -- Each rack has its own trust quorum
@@ -10512,7 +10541,6 @@ CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_power_off_outcome AS ENUM 
 -- for information on what each variant means.
 CREATE TYPE IF NOT EXISTS omicron.public.sled_expunge_sp_slot_source AS ENUM (
     'inventory',
-    'live_scan',
     'found_after_absent',
     'relocated'
 );
@@ -10664,7 +10692,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '332.0.0', NULL)
+    (TRUE, NOW(), NOW(), '338.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;

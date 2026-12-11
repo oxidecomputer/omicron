@@ -422,6 +422,44 @@ impl SledExpunge {
                     WriteOutcome::Stopped(activity) => activity,
                 }
             }
+            TqDecision::AbortKindPrehistoric => {
+                error!(
+                    log,
+                    "the rack membership change to remove this sled was \
+                     aborted with the prehistoric abort kind (only aborts \
+                     recorded before sled expunge requests existed can have \
+                     this kind)"
+                );
+                self.record_invariant_violation(
+                    opctx,
+                    log,
+                    request,
+                    InvariantViolationReason::TqRemovalAbortKindPrehistoric {
+                        tq_epoch: request.tq_epoch,
+                    },
+                    progress,
+                )
+                .await
+            }
+            TqDecision::AbortKindCoordinatorNotInService => {
+                error!(
+                    log,
+                    "the rack membership change to remove this sled was \
+                     aborted because its coordinator was not in service \
+                     (the coordinator is always an in-service sled, and \
+                     members of the latest configuration can't be expunged)"
+                );
+                self.record_invariant_violation(
+                    opctx,
+                    log,
+                    request,
+                    InvariantViolationReason::TqRemovalAbortKindCoordinatorNotInService {
+                        tq_epoch: request.tq_epoch,
+                    },
+                    progress,
+                )
+                .await
+            }
         };
         WaitingForTrustQuorumOutcome::Stopped(activity)
     }

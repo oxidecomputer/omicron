@@ -81,13 +81,13 @@ use super::LOCAL_STORAGE_WORKERS;
 use crate::db::datastore::Disk;
 use nexus_db_queries::db;
 use omicron_common::api::external::Error;
-use sled_agent_client::types::VirtioSocket;
+use sled_agent_client::CpuTopology;
 use sled_agent_client::types::{
     BlobStorageBackend, Board, BootOrderEntry, BootSettings, Chipset,
     Component, Cpuid, CpuidVendor, CrucibleStorageBackend, FileStorageBackend,
     I440Fx, InstanceSpec, NvmeDisk, PciPath, QemuPvpanic, SerialPort,
     SerialPortNumber, SpecKey, VirtioDisk, VirtioNetworkBackend, VirtioNic,
-    VmmSpec,
+    VirtioSocket, VmmSpec,
 };
 use sled_agent_types::inventory::NetworkInterface;
 use uuid::Uuid;
@@ -527,14 +527,6 @@ impl super::Nexus {
         ssh_keys: &[db::model::SshKey],
     ) -> Result<VmmSpec, Error> {
         let cpus = instance.ncpus.0.0;
-        // TODO: we should be able to pass the u16 directly to Propolis, but
-        // we'll need to adjust propolis-server's Board for the wider cpu count.
-        let cpus_u8 = u8::try_from(cpus).map_err(|c| {
-            Error::invalid_value(
-                c.to_string(),
-                "failed to convert instance CPU count to a u8",
-            )
-        })?;
 
         let mut builder = DisksByIdBuilder::new();
 
@@ -625,9 +617,10 @@ impl super::Nexus {
             board: Board {
                 chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
                 cpuid,
-                cpus: cpus_u8,
+                cpus,
                 guest_hv_interface: None,
                 memory_mb: instance.memory.to_whole_mebibytes(),
+                cpu_topology: CpuTopology::legacy_single_thread_sockets(cpus),
             },
             components: components.0,
             smbios: None,
@@ -643,6 +636,12 @@ impl super::Nexus {
 // This is a free function (and not an `Into` impl on `VmmCpuPlatform`) to keep
 // all of the gnarly CPUID details out of the DB model crate, which defines that
 // type.
+//
+// While this function is `Result`y, it's generally a sign of a bug elsewhere in
+// Nexus if functions here return an error. One example is that until
+// https://github.com/oxidecomputer/omicron/issues/11933 is fixed and vCPU
+// counts are known to be nonzero, turin_v3 could be made to error with a
+// zero-CPU instance.
 fn cpuid_from_vmm_cpu_platform(
     platform: db::model::VmmCpuPlatform,
     ncpu: u16,
@@ -664,6 +663,12 @@ fn cpuid_from_vmm_cpu_platform(
         db::model::VmmCpuPlatform::AmdTurinV2 => Cpuid {
             entries: cpu_platform::dump_to_cpuid_entries(
                 cpu_platform::turin_v2(ncpu)?,
+            ),
+            vendor: CpuidVendor::Amd,
+        },
+        db::model::VmmCpuPlatform::AmdTurinV3 => Cpuid {
+            entries: cpu_platform::dump_to_cpuid_entries(
+                cpu_platform::turin_v3(ncpu)?,
             ),
             vendor: CpuidVendor::Amd,
         },

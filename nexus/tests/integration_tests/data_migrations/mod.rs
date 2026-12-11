@@ -29,6 +29,8 @@ mod add_rendezvous_sled_bp_availability;
 mod add_sled_update_disposition;
 mod bgp_unnumbered_peer_cleanup;
 mod blueprint_zone_multiple_external_ips;
+mod bootstore_initial_generation;
+mod bootstore_per_rack;
 mod delete_nexus_default_allow_firewall_rule;
 mod drop_multicast_deleted_state;
 mod drop_uninitialized_svc_enabled_not_online_state;
@@ -45,6 +47,7 @@ mod prune_service_nat_entries;
 mod reconfigurator_config_enable_sled_evacuation;
 mod remove_cross_project_affinity_memberships;
 mod rename_default_igw_ip_pool;
+mod sled_expunge_request_rework;
 mod sled_resource_vmm_state;
 mod support_bundle_sp_components;
 mod support_bundle_time_range;
@@ -103,6 +106,9 @@ pub(crate) fn get_migration_checks() -> BTreeMap<Version, DataMigrationFns> {
     register!(remove_cross_project_affinity_memberships);
     register!(wicket_ssh_auth);
     register!(reconfigurator_config_enable_sled_evacuation);
+    register!(bootstore_per_rack);
+    register!(bootstore_initial_generation);
+    register!(sled_expunge_request_rework);
     register!(multicast_member_parent_kind);
 
     map

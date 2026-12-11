@@ -188,8 +188,8 @@ pub use ip_pool::ServiceIpPools;
 use nexus_db_model::AllSchemaVersions;
 use nexus_types::internal_api::views::HeldDbClaimInfo;
 pub use oximeter::CollectorReassignment;
-pub use physical_disk::ExpungedPhysicalDiskResources;
-pub use physical_disk::ExpungedPhysicalDiskResourcesMap;
+pub use physical_disk::PhysicalDiskCrucibleResources;
+pub use physical_disk::PhysicalDiskCrucibleResourcesMap;
 pub use rack::RackInit;
 pub use rack::SledUnderlayAllocationResult;
 pub use region::RegionAllocationFor;
@@ -219,6 +219,7 @@ pub use sled::TransitionError;
 pub use sled_expunge_request::SledExpungeRequestCompleteOutcome;
 pub use sled_expunge_request::SledExpungeRequestCreateOutcome;
 pub use sled_expunge_request::SledExpungeRequestUpdateOutcome;
+pub use sled_expunge_request::SledExpungeValidation;
 pub use sled_expunge_request::SledTqRemovalStatusOutcome;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use sled_expunge_request::update_at_generation_read;

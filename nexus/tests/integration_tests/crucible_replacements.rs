@@ -13,8 +13,8 @@ use nexus_db_model::RegionSnapshotReplacementState;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
 use nexus_db_queries::db::datastore::Disk;
-use nexus_db_queries::db::datastore::ExpungedPhysicalDiskResources;
-use nexus_db_queries::db::datastore::ExpungedPhysicalDiskResourcesMap;
+use nexus_db_queries::db::datastore::PhysicalDiskCrucibleResources;
+use nexus_db_queries::db::datastore::PhysicalDiskCrucibleResourcesMap;
 use nexus_db_queries::db::datastore::region_snapshot_replacement::*;
 use nexus_lockstep_client::types::LastResult;
 use nexus_test_utils::background::*;
@@ -2940,7 +2940,7 @@ pub(crate) async fn expunge_precheck_get(
 pub(crate) async fn expunged_resource_counts_checked(
     datastore: &DataStore,
     opctx: &OpContext,
-) -> ExpungedPhysicalDiskResourcesMap {
+) -> PhysicalDiskCrucibleResourcesMap {
     let counts = datastore
         .crucible_resources_on_expunged_physical_disks(opctx)
         .await
@@ -2962,7 +2962,7 @@ pub(crate) async fn expunged_resource_counts_checked(
         .unwrap()
         .len();
 
-    let total = |f: fn(&ExpungedPhysicalDiskResources) -> u64| -> usize {
+    let total = |f: fn(&PhysicalDiskCrucibleResources) -> u64| -> usize {
         usize::try_from(counts.iter().map(f).sum::<u64>()).unwrap()
     };
     assert_eq!(total(|r| r.num_read_write_regions), nread_write, "{counts:?}");

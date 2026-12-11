@@ -594,6 +594,7 @@ table! {
         time_created -> Timestamptz,
         time_modified -> Timestamptz,
         device_token_max_ttl_seconds -> Nullable<Int8>,
+        agreement_text -> Nullable<Text>,
     }
 }
 
@@ -2651,19 +2652,21 @@ table! {
 }
 
 table! {
-    bootstore_keys (key, generation) {
+    bootstore_keys (rack_id, key) {
         key -> Text,
         generation -> Int8,
+        rack_id -> Uuid,
     }
 }
 
 table! {
-    bootstore_config (key, generation) {
+    bootstore_config (rack_id, key, generation) {
         key -> Text,
         generation -> Int8,
         data -> Jsonb,
         time_created -> Timestamptz,
         time_deleted -> Nullable<Timestamptz>,
+        rack_id -> Uuid,
     }
 }
 
@@ -3784,6 +3787,7 @@ table! {
         time_committed -> Nullable<Timestamptz>,
         time_aborted -> Nullable<Timestamptz>,
         abort_reason -> Nullable<Text>,
+        abort_kind -> Nullable<crate::enums::TrustQuorumAbortKindEnum>,
     }
 }
 

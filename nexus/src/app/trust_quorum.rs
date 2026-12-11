@@ -11,7 +11,7 @@ use nexus_networking::sled_client_by_baseboard_id_and_rack_id_if_in_service_ext;
 use nexus_types::external_api::rack::SledAddPrecheckOverrides;
 use nexus_types::trust_quorum::{
     AddSledsError, LrtqUpgradeError, ProposedTrustQuorumConfig,
-    RemoveSledError, TrustQuorumConfig,
+    RemoveSledError, TrustQuorumAbortKind, TrustQuorumConfig,
 };
 use omicron_common::api::external::Error;
 use omicron_common::http_client::internal_http_client_builder;
@@ -157,6 +157,7 @@ impl super::Nexus {
                 opctx,
                 authz_tq,
                 epoch,
+                TrustQuorumAbortKind::Operator,
                 API_ABORT_REASON.to_string(),
             )
             .await?;
@@ -271,7 +272,7 @@ impl super::Nexus {
     /// the config crashes before this is called, the coordinator never receives
     /// the config, and the reconfiguration gets stuck in the preparing phase.
     /// We should fix this for real.
-    async fn tq_send_reconfigure(
+    pub(crate) async fn tq_send_reconfigure(
         &self,
         opctx: &OpContext,
         config: &TrustQuorumConfig,

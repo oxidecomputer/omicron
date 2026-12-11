@@ -5753,6 +5753,34 @@
         }
       }
     },
+    "/v1/login-agreement": {
+      "get": {
+        "tags": [
+          "login"
+        ],
+        "summary": "Fetch silo login agreement",
+        "description": "Returns the terms users must agree to before logging in with username/password (with SAML, IdPs provide the text). No authentication required, so this endpoint can be called to show on login pages.",
+        "operationId": "login_agreement",
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiloLoginAgreement"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/v1/logout": {
       "post": {
         "tags": [
@@ -8362,6 +8390,105 @@
         }
       }
     },
+    "/v1/system/hardware/sled-expunge-requests": {
+      "get": {
+        "tags": [
+          "system/hardware"
+        ],
+        "summary": "List sled expunge requests",
+        "description": "Requests in every state are listed, oldest first by default.",
+        "operationId": "sled_expunge_request_list",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Maximum number of items returned by a single call",
+            "schema": {
+              "nullable": true,
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_token",
+            "description": "Token returned by previous call to retrieve the subsequent page",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_by",
+            "schema": {
+              "$ref": "#/components/schemas/TimeAndIdSortMode"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SledExpungeRequestResultsPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-dropshot-pagination": {
+          "required": []
+        }
+      }
+    },
+    "/v1/system/hardware/sled-expunge-requests/{sled_expunge_request_id}": {
+      "get": {
+        "tags": [
+          "system/hardware"
+        ],
+        "summary": "Fetch sled expunge request",
+        "operationId": "sled_expunge_request_view",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sled_expunge_request_id",
+            "description": "ID of the sled expunge request",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SledExpungeRequest"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/v1/system/hardware/sleds": {
       "get": {
         "tags": [
@@ -8526,6 +8653,56 @@
         },
         "x-dropshot-pagination": {
           "required": []
+        }
+      }
+    },
+    "/v1/system/hardware/sleds/{sled_id}/expunge": {
+      "post": {
+        "tags": [
+          "system/hardware"
+        ],
+        "summary": "Expunge sled",
+        "description": "Instructs the system to permanently stop using the specified sled and its physical disks, and to begin recovery. Use this operation if the sled has failed, or if it needs to be removed from the system for some other reason. A sled can be expunged whether or not it has already been physically removed from the rack. Expunging a sled can't be undone. To use the sled again, it must be wiped and added as a new sled.\n\nThe expunge is carried out asynchronously, through a sled expunge request that this call creates and returns. To follow the request, poll `sled_expunge_request_view` until its state is `done`, `aborted` or `failed`. The request can be aborted with `rack_membership_abort`, but only until the rack membership change that removes the sled starts committing.\n\nEach expunged sled counts as one failure until recovery finishes, so check `expunge_precheck_view` before expunging a sled that may still be working. This operation does not run that check itself. The effects on disks and control plane services are described in the [operator documentation](https://docs.oxide.computer/guides/operator/sled-removal).\n\nThe system imposes a limit on how many storage resources can be expunged at once using this API. This limit assumes that there are no in-progress repairs when the expunge operation happens (see `expunge_precheck_view`). Oxide support may be required to expunge disks with more storage resources or when repairs are ongoing from a previous expungement.",
+        "operationId": "sled_expunge",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sled_id",
+            "description": "ID of the sled",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SledExpungeParams"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "successfully enqueued operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SledExpungeResponse"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
         }
       }
     },
@@ -24323,7 +24500,7 @@
         "minimum": 0
       },
       "InstanceCpuPlatform": {
-        "description": "A required CPU platform for an instance.\n\nWhen an instance specifies a required CPU platform:\n\n- The system may expose (to the VM) new CPU features that are only present on that platform (or on newer platforms of the same lineage that also support those features). - The instance must run on hosts that have CPUs that support all the features of the supplied platform.\n\nThat is, the instance is restricted to hosts that have the CPUs which support all features of the required platform, but in exchange the CPU features exposed by the platform are available for the guest to use. Note that this may prevent an instance from starting (if the hosts that could run it are full but there is capacity on other incompatible hosts).\n\nIf an instance does not specify a required CPU platform, then when it starts, the control plane selects a host for the instance and then supplies the guest with the \"minimum\" CPU platform supported by that host. This maximizes the number of hosts that can run the VM if it later needs to migrate to another host.\n\nIn all cases, the CPU features presented by a given CPU platform are a subset of what the corresponding hardware may actually support; features which cannot be used from a virtual environment or do not have full hypervisor support may be masked off.",
+        "description": "A required CPU platform for an instance.\n\nWhen an instance specifies a required CPU platform:\n\n- The system may present CPU features to the instance that are only supported on that platform (or on newer platforms of the same lineage that also support those features). - The instance must run on hosts that have CPUs that support all the features of the required platform.\n\nThat is, the instance is restricted to hosts that have CPUs which support all features of the required platform, but in exchange the instance is able to use additional CPU features associated with the platform. Note that this may prevent an instance from starting (if the hosts that could run it are full but there is capacity on other incompatible hosts).\n\nIf an instance does not specify a required CPU platform, then a host is chosen in accordance with any other placement constraints. Until that instance is stopped, it runs as if requiring the \"minimum\" CPU platform supported by that host. This maximizes the number of hosts that can run the VM if it later needs to migrate.\n\nIn all cases, the CPU features presented by a given CPU platform are a subset of what the corresponding hardware may actually support; features which cannot be used from a virtual environment or do not have full hypervisor support may be masked off.",
         "oneOf": [
           {
             "description": "An AMD Milan-like CPU platform.",
@@ -24333,17 +24510,24 @@
             ]
           },
           {
-            "description": "An AMD Turin-like CPU platform. Prefer `amd_turin_v2` over this; this CPU platform is retained for instances that specifically requested it before `amd_turin_v2` was added.\n\nThis initial version of the Turin CPU platform includes no cache or TLB information in CPUID leaf `8000_0006`. While this was intentional, Oxide later discovered some guest software interprets the zeroed leaves as reporting cache sizes of 0 bytes and behaves incorrectly and unpredictably as a result (see [Propolis#1152](https://github.com/oxidecomputer/propolis/issues/1152)).",
+            "description": "An AMD Turin-like CPU platform. Prefer `amd_turin_v3` over this; this CPU platform is retained for instances that specifically requested it before `amd_turin_v3` was added.\n\nThis initial version of the Turin CPU platform includes no cache or TLB information in CPUID leaf `8000_0006`. While this was intentional, Oxide later discovered some guest software interprets the zeroed leaves as reporting cache sizes of 0 bytes and behaves incorrectly and unpredictably as a result (see [Propolis#1152](https://github.com/oxidecomputer/propolis/issues/1152)).",
             "type": "string",
             "enum": [
               "amd_turin"
             ]
           },
           {
-            "description": "An AMD Turin-like CPU platform.\n\nThis version of the Turin CPU platform includes cache and TLB information in CPUID leaf `8000_0006`, similar to the cache information included in the initial Milan-like CPU platform.",
+            "description": "An AMD Turin-like CPU platform. Consider moving instances that explicitly require this platform to `amd_turin_v3` to avoid guest application crashes, numerical incorrectness, and degraded performance for certain workloads.\n\nCompared to the previous `amd_turin`, this version of the Turin CPU platform presents cache and TLB information in CPUID leaf `8000_0006`, similar to the cache information presented by the initial Milan-like CPU platform.\n\n`amd_turin_v2` and `amd_turin` present all-zeros for extended cache topology CUPID leaf `8000_001D`. Some guest software incorrectly interprets these zeros as meaningful values despite leaf `8000_0001`'s `TopologyExtensions` bit indicating that leaf `8000_001D` is reserved. See [Propolis#1258](https://github.com/oxidecomputer/propolis/issues/1258) for some known-affected software and versions.\n\nFinally, L2 cache associativity is presented incorrectly in this CPU version, and L2 TLB sizes are scaled by 32 without the corresponding `L2TlbSizeX32` bit set in the \"Extended Feature Identification 2\" leaf. These errors are both resolved in `amd_turin_v3` and later, but neither is known to cause issues for guest software.",
             "type": "string",
             "enum": [
               "amd_turin_v2"
+            ]
+          },
+          {
+            "description": "An AMD Turin-like CPU platform.\n\nThis version of the Turin CPU platform supports x2APIC, which can result in improved guest performance and reduced latencies for some workloads.\n\nThis version of the Turin CPU platform also presents cache information in both CPUID leaves `8000_0006` and `8000_001D`, addressing some guest software incompatibilities seen in prior versions of the Turin CPU platform.\n\nL3 caches as presented in `amd_turin_v3` more closely resemble hardware: L3 caches are up to 32 MiB, each shared across up to 16 vCPUs.",
+            "type": "string",
+            "enum": [
+              "amd_turin_v3"
             ]
           }
         ]
@@ -29532,6 +29716,11 @@
         "description": "View of silo authentication settings",
         "type": "object",
         "properties": {
+          "agreement_text": {
+            "nullable": true,
+            "description": "Agreement text to display on local login pages. Users must agree before proceeding. Not intended to be shown on SAML login pages, as we expect the identity provider's login page to provide this text.",
+            "type": "string"
+          },
           "device_token_max_ttl_seconds": {
             "nullable": true,
             "description": "Maximum lifetime of a device token in seconds. If set to null, users will be able to create tokens that do not expire.",
@@ -29552,6 +29741,11 @@
         "description": "Updateable properties of a silo's settings.",
         "type": "object",
         "properties": {
+          "agreement_text": {
+            "nullable": true,
+            "description": "Agreement text to display on local login pages. Users must agree before proceeding. Not intended to be shown on SAML login pages, as we expect the identity provider's login page to provide this text.\n\nChanges may take up to about a minute to appear on login pages.",
+            "type": "string"
+          },
           "device_token_max_ttl_seconds": {
             "nullable": true,
             "description": "Maximum lifetime of a device token in seconds. If set to null, users will be able to create tokens that do not expire.",
@@ -29561,6 +29755,7 @@
           }
         },
         "required": [
+          "agreement_text",
           "device_token_max_ttl_seconds"
         ]
       },
@@ -29727,6 +29922,17 @@
         "required": [
           "items"
         ]
+      },
+      "SiloLoginAgreement": {
+        "description": "Login agreement for a silo.",
+        "type": "object",
+        "properties": {
+          "agreement_text": {
+            "nullable": true,
+            "description": "Agreement text to display on local login pages. Users must agree before proceeding. Not intended to be shown on SAML login pages, as we expect the identity provider's login page to provide this text.",
+            "type": "string"
+          }
+        }
       },
       "SiloQuotas": {
         "description": "A collection of resource counts used to set the virtual capacity of a silo",
@@ -30138,6 +30344,565 @@
             "type": "boolean"
           }
         }
+      },
+      "SledExpungeCubby": {
+        "description": "Cubby where the sled being expunged was last known to be, and how the system learned that",
+        "type": "object",
+        "properties": {
+          "slot": {
+            "description": "Physical slot in the rack",
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0
+          },
+          "source": {
+            "description": "How the system learned that the sled is in this cubby",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SledExpungeCubbySource"
+              }
+            ]
+          }
+        },
+        "required": [
+          "slot",
+          "source"
+        ]
+      },
+      "SledExpungeCubbySource": {
+        "description": "How the system learned which cubby the sled of an expunge request is in\n\nOnly the most recent source is kept. For example, if a sled is found in a different cubby after it was found in inventory, the source becomes `relocated`.",
+        "oneOf": [
+          {
+            "description": "When the request was created, the sled was found in the latest inventory collection.",
+            "type": "string",
+            "enum": [
+              "inventory"
+            ]
+          },
+          {
+            "description": "When the request was created, the sled was not in the latest inventory collection. It was found later, while it was being powered off.",
+            "type": "string",
+            "enum": [
+              "found_after_absent"
+            ]
+          },
+          {
+            "description": "While the sled was being powered off, it was found in a different cubby from the one recorded before.",
+            "type": "string",
+            "enum": [
+              "relocated"
+            ]
+          }
+        ]
+      },
+      "SledExpungeLimitOverrides": {
+        "description": "Overrides for limits on expunging a sled",
+        "type": "object",
+        "properties": {
+          "max_crucible_resources": {
+            "description": "Maximum number of distributed storage regions and region snapshots that may be stored on the sled's in-service physical disks and still expunge that sled via the external API\n\nOverriding this limit can result in allowing expunge operations that overload the control plane, requiring Oxide support over the technician port to restore service. This override is provided for working around problems at the direction of Oxide support. It should not generally be used.",
+            "default": 50,
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        }
+      },
+      "SledExpungeParams": {
+        "description": "Parameters for expunging a sled",
+        "type": "object",
+        "properties": {
+          "override_limits": {
+            "description": "Optional overrides for limits on this operation\n\nOverriding limits is dangerous and should only be done at the direction of Oxide support.",
+            "default": {
+              "max_crucible_resources": 50
+            },
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SledExpungeLimitOverrides"
+              }
+            ]
+          },
+          "serial": {
+            "description": "Serial number of the sled to expunge\n\nThis must exactly match the serial number of the sled in the path. It confirms that the caller means to expunge that sled.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "serial"
+        ]
+      },
+      "SledExpungePowerOffOutcome": {
+        "description": "Result of powering off the sled of an expunge request\n\nThe system powers a sled off before it expunges the sled. It first looks in the cubby where the sled was last seen. If the sled isn't there, it checks every sled cubby in the rack that holds a powered-on sled. The system keeps retrying until it has powered the sled off, has found it already powered off, or has identified every powered-on sled in the rack as some other sled.\n\nEvery outcome except `not_found` names the cubby the sled was found in. `not_found` names the cubby the sled was last known to be in, if there is one.",
+        "oneOf": [
+          {
+            "description": "The sled was found powered on in its cubby, and the system powered it off through Ignition.",
+            "type": "object",
+            "properties": {
+              "cubby": {
+                "description": "The sled's cubby",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SledExpungeCubby"
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "powered_off"
+                ]
+              }
+            },
+            "required": [
+              "cubby",
+              "type"
+            ]
+          },
+          {
+            "description": "The sled was found in its cubby, already powered off, so nothing was done.",
+            "type": "object",
+            "properties": {
+              "cubby": {
+                "description": "The sled's cubby",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SledExpungeCubby"
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "already_off"
+                ]
+              }
+            },
+            "required": [
+              "cubby",
+              "type"
+            ]
+          },
+          {
+            "description": "The sled was not found in its last known cubby, or powered on in any sled cubby in the rack, so nothing was done.\n\nOnly cubbies that hold a powered-on sled are checked. The sled may have been removed from the rack, or it may still be sitting in a cubby, powered off.",
+            "type": "object",
+            "properties": {
+              "last_known_cubby": {
+                "nullable": true,
+                "description": "Cubby the sled was last known to be in\n\nThis is absent if the sled was never found.",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SledExpungeCubby"
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "not_found"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          }
+        ]
+      },
+      "SledExpungePowerOffProgress": {
+        "description": "For a failed request, whether the power-off step finished before the request failed",
+        "oneOf": [
+          {
+            "description": "The request failed before the power-off step finished.\n\nThe system had not finished powering the sled off, so the sled may still be running.",
+            "type": "object",
+            "properties": {
+              "cubby": {
+                "nullable": true,
+                "description": "Cubby the sled was last known to be in\n\nThis is absent if no cubby is known.",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SledExpungeCubby"
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "pending"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "description": "The power-off step finished before the request failed.",
+            "type": "object",
+            "properties": {
+              "outcome": {
+                "description": "Result of powering the sled off",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SledExpungePowerOffOutcome"
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "settled"
+                ]
+              }
+            },
+            "required": [
+              "outcome",
+              "type"
+            ]
+          }
+        ]
+      },
+      "SledExpungeRequest": {
+        "description": "A request to expunge a sled",
+        "type": "object",
+        "properties": {
+          "baseboard_id": {
+            "description": "Part number and serial number of the sled being expunged",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BaseboardId"
+              }
+            ]
+          },
+          "id": {
+            "description": "Unique, immutable, system-controlled identifier for the request",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SledExpungeRequestUuid"
+              }
+            ]
+          },
+          "rack_id": {
+            "description": "ID of the rack that the sled is in",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RackUuid"
+              }
+            ]
+          },
+          "rack_membership_version": {
+            "description": "Version of the rack membership change that removes the sled\n\nUse this with `rack_membership_status` to check on that change, or with `rack_membership_abort` to abort it.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RackMembershipVersion"
+              }
+            ]
+          },
+          "sled_id": {
+            "description": "ID of the sled being expunged",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SledUuid"
+              }
+            ]
+          },
+          "status": {
+            "description": "Current state of the request, with the details specific to that state",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SledExpungeRequestState"
+              }
+            ]
+          },
+          "time_created": {
+            "description": "Timestamp when the request was created",
+            "type": "string",
+            "format": "date-time"
+          },
+          "time_modified": {
+            "description": "Timestamp when the request was last modified",
+            "type": "string",
+            "format": "date-time"
+          },
+          "time_state_updated": {
+            "description": "Timestamp when the request's state last changed, or when the request was created if its state hasn't changed since\n\nUse this to see how long the request has been in its current state. Unlike `time_modified`, this doesn't change when only `last_error` or the recorded cubby changes. For a finished request, this is the same as its `time_completed`.",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "baseboard_id",
+          "id",
+          "rack_id",
+          "rack_membership_version",
+          "sled_id",
+          "status",
+          "time_created",
+          "time_modified",
+          "time_state_updated"
+        ]
+      },
+      "SledExpungeRequestResultsPage": {
+        "description": "A single page of results",
+        "type": "object",
+        "properties": {
+          "items": {
+            "description": "list of items on this page of results",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SledExpungeRequest"
+            }
+          },
+          "next_page": {
+            "nullable": true,
+            "description": "token used to fetch the next page of results (if any)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "SledExpungeRequestState": {
+        "description": "State of a sled expunge request, with the details specific to that state\n\nA request starts in `waiting_for_rack_membership_change`, and then moves through `powering_off` and `expunging` to `done`. A request can instead end as `aborted` or `failed`. The `done`, `aborted` and `failed` states are final.",
+        "oneOf": [
+          {
+            "description": "The request is waiting for the rack membership change that removes the sled to start committing.\n\nThe sled has not been powered off or expunged yet. Aborting the rack membership change while the request is in this state also aborts the request.",
+            "type": "object",
+            "properties": {
+              "cubby": {
+                "nullable": true,
+                "description": "Cubby where the sled's service processor was found when the request was created\n\nThis is absent if the sled was not found at that time.",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SledExpungeCubby"
+                  }
+                ]
+              },
+              "last_error": {
+                "nullable": true,
+                "description": "Why the request needs attention, if it does\n\nThis is set when the rack membership change has taken much longer than expected to start committing. The message says how to abort the change. The system keeps waiting for the change while this is set. It is cleared when the request moves to its next state.",
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "waiting_for_rack_membership_change"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          {
+            "description": "The rack membership change that removes the sled has started committing, and the system is powering the sled off.",
+            "type": "object",
+            "properties": {
+              "cubby": {
+                "nullable": true,
+                "description": "Cubby the sled was last known to be in\n\nThis is absent if no cubby is known.",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SledExpungeCubby"
+                  }
+                ]
+              },
+              "last_error": {
+                "nullable": true,
+                "description": "Why the request needs attention, if it does\n\nThis is set when the system couldn't power the sled off, or couldn't confirm where the sled is. The system keeps retrying while this is set. It is cleared when the request moves to its next state.",
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "powering_off"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          {
+            "description": "The power-off step has finished, and the system is marking the sled and its physical disks as expunged.",
+            "type": "object",
+            "properties": {
+              "last_error": {
+                "nullable": true,
+                "description": "Why the request needs attention, if it does\n\nThe system keeps retrying while this is set. It is cleared when the request moves to its next state.",
+                "type": "string"
+              },
+              "power_off": {
+                "description": "Result of powering the sled off",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SledExpungePowerOffOutcome"
+                  }
+                ]
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "expunging"
+                ]
+              }
+            },
+            "required": [
+              "power_off",
+              "state"
+            ]
+          },
+          {
+            "description": "The sled and its physical disks have been marked as expunged.\n\nRecovery from the expungement may not have finished yet. When automatic planning is enabled, the system goes on to remove the control plane services that were on the sled and to deploy replacements on other sleds.",
+            "type": "object",
+            "properties": {
+              "power_off": {
+                "description": "Result of powering the sled off",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SledExpungePowerOffOutcome"
+                  }
+                ]
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "done"
+                ]
+              },
+              "time_completed": {
+                "description": "Timestamp when the request completed",
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "power_off",
+              "state",
+              "time_completed"
+            ]
+          },
+          {
+            "description": "The request was aborted.\n\nAn operator aborted the rack membership change that would have removed the sled, with `rack_membership_abort`, while the request was waiting for it.\n\nThe sled was not powered off or expunged, and it is still a member of the rack.\n\nTo retry the expunge, submit a new expunge request.",
+            "type": "object",
+            "properties": {
+              "cubby": {
+                "nullable": true,
+                "description": "Cubby where the sled's service processor was found when the request was created\n\nThis is absent if the sled was not found at that time.",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SledExpungeCubby"
+                  }
+                ]
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "aborted"
+                ]
+              },
+              "time_completed": {
+                "description": "Timestamp when the request moved to `aborted`\n\nThis can be later than when the rack membership change was aborted.",
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "state",
+              "time_completed"
+            ]
+          },
+          {
+            "description": "The request can't continue, because the system found a problem that it can't handle on its own.\n\nThis doesn't happen in normal operation. Contact Oxide support.\n\nA failed request doesn't mean that the sled was left untouched. The sled may have been powered off, and it may have been expunged outside this request. `failure_reason` and `power_off` say how far the request got.\n\nRequests never fail for operational reasons, such as an unreachable service processor, because the system keeps retrying those.",
+            "type": "object",
+            "properties": {
+              "failure_reason": {
+                "description": "Why the request failed",
+                "type": "string"
+              },
+              "power_off": {
+                "description": "Whether the power-off step finished before the request failed, and if so, its result",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SledExpungePowerOffProgress"
+                  }
+                ]
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "failed"
+                ]
+              },
+              "time_completed": {
+                "description": "Timestamp when the request failed",
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "failure_reason",
+              "power_off",
+              "state",
+              "time_completed"
+            ]
+          }
+        ]
+      },
+      "SledExpungeRequestUuid": {
+        "x-rust-type": {
+          "crate": "omicron-uuid-kinds",
+          "path": "omicron_uuid_kinds::SledExpungeRequestUuid",
+          "version": "*"
+        },
+        "type": "string",
+        "format": "uuid"
+      },
+      "SledExpungeResponse": {
+        "description": "Response to a call to expunge a sled",
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "description": "Whether this call created the request or found an existing one",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SledExpungeResponseOutcome"
+              }
+            ]
+          },
+          "request": {
+            "description": "The sled's expunge request",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SledExpungeRequest"
+              }
+            ]
+          }
+        },
+        "required": [
+          "outcome",
+          "request"
+        ]
+      },
+      "SledExpungeResponseOutcome": {
+        "description": "Whether a call to expunge a sled created a request or found an existing one",
+        "oneOf": [
+          {
+            "description": "This call created a new request, and proposed the rack membership change that removes the sled.",
+            "type": "string",
+            "enum": [
+              "created"
+            ]
+          },
+          {
+            "description": "The sled already had an unfinished request, which is returned unchanged.",
+            "type": "string",
+            "enum": [
+              "existing"
+            ]
+          }
+        ]
       },
       "SledInstance": {
         "description": "An operator's view of an instance running on a given sled",

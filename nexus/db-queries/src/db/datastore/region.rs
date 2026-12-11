@@ -7,7 +7,8 @@
 use super::DataStore;
 use super::RunnableQuery;
 use super::count_to_u64;
-use super::physical_disk::ExpungedPhysicalDiskResourcesMap;
+use super::physical_disk::PhysicalDiskCrucibleResourcesMap;
+use super::physical_disk::PhysicalDiskSelection;
 use crate::context::OpContext;
 use crate::db;
 use crate::db::datastore::REGION_REDUNDANCY_THRESHOLD;
@@ -426,18 +427,19 @@ impl DataStore {
             .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
     }
 
-    /// Counts the regions on each expunged physical disk.
+    /// Counts the regions on each of the selected physical disks.
     ///
-    /// This uses the same criteria as
+    /// For expunged disks, this uses the same criteria as
     /// `find_read_write_regions_on_expunged_physical_disks()` and
     /// `find_read_only_regions_on_expunged_physical_disks()`, but it returns
     /// only counts, grouped by physical disk and by whether the regions are
     /// read-only.  Only physical disks that hold at least one region are
     /// included.
-    pub(super) async fn count_regions_on_expunged_physical_disks(
+    pub(super) async fn count_regions_on_physical_disks(
         &self,
         opctx: &OpContext,
-    ) -> Result<ExpungedPhysicalDiskResourcesMap, Error> {
+        disks: PhysicalDiskSelection,
+    ) -> Result<PhysicalDiskCrucibleResourcesMap, Error> {
         use nexus_db_schema::schema::crucible_dataset::dsl as dataset_dsl;
         use nexus_db_schema::schema::physical_disk::dsl as physical_disk_dsl;
         use nexus_db_schema::schema::region::dsl as region_dsl;
@@ -455,9 +457,7 @@ impl DataStore {
                 physical_disk_dsl::physical_disk
                     .on(zpool_dsl::physical_disk_id.eq(physical_disk_dsl::id)),
             )
-            .filter(
-                physical_disk_dsl::disk_policy.eq(PhysicalDiskPolicy::Expunged),
-            )
+            .filter(physical_disk_dsl::id.eq_any(disks.disk_ids_query()))
             .filter(dataset_dsl::time_deleted.is_null())
             .filter(zpool_dsl::time_deleted.is_null())
             .group_by((
@@ -475,7 +475,7 @@ impl DataStore {
             .await
             .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
 
-        let mut rv = ExpungedPhysicalDiskResourcesMap::default();
+        let mut rv = PhysicalDiskCrucibleResourcesMap::default();
         for (disk_id, disk_serial, read_only, count) in rows {
             let disk_id = PhysicalDiskUuid::from_untyped_uuid(disk_id);
             let count = count_to_u64(count)?;
