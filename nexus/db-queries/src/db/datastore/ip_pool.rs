@@ -25,6 +25,7 @@ use crate::db::model::Name;
 use crate::db::model::to_db_typed_uuid;
 use crate::db::pagination::Paginator;
 use crate::db::pagination::paginated;
+use crate::db::pagination::paginated_multicolumn;
 use crate::db::queries::ip_pool::FilterOverlappingIpRanges;
 use crate::db::raw_query_builder::QueryBuilder;
 use crate::db::raw_query_builder::SelectableSql;
@@ -70,6 +71,7 @@ use omicron_common::api::external::http_pagination::PaginatedBy;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::SiloUuid;
 use ref_cast::RefCast;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::num::NonZeroU32;
@@ -102,6 +104,13 @@ impl ServiceIpPools {
 pub struct DefaultIpPools {
     pub v4: Option<(authz::IpPool, IpPool)>,
     pub v6: Option<(authz::IpPool, IpPool)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct IpPoolWithUtilization {
+    pub ip_pool: IpPool,
+    pub capacity: u128,
+    pub allocated: i64,
 }
 
 // Error message emitted when a user attempts to link an IP Pool and a Silo,
@@ -1150,6 +1159,105 @@ impl DataStore {
             .limit(10000)
             .get_results_async::<(IpNetwork, IpNetwork)>(conn)
             .await
+    }
+
+    /// List IP Pools, along with utilization.
+    pub async fn ip_pools_list_with_utilization(
+        &self,
+        opctx: &OpContext,
+        pagparams: &PaginatedBy<'_>,
+    ) -> ListResultVec<IpPoolWithUtilization> {
+        use nexus_db_schema::schema::external_ip;
+        use nexus_db_schema::schema::ip_pool_range;
+
+        // The idea here is to retrieve a paginated list of IP pools, along with
+        // their capacity (sum of capacities of associated ranges) and allocated
+        // addresses (count distinct of associated addresses). Ideally, we would
+        // do this with one efficient and readable query, but in practice, this
+        // is sufficiently unpleasant that it's preferable to write multiple
+        // simpler queries instead.
+        //
+        // In particular, we might like to calculate pool allocation using a
+        // correlated subquery, but crdb can't decorrelate subqueries using
+        // COUNT DISTINCT (cockroach#46436), which we use here. We could also
+        // join to a subquery, but diesel doesn't support it unless we add a
+        // view, which seems unnecessary, or write raw SQL, which seems not
+        // worth the headache in this case.
+        //
+        // Then there's the problem of calculating pool capacity. As described
+        // in ip_pool_list_ranges_batched_on_connection, we prefer to avoid
+        // unpaginated queries, even though we don't anticipate huge numbers of
+        // pool ranges per pool. Rather than impose an arbitrary high LIMIT on
+        // the query, we simply fetch the paginated list of pool ranges for the
+        // relevant pools in a separate query, then join on the application
+        // side.
+        let pools = self
+            .ip_pools_list_paginated(opctx, None, None, None, pagparams)
+            .await?;
+        if pools.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pool_ids: Vec<Uuid> = pools.iter().map(|pool| pool.id()).collect();
+        let conn = self.pool_connection_authorized(opctx).await?;
+
+        let mut allocated: HashMap<Uuid, i64> = external_ip::table
+            .filter(external_ip::ip_pool_id.eq_any(pool_ids.clone()))
+            .filter(external_ip::time_deleted.is_null())
+            .group_by(external_ip::ip_pool_id)
+            .select((
+                external_ip::ip_pool_id,
+                count(external_ip::ip).aggregate_distinct(),
+            ))
+            .load_async::<(Uuid, i64)>(&*conn)
+            .await
+            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?
+            .into_iter()
+            .collect();
+
+        let mut ranges: HashMap<Uuid, Vec<(IpNetwork, IpNetwork)>> =
+            HashMap::new();
+        let mut paginator = Paginator::new(
+            SQL_BATCH_SIZE,
+            dropshot::PaginationOrder::Ascending,
+        );
+        while let Some(p) = paginator.next() {
+            let batch = paginated_multicolumn(
+                ip_pool_range::table,
+                (ip_pool_range::ip_pool_id, ip_pool_range::id),
+                &p.current_pagparams(),
+            )
+            .filter(ip_pool_range::ip_pool_id.eq_any(pool_ids.clone()))
+            .filter(ip_pool_range::time_deleted.is_null())
+            .select((
+                ip_pool_range::ip_pool_id,
+                ip_pool_range::id,
+                ip_pool_range::first_address,
+                ip_pool_range::last_address,
+            ))
+            .load_async::<(Uuid, Uuid, IpNetwork, IpNetwork)>(&*conn)
+            .await
+            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
+            paginator =
+                p.found_batch(&batch, &|(pool_id, id, _, _)| (*pool_id, *id));
+            for (pool_id, _, first, last) in batch {
+                ranges.entry(pool_id).or_default().push((first, last));
+            }
+        }
+
+        pools
+            .into_iter()
+            .map(|ip_pool| {
+                let id = ip_pool.id();
+                let capacity = Self::accumulate_ip_range_sizes(
+                    ranges.remove(&id).unwrap_or_default(),
+                )?;
+                Ok(IpPoolWithUtilization {
+                    ip_pool,
+                    capacity,
+                    allocated: allocated.remove(&id).unwrap_or(0),
+                })
+            })
+            .collect()
     }
 
     fn accumulate_ip_range_sizes(

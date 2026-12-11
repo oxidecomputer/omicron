@@ -862,6 +862,8 @@ allow_tables_to_appear_in_same_query!(external_subnet, sled);
 allow_tables_to_appear_in_same_query!(external_subnet, network_interface);
 allow_tables_to_appear_in_same_query!(external_subnet, vpc);
 allow_tables_to_appear_in_same_query!(external_subnet, vpc_subnet);
+allow_tables_to_appear_in_same_query!(subnet_pool, subnet_pool_member);
+allow_tables_to_appear_in_same_query!(subnet_pool, external_subnet);
 
 table! {
     silo (id) {
