@@ -24,6 +24,7 @@ pub mod explain;
 pub mod fm;
 pub mod helpers;
 pub mod multicast;
+pub mod problem;
 pub mod simulated_sleds;
 pub mod sled_expunge_request;
 pub mod trust_quorum;

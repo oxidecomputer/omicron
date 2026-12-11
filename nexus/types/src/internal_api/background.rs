@@ -23,6 +23,7 @@ use omicron_uuid_kinds::AlertReceiverUuid;
 use omicron_uuid_kinds::AlertUuid;
 use omicron_uuid_kinds::BlueprintUuid;
 use omicron_uuid_kinds::CollectionUuid;
+use omicron_uuid_kinds::ProblemUuid;
 use omicron_uuid_kinds::PropolisUuid;
 use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::SitrepUuid;
@@ -1690,6 +1691,8 @@ pub mod fm_analysis {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct FmRendezvousStatus {
     pub sitrep_id: Option<SitrepUuid>,
+    pub problems:
+        fm_rendezvous::OpStatus<Arc<fm_rendezvous::ProblemRendezvousStatus>>,
     pub alerts: fm_rendezvous::OpStatus<fm_rendezvous::AlertCreationStatus>,
     pub support_bundles:
         fm_rendezvous::OpStatus<fm_rendezvous::SupportBundleCreationStatus>,
@@ -1710,6 +1713,7 @@ impl FmRendezvousStatus {
         // to compile until it is explicitly handled here.
         let Self {
             sitrep_id: _,
+            problems,
             alerts,
             support_bundles,
             ereport_marking,
@@ -1717,7 +1721,8 @@ impl FmRendezvousStatus {
             support_bundle_marker_gc,
             problem_marker_gc,
         } = self;
-        alerts.is_stale_sitrep()
+        problems.is_stale_sitrep()
+            || alerts.is_stale_sitrep()
             || support_bundles.is_stale_sitrep()
             || ereport_marking.is_stale_sitrep()
             || alert_marker_gc.is_stale_sitrep()
@@ -1728,6 +1733,7 @@ impl FmRendezvousStatus {
 
 pub mod fm_rendezvous {
     use super::*;
+    use omicron_generation_kinds::ProblemRevNum;
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
     pub enum OpStatus<T> {
@@ -1805,6 +1811,153 @@ pub mod fm_rendezvous {
         /// activation (the `SitrepGuardedInsert` short-circuited on the
         /// `rendezvous_alert_created` marker).
         pub alerts_already_existed: usize,
+        /// The number of requested alerts not created because one or more
+        /// active problems they are linked to have not yet been published.
+        ///
+        /// This implies that the problem record was created successfully, but
+        /// its first revision could not be created for some reason, and it is
+        /// therefore not yet externally visible. Subsequent activations will
+        /// try to publish the problem again, and if that succeeds, the alerts
+        /// will be retried as well.
+        pub waiting_for_unpublished_problems: usize,
+
+        /// The number of requested alerts not created because this activation
+        /// *could not determine* whether one or more active problems they are
+        /// linked to have been published.
+        ///
+        /// This happens when the problem rendezvous operation either failed to
+        /// create or fetch the problem, or stopped early because its sitrep was
+        /// stale and did not ensure that the problem has been published. See
+        /// the problem rendezvous operation's errors for more details.
+        ///
+        /// Note that these problems may well have been published by an earlier
+        /// activation, and the alerts may also have already been created. This
+        /// activation, however, did not do anything with them.
+        pub waiting_for_unknown_problems: usize,
+    }
+
+    #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+    pub struct ProblemRendezvousStatus {
+        /// The number of problems in the current sitrep.
+        pub total_problems_requested: usize,
+        /// Of those, the number which were *first* requested in the current
+        /// sitrep (rather than carried forward from an ancestor).
+        pub current_sitrep_problems_requested: usize,
+        /// What this activation did for each problem it got to.
+        ///
+        /// If the activation stopped early because its sitrep was stale, the
+        /// problems it didn't get to aren't in here.
+        pub problems: IdOrdMap<ProblemStatus>,
+    }
+
+    /// What one activation of FM rendezvous did for one problem.
+    #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+    pub struct ProblemStatus {
+        pub problem_id: ProblemUuid,
+        /// The current state of the problem record, as determined by the
+        /// activation's attempt to create or look it up.
+        pub record: ProblemRecord,
+        /// The latest revision of the problem in the sitrep.
+        pub latest_revision: ProblemRevNum,
+        /// The number of revisions this activation created.
+        pub revisions_created: usize,
+        /// The number of revisions this activation made current.
+        pub revisions_made_current: usize,
+        /// The number of alert links this activation created.
+        pub alert_links_created: usize,
+        /// The number of support bundle links this activation created.
+        pub support_bundle_links_created: usize,
+        /// The number of alert and support bundle links in the sitrep that
+        /// are associated with revisions the sitrep doesn't contain.
+        /// Rendezvous doesn't create these links, and reports each of them in
+        /// the activation's errors.
+        pub records_for_missing_revisions: usize,
+    }
+
+    impl ProblemStatus {
+        pub fn new(problem_id: ProblemUuid) -> Self {
+            Self {
+                problem_id,
+                record: ProblemRecord::Unknown,
+                latest_revision: ProblemRevNum::ZERO,
+                revisions_created: 0,
+                revisions_made_current: 0,
+                alert_links_created: 0,
+                support_bundle_links_created: 0,
+                records_for_missing_revisions: 0,
+            }
+        }
+    }
+
+    impl IdOrdItem for ProblemStatus {
+        type Key<'a> = &'a ProblemUuid;
+        fn key(&self) -> Self::Key<'_> {
+            &self.problem_id
+        }
+
+        id_upcast!();
+    }
+
+    /// The state of the externally visible problem record as understood
+    /// by this activation.
+    ///
+    /// The `current_revision` field in the `Created` and `AlreadyCreated`
+    /// variants contains the most recent revision number made current when this
+    /// activation finished work related to the problem. This may be less than
+    /// the problem's highest requested revision number in the sitrep, if some
+    /// revisions were not created and made current successfully.
+    #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+    pub enum ProblemRecord {
+        /// This activation created the problem record.
+        Created { current_revision: ProblemRevNum },
+        /// An earlier activation (or another Nexus) created the problem
+        /// record, and this activation fetched it.
+        AlreadyCreated { current_revision: ProblemRevNum },
+        /// The problem has been deleted, so we stopped creating records for
+        /// it.
+        Deleted,
+        /// This activation doesn't know the problem record's current
+        /// revision, because an error occurred while creating or fetching
+        /// the record. See the errors for this activation for more details.
+        Unknown,
+    }
+
+    impl ProblemRecord {
+        /// Returns the problem's current revision, if it is known.
+        pub fn current_revision(&self) -> Option<ProblemRevNum> {
+            match *self {
+                Self::Created { current_revision }
+                | Self::AlreadyCreated { current_revision } => {
+                    Some(current_revision)
+                }
+                Self::Deleted | Self::Unknown => None,
+            }
+        }
+
+        /// Returns `true` if this activation was able to ensure that that the
+        /// problem has been *published*.
+        ///
+        /// A problem is considered published if it has been visible in the
+        /// external API at some point. This is the case if either the problem
+        /// record exists and has a non-zero current revision which also exists,
+        /// or if the problem record was previously published and has since been
+        /// deleted. If a problem has been published, any other external API
+        /// objects which depend on it may be created.
+        ///
+        /// If this returns `false`, either the problem record has been created
+        /// but has not been published yet (its current revision is zero), or,
+        /// if the record is [`ProblemRecord::Unknown`], this activation was
+        /// unable to ensure the record exists.
+        pub fn has_been_published(&self) -> bool {
+            match *self {
+                Self::Deleted => true,
+                Self::Created { current_revision }
+                | Self::AlreadyCreated { current_revision } => {
+                    current_revision > ProblemRevNum::ZERO
+                }
+                Self::Unknown => false,
+            }
+        }
     }
 
     #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

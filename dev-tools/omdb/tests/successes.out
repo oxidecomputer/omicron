@@ -946,13 +946,28 @@ task: "fm_rendezvous"
   last completed activation: <REDACTED ITERATIONS>, triggered by <TRIGGERED_BY_REDACTED>
     started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
     current sitrep: ..........<REDACTED_UUID>...........
-    creating requested alerts:
+    ensuring requested problems:
       started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
-      alerts requested:                0
+      problems requested:              0
         requested in this sitrep:      0
         created in this activation:    0
         already created:               0
-        errors:                        0
+        deleted:                       0
+        published:                     0
+      revisions created:               0
+      revisions made current:          0
+      alert links created:             0
+      support bundle links created:    0
+      errors:                          0
+    creating requested alerts:
+      started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
+      alerts requested:                      0
+        requested in this sitrep:            0
+        created in this activation:          0
+        already created:                     0
+        waiting for unpublished problems:    0
+        waiting for unknown problems:        0
+        errors:                              0
     creating requested support bundles:
       started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
       support bundles requested:       0
@@ -1699,13 +1714,28 @@ task: "fm_rendezvous"
   last completed activation: <REDACTED ITERATIONS>, triggered by <TRIGGERED_BY_REDACTED>
     started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
     current sitrep: ..........<REDACTED_UUID>...........
-    creating requested alerts:
+    ensuring requested problems:
       started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
-      alerts requested:                0
+      problems requested:              0
         requested in this sitrep:      0
         created in this activation:    0
         already created:               0
-        errors:                        0
+        deleted:                       0
+        published:                     0
+      revisions created:               0
+      revisions made current:          0
+      alert links created:             0
+      support bundle links created:    0
+      errors:                          0
+    creating requested alerts:
+      started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
+      alerts requested:                      0
+        requested in this sitrep:            0
+        created in this activation:          0
+        already created:                     0
+        waiting for unpublished problems:    0
+        waiting for unknown problems:        0
+        errors:                              0
     creating requested support bundles:
       started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
       support bundles requested:       0

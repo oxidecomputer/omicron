@@ -692,10 +692,10 @@ impl DataStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::datastore::test_utils::problem;
     use crate::db::explain::ExplainableAsync;
     use crate::db::pagination::Paginator;
     use crate::db::pub_test_utils::TestDatabase;
+    use crate::db::pub_test_utils::problem;
     use crate::db::raw_query_builder::expectorate_query_contents;
     use assert_matches::assert_matches;
     use chrono::Utc;
@@ -1434,24 +1434,6 @@ mod tests {
         .await;
     }
 
-    /// Counts every `problem_alert` record for the problem `id`.
-    ///
-    /// Unlike [`list_attached_alerts`], this does not go through the problem
-    /// record, so it also counts records that would be orphaned if the problem
-    /// were deleted.
-    async fn count_alert_attachments(
-        datastore: &DataStore,
-        id: ProblemUuid,
-    ) -> i64 {
-        let conn = datastore.pool_connection_for_tests().await.unwrap();
-        problem_alert_dsl::problem_alert
-            .filter(problem_alert_dsl::problem_id.eq(id.into_untyped_uuid()))
-            .count()
-            .get_result_async(&*conn)
-            .await
-            .expect("counting alert attachments should succeed")
-    }
-
     /// Alerts cannot be attached to a problem that was never created, has
     /// been soft-deleted, or has been hard-deleted.
     #[tokio::test]
@@ -1483,7 +1465,10 @@ mod tests {
             .await
             .expect_err("attaching an alert to a missing problem should fail");
         assert_matches!(err, Error::ObjectNotFound { .. });
-        assert_eq!(count_alert_attachments(datastore, missing.id()).await, 0);
+        assert_eq!(
+            problem::count_alert_attachments(datastore, missing.id()).await,
+            0
+        );
 
         // A soft-deleted problem. Its existing attachment is left alone, and
         // no new attachment may be inserted.
@@ -1511,7 +1496,8 @@ mod tests {
             );
         assert_matches!(err, Error::ObjectNotFound { .. });
         assert_eq!(
-            count_alert_attachments(datastore, soft_deleted.id()).await,
+            problem::count_alert_attachments(datastore, soft_deleted.id())
+                .await,
             1,
             "only the attachment from before the problem was deleted should \
              exist",
@@ -1533,7 +1519,8 @@ mod tests {
             );
         assert_matches!(err, Error::ObjectNotFound { .. });
         assert_eq!(
-            count_alert_attachments(datastore, hard_deleted.id()).await,
+            problem::count_alert_attachments(datastore, hard_deleted.id())
+                .await,
             0
         );
 
