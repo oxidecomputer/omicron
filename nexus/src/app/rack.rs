@@ -848,8 +848,7 @@ impl super::Nexus {
     /// Return the list of sleds that are inserted into an initialized rack
     /// but not yet initialized as part of a rack.
     //
-    // TODO-multirack: We currently limit sleds to a single rack and we also
-    // retrieve the `rack_uuid` from the Nexus instance used.
+    // TODO-multirack: We currently limit sleds to a single rack.
     pub(crate) async fn sled_list_uninitialized(
         &self,
         opctx: &OpContext,
@@ -890,7 +889,7 @@ impl super::Nexus {
                                 part: k.part_number.clone(),
                                 revision: v.baseboard_revision,
                             },
-                            rack_id: self.rack_id.into_untyped_uuid(),
+                            rack_id: v.rack_id.into_untyped_uuid(),
                             cubby: v.sp_slot,
                         })
                     } else {
@@ -986,5 +985,154 @@ pub fn rack_subnet(
                 internal_message: "rack subnet not set".into(),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use crate::Nexus;
+
+    use super::*;
+    use nexus_db_model::SledBaseboard;
+    use nexus_db_model::SledUpdate;
+    use nexus_db_queries::db::pub_test_utils::helpers::SledSystemHardwareBuilder;
+    use nexus_db_queries::db::pub_test_utils::helpers::sled_upsert_expect_written;
+    use nexus_inventory::examples::representative;
+    use nexus_inventory::examples::sp_state;
+    use nexus_types::external_api::hardware::UninitializedSled;
+    use omicron_generation_kinds::SledRegistrationGeneration;
+    use omicron_uuid_kinds::SledUuid;
+
+    /// Test helper for grabbing a sorted list of uninitialized sleds
+    async fn uninitialized_sleds(
+        nexus: &Nexus,
+        opctx: &OpContext,
+    ) -> Vec<UninitializedSled> {
+        let mut sleds = nexus
+            .sled_list_uninitialized(&opctx)
+            .await
+            .expect("failed to list uninitialized sleds");
+        sleds.sort();
+        sleds
+    }
+
+    /// Test helper for generating test sleds
+    fn make_test_sled(
+        serial: &str,
+        part: &str,
+        revision: u32,
+        rack_id: RackUuid,
+        cubby: u16,
+    ) -> UninitializedSled {
+        hardware::UninitializedSled {
+            baseboard: hardware::Baseboard {
+                serial: serial.to_string(),
+                part: part.to_string(),
+                revision,
+            },
+            rack_id: rack_id.into_untyped_uuid(),
+            cubby,
+        }
+    }
+
+    // The `_impl` suffix is to distinguish this test from the integration test
+    // named `test_sled_list_uninitialized`; that test does a full end-to-end
+    // setup with API calls whereas this one calls into the internal Nexus
+    // `sled_list_uninitialized` implementation function.
+    //
+    // At some point we may want to ditch this test in favor of the end-to-end
+    // one, but this test makes it much easier right now to test with fake
+    // inventory data for multirack purposes. To do a true multirack integration
+    // test we'd probably want to extend the `nexus_test` macro to actually be
+    // able to start multiple copies of some of the control plane components
+    // under different rack IDs, but that's not something I want to do until the
+    // underlying multirack functionality is more stable.
+    #[tokio::test]
+    async fn test_sled_list_uninitialized_impl() {
+        let cptestctx = nexus_test_utils::ControlPlaneBuilder::new(
+            "test_sled_list_uninitialized_impl",
+        )
+        .customize_nexus_config(&|config| {
+            // Disable the inventory collection background task so that the
+            // only collection in the database is the one we insert below.
+            config.pkg.background_tasks.inventory.disable_collect = true;
+        })
+        .start::<crate::Server>()
+        .await;
+        let nexus = &cptestctx.server.server_context().nexus;
+        let datastore = nexus.datastore();
+        let opctx = OpContext::for_tests(
+            cptestctx.logctx.log.clone(),
+            datastore.clone(),
+        );
+
+        // Sanity check that we get nothing back when there's no inventory:
+        assert_eq!(uninitialized_sleds(&nexus, &opctx).await, vec![]);
+
+        // Not sure whether we should be leaning on test Nexus always using the
+        // same rack ID as the inventory examples, but if this turns out to be a
+        // bad assumption then this assert will make it easy to see that:
+        let our_rack_id = nexus.rack_id();
+        assert_eq!(our_rack_id, nexus_inventory::examples::RACK_UUID);
+
+        // Add some additional sleds to the example inventory so that we can
+        // test that other rack IDs besides our own are passed through correctly
+        let other_rack_id1 = RackUuid::new_v4();
+        let other_rack_id2 = RackUuid::new_v4();
+        let mut builder = representative().builder;
+        for (rack_id, slot, unique) in [
+            (other_rack_id1, 3, "a"),
+            (other_rack_id1, 12, "b"),
+            (other_rack_id2, 3, "c"),
+        ] {
+            builder
+                .found_sp_state(
+                    "test",
+                    rack_id,
+                    SpType::Sled,
+                    slot,
+                    sp_state(unique),
+                )
+                .expect("adding test SP should succeed");
+        }
+        datastore
+            .inventory_insert_collection(&opctx, &builder.build())
+            .await
+            .expect("updating test inventory should succeed");
+
+        let mut expected = vec![
+            make_test_sled("s1", "model1", 0, our_rack_id, 3),
+            make_test_sled("s1", "model2", 1, our_rack_id, 4),
+            make_test_sled("s2", "model1", 1, our_rack_id, 5),
+            make_test_sled("seriala", "modela", 0, other_rack_id1, 3),
+            make_test_sled("serialb", "modelb", 0, other_rack_id1, 12),
+            make_test_sled("serialc", "modelc", 0, other_rack_id2, 3),
+        ];
+        expected.sort();
+        assert_eq!(uninitialized_sleds(&nexus, &opctx).await, expected);
+
+        // Once a sled is in the `sled` table, it's no longer uninitialized.
+        let added = make_test_sled("seriala", "modela", 0, other_rack_id1, 3);
+        sled_upsert_expect_written(
+            datastore,
+            SledUpdate::new(
+                SledUuid::new_v4(),
+                "[fd00:1122:3344:0100::1]:8080".parse().unwrap(),
+                8081,
+                SledBaseboard {
+                    serial_number: added.baseboard.serial.clone(),
+                    part_number: added.baseboard.part.clone(),
+                    revision: added.baseboard.revision,
+                },
+                SledSystemHardwareBuilder::new().build(),
+                other_rack_id1,
+                SledRegistrationGeneration::new(),
+            ),
+        )
+        .await;
+        expected.retain(|s| *s != added);
+        assert_eq!(uninitialized_sleds(&nexus, &opctx).await, expected);
+
+        cptestctx.teardown().await;
     }
 }
