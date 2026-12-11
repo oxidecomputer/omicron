@@ -131,8 +131,8 @@ pub mod instance {
     pub use crate::v66::instance::VmmPutStateBody;
     pub use crate::v66::instance::VmmStateRequested;
 
-    pub use crate::v68::instance::InstanceEnsureBody;
-    pub use crate::v68::instance::VmmSpec;
+    pub use crate::v69::instance::InstanceEnsureBody;
+    pub use crate::v69::instance::VmmSpec;
 }
 
 pub mod inventory {

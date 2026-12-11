@@ -139,6 +139,8 @@ pub mod v66;
 pub mod v67;
 #[path = "propolis_cpu_topology/mod.rs"]
 pub mod v68;
+#[path = "propolis_bhyve_enlightenments/mod.rs"]
+pub mod v69;
 #[path = "multicast_support/mod.rs"]
 pub mod v7;
 #[path = "delegate_zvol_to_propolis/mod.rs"]
