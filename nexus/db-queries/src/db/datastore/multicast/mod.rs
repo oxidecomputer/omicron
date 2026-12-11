@@ -27,6 +27,7 @@ use crate::db::model::UnderlayMulticastGroup;
 pub mod groups;
 pub mod members;
 pub mod ops;
+pub mod range;
 
 pub use groups::ExternalMulticastGroupWithSources;
 

@@ -15,7 +15,7 @@
 //! - Pool deletion protection (cannot delete pool with active groups)
 //! - DPD(-client) integration: verifies groups are programmed on switches
 //! - SSM pool and group tests:
-//!   - SSM groups require sources (232/8 for IPv4, ff3x::/32 for IPv6)
+//!   - SSM groups (per `is_ssm_address`) require sources
 //!   - ASM groups have optional source filtering
 //!   - Multiple SSM groups can share the same pool
 
@@ -90,21 +90,49 @@ async fn test_multicast_ip_pool_range_validation(
     )
     .await;
 
-    // IPv4 link-local multicast range should be rejected
-    let ipv4_link_local_range = IpRange::V4(
+    let ipv4_range_containing_ssm_null = IpRange::V4(
         Ipv4Range::new(
-            Ipv4Addr::new(224, 0, 0, 1),
-            Ipv4Addr::new(224, 0, 0, 255),
+            Ipv4Addr::new(231, 255, 255, 255),
+            Ipv4Addr::new(233, 0, 0, 1),
         )
-        .unwrap(),
+        .unwrap_or_else(|err| panic!("failed to build range: {err}")),
     );
-    object_create_error(
+    let err = object_create_error(
         client,
         range_url,
-        &ipv4_link_local_range,
+        &ipv4_range_containing_ssm_null,
         StatusCode::BAD_REQUEST,
     )
     .await;
+    assert!(
+        err.message.starts_with(
+            "Cannot add multicast range to IP pool: Address 232.0.0.0 "
+        ),
+        "Received: {}",
+        err.message
+    );
+
+    let ipv4_leading_ssm_null = IpRange::V4(
+        Ipv4Range::new(
+            Ipv4Addr::new(232, 0, 0, 0),
+            Ipv4Addr::new(232, 0, 0, 255),
+        )
+        .unwrap_or_else(|err| panic!("failed to build range: {err}")),
+    );
+    let err = object_create_error(
+        client,
+        range_url,
+        &ipv4_leading_ssm_null,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert!(
+        err.message.starts_with(
+            "Cannot add multicast range to IP pool: Address 232.0.0.0 "
+        ),
+        "Received: {}",
+        err.message
+    );
 
     // Valid IPv4 multicast range should be accepted (using ASM range)
     let valid_ipv4_range = IpRange::V4(
@@ -151,6 +179,28 @@ async fn test_multicast_ip_pool_range_validation(
     )
     .await;
 
+    let ipv6_leading_base_address = IpRange::V6(
+        Ipv6Range::new(
+            Ipv6Addr::new(0xff0e, 0, 0, 0, 0, 0, 0, 0),
+            Ipv6Addr::new(0xff0e, 0, 0, 0, 0, 0, 0, 0xffff),
+        )
+        .unwrap_or_else(|err| panic!("failed to build range: {err}")),
+    );
+    let err = object_create_error(
+        client,
+        v6_range_url,
+        &ipv6_leading_base_address,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert!(
+        err.message.starts_with(
+            "Cannot add multicast range to IP pool: Address ff0e:: "
+        ),
+        "Received: {}",
+        err.message
+    );
+
     // Valid IPv6 site-local multicast range (ff05::/16) should be accepted
     let valid_ipv6_range = IpRange::V6(
         Ipv6Range::new(
@@ -161,6 +211,116 @@ async fn test_multicast_ip_pool_range_validation(
     );
     object_create::<_, IpPoolRange>(client, v6_range_url, &valid_ipv6_range)
         .await;
+}
+
+#[nexus_test]
+async fn test_multicast_admin_local_pool_allocation(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    let client = &cptestctx.external_client;
+    let pool_name = "admin-local-pool";
+    let pool: IpPool = object_create(
+        client,
+        "/v1/system/ip-pools",
+        &IpPoolCreate {
+            identity: IdentityMetadataCreateParams {
+                name: pool_name.parse().unwrap(),
+                description: String::new(),
+            },
+            ip_version: IpVersion::V6,
+            pool_type: IpPoolType::Multicast,
+            assignment: IpPoolAssignment::Silos,
+        },
+    )
+    .await;
+    let range_url = format!("/v1/system/ip-pools/{pool_name}/ranges/add");
+    let underlay_range = IpRange::V6(
+        Ipv6Range::new("ff04::1".parse().unwrap(), "ff04::2".parse().unwrap())
+            .unwrap(),
+    );
+    let err = object_create_error(
+        client,
+        &range_url,
+        &underlay_range,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert!(
+        err.message.starts_with("Cannot add multicast range to IP pool"),
+        "Received: {}",
+        err.message
+    );
+
+    let first: Ipv6Addr = "ff04:0:0:1::1".parse().unwrap();
+    let last: Ipv6Addr = "ff04:0:0:1::2".parse().unwrap();
+    let range = IpRange::V6(Ipv6Range::new(first, last).unwrap());
+    object_create::<_, IpPoolRange>(client, &range_url, &range).await;
+    link_ip_pool(
+        client,
+        pool_name,
+        &DEFAULT_SILO.id().into_untyped_uuid(),
+        false,
+    )
+    .await;
+
+    let project_name = "admin-local-project";
+    create_project(client, project_name).await;
+    create_default_ip_pools(client).await;
+    let instance = instance_for_multicast_groups(
+        cptestctx,
+        project_name,
+        "admin-local-instance",
+        false,
+        &[],
+    )
+    .await;
+    ensure_dpd_ready(cptestctx).await;
+
+    let expected = IpAddr::V6(first);
+    let join_url = format!(
+        "/v1/instances/{}/multicast-groups/{first}?project={project_name}",
+        instance.identity.id,
+    );
+    let member: MulticastGroupMember = put_upsert(
+        client,
+        &join_url,
+        &InstanceMulticastGroupJoin {
+            source_ips: None,
+            ip_version: Some(IpVersion::V6),
+        },
+    )
+    .await;
+    assert_eq!(member.instance_id, instance.identity.id);
+    assert_eq!(member.multicast_ip, expected);
+
+    let group: MulticastGroup = object_get(
+        client,
+        &format!("/v1/multicast-groups/{}", member.multicast_group_id),
+    )
+    .await;
+    assert_eq!(group.multicast_ip, expected);
+    assert_eq!(group.ip_pool_id, pool.identity.id);
+
+    let group_name = group.identity.name.as_str();
+    wait_for_condition_with_reconciler(
+        &cptestctx.lockstep_client,
+        || async {
+            let group = get_multicast_group(client, group_name).await;
+            if group.state == "Active" {
+                Ok(())
+            } else {
+                Err(CondCheckError::<()>::NotYet {
+                    status: Some(format!("group state '{}'", group.state)),
+                })
+            }
+        },
+        &POLL_INTERVAL,
+        &MULTICAST_OPERATION_TIMEOUT,
+    )
+    .await
+    .unwrap_or_else(|err| {
+        panic!("group {group_name} did not reach 'Active' state: {err:?}")
+    });
 }
 
 #[nexus_test]
@@ -911,7 +1071,7 @@ async fn test_cannot_delete_multicast_pool_with_groups(
 /// - IPv4/IPv6 source address family validation
 /// - Multiple SSM groups from same pool with different sources
 ///
-/// SSM groups (232.0.0.0/8 for IPv4, ff3x::/32 for IPv6) require source IPs
+/// SSM groups (per `is_ssm_address`) require source IPs
 /// to be specified on join. The group's `source_ips` field shows the union
 /// of all member sources.
 #[nexus_test]
@@ -1113,14 +1273,15 @@ async fn test_ssm_source_ip_behavior(cptestctx: &ControlPlaneTestContext) {
     );
 
     // Case: IPv4 source with IPv6 group should fail
+    let ipv6_group_ip = "ff0e::20";
     let ipv4_source: IpAddr = "10.0.0.1".parse().unwrap();
     let join_url_v6_with_v4 = format!(
-        "/v1/instances/{}/multicast-groups/ipv6-mismatch-group?project={project_name}",
+        "/v1/instances/{}/multicast-groups/{ipv6_group_ip}?project={project_name}",
         instance_names[3]
     );
     let join_body_v6_with_v4 = InstanceMulticastGroupJoin {
         source_ips: Some(vec![ipv4_source]),
-        ip_version: Some(IpVersion::V6),
+        ip_version: None,
     };
 
     let error_v6 = NexusRequest::new(
@@ -1140,6 +1301,11 @@ async fn test_ssm_source_ip_behavior(cptestctx: &ControlPlaneTestContext) {
         Some("InvalidRequest".to_string()),
         "Expected InvalidRequest for IPv4 source with IPv6 group, got: {:?}",
         error_v6.error_code
+    );
+    assert!(
+        error_v6.message.contains(&ipv4_source.to_string()),
+        "Received: {}",
+        error_v6.message
     );
 
     // Case: Multiple SSM groups from same pool with different sources

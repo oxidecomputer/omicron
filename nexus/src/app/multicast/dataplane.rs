@@ -31,7 +31,7 @@
 //! source filtering at the **group level** using the union of all member
 //! sources.
 //!
-//! - **SSM addresses** (232/8, ff3x::/32): Sources are **required** per-member.
+//! - **SSM addresses** (per `is_ssm_address`): Sources are **required** per-member.
 //!   Each member must specify at least one source IP.
 //! - **ASM addresses**: Sources are **optional** per-member. Empty sources
 //!   means receive from any source; non-empty enables source filtering.
@@ -56,12 +56,12 @@ use dpd_client::types::{
     MulticastGroupUpdateUnderlayEntry, NatTarget,
 };
 use dpd_client::{Error as DpdError, MulticastTag, UnderlayMulticastIpv6};
+use dpd_types::mcast::is_ssm_address;
 use internal_dns_resolver::Resolver;
 
 use nexus_db_model::{ExternalMulticastGroup, UnderlayMulticastGroup};
 use nexus_db_queries::db::datastore::multicast::members::SourceFilterState;
 use nexus_types::identity::Resource;
-use omicron_common::address::is_ssm_address;
 use omicron_common::api::external::Error;
 use sled_agent_types::early_networking::SwitchSlot;
 
@@ -438,7 +438,7 @@ impl MulticastDataplaneClient {
         let group_ip = external_group_ip.into_external_multicast_ip()?;
 
         // Source filtering per RFC 4607:
-        // - SSM (232/8, ff3x::/32): always use specific sources. API
+        // - SSM (per `is_ssm_address`): always use specific sources. API
         //   validation prevents SSM joins without sources.
         // - ASM: use specific sources when all members specify sources,
         //   otherwise None to allow any source at the switch level.
@@ -596,32 +596,23 @@ impl MulticastDataplaneClient {
         let external_group_ip = params.external_group.multicast_ip.ip();
         let group_ip = external_group_ip.into_external_multicast_ip()?;
 
-        // Source filtering per RFC 4607:
-        // - SSM (232/8, ff3x::/32): always use specific sources. API
-        //   validation prevents SSM joins without sources.
-        // - ASM: use specific sources when all members specify sources,
-        //   otherwise None to allow any source at the switch level.
-        let sources_dpd = if is_ssm_address(external_group_ip) {
-            Some(
+        // When an update omits sources, dpd keeps the current filter. For an
+        // ASM group, dpd treats an empty list as any source. An ASM group with
+        // an any-source member sends the empty list to widen the filter.
+        let sources_dpd = Some(
+            if !is_ssm_address(external_group_ip)
+                && params.source_filter.has_any_source_member
+            {
+                Vec::new()
+            } else {
                 params
                     .source_filter
                     .specific_sources
                     .iter()
                     .map(|ip| IpSrc::Exact(*ip))
-                    .collect::<Vec<_>>(),
-            )
-        } else if params.source_filter.has_any_source_member {
-            None
-        } else {
-            Some(
-                params
-                    .source_filter
-                    .specific_sources
-                    .iter()
-                    .map(|ip| IpSrc::Exact(*ip))
-                    .collect::<Vec<_>>(),
-            )
-        };
+                    .collect::<Vec<_>>()
+            },
+        );
 
         let update_operations =
             dpd_clients.into_iter().map(|(switch_slot, client)| {

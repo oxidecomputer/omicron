@@ -42,6 +42,7 @@ use nexus_types_versions::v2026_05_07_00;
 use nexus_types_versions::v2026_05_20_00;
 use nexus_types_versions::v2026_06_05_00;
 use nexus_types_versions::v2026_06_08_00;
+use nexus_types_versions::v2026_06_11_00;
 use nexus_types_versions::v2026_08_14_00;
 use nexus_types_versions::v2026_11_11_00;
 use nexus_types_versions::v2026_11_24_00;
@@ -108,6 +109,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_12_01, MULTICAST_SSM_DOCS),
     (2026_12_11_00, RENAME_SLED_EXPUNGE_PARAMS),
     (2026_12_10_01, INSTANCE_CPU_TYPE_TURIN_V3),
     (2026_12_10_00, SILO_LOGIN_AGREEMENT),
@@ -1548,12 +1550,28 @@ pub trait NexusExternalApi {
         method = POST,
         path = "/v1/system/ip-pools",
         tags = ["system/ip-pools"],
-        versions = VERSION_ADD_SYSTEM_IP_POOL_APIS..,
+        versions = VERSION_MULTICAST_SSM_DOCS..,
     }]
     async fn system_ip_pool_create(
         rqctx: RequestContext<Self::Context>,
         pool_params: TypedBody<latest::ip_pool::IpPoolCreate>,
     ) -> Result<HttpResponseCreated<latest::ip_pool::IpPool>, HttpError>;
+
+    /// Create IP pool
+    #[endpoint {
+        operation_id = "system_ip_pool_create",
+        method = POST,
+        path = "/v1/system/ip-pools",
+        tags = ["system/ip-pools"],
+        versions = VERSION_ADD_SYSTEM_IP_POOL_APIS..VERSION_MULTICAST_SSM_DOCS,
+    }]
+    async fn system_ip_pool_create_v2026_06_11_00(
+        rqctx: RequestContext<Self::Context>,
+        pool_params: TypedBody<v2026_06_11_00::ip_pool::IpPoolCreate>,
+    ) -> Result<HttpResponseCreated<v2026_06_11_00::ip_pool::IpPool>, HttpError>
+    {
+        Self::system_ip_pool_create(rqctx, pool_params.map(Into::into)).await
+    }
 
     /// Create IP pool
     #[endpoint {
@@ -1568,9 +1586,12 @@ pub trait NexusExternalApi {
         pool_params: TypedBody<v2025_11_20_00::ip_pool::IpPoolCreate>,
     ) -> Result<HttpResponseCreated<v2025_11_20_00::ip_pool::IpPool>, HttpError>
     {
-        Ok(Self::system_ip_pool_create(rqctx, pool_params.map(Into::into))
-            .await?
-            .map(Into::into))
+        Ok(Self::system_ip_pool_create_v2026_06_11_00(
+            rqctx,
+            pool_params.map(Into::into),
+        )
+        .await?
+        .map(Into::into))
     }
 
     /// Create IP pool
@@ -1995,19 +2016,47 @@ pub trait NexusExternalApi {
     /// or Source-Specific Multicast (SSM), but not both. Mixing ASM and SSM
     /// ranges in the same pool is not allowed.
     ///
-    /// ASM: IPv4 addresses outside 232.0.0.0/8, IPv6 addresses with flag field != 3
-    /// SSM: IPv4 addresses in 232.0.0.0/8, IPv6 addresses with flag field = 3
+    /// ASM: IPv4 outside `232.0.0.0/8`, IPv6 other than SSM.
+    ///
+    /// SSM: IPv4 `232.0.0.0/8`, IPv6 `ff3x` or `ffbx` with a zero prefix-length
+    /// octet.
     #[endpoint {
         method = POST,
         path = "/v1/system/ip-pools/{pool}/ranges/add",
         tags = ["system/ip-pools"],
-        versions = VERSION_RENAME_POOL_ENDPOINTS..,
+        versions = VERSION_MULTICAST_SSM_DOCS..,
     }]
     async fn system_ip_pool_range_add(
         rqctx: RequestContext<Self::Context>,
         path_params: Path<latest::path_params::IpPoolPath>,
         range_params: TypedBody<IpRange>,
     ) -> Result<HttpResponseCreated<latest::ip_pool::IpPoolRange>, HttpError>;
+
+    /// Add range to IP pool
+    ///
+    /// For multicast pools, all ranges must be either Any-Source Multicast (ASM)
+    /// or Source-Specific Multicast (SSM), but not both. Mixing ASM and SSM
+    /// ranges in the same pool is not allowed.
+    ///
+    /// ASM: IPv4 addresses outside 232.0.0.0/8, IPv6 addresses with flag field != 3
+    /// SSM: IPv4 addresses in 232.0.0.0/8, IPv6 addresses with flag field = 3
+    #[endpoint {
+        operation_id = "system_ip_pool_range_add",
+        method = POST,
+        path = "/v1/system/ip-pools/{pool}/ranges/add",
+        tags = ["system/ip-pools"],
+        versions = VERSION_RENAME_POOL_ENDPOINTS..VERSION_MULTICAST_SSM_DOCS,
+    }]
+    async fn system_ip_pool_range_add_v2026_02_09_00(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<v2025_11_20_00::path_params::IpPoolPath>,
+        range_params: TypedBody<IpRange>,
+    ) -> Result<
+        HttpResponseCreated<v2025_11_20_00::ip_pool::IpPoolRange>,
+        HttpError,
+    > {
+        Self::system_ip_pool_range_add(rqctx, path_params, range_params).await
+    }
 
     /// Add range to IP pool
     ///
@@ -2032,7 +2081,12 @@ pub trait NexusExternalApi {
         HttpResponseCreated<v2025_11_20_00::ip_pool::IpPoolRange>,
         HttpError,
     > {
-        Self::system_ip_pool_range_add(rqctx, path_params, range_params).await
+        Self::system_ip_pool_range_add_v2026_02_09_00(
+            rqctx,
+            path_params,
+            range_params,
+        )
+        .await
     }
 
     /// Remove range from IP pool

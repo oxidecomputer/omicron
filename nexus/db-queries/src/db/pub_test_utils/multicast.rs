@@ -28,6 +28,7 @@ use omicron_uuid_kinds::{GenericUuid, MulticastGroupUuid, SledUuid};
 use crate::authz;
 use crate::context::OpContext;
 use crate::db::DataStore;
+use crate::db::datastore::multicast::range::MulticastRange;
 use crate::db::pub_test_utils::helpers::{
     SledUpdateBuilder, create_project, sled_upsert_expect_written,
 };
@@ -138,7 +139,12 @@ pub async fn create_test_setup_with_range(
         .unwrap(),
     );
     datastore
-        .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &range)
+        .ip_pool_add_multicast_range(
+            &opctx,
+            &authz_pool,
+            &ip_pool,
+            &MulticastRange::new(&range).unwrap(),
+        )
         .await
         .expect("Should add multicast range to pool");
 

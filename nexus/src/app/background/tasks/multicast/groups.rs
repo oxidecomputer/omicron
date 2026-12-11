@@ -78,6 +78,7 @@ use std::net::IpAddr;
 
 use anyhow::Context;
 use chrono::Utc;
+use dpd_types::mcast::is_ssm_address;
 use futures::stream::{self, StreamExt};
 use slog::{debug, error, info, trace, warn};
 
@@ -86,7 +87,6 @@ use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::datastore::multicast::EnsureUnderlayResult;
 use nexus_db_queries::db::datastore::multicast::members::SourceFilterState;
 use nexus_types::identity::Resource;
-use omicron_common::address::is_ssm_address;
 use omicron_common::api::external::{self, DataPageParams};
 use omicron_uuid_kinds::{GenericUuid, MulticastGroupUuid};
 
@@ -120,11 +120,12 @@ fn dpd_state_matches_tag(
 
 /// Check if DPD sources match the expected state based on source filter.
 ///
-/// Source filtering logic per RFC 4607 (mirrors dataplane code):
-/// - SSM (232/8, ff3x::/32): always expect specific sources. API validation
-///   prevents SSM joins without sources.
-/// - ASM: expect specific sources when all members specify sources,
-///   otherwise `None` to allow any source at the switch level.
+/// Source filtering logic per RFC 4607:
+/// - SSM (per `is_ssm_address`): always expect specific sources. API
+///   validation prevents SSM joins without sources attached.
+/// - ASM: expect specific sources for when all members specify sources;
+///   containing an any-source member or an empty source list,
+///   dpd reports `None` (any source).
 fn dpd_state_matches_sources(
     dpd_group: &dpd_client::types::MulticastGroupExternalResponse,
     source_filter: &SourceFilterState,
@@ -135,7 +136,9 @@ fn dpd_state_matches_sources(
     // Expected DPD state based on source filter logic (RFC 4607)
     let expected_sources = if is_ssm_address(group_ip) {
         Some(&source_filter.specific_sources)
-    } else if source_filter.has_any_source_member {
+    } else if source_filter.has_any_source_member
+        || source_filter.specific_sources.is_empty()
+    {
         None
     } else {
         Some(&source_filter.specific_sources)

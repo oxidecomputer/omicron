@@ -50,6 +50,7 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
+use dpd_types::mcast::{ExactSource, is_ssm_address};
 use ref_cast::RefCast;
 use slog::{debug, error};
 
@@ -61,7 +62,6 @@ use nexus_db_queries::db::datastore::multicast::ExternalMulticastGroupWithSource
 use nexus_db_queries::{authz, db};
 use nexus_types::external_api::multicast;
 use nexus_types::multicast::MulticastGroupCreate;
-use omicron_common::address::is_ssm_address;
 use omicron_common::api::external::{
     self, CreateResult, DataPageParams, DeleteResult,
     IdentityMetadataCreateParams, ListResultVec, LookupResult,
@@ -73,8 +73,8 @@ pub(crate) mod dataplane;
 
 /// Validate that SSM addresses have source IPs.
 ///
-/// Source-Specific Multicast (SSM) addresses (232/8 for IPv4, ff3x::/32 for
-/// IPv6) require at least one source IP. This is fundamental to SSM semantics:
+/// Source-Specific Multicast (SSM) addresses (per [`is_ssm_address`]) require
+/// at least one source IP. This is fundamental to SSM semantics:
 ///
 /// - **SSM subscription model**: (S, G) - subscribe to traffic from specific
 ///   source(s) to a group. Without sources, the subscription doesn't make
@@ -88,8 +88,8 @@ pub(crate) mod dataplane;
 ///   need to specify sources upfront.
 /// - Sources are optional for filtering (IGMPv3/MLDv2), not required.
 ///
-/// This validation applies to all SSM joins (new or existing groups) because
-/// every member must explicitly declare their source subscriptions.
+/// Each SSM subscriber must specify at least one source IP when joining a
+/// new or existing group.
 ///
 /// # Arguments
 /// - `group_ip`: The multicast group's IP address
@@ -309,7 +309,8 @@ impl super::Nexus {
     ///
     /// - **IP/name joins**: Creates the group implicitly if it doesn't exist
     /// - **ID joins**: The group must already exist (returns error otherwise)
-    /// - **Source IPs**: Optional for ASM, required for SSM addresses (232/8, ff3x::/32)
+    /// - **Source IPs**: Optional for ASM, required for SSM addresses (per
+    ///   [`is_ssm_address`])
     /// - **IP version**: Required when joining by name if multiple default pools exist
     pub(crate) async fn instance_join_multicast_group(
         self: &Arc<Self>,
@@ -351,26 +352,14 @@ impl super::Nexus {
             )));
         }
 
-        // Find or create the group based on identifier type.
-        // SSM validation happens inside resolve functions.
-        let group_id = match group_identifier {
-            multicast::MulticastGroupIdentifier::Ip(ip) => {
-                self.resolve_or_create_group_by_ip(opctx, *ip, source_ips)
-                    .await?
-            }
-            multicast::MulticastGroupIdentifier::Name(name) => {
-                self.resolve_or_create_group_by_name(
-                    opctx,
-                    name.clone().into(),
-                    source_ips,
-                    ip_version,
-                )
-                .await?
-            }
-            multicast::MulticastGroupIdentifier::Id(id) => {
-                self.resolve_group_by_id(opctx, *id, source_ips).await?
-            }
-        };
+        let group_id = self
+            .resolve_multicast_group_identifier_with_sources(
+                opctx,
+                group_identifier,
+                source_ips,
+                ip_version,
+            )
+            .await?;
 
         // Attach the member with its source IPs
         let member = self
@@ -474,9 +463,15 @@ impl super::Nexus {
     ///
     /// # Validation
     ///
-    /// - Existing group: Validates immediately (address family + SSM)
-    /// - New group: Validates after pool allocation, since the IP is unknown
-    ///   until then. If validation fails, the group is rolled back.
+    /// - Existing group: validates immediately (address family + SSM).
+    ///   `ip_version` is ignored because the group's address sets the family.
+    /// - New group: validates after pool allocation. Pool selection and
+    ///   allocation are separate queries, and an operator can change the
+    ///   pool's ranges in-between them. A source-free join can then receive an
+    ///   SSM address. On a validation failure, the group is marked for
+    ///   removal if it contains empty membership.
+    ///   Note: a concurrent join may already have attached a member, causing
+    ///   a failed marking to just log.
     async fn resolve_or_create_group_by_name(
         &self,
         opctx: &OpContext,
@@ -508,7 +503,53 @@ impl super::Nexus {
             Err(e) => return Err(e),
         }
 
-        let has_sources = source_ips.as_ref().is_some_and(|s| !s.is_empty());
+        // All sources must share an IP family. We reject mixed sources
+        // before pool selection asks for an `ip_version`.
+        let source_version = match source_ips.and_then(|ips| ips.split_first())
+        {
+            None => None,
+            Some((first, rest)) => {
+                let is_v4 = first.is_ipv4();
+                if let Some(other) =
+                    rest.iter().find(|ip| ip.is_ipv4() != is_v4)
+                {
+                    return Err(external::Error::invalid_request(format!(
+                        "source IPs must be all IPv4 or all IPv6, but \
+                         {first} and {other} differ",
+                    )));
+                }
+                Some(if is_v4 {
+                    external::IpVersion::V4
+                } else {
+                    external::IpVersion::V6
+                })
+            }
+        };
+
+        // `ip_version` only guides creation. If a concurrent join created the
+        // group after the lookup above, the group's address selects instead.
+        if let (Some(requested), Some(sources)) = (ip_version, source_version)
+            && requested != sources
+        {
+            return match group_lookup.fetch_for(authz::Action::Read).await {
+                Ok((.., db_group)) => {
+                    let group_ip = db_group.multicast_ip.ip();
+                    validate_source_address_family(group_ip, source_ips)?;
+                    validate_ssm_sources(group_ip, source_ips)?;
+                    Ok(MulticastGroupUuid::from_untyped_uuid(
+                        db_group.identity.id,
+                    ))
+                }
+                Err(external::Error::ObjectNotFound { .. }) => {
+                    Err(external::Error::invalid_request(format!(
+                        "ip_version {requested} does not match the source \
+                         IPs ({sources})",
+                    )))
+                }
+                Err(e) => Err(e),
+            };
+        }
+
         let create_params = MulticastGroupCreate {
             identity: IdentityMetadataCreateParams {
                 name: name.into(),
@@ -516,8 +557,8 @@ impl super::Nexus {
                     .to_string(),
             },
             multicast_ip: None,
-            has_sources,
-            ip_version,
+            has_sources: source_version.is_some(),
+            ip_version: ip_version.or(source_version),
         };
 
         // Create the group; on conflict -> re-lookup
@@ -527,10 +568,9 @@ impl super::Nexus {
                     MulticastGroupUuid::from_untyped_uuid(created.identity.id);
                 let allocated_ip = created.multicast_ip.ip();
 
-                // Post-allocation validation with rollback.
-                // We couldn't validate earlier because the IP was unknown
-                // until pool allocation. If validation fails, clean up
-                // the orphaned group immediately.
+                // The pool's ranges may have been modified since pool selection.
+                // On failure, mark the group for removal unless a concurrent
+                // join has already attached a member.
                 if let Err(e) =
                     validate_source_address_family(allocated_ip, source_ips)
                         .and_then(|_| {
@@ -634,7 +674,7 @@ impl super::Nexus {
     ///
     /// Validates internally so callers don't need to validate:
     /// - Address family match (IPv4 sources for IPv4 group, etc.)
-    /// - SSM requirements (232/8, ff3x::/32 require sources)
+    /// - SSM requirements ([`is_ssm_address`] addresses require sources)
     ///
     /// # Source IPs Semantics
     ///
@@ -643,7 +683,7 @@ impl super::Nexus {
     /// - `Some([a,b])` → set sources (required for SSM addresses)
     ///
     /// The address range determines SSM vs ASM mode, not the presence of sources.
-    /// SSM addresses (232/8, ff3x::/32) always require sources.
+    /// SSM addresses (per [`is_ssm_address`]) always require sources.
     ///
     /// # Behavior
     ///
@@ -663,6 +703,12 @@ impl super::Nexus {
         source_ips: Option<&[IpAddr]>,
         ip_version: Option<external::IpVersion>,
     ) -> Result<MulticastGroupUuid, external::Error> {
+        for &source in source_ips.unwrap_or_default() {
+            ExactSource::new(source).map_err(|err| {
+                external::Error::invalid_request(err.to_string())
+            })?;
+        }
+
         match identifier {
             multicast::MulticastGroupIdentifier::Ip(ip) => {
                 self.resolve_or_create_group_by_ip(opctx, *ip, source_ips).await
@@ -865,35 +911,4 @@ fn generate_group_name_from_ip(
             "IP should be valid as group name: {ip}"
         ))
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::net::{Ipv4Addr, Ipv6Addr};
-
-    #[test]
-    fn test_is_ssm_address() {
-        // IPv4 SSM range: 232/8
-        assert!(is_ssm_address(IpAddr::V4(Ipv4Addr::new(232, 1, 1, 1))));
-        assert!(is_ssm_address(IpAddr::V4(Ipv4Addr::new(232, 255, 255, 255))));
-        // ASM ranges
-        assert!(!is_ssm_address(IpAddr::V4(Ipv4Addr::new(224, 1, 1, 1))));
-        assert!(!is_ssm_address(IpAddr::V4(Ipv4Addr::new(239, 1, 1, 1))));
-
-        // IPv6 SSM range: ff3x::/32
-        assert!(is_ssm_address(IpAddr::V6(Ipv6Addr::new(
-            0xff31, 0, 0, 0, 0, 0, 0, 1
-        ))));
-        assert!(is_ssm_address(IpAddr::V6(Ipv6Addr::new(
-            0xff3e, 0, 0, 0, 0, 0, 0, 1
-        ))));
-        // ASM ranges
-        assert!(!is_ssm_address(IpAddr::V6(Ipv6Addr::new(
-            0xff0e, 0, 0, 0, 0, 0, 0, 1
-        ))));
-        assert!(!is_ssm_address(IpAddr::V6(Ipv6Addr::new(
-            0xff1e, 0, 0, 0, 0, 0, 0, 1
-        ))));
-    }
 }
