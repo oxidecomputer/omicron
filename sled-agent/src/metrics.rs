@@ -24,6 +24,8 @@ use oximeter_instruments::kstat::link::SledDataLink;
 use oximeter_instruments::kstat::link::SledDataLinkTarget;
 use oximeter_instruments::kstat::opte_port::OptePort;
 use oximeter_instruments::kstat::opte_port::OptePortTarget;
+use oximeter_instruments::kstat::system::SledSystem;
+use oximeter_instruments::kstat::system::SledSystemTarget;
 use oximeter_instruments::kstat::zone::Zone;
 use oximeter_instruments::kstat::zone::ZoneTarget;
 use oximeter_instruments::zfs::usage::ZfsUsageProducer;
@@ -78,6 +80,10 @@ fn n_max_zone_cpu_samples() -> usize {
         * samples_per_collection(ZONE_SAMPLE_INTERVAL)
         * 10
 }
+
+const SYSTEM_SAMPLE_INTERVAL: Duration = Duration::from_secs(60);
+
+const N_MAX_SYSTEM_SAMPLES: usize = 10;
 
 /// The interval after which we expire kstat-based collection of transient
 /// links.
@@ -191,6 +197,7 @@ async fn metrics_task(
     let mut tracked_opte_ports: TrackedOptePorts = HashMap::new();
     let mut tracked_zone: Option<Zone> = None;
     let mut tracked_sled_cpu: Option<SledCpu> = None;
+    let mut tracked_sled_system: Option<SledSystem> = None;
     let mut sled_time_synced: bool = false;
 
     // Main polling loop, waiting for messages from other pieces of the code to
@@ -231,6 +238,14 @@ async fn metrics_task(
                     &log,
                     &sled_identifiers,
                     &mut tracked_sled_cpu,
+                    &kstat_sampler,
+                    sled_time_synced,
+                )
+                .await;
+                add_sled_system(
+                    &log,
+                    &sled_identifiers,
+                    &mut tracked_sled_system,
                     &kstat_sampler,
                     sled_time_synced,
                 )
@@ -334,6 +349,12 @@ async fn metrics_task(
                     sync_zone(&log, &mut tracked_zone, &kstat_sampler).await;
                     sync_sled_cpu(&log, &mut tracked_sled_cpu, &kstat_sampler)
                         .await;
+                    sync_sled_system(
+                        &log,
+                        &mut tracked_sled_system,
+                        &kstat_sampler,
+                    )
+                    .await;
 
                     let zfs_producer =
                         ZfsUsageProducer::new(log.clone(), &sled_identifiers);
@@ -721,6 +742,70 @@ async fn sync_sled_cpu(
             error!(
                 log,
                 "failed to update sled CPU metrics after time sync";
+                "error" => ?err,
+            );
+        }
+    }
+}
+
+async fn add_sled_system(
+    log: &Logger,
+    sled_identifiers: &SledIdentifiers,
+    tracked_system: &mut Option<SledSystem>,
+    kstat_sampler: &KstatSampler,
+    time_synced: bool,
+) {
+    if tracked_system.is_some() {
+        debug!(log, "system metrics already being tracked");
+        return;
+    }
+
+    let target = SledSystemTarget {
+        rack_id: sled_identifiers.rack_id,
+        sled_id: sled_identifiers.sled_id,
+        sled_model: sled_identifiers.model.clone().into(),
+        sled_revision: sled_identifiers.revision,
+        sled_serial: sled_identifiers.serial.clone().into(),
+    };
+    let system = SledSystem::new(target, time_synced);
+
+    let details =
+        CollectionDetails::never(SYSTEM_SAMPLE_INTERVAL, N_MAX_SYSTEM_SAMPLES);
+    match kstat_sampler.add_target(system.clone(), details).await {
+        Ok(_id) => {
+            debug!(log, "added system metrics to kstat sampler");
+            *tracked_system = Some(system);
+        }
+        Err(err) => {
+            error!(
+                log,
+                "failed to add system metrics to kstat sampler";
+                "error" => ?err,
+            );
+        }
+    }
+}
+
+async fn sync_sled_system(
+    log: &Logger,
+    tracked_system: &mut Option<SledSystem>,
+    kstat_sampler: &KstatSampler,
+) {
+    let Some(system) = tracked_system.as_mut() else {
+        return;
+    };
+
+    system.time_synced = true;
+    let details =
+        CollectionDetails::never(SYSTEM_SAMPLE_INTERVAL, N_MAX_SYSTEM_SAMPLES);
+    match kstat_sampler.update_target(system.clone(), details).await {
+        Ok(_) => {
+            debug!(log, "updated system metrics after time sync");
+        }
+        Err(err) => {
+            error!(
+                log,
+                "failed to update system metrics after time sync";
                 "error" => ?err,
             );
         }
