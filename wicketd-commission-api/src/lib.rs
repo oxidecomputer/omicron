@@ -30,6 +30,7 @@ api_versions!([
     // |  example for the next person.
     // v
     // (next_int, IDENT),
+    (8, ABORT_UPDATE),
     (7, TRUST_QUORUM_MEMBERS),
     (6, UPDATE_PROGRESS_REPOSITORY),
     (5, MULTIRACK_JOIN),
@@ -219,6 +220,22 @@ pub trait WicketdCommissionApi {
         HttpResponseOk<latest::update::ClearUpdateStateResponse>,
         HttpError,
     >;
+
+    /// Abort running MUPdates for one or more sleds, switches, or PSCs
+    ///
+    /// Use this to abort a running MUPdate. This
+    /// fails with a 400 if a target has no update state or if
+    /// its update has already finished.
+    /// Otherwise, every target's update is aborted.
+    #[endpoint {
+        method = POST,
+        path = "/abort-update",
+        versions = VERSION_ABORT_UPDATE..,
+    }]
+    async fn post_abort_update(
+        rqctx: RequestContext<Self::Context>,
+        params: TypedBody<latest::update::AbortUpdateParams>,
+    ) -> Result<HttpResponseUpdatedNoContent, HttpError>;
 
     /// Query the current state of rack setup
     #[endpoint {

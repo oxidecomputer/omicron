@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bootstrap_agent_lockstep_client::ClientInfo as _;
+use display_error_chain::DisplayErrorChain;
 use dropshot::{
     ApiDescription, HttpError, HttpResponseOk, HttpResponseUpdatedNoContent,
     Path, RequestContext, StreamingBody, TypedBody,
@@ -25,7 +26,7 @@ use wicketd_commission_types::rack_setup::{
     RunRackSetupResponse, SetBgpAuthKeyStatus,
 };
 use wicketd_commission_types::update::{
-    ClearUpdateStateParams, ClearUpdateStateResponse,
+    AbortUpdateParams, ClearUpdateStateParams, ClearUpdateStateResponse,
     GetUpdateProgressResponse, RepositoryDescription, StartUpdateParams,
 };
 
@@ -292,6 +293,33 @@ impl WicketdCommissionApi for WicketdCommissionApiImpl {
             .await
             .map_err(|err| err.to_http_error())?;
         Ok(HttpResponseOk(response))
+    }
+
+    async fn post_abort_update(
+        rqctx: RequestContext<Self::Context>,
+        params: TypedBody<AbortUpdateParams>,
+    ) -> Result<HttpResponseUpdatedNoContent, HttpError> {
+        let ctx = rqctx.context();
+        let AbortUpdateParams { targets, message } = params.into_inner();
+        let message = message
+            .unwrap_or_else(|| "Aborted via commissioning API".to_owned());
+
+        for sp in targets.iter() {
+            ctx.update_tracker
+                .abort_update(*sp, message.clone())
+                .await
+                .map_err(|err| {
+                    HttpError::for_bad_request(
+                        None,
+                        format!(
+                            "error aborting update for {}: {}",
+                            SpIdentifierDisplay(*sp),
+                            DisplayErrorChain::new(&err),
+                        ),
+                    )
+                })?;
+        }
+        Ok(HttpResponseUpdatedNoContent())
     }
 
     async fn get_rack_setup_state(

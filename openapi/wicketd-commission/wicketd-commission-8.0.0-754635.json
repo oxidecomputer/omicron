@@ -7,9 +7,37 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "7.0.0"
+    "version": "8.0.0"
   },
   "paths": {
+    "/abort-update": {
+      "post": {
+        "summary": "Abort running MUPdates for one or more sleds, switches, or PSCs",
+        "description": "Use this to abort a running MUPdate. This fails with a 400 if a target has no update state or if its update has already finished. Otherwise, every target's update is aborted.",
+        "operationId": "post_abort_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AbortUpdateParams"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "resource updated"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/bootstrap-sleds": {
       "get": {
         "summary": "List sleds whose state has been read from MGS, and their bootstrap-network addresses",
@@ -504,6 +532,30 @@
   },
   "components": {
     "schemas": {
+      "AbortUpdateParams": {
+        "description": "Parameters for aborting running updates.",
+        "type": "object",
+        "properties": {
+          "message": {
+            "nullable": true,
+            "description": "A human-readable reason for the abort, recorded in each aborted update's progress. Defaults to \"Aborted via commissioning API\".",
+            "default": null,
+            "type": "string"
+          },
+          "targets": {
+            "description": "The service processors whose updates should be aborted.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UpdateTargets"
+              }
+            ]
+          }
+        },
+        "required": [
+          "targets"
+        ],
+        "additionalProperties": false
+      },
       "AllowedSourceIps": {
         "description": "Description of source IPs allowed to reach rack services.",
         "oneOf": [

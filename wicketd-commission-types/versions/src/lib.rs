@@ -45,3 +45,5 @@ pub mod v5;
 pub mod v6;
 #[path = "trust_quorum_members/mod.rs"]
 pub mod v7;
+#[path = "abort_update/mod.rs"]
+pub mod v8;
