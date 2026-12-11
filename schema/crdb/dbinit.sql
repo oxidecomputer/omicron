@@ -10113,8 +10113,21 @@ CREATE TABLE IF NOT EXISTS omicron.public.problem_revision (
     -- actions required to address this problem.
     action_required STRING NOT NULL,
 
+    -- A human-readable string describing why the system believes this problem
+    -- no longer exists.
+    --
+    -- This is non-NULL if, and only if, `time_resolved` is non-NULL.
+    resolution STRING,
+
     CONSTRAINT revision_is_non_zero CHECK (revision > 0),
     CONSTRAINT problem_code_is_non_negative CHECK (code >= 0),
+
+    -- A resolved problem must have a resolution, while an un-resolved problem
+    -- must not have one.
+    CONSTRAINT resolution_iff_resolved CHECK (
+        (time_resolved IS NOT NULL AND resolution IS NOT NULL) OR
+        (time_resolved IS NULL AND resolution IS NULL)
+    ),
 
     PRIMARY KEY (problem_id, revision)
 );
