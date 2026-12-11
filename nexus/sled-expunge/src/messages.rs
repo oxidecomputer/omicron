@@ -70,6 +70,25 @@ pub enum InvariantViolationReason {
     TqRemovalConfigMissing {
         tq_epoch: Epoch,
     },
+    /// The removal was aborted, but trust quorum recorded the
+    /// `Prehistoric` abort kind.
+    ///
+    /// Only configurations aborted before sled expunge requests were added can
+    /// have the `Prehistoric` kind.
+    TqRemovalAbortKindPrehistoric {
+        tq_epoch: Epoch,
+    },
+    /// The removal was aborted because the sled coordinating
+    /// it was no longer in service. This cannot happen through supported
+    /// mechanisms, because:
+    ///
+    /// * The coordinator is chosen from in-service sleds.
+    /// * Trust Quorum has an expunge gate which bans expunging members of the
+    ///   latest configuration. (In other words, the sled must be removed from
+    ///   TQ before it is expunged.)
+    TqRemovalAbortKindCoordinatorNotInService {
+        tq_epoch: Epoch,
+    },
     /// The sled had already been expunged outside this request.
     ///
     /// We expunge the sled and progress past this state in the same
@@ -94,6 +113,29 @@ impl fmt::Display for InvariantViolationReason {
                     f,
                     "This request's rack membership change (version {tq_epoch}) \
                      could not be found, so the sled was not expunged. \
+                     Contact Oxide support."
+                )
+            }
+            InvariantViolationReason::TqRemovalAbortKindPrehistoric {
+                tq_epoch,
+            } => {
+                write!(
+                    f,
+                    "This request's rack membership change (version {tq_epoch}) \
+                     was aborted, but the system could not determine how it \
+                     was aborted. The sled was not expunged. Contact Oxide \
+                     support."
+                )
+            }
+            InvariantViolationReason::TqRemovalAbortKindCoordinatorNotInService {
+                tq_epoch,
+            } => {
+                write!(
+                    f,
+                    "This request's rack membership change (version {tq_epoch}) \
+                     was aborted because the sled coordinating it was no \
+                     longer in service. This should not be possible through \
+                     operator-supported mechanisms. The sled was not expunged. \
                      Contact Oxide support."
                 )
             }
@@ -558,6 +600,19 @@ mod tests {
             (
                 "a missing removal configuration",
                 InvariantViolationReason::TqRemovalConfigMissing { tq_epoch },
+            ),
+            (
+                "a removal configuration aborted with the prehistoric kind",
+                InvariantViolationReason::TqRemovalAbortKindPrehistoric {
+                    tq_epoch,
+                },
+            ),
+            (
+                "a removal configuration aborted because the coordinator was \
+                 not in service",
+                InvariantViolationReason::TqRemovalAbortKindCoordinatorNotInService {
+                    tq_epoch,
+                },
             ),
             (
                 "a sled expunged elsewhere after Nexus powered it off",

@@ -46,6 +46,7 @@ use nexus_types_versions::v2026_08_14_00;
 use nexus_types_versions::v2026_11_11_00;
 use nexus_types_versions::v2026_11_24_00;
 use nexus_types_versions::v2026_11_30_00;
+use nexus_types_versions::v2026_12_10_01;
 
 use omicron_common::address::IpRange;
 use omicron_common::api::external::{
@@ -107,7 +108,10 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
-    (2026_12_10_00, INSTANCE_VIRTUAL_PLATFORMS),
+    (2026_12_10_02, INSTANCE_VIRTUAL_PLATFORMS),
+    (2026_12_10_01, INSTANCE_CPU_TYPE_TURIN_V3),
+    (2026_12_10_00, SILO_LOGIN_AGREEMENT),
+    (2026_12_08_00, SLED_EXPUNGE_REQUESTS),
     (2026_12_07_00, EXPUNGE_PRECHECK_CONTROL_PLANE),
     (2026_12_02_01, WICKET_SSH_AUTH),
     (2026_12_02_00, ADD_OPERATOR_NOTES_TO_UPDATE_STATUS),
@@ -593,9 +597,39 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/auth-settings",
         tags = ["silos"],
+        versions = VERSION_SILO_LOGIN_AGREEMENT..,
     }]
     async fn auth_settings_view(
         rqctx: RequestContext<Self::Context>,
+    ) -> Result<HttpResponseOk<latest::silo::SiloAuthSettings>, HttpError>;
+
+    /// Fetch current silo's auth settings
+    #[endpoint {
+        method = GET,
+        path = "/v1/auth-settings",
+        tags = ["silos"],
+        operation_id = "auth_settings_view",
+        versions = ..VERSION_SILO_LOGIN_AGREEMENT,
+    }]
+    async fn auth_settings_view_v2025_11_20_00(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<HttpResponseOk<v2025_11_20_00::silo::SiloAuthSettings>, HttpError>
+    {
+        Self::auth_settings_view(rqctx)
+            .await
+            .map(|response| response.map(From::from))
+    }
+
+    /// Update current silo's auth settings
+    #[endpoint {
+        method = PUT,
+        path = "/v1/auth-settings",
+        tags = ["silos"],
+        versions = VERSION_SILO_LOGIN_AGREEMENT..,
+    }]
+    async fn auth_settings_update(
+        rqctx: RequestContext<Self::Context>,
+        new_settings: TypedBody<latest::silo::SiloAuthSettingsUpdate>,
     ) -> Result<HttpResponseOk<latest::silo::SiloAuthSettings>, HttpError>;
 
     /// Update current silo's auth settings
@@ -603,11 +637,13 @@ pub trait NexusExternalApi {
         method = PUT,
         path = "/v1/auth-settings",
         tags = ["silos"],
+        operation_id = "auth_settings_update",
+        versions = ..VERSION_SILO_LOGIN_AGREEMENT,
     }]
-    async fn auth_settings_update(
+    async fn auth_settings_update_v2025_11_20_00(
         rqctx: RequestContext<Self::Context>,
-        new_settings: TypedBody<latest::silo::SiloAuthSettingsUpdate>,
-    ) -> Result<HttpResponseOk<latest::silo::SiloAuthSettings>, HttpError>;
+        new_settings: TypedBody<v2025_11_20_00::silo::SiloAuthSettingsUpdate>,
+    ) -> Result<HttpResponseOk<v2025_11_20_00::silo::SiloAuthSettings>, HttpError>;
 
     /// Fetch resource utilization for user's current silo
     #[endpoint {
@@ -3927,15 +3963,15 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/instances",
         tags = ["instances"],
-        versions = VERSION_STOP_TIMEOUT_SECS..VERSION_INSTANCE_VIRTUAL_PLATFORMS,
+        versions = VERSION_INSTANCE_CPU_TYPE_TURIN_V3..VERSION_INSTANCE_VIRTUAL_PLATFORMS,
     }]
-    async fn instance_list_v2026_11_30_00(
+    async fn instance_list_v2026_12_10_01(
         rqctx: RequestContext<Self::Context>,
         query_params: Query<
             PaginatedByNameOrId<latest::project::ProjectSelector>,
         >,
     ) -> Result<
-        HttpResponseOk<ResultsPage<v2026_11_30_00::instance::Instance>>,
+        HttpResponseOk<ResultsPage<v2026_12_10_01::instance::Instance>>,
         HttpError,
     > {
         let requested = requested_version(&rqctx);
@@ -3952,6 +3988,38 @@ pub trait NexusExternalApi {
     }
 
     /// List instances
+    #[endpoint {
+        operation_id = "instance_list",
+        method = GET,
+        path = "/v1/instances",
+        tags = ["instances"],
+        versions = VERSION_STOP_TIMEOUT_SECS..VERSION_INSTANCE_CPU_TYPE_TURIN_V3,
+    }]
+    async fn instance_list_v2026_11_30_00(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<
+            PaginatedByNameOrId<latest::project::ProjectSelector>,
+        >,
+    ) -> Result<
+        HttpResponseOk<ResultsPage<v2026_11_30_00::instance::Instance>>,
+        HttpError,
+    > {
+        let requested = requested_version(&rqctx);
+        let resp = Self::instance_list_v2026_12_10_01(
+            rqctx,
+            query_params
+        ).await?;
+        let inner = resp.0;
+        Ok(HttpResponseOk(ResultsPage {
+            items: inner
+                .items
+                .into_iter()
+                .map(|item| to_older(&requested, item))
+                .collect::<Result<Vec<_>, _>>()?,
+            next_page: inner.next_page,
+        }))
+    }
+
     #[endpoint {
         operation_id = "instance_list",
         method = GET,
@@ -4080,7 +4148,32 @@ pub trait NexusExternalApi {
         method = POST,
         path = "/v1/instances",
         tags = ["instances"],
-        versions = VERSION_STOP_TIMEOUT_SECS..VERSION_INSTANCE_VIRTUAL_PLATFORMS,
+        versions = VERSION_INSTANCE_CPU_TYPE_TURIN_V3..VERSION_INSTANCE_VIRTUAL_PLATFORMS,
+    }]
+    async fn instance_create_v2026_12_10_01(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<latest::project::ProjectSelector>,
+        new_instance: TypedBody<v2026_12_10_01::instance::InstanceCreate>,
+    ) -> Result<
+        HttpResponseCreated<v2026_12_10_01::instance::Instance>,
+        HttpError,
+    > {
+        let requested = requested_version(&rqctx);
+        let resp = Self::instance_create(
+            rqctx,
+            query_params,
+            new_instance.map(Into::into),
+        )
+        .await?;
+        Ok(HttpResponseCreated(to_older(&requested, resp.0)?))
+    }
+
+    #[endpoint {
+        operation_id = "instance_create",
+        method = POST,
+        path = "/v1/instances",
+        tags = ["instances"],
+        versions = VERSION_STOP_TIMEOUT_SECS..VERSION_INSTANCE_CPU_TYPE_TURIN_V3,
     }]
     async fn instance_create_v2026_11_30_00(
         rqctx: RequestContext<Self::Context>,
@@ -4091,7 +4184,7 @@ pub trait NexusExternalApi {
         HttpError,
     > {
         let requested = requested_version(&rqctx);
-        let resp = Self::instance_create(
+        let resp = Self::instance_create_v2026_12_10_01(
             rqctx,
             query_params,
             new_instance.map(Into::into),
@@ -4378,7 +4471,26 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/instances/{instance}",
         tags = ["instances"],
-        versions = VERSION_STOP_TIMEOUT_SECS..VERSION_INSTANCE_VIRTUAL_PLATFORMS,
+        versions = VERSION_INSTANCE_CPU_TYPE_TURIN_V3..VERSION_INSTANCE_VIRTUAL_PLATFORMS,
+    }]
+    async fn instance_view_v2026_12_10_01(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<latest::project::OptionalProjectSelector>,
+        path_params: Path<latest::path_params::InstancePath>,
+    ) -> Result<HttpResponseOk<v2026_12_10_01::instance::Instance>, HttpError>
+    {
+        let requested = requested_version(&rqctx);
+        let resp =
+            Self::instance_view(rqctx, query_params, path_params).await?;
+        Ok(HttpResponseOk(to_older(&requested, resp.0)?))
+    }
+
+    #[endpoint {
+        operation_id = "instance_view",
+        method = GET,
+        path = "/v1/instances/{instance}",
+        tags = ["instances"],
+        versions = VERSION_STOP_TIMEOUT_SECS..VERSION_INSTANCE_CPU_TYPE_TURIN_V3,
     }]
     async fn instance_view_v2026_11_30_00(
         rqctx: RequestContext<Self::Context>,
@@ -4388,7 +4500,7 @@ pub trait NexusExternalApi {
     {
         let requested = requested_version(&rqctx);
         let resp =
-            Self::instance_view(rqctx, query_params, path_params).await?;
+            Self::instance_view_v2026_12_10_01(rqctx, query_params, path_params).await?;
         Ok(HttpResponseOk(to_older(&requested, resp.0)?))
     }
 
@@ -4513,7 +4625,32 @@ pub trait NexusExternalApi {
         method = PUT,
         path = "/v1/instances/{instance}",
         tags = ["instances"],
-        versions = VERSION_STOP_TIMEOUT_SECS..VERSION_INSTANCE_VIRTUAL_PLATFORMS,
+        versions = VERSION_INSTANCE_CPU_TYPE_TURIN_V3..VERSION_INSTANCE_VIRTUAL_PLATFORMS,
+    }]
+    async fn instance_update_v2026_12_10_01(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<latest::project::OptionalProjectSelector>,
+        path_params: Path<latest::path_params::InstancePath>,
+        instance_config: TypedBody<v2026_12_10_01::instance::InstanceUpdate>,
+    ) -> Result<HttpResponseOk<v2026_12_10_01::instance::Instance>, HttpError>
+    {
+        let requested = requested_version(&rqctx);
+        let resp = Self::instance_update(
+            rqctx,
+            query_params,
+            path_params,
+            instance_config.map(Into::into),
+        )
+        .await?;
+        Ok(HttpResponseOk(to_older(&requested, resp.0)?))
+    }
+
+    #[endpoint {
+        operation_id = "instance_update",
+        method = PUT,
+        path = "/v1/instances/{instance}",
+        tags = ["instances"],
+        versions = VERSION_STOP_TIMEOUT_SECS..VERSION_INSTANCE_CPU_TYPE_TURIN_V3,
     }]
     async fn instance_update_v2026_11_30_00(
         rqctx: RequestContext<Self::Context>,
@@ -4523,7 +4660,7 @@ pub trait NexusExternalApi {
     ) -> Result<HttpResponseOk<v2026_11_30_00::instance::Instance>, HttpError>
     {
         let requested = requested_version(&rqctx);
-        let resp = Self::instance_update(
+        let resp = Self::instance_update_v2026_12_10_01(
             rqctx,
             query_params,
             path_params,
@@ -4676,7 +4813,28 @@ pub trait NexusExternalApi {
         method = POST,
         path = "/v1/instances/{instance}/reboot",
         tags = ["instances"],
-        versions = VERSION_STOP_TIMEOUT_SECS..VERSION_INSTANCE_VIRTUAL_PLATFORMS,
+        versions = VERSION_INSTANCE_CPU_TYPE_TURIN_V3..VERSION_INSTANCE_VIRTUAL_PLATFORMS,
+    }]
+    async fn instance_reboot_v2026_12_10_01(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<latest::instance::InstanceStopOrRebootParams>,
+        path_params: Path<latest::path_params::InstancePath>,
+    ) -> Result<
+        HttpResponseAccepted<v2026_12_10_01::instance::Instance>,
+        HttpError,
+    > {
+        let requested = requested_version(&rqctx);
+        let resp =
+            Self::instance_reboot(rqctx, query_params, path_params).await?;
+        Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
+    }
+
+    #[endpoint {
+        operation_id = "instance_reboot",
+        method = POST,
+        path = "/v1/instances/{instance}/reboot",
+        tags = ["instances"],
+        versions = VERSION_STOP_TIMEOUT_SECS..VERSION_INSTANCE_CPU_TYPE_TURIN_V3,
     }]
     async fn instance_reboot_v2026_11_30_00(
         rqctx: RequestContext<Self::Context>,
@@ -4688,7 +4846,7 @@ pub trait NexusExternalApi {
     > {
         let requested = requested_version(&rqctx);
         let resp =
-            Self::instance_reboot(rqctx, query_params, path_params).await?;
+            Self::instance_reboot_v2026_12_10_01(rqctx, query_params, path_params).await?;
         Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 
@@ -4812,7 +4970,28 @@ pub trait NexusExternalApi {
         method = POST,
         path = "/v1/instances/{instance}/start",
         tags = ["instances"],
-        versions = VERSION_STOP_TIMEOUT_SECS..VERSION_INSTANCE_VIRTUAL_PLATFORMS,
+        versions = VERSION_INSTANCE_CPU_TYPE_TURIN_V3..VERSION_INSTANCE_VIRTUAL_PLATFORMS,
+    }]
+    async fn instance_start_v2026_12_10_01(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<latest::project::OptionalProjectSelector>,
+        path_params: Path<latest::path_params::InstancePath>,
+    ) -> Result<
+        HttpResponseAccepted<v2026_12_10_01::instance::Instance>,
+        HttpError,
+    > {
+        let requested = requested_version(&rqctx);
+        let resp =
+            Self::instance_start(rqctx, query_params, path_params).await?;
+        Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
+    }
+
+    #[endpoint {
+        operation_id = "instance_start",
+        method = POST,
+        path = "/v1/instances/{instance}/start",
+        tags = ["instances"],
+        versions = VERSION_STOP_TIMEOUT_SECS..VERSION_INSTANCE_CPU_TYPE_TURIN_V3,
     }]
     async fn instance_start_v2026_11_30_00(
         rqctx: RequestContext<Self::Context>,
@@ -4823,8 +5002,11 @@ pub trait NexusExternalApi {
         HttpError,
     > {
         let requested = requested_version(&rqctx);
-        let resp =
-            Self::instance_start(rqctx, query_params, path_params).await?;
+        let resp = Self::instance_start_v2026_12_10_01(
+            rqctx,
+            query_params,
+            path_params
+        ).await?;
         Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 
@@ -4944,7 +5126,28 @@ pub trait NexusExternalApi {
         method = POST,
         path = "/v1/instances/{instance}/stop",
         tags = ["instances"],
-        versions = VERSION_STOP_TIMEOUT_SECS..VERSION_INSTANCE_VIRTUAL_PLATFORMS,
+        versions = VERSION_INSTANCE_CPU_TYPE_TURIN_V3..VERSION_INSTANCE_VIRTUAL_PLATFORMS,
+    }]
+    async fn instance_stop_v2026_12_10_01(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<latest::instance::InstanceStopOrRebootParams>,
+        path_params: Path<latest::path_params::InstancePath>,
+    ) -> Result<
+        HttpResponseAccepted<v2026_12_10_01::instance::Instance>,
+        HttpError,
+    > {
+        let requested = requested_version(&rqctx);
+        let resp =
+            Self::instance_stop(rqctx, query_params, path_params).await?;
+        Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
+    }
+
+    #[endpoint {
+        operation_id = "instance_stop",
+        method = POST,
+        path = "/v1/instances/{instance}/stop",
+        tags = ["instances"],
+        versions = VERSION_STOP_TIMEOUT_SECS..VERSION_INSTANCE_CPU_TYPE_TURIN_V3,
     }]
     async fn instance_stop_v2026_11_30_00(
         rqctx: RequestContext<Self::Context>,
@@ -4955,8 +5158,11 @@ pub trait NexusExternalApi {
         HttpError,
     > {
         let requested = requested_version(&rqctx);
-        let resp =
-            Self::instance_stop(rqctx, query_params, path_params).await?;
+        let resp = Self::instance_stop_v2026_12_10_01(
+            rqctx,
+            query_params,
+            path_params
+        ).await?;
         Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 
@@ -8507,6 +8713,78 @@ pub trait NexusExternalApi {
         HttpError,
     >;
 
+    /// Expunge sled
+    ///
+    /// Instructs the system to permanently stop using the specified sled and
+    /// its physical disks, and to begin recovery. Use this operation if the
+    /// sled has failed, or if it needs to be removed from the system for some
+    /// other reason. A sled can be expunged whether or not it has already been
+    /// physically removed from the rack. Expunging a sled can't be undone. To
+    /// use the sled again, it must be wiped and added as a new sled.
+    ///
+    /// The expunge is carried out asynchronously, through a sled expunge
+    /// request that this call creates and returns. To follow the request, poll
+    /// `sled_expunge_request_view` until its state is `done`, `aborted` or
+    /// `failed`. The request can be aborted with `rack_membership_abort`, but
+    /// only until the rack membership change that removes the sled starts
+    /// committing.
+    ///
+    /// Each expunged sled counts as one failure until recovery finishes, so
+    /// check `expunge_precheck_view` before expunging a sled that may still be
+    /// working. This operation does not run that check itself. The effects on
+    /// disks and control plane services are described in the [operator
+    /// documentation](https://docs.oxide.computer/guides/operator/sled-removal).
+    ///
+    /// The system imposes a limit on how many storage resources can be expunged
+    /// at once using this API. This limit assumes that there are no in-progress
+    /// repairs when the expunge operation happens (see
+    /// `expunge_precheck_view`). Oxide support may be required to expunge disks
+    /// with more storage resources or when repairs are ongoing from a previous
+    /// expungement.
+    #[endpoint {
+        method = POST,
+        path = "/v1/system/hardware/sleds/{sled_id}/expunge",
+        tags = ["system/hardware"],
+        versions = VERSION_SLED_EXPUNGE_REQUESTS..,
+    }]
+    async fn sled_expunge(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<latest::path_params::SledPath>,
+        params: TypedBody<latest::sled::SledExpungeParams>,
+    ) -> Result<
+        HttpResponseAccepted<latest::sled::SledExpungeResponse>,
+        HttpError,
+    >;
+
+    /// List sled expunge requests
+    ///
+    /// Requests in every state are listed, oldest first by default.
+    #[endpoint {
+        method = GET,
+        path = "/v1/system/hardware/sled-expunge-requests",
+        tags = ["system/hardware"],
+        versions = VERSION_SLED_EXPUNGE_REQUESTS..,
+    }]
+    async fn sled_expunge_request_list(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<PaginatedByTimeAndId>,
+    ) -> Result<
+        HttpResponseOk<ResultsPage<latest::sled::SledExpungeRequest>>,
+        HttpError,
+    >;
+
+    /// Fetch sled expunge request
+    #[endpoint {
+        method = GET,
+        path = "/v1/system/hardware/sled-expunge-requests/{sled_expunge_request_id}",
+        tags = ["system/hardware"],
+        versions = VERSION_SLED_EXPUNGE_REQUESTS..,
+    }]
+    async fn sled_expunge_request_view(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<latest::path_params::SledExpungeRequestPath>,
+    ) -> Result<HttpResponseOk<latest::sled::SledExpungeRequest>, HttpError>;
+
     /// List instances running on given sled
     #[endpoint {
         method = GET,
@@ -10077,6 +10355,21 @@ pub trait NexusExternalApi {
         path_params: Path<latest::console::LoginToProviderPathParam>,
         body_bytes: dropshot::UntypedBody,
     ) -> Result<HttpResponseSeeOther, HttpError>;
+
+    /// Fetch silo login agreement
+    ///
+    /// Returns the terms users must agree to before logging in with
+    /// username/password (with SAML, IdPs provide the text). No authentication
+    /// required, so this endpoint can be called to show on login pages.
+    #[endpoint {
+        method = GET,
+        path = "/v1/login-agreement",
+        tags = ["login"],
+        versions = VERSION_SILO_LOGIN_AGREEMENT..,
+    }]
+    async fn login_agreement(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<HttpResponseOk<latest::silo::SiloLoginAgreement>, HttpError>;
 
     #[endpoint {
         method = GET,

@@ -27,6 +27,7 @@ impl_enum_type!(
     AmdMilan => b"amd_milan"
     AmdTurin => b"amd_turin"
     AmdTurinV2 => b"amd_turin_v2"
+    AmdTurinV3 => b"amd_turin_v3"
 );
 
 impl VmmCpuPlatform {
@@ -44,10 +45,9 @@ impl VmmCpuPlatform {
                 SledCpuFamily::AmdTurin,
                 SledCpuFamily::AmdTurinDense,
             ],
-            Self::AmdTurin => {
-                &[SledCpuFamily::AmdTurin, SledCpuFamily::AmdTurinDense]
-            }
-            Self::AmdTurinV2 => {
+            // The Turin CPU platform does not have hardware dependencies beyond
+            // "the host can look Turin-like".
+            Self::AmdTurin | Self::AmdTurinV2 | Self::AmdTurinV3 => {
                 &[SledCpuFamily::AmdTurin, SledCpuFamily::AmdTurinDense]
             }
 
@@ -64,6 +64,7 @@ impl VmmCpuPlatform {
             VmmCpuPlatform::AmdMilan => "amd_milan",
             VmmCpuPlatform::AmdTurin => "amd_turin",
             VmmCpuPlatform::AmdTurinV2 => "amd_turin_v2",
+            VmmCpuPlatform::AmdTurinV3 => "amd_turin_v3",
             VmmCpuPlatform::SledDefault => "sled_default",
         }
     }
@@ -73,6 +74,7 @@ impl VmmCpuPlatform {
             VmmCpuPlatform::AmdMilan => false,
             VmmCpuPlatform::AmdTurin => false,
             VmmCpuPlatform::AmdTurinV2 => false,
+            VmmCpuPlatform::AmdTurinV3 => true,
 
             // Most hardware supports x2APIC. It's technically possible some
             // custom lab environments might have old OS bits where Propolis
@@ -100,6 +102,7 @@ impl From<InstanceCpuPlatform> for VmmCpuPlatform {
             InstanceCpuPlatform::AmdMilan => Self::AmdMilan,
             InstanceCpuPlatform::AmdTurin => Self::AmdTurin,
             InstanceCpuPlatform::AmdTurinV2 => Self::AmdTurinV2,
+            InstanceCpuPlatform::AmdTurinV3 => Self::AmdTurinV3,
         }
     }
 }

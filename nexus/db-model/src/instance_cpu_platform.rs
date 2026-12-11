@@ -26,6 +26,7 @@ impl_enum_type!(
     AmdMilan => b"amd_milan"
     AmdTurin => b"amd_turin"
     AmdTurinV2 => b"amd_turin_v2"
+    AmdTurinV3 => b"amd_turin_v3"
 );
 
 impl InstanceCpuPlatform {
@@ -45,6 +46,7 @@ impl From<instance_api::InstanceCpuPlatform> for InstanceCpuPlatform {
             ApiPlatform::AmdMilan => Self::AmdMilan,
             ApiPlatform::AmdTurin => Self::AmdTurin,
             ApiPlatform::AmdTurinV2 => Self::AmdTurinV2,
+            ApiPlatform::AmdTurinV3 => Self::AmdTurinV3,
         }
     }
 }
@@ -55,6 +57,7 @@ impl From<InstanceCpuPlatform> for instance_api::InstanceCpuPlatform {
             InstanceCpuPlatform::AmdMilan => Self::AmdMilan,
             InstanceCpuPlatform::AmdTurin => Self::AmdTurin,
             InstanceCpuPlatform::AmdTurinV2 => Self::AmdTurinV2,
+            InstanceCpuPlatform::AmdTurinV3 => Self::AmdTurinV3,
         }
     }
 }

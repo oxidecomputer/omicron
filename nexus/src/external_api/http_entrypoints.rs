@@ -70,13 +70,14 @@ use nexus_types::external_api::probe::ProbeInfo;
 use nexus_types::external_api::project::Project;
 use nexus_types::external_api::rack::{Rack, RackMembershipStatus};
 use nexus_types::external_api::silo::{
-    Silo, SiloQuotas, SiloUtilization, Utilization,
+    Silo, SiloLoginAgreement, SiloQuotas, SiloUtilization, Utilization,
 };
 use nexus_types::external_api::sled::Sled;
 use nexus_types::external_api::snapshot::Snapshot;
 use nexus_types::external_api::ssh_key::SshKey;
 use nexus_types::external_api::user::{Group, User, UserBuiltin};
 use nexus_types::external_api::vpc::{Vpc, VpcRouter, VpcSubnet};
+use nexus_types::sled_expunge::SledExpungeRequestCreateError;
 use nexus_types_versions::v2025_11_20_00;
 use nexus_types_versions::v2026_01_01_00;
 use omicron_common::address::IpRange;
@@ -288,6 +289,29 @@ impl NexusExternalApi for NexusExternalApiImpl {
                 .silo_update_auth_settings(&opctx, &silo_lookup, &new_settings)
                 .await?;
             Ok(HttpResponseOk(settings.into()))
+        })
+        .await
+    }
+
+    async fn auth_settings_update_v2025_11_20_00(
+        rqctx: RequestContext<Self::Context>,
+        new_settings: TypedBody<v2025_11_20_00::silo::SiloAuthSettingsUpdate>,
+    ) -> Result<HttpResponseOk<v2025_11_20_00::silo::SiloAuthSettings>, HttpError>
+    {
+        audit_and_time(&rqctx, |opctx, nexus| async move {
+            let new_settings = new_settings.into_inner();
+            let silo_lookup = nexus.current_silo_lookup(&opctx)?;
+            // Clients at this version only know about one field. To avoid
+            // making them obliterate newer settings they don't know about with
+            // a PUT, we just update that field directly.
+            let settings = nexus
+                .silo_update_device_token_max_ttl(
+                    &opctx,
+                    &silo_lookup,
+                    new_settings.device_token_max_ttl_seconds.0,
+                )
+                .await?;
+            Ok(HttpResponseOk(silo::SiloAuthSettings::from(settings).into()))
         })
         .await
     }
@@ -6915,6 +6939,89 @@ impl NexusExternalApi for NexusExternalApiImpl {
         .await
     }
 
+    async fn sled_expunge(
+        rqctx: RequestContext<ApiContext>,
+        path_params: Path<path_params::SledPath>,
+        params: TypedBody<sled::SledExpungeParams>,
+    ) -> Result<HttpResponseAccepted<sled::SledExpungeResponse>, HttpError>
+    {
+        audit_and_time(&rqctx, |opctx, nexus| async move {
+            let path = path_params.into_inner();
+            let sled::SledExpungeParams { serial, override_limits } =
+                params.into_inner();
+            let response = nexus
+                .sled_expunge_request_create(
+                    &opctx,
+                    path.sled_id,
+                    &serial,
+                    &override_limits,
+                )
+                .await
+                .map_err(SledExpungeRequestCreateError::into_error)?;
+            Ok(HttpResponseAccepted(response))
+        })
+        .await
+    }
+
+    async fn sled_expunge_request_list(
+        rqctx: RequestContext<ApiContext>,
+        query_params: Query<PaginatedByTimeAndId>,
+    ) -> Result<HttpResponseOk<ResultsPage<sled::SledExpungeRequest>>, HttpError>
+    {
+        let apictx = rqctx.context();
+        let handler = async {
+            let nexus = &apictx.context.nexus;
+            let query = query_params.into_inner();
+            let opctx =
+                crate::context::op_context_for_external_api(&rqctx).await?;
+            let requests = nexus
+                .datastore()
+                .sled_expunge_request_list(
+                    &opctx,
+                    &data_page_params_for(&rqctx, &query)?,
+                )
+                .await?
+                .into_iter()
+                .map(sled::SledExpungeRequest::from)
+                .collect();
+            Ok(HttpResponseOk(ScanByTimeAndId::results_page(
+                &query,
+                requests,
+                &|_, request: &sled::SledExpungeRequest| {
+                    (request.time_created, request.id.into_untyped_uuid())
+                },
+            )?))
+        };
+        apictx
+            .context
+            .external_latencies
+            .instrument_dropshot_handler(&rqctx, handler)
+            .await
+    }
+
+    async fn sled_expunge_request_view(
+        rqctx: RequestContext<ApiContext>,
+        path_params: Path<path_params::SledExpungeRequestPath>,
+    ) -> Result<HttpResponseOk<sled::SledExpungeRequest>, HttpError> {
+        let apictx = rqctx.context();
+        let handler = async {
+            let nexus = &apictx.context.nexus;
+            let path = path_params.into_inner();
+            let opctx =
+                crate::context::op_context_for_external_api(&rqctx).await?;
+            let request = nexus
+                .datastore()
+                .sled_expunge_request_get(&opctx, path.sled_expunge_request_id)
+                .await?;
+            Ok(HttpResponseOk(request.into()))
+        };
+        apictx
+            .context
+            .external_latencies
+            .instrument_dropshot_handler(&rqctx, handler)
+            .await
+    }
+
     async fn sled_instance_list(
         rqctx: RequestContext<ApiContext>,
         path_params: Path<path_params::SledPath>,
@@ -8888,6 +8995,27 @@ impl NexusExternalApi for NexusExternalApiImpl {
             let login_url =
                 console_api::get_login_url(&rqctx, query.redirect_uri).await?;
             http_response_found(login_url)
+        };
+        apictx
+            .context
+            .external_latencies
+            .instrument_dropshot_handler(&rqctx, handler)
+            .await
+    }
+
+    async fn login_agreement(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<HttpResponseOk<SiloLoginAgreement>, HttpError> {
+        let apictx = rqctx.context();
+        let handler = async {
+            let nexus = &rqctx.context().context.nexus;
+
+            Ok(HttpResponseOk(SiloLoginAgreement {
+                agreement_text: nexus
+                    .endpoint_for_request(&rqctx)?
+                    .agreement_text()
+                    .map(str::to_owned),
+            }))
         };
         apictx
             .context

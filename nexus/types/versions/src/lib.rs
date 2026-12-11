@@ -135,5 +135,11 @@ pub mod v2026_12_02_00;
 pub mod v2026_12_02_01;
 #[path = "expunge_precheck_control_plane/mod.rs"]
 pub mod v2026_12_07_00;
-#[path = "instance_virtual_platforms/mod.rs"]
+#[path = "sled_expunge_requests/mod.rs"]
+pub mod v2026_12_08_00;
+#[path = "silo_login_agreement/mod.rs"]
 pub mod v2026_12_10_00;
+#[path = "instance_cpu_type_turin_v3/mod.rs"]
+pub mod v2026_12_10_01;
+#[path = "instance_virtual_platforms/mod.rs"]
+pub mod v2026_12_10_02;

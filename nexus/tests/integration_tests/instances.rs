@@ -7284,27 +7284,33 @@ async fn test_can_start_instance_with_cpu_platform(
     // The VMM should specifically be on our new fake Turin sled.
     expect_instance_on_sled(nexus, &instance_id, &new_sled_id).await;
 
-    // We're free to switch this instance from the initial AmdTurin to AmdTurinV2, which has
-    // identical placement constraints and should land on the same simulated Turin sled.
-    expect_instance_stop_ok(client, instance.identity.name.as_str(), true)
+    let smoketest_cpu_turin_version = async |platform: InstanceCpuPlatform| {
+        // We're free to switch this instance to other AmdTurin CPU platforms,
+        // which have identical placement constraints and should land on the
+        // same simulated Turin sled.
+        expect_instance_stop_ok(client, instance.identity.name.as_str(), true)
+            .await;
+        instance_simulate(nexus, &instance_id).await;
+        instance_wait_for_state(client, instance_id, InstanceState::Stopped)
+            .await;
+
+        let instance = expect_instance_reconfigure_ok(
+            &client,
+            &instance.identity.id,
+            instance_compute_update(&instance, |update| {
+                update.cpu_platform = Nullable(Some(platform));
+            }),
+        )
         .await;
-    instance_simulate(nexus, &instance_id).await;
-    instance_wait_for_state(client, instance_id, InstanceState::Stopped).await;
 
-    let instance = expect_instance_reconfigure_ok(
-        &client,
-        &instance.identity.id,
-        instance_compute_update(&instance, |update| {
-            update.cpu_platform =
-                Nullable(Some(InstanceCpuPlatform::AmdTurinV2));
-        }),
-    )
-    .await;
+        expect_instance_start_ok(client, instance.identity.name.as_str()).await;
 
-    expect_instance_start_ok(client, instance.identity.name.as_str()).await;
+        // The VMM should still be on our new fake Turin sled.
+        expect_instance_on_sled(nexus, &instance_id, &new_sled_id).await;
+    };
 
-    // The VMM should still be on our new fake Turin sled.
-    expect_instance_on_sled(nexus, &instance_id, &new_sled_id).await;
+    smoketest_cpu_turin_version(InstanceCpuPlatform::AmdTurinV2).await;
+    smoketest_cpu_turin_version(InstanceCpuPlatform::AmdTurinV3).await;
 }
 
 #[nexus_test]
@@ -7359,8 +7365,7 @@ async fn test_can_start_turin_dense_instance_with_cpu_platform(
         &client,
         &instance.identity.id,
         instance_compute_update(&instance, |update| {
-            update.cpu_platform =
-                Nullable(Some(InstanceCpuPlatform::AmdTurinV2));
+            update.cpu_platform = Nullable(Some(InstanceCpuPlatform::AmdTurin));
         }),
     )
     .await;
@@ -7391,27 +7396,33 @@ async fn test_can_start_turin_dense_instance_with_cpu_platform(
     // The VMM should specifically be on our new fake Turin sled.
     expect_instance_on_sled(nexus, &instance_id, &new_sled_id).await;
 
-    // We're free to switch this instance from the initial AmdTurin to AmdTurinV2, which has
-    // identical placement constraints and should land on the same simulated Turin sled.
-    expect_instance_stop_ok(client, instance.identity.name.as_str(), true)
+    let smoketest_cpu_turin_version = async |platform: InstanceCpuPlatform| {
+        // We're free to switch this instance to other AmdTurin CPU platforms,
+        // which have identical placement constraints and should land on the
+        // same simulated Turin sled.
+        expect_instance_stop_ok(client, instance.identity.name.as_str(), true)
+            .await;
+        instance_simulate(nexus, &instance_id).await;
+        instance_wait_for_state(client, instance_id, InstanceState::Stopped)
+            .await;
+
+        let instance = expect_instance_reconfigure_ok(
+            &client,
+            &instance.identity.id,
+            instance_compute_update(&instance, |update| {
+                update.cpu_platform = Nullable(Some(platform));
+            }),
+        )
         .await;
-    instance_simulate(nexus, &instance_id).await;
-    instance_wait_for_state(client, instance_id, InstanceState::Stopped).await;
 
-    let instance = expect_instance_reconfigure_ok(
-        &client,
-        &instance.identity.id,
-        instance_compute_update(&instance, |update| {
-            update.cpu_platform =
-                Nullable(Some(InstanceCpuPlatform::AmdTurinV2));
-        }),
-    )
-    .await;
+        expect_instance_start_ok(client, instance.identity.name.as_str()).await;
 
-    expect_instance_start_ok(client, instance.identity.name.as_str()).await;
+        // The VMM should still be on our new fake Turin sled.
+        expect_instance_on_sled(nexus, &instance_id, &new_sled_id).await;
+    };
 
-    // The VMM should still be on our new fake Turin sled.
-    expect_instance_on_sled(nexus, &instance_id, &new_sled_id).await;
+    smoketest_cpu_turin_version(InstanceCpuPlatform::AmdTurinV2).await;
+    smoketest_cpu_turin_version(InstanceCpuPlatform::AmdTurinV3).await;
 }
 
 #[nexus_test]

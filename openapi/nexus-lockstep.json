@@ -5792,15 +5792,6 @@
             "description": "Human-readable free-form text about a resource",
             "type": "string"
           },
-          "effective_virtual_platform": {
-            "nullable": true,
-            "description": "The virtual platform for this instance's virtual machine, if the instance is running. Otherwise, this is `null`.\n\nThis field expresses which `*_v<N>` value of `virtual_platform` was chosen at instance start time. If the value of `virtual_platform` selects a specific virtual platform version, this field will match `virtual_platform`. If the value of `virtual_platform` is a symbolic value, like `turin_latest`, this field will report which `InstanceVirtualPlatform`'s `turin_v<N>` was chosen for the instance's virtual machine.\n\nNote that for `*_latest` values in `virtual_platform`, this field may not reflect the current latest version of that virtual platform kind. This can occur if, for example, an instance is started while Oxide rack software is updating to a software version with additional virtual platform versions.",
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/InstanceVirtualPlatform"
-              }
-            ]
-          },
           "enable_jumbo_frames": {
             "description": "When true, this instance has opted in to jumbo frames (8500 byte MTU) on its primary network interface. The effective MTU also depends on the fleet-wide jumbo-frames opt-in; if that is disabled, the primary interface uses the default MTU regardless of this value. Changes only take effect on the next instance restart.",
             "type": "boolean"
@@ -5927,7 +5918,7 @@
         "minimum": 0
       },
       "InstanceCpuPlatform": {
-        "description": "A required CPU platform for an instance.\n\nWhen an instance specifies a required CPU platform:\n\n- The system may expose (to the VM) new CPU features that are only present on that platform (or on newer platforms of the same lineage that also support those features). - The instance must run on hosts that have CPUs that support all the features of the supplied platform.\n\nThat is, the instance is restricted to hosts that have the CPUs which support all features of the required platform, but in exchange the CPU features exposed by the platform are available for the guest to use. Note that this may prevent an instance from starting (if the hosts that could run it are full but there is capacity on other incompatible hosts).\n\nIf an instance does not specify a required CPU platform, then when it starts, the control plane selects a host for the instance and then supplies the guest with the \"minimum\" CPU platform supported by that host. This maximizes the number of hosts that can run the VM if it later needs to migrate to another host.\n\nIn all cases, the CPU features presented by a given CPU platform are a subset of what the corresponding hardware may actually support; features which cannot be used from a virtual environment or do not have full hypervisor support may be masked off.",
+        "description": "A required CPU platform for an instance.\n\nWhen an instance specifies a required CPU platform:\n\n- The system may present CPU features to the instance that are only supported on that platform (or on newer platforms of the same lineage that also support those features). - The instance must run on hosts that have CPUs that support all the features of the required platform.\n\nThat is, the instance is restricted to hosts that have CPUs which support all features of the required platform, but in exchange the instance is able to use additional CPU features associated with the platform. Note that this may prevent an instance from starting (if the hosts that could run it are full but there is capacity on other incompatible hosts).\n\nIf an instance does not specify a required CPU platform, then a host is chosen in accordance with any other placement constraints. Until that instance is stopped, it runs as if requiring the \"minimum\" CPU platform supported by that host. This maximizes the number of hosts that can run the VM if it later needs to migrate.\n\nIn all cases, the CPU features presented by a given CPU platform are a subset of what the corresponding hardware may actually support; features which cannot be used from a virtual environment or do not have full hypervisor support may be masked off.",
         "oneOf": [
           {
             "description": "An AMD Milan-like CPU platform.",
@@ -5937,17 +5928,24 @@
             ]
           },
           {
-            "description": "An AMD Turin-like CPU platform. Prefer `amd_turin_v2` over this; this CPU platform is retained for instances that specifically requested it before `amd_turin_v2` was added.\n\nThis initial version of the Turin CPU platform includes no cache or TLB information in CPUID leaf `8000_0006`. While this was intentional, Oxide later discovered some guest software interprets the zeroed leaves as reporting cache sizes of 0 bytes and behaves incorrectly and unpredictably as a result (see [Propolis#1152](https://github.com/oxidecomputer/propolis/issues/1152)).",
+            "description": "An AMD Turin-like CPU platform. Prefer `amd_turin_v3` over this; this CPU platform is retained for instances that specifically requested it before `amd_turin_v3` was added.\n\nThis initial version of the Turin CPU platform includes no cache or TLB information in CPUID leaf `8000_0006`. While this was intentional, Oxide later discovered some guest software interprets the zeroed leaves as reporting cache sizes of 0 bytes and behaves incorrectly and unpredictably as a result (see [Propolis#1152](https://github.com/oxidecomputer/propolis/issues/1152)).",
             "type": "string",
             "enum": [
               "amd_turin"
             ]
           },
           {
-            "description": "An AMD Turin-like CPU platform.\n\nThis version of the Turin CPU platform includes cache and TLB information in CPUID leaf `8000_0006`, similar to the cache information included in the initial Milan-like CPU platform.",
+            "description": "An AMD Turin-like CPU platform. Consider moving instances that explicitly require this platform to `amd_turin_v3` to avoid guest application crashes, numerical incorrectness, and degraded performance for certain workloads.\n\nCompared to the previous `amd_turin`, this version of the Turin CPU platform presents cache and TLB information in CPUID leaf `8000_0006`, similar to the cache information presented by the initial Milan-like CPU platform.\n\n`amd_turin_v2` and `amd_turin` present all-zeros for extended cache topology CUPID leaf `8000_001D`. Some guest software incorrectly interprets these zeros as meaningful values despite leaf `8000_0001`'s `TopologyExtensions` bit indicating that leaf `8000_001D` is reserved. See [Propolis#1258](https://github.com/oxidecomputer/propolis/issues/1258) for some known-affected software and versions.\n\nFinally, L2 cache associativity is presented incorrectly in this CPU version, and L2 TLB sizes are scaled by 32 without the corresponding `L2TlbSizeX32` bit set in the \"Extended Feature Identification 2\" leaf. These errors are both resolved in `amd_turin_v3` and later, but neither is known to cause issues for guest software.",
             "type": "string",
             "enum": [
               "amd_turin_v2"
+            ]
+          },
+          {
+            "description": "An AMD Turin-like CPU platform.\n\nThis version of the Turin CPU platform supports x2APIC, which can result in improved guest performance and reduced latencies for some workloads.\n\nThis version of the Turin CPU platform also presents cache information in both CPUID leaves `8000_0006` and `8000_001D`, addressing some guest software incompatibilities seen in prior versions of the Turin CPU platform.\n\nL3 caches as presented in `amd_turin_v3` more closely resemble hardware: L3 caches are up to 32 MiB, each shared across up to 16 vCPUs.",
+            "type": "string",
+            "enum": [
+              "amd_turin_v3"
             ]
           }
         ]
@@ -6079,13 +6077,13 @@
         ]
       },
       "InstanceVirtualPlatform": {
-        "description": "The baseline configuration for an instance's emulated hardware.\n\nInstance virtual platforms specify guest software's perception of emulated hardware's identifiers, features, and in some cases, behavior. Virtual platform names have two parts: their \"kind\" (`Initial`, `Generic`, etc), and a \"version\". An instance that operates correctly on one kind of virtual platform is expected to operate correctly without operator intervention on a later version of that virtual platform. There are no compatibility expectations when changing an instance between kinds of virtual platform.\n\nVirtual platforms with the \"Latest\" version refer to whichever version of that kind is most recent. When an instance is started with a virtual platform of the \"Latest\" version, the latest specific version of that kind of platform is used, and the virtual machine continues to have that specific version of virtual platform until it is stopped.\n\n## Compatibility\n\nAs an example of the differences that can exist across kinds of virtual platform, the `Initial` virtual platform violates the NVMe specification in padding for controller identity fields, while other kinds of virtual platform pad these fields correctly. By changing NVMe serial number padding, guest software may see determine that device serial numbers have changed. As device's serial number should never change over its lifetime, there is no expectation guest software can tolerate this change autonomously, and this padding can only change across kinds of virtual platform.\n\nMany potential changes to virtual platforms are expected to be tolerated by guest software, and more appropriately included as different versions of a particular kind of virtual platform. For example, an emulated NVMe device may not generate asynchronous events on some version of a virtual platform, with a later virtual platform opting into the generation of asynchronous events.\n\nTODO: probably want kinds of virtual platforms (and advice in moving between them) in oxidecomputer/docs instead of here?",
+        "description": "The baseline configuration for an instance's emulated hardware.\n\nInstance virtual platforms specify guest software's perception of emulated hardware's identifiers, features, and in some cases, behavior. Virtual platforms are versioned, and a virtual platform of a specific version will not change across rack software updates.\n\nVirtual platform names have two parts: their \"kind\" (`Initial`, `Generic`, etc), and a \"version\". Different kinds of virtual platform reflect substantially different virtual platforms, which may require guest software changes to understand.\n\nAn example of changes across \"kinds\" of virtual is the change between the `Initial` and `Generic` virtual platforms' CPU topologies. Under the `Initial` virtual platform, guest CPUs are presented as a collection of single-thread sockets, where `Generic` presents a CPU topology of one socket with SMT siblings. In many cases guest software will probably seamlessly tolerate this change, but it should be an informed decision if and when changes are made.\n\nVirtual platform \"versions\" follow a \"major.minor\" strategy. The major version of a virtual platform kind is similar in scope to the virtual platform's kind - when changing major versions of a virtual platform, it may be necessary to consider guest software compatibility. Where a \"kind\" may imply different use cases or intentions for an instance, a major version simply indicates change(s) which may need further cosideration beyond autonomously updating.\n\nA virtual platform's minor version is used to describe changes which are expected to be guest-compatible, where guest incompatibilities are either a guest software bug or Oxide software issue. For example, a new minor version of a virtual platform may include advertising a new VirtIO feature which requires guest driver participation to activate.\n\nIn addition to \"kind\" and \"major.minor\" aspects of a virtual platform name, the \"minor version\" can also be \"latest\". An instance specifying a platform like \"GenericV1Latest\" declares it must be instantiated with whatever the most recent `generic_v1` virtual platform is, expecting that minor version changes of that virtual platform will not introduce incompatibilities.\n\nWhen an instance is started with a virtual platform of the \"Latest\" version, the virtual machine continues to have that specific kind, major, and minor version of virtual platform until it is stopped.\n\nTODO: probably want kinds of virtual platforms (and advice in moving between them) in oxidecomputer/docs instead of here?",
         "type": "string",
         "enum": [
-          "initial_v1",
-          "initial_latest",
-          "generic_v1",
-          "generic_latest"
+          "initial_v1_p0",
+          "initial_v1_latest",
+          "generic_v1_p0",
+          "generic_v1_latest"
         ]
       },
       "IpNet": {
@@ -10643,9 +10641,43 @@
         "format": "uint64",
         "minimum": 0
       },
+      "TrustQuorumAbortKind": {
+        "description": "Who or what aborted a trust quorum configuration.",
+        "oneOf": [
+          {
+            "description": "The configuration was aborted before the kind was recorded. This is a legacy value — new rows do not have this kind.",
+            "type": "string",
+            "enum": [
+              "prehistoric"
+            ]
+          },
+          {
+            "description": "An operator aborted the configuration through the `rack_membership_abort` endpoint.",
+            "type": "string",
+            "enum": [
+              "operator"
+            ]
+          },
+          {
+            "description": "The trust quorum background task aborted the configuration because its coordinator sled was no longer in service.",
+            "type": "string",
+            "enum": [
+              "coordinator_not_in_service"
+            ]
+          }
+        ]
+      },
       "TrustQuorumConfig": {
         "type": "object",
         "properties": {
+          "abort_kind": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TrustQuorumAbortKind"
+              }
+            ]
+          },
           "abort_reason": {
             "nullable": true,
             "type": "string"

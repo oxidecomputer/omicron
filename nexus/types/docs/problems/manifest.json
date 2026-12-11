@@ -12,7 +12,7 @@
     "code": 2,
     "description": {
       "class": "system",
-      "title": "Service in Maintainence",
+      "title": "Service in Maintenance",
       "added_in": "24.0.0",
       "retired_in": null
     }

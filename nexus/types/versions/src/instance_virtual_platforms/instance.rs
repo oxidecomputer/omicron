@@ -23,9 +23,9 @@ use crate::v2025_11_20_00::instance::InstanceAutoRestartStatus;
 use crate::v2025_11_20_00::instance::InstanceCpuCount;
 use crate::v2025_11_20_00::instance::InstanceRuntimeState;
 use crate::v2026_06_05_00::instance::InstanceDiskAttachment;
-use crate::v2026_06_08_00::instance::InstanceCpuPlatform;
-use crate::v2026_11_30_00;
 use crate::v2026_11_30_00::instance::StopTimeoutSeconds;
+use crate::v2026_12_10_01;
+use crate::v2026_12_10_01::instance::InstanceCpuPlatform;
 
 /// The baseline configuration for an instance's emulated hardware.
 ///
@@ -140,8 +140,8 @@ pub struct Instance {
     pub stop_timeout_seconds: StopTimeoutSeconds,
 }
 
-impl From<v2026_11_30_00::instance::Instance> for Instance {
-    fn from(value: v2026_11_30_00::instance::Instance) -> Self {
+impl From<v2026_12_10_01::instance::Instance> for Instance {
+    fn from(value: v2026_12_10_01::instance::Instance) -> Self {
         Instance {
             identity: value.identity,
             project_id: value.project_id,
@@ -159,7 +159,7 @@ impl From<v2026_11_30_00::instance::Instance> for Instance {
     }
 }
 
-impl TryFrom<Instance> for v2026_11_30_00::instance::Instance {
+impl TryFrom<Instance> for v2026_12_10_01::instance::Instance {
     type Error = Unrepresentable;
 
     fn try_from(value: Instance) -> Result<Self, Self::Error> {
@@ -168,7 +168,7 @@ impl TryFrom<Instance> for v2026_11_30_00::instance::Instance {
                 what: "a virtual platform other than \"initial_latest\"",
             });
         }
-        Ok(v2026_11_30_00::instance::Instance {
+        Ok(v2026_12_10_01::instance::Instance {
             identity: value.identity,
             project_id: value.project_id,
             ncpus: value.ncpus,
@@ -311,8 +311,8 @@ pub struct InstanceCreate {
     pub stop_timeout_seconds: StopTimeoutSeconds,
 }
 
-impl From<v2026_11_30_00::instance::InstanceCreate> for InstanceCreate {
-    fn from(old: v2026_11_30_00::instance::InstanceCreate) -> Self {
+impl From<v2026_12_10_01::instance::InstanceCreate> for InstanceCreate {
+    fn from(old: v2026_12_10_01::instance::InstanceCreate) -> Self {
         InstanceCreate {
             identity: old.identity,
             virtual_platform: InstanceVirtualPlatform::InitialV1Latest,
@@ -430,8 +430,8 @@ pub struct InstanceUpdate {
     pub stop_timeout_seconds: StopTimeoutSeconds,
 }
 
-impl From<v2026_11_30_00::instance::InstanceUpdate> for InstanceUpdate {
-    fn from(old: v2026_11_30_00::instance::InstanceUpdate) -> Self {
+impl From<v2026_12_10_01::instance::InstanceUpdate> for InstanceUpdate {
+    fn from(old: v2026_12_10_01::instance::InstanceUpdate) -> Self {
         Self {
             virtual_platform: InstanceVirtualPlatform::InitialV1Latest,
             ncpus: old.ncpus,
