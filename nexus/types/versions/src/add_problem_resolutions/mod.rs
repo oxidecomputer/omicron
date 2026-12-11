@@ -4,5 +4,8 @@
 
 //! Version `ADD_PROBLEM_RESOLUTIONS` of the Nexus external API.
 //!
-//! Adds a `resolution` field to problems that are resolved.
+//! Replaces the `state` field of `Problem` with a `status` field, which also
+//! includes the time at which a resolved problem's condition ended and a
+//! description of why it was resolved.
+
 pub mod problem;
