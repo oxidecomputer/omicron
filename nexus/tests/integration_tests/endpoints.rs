@@ -101,8 +101,8 @@ pub static HARDWARE_SLED_PROVISION_POLICY_URL: LazyLock<String> =
 pub static HARDWARE_SLED_EXPUNGE_URL: LazyLock<String> = LazyLock::new(|| {
     format!("/v1/system/hardware/sleds/{}/expunge", SLED_AGENT_UUID)
 });
-pub static DEMO_SLED_EXPUNGE_PARAMS: LazyLock<sled::SledExpungeParams> =
-    LazyLock::new(|| sled::SledExpungeParams {
+pub static DEMO_SLED_EXPUNGE_PARAMS: LazyLock<sled::SledExpunge> =
+    LazyLock::new(|| sled::SledExpunge {
         serial: "demo-serial".to_string(),
         override_limits: sled::SledExpungeLimitOverrides::default(),
     });
