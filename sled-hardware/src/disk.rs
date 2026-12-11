@@ -375,8 +375,9 @@ impl PooledDisk {
         )?;
 
         let zpool_name =
-            ensure_zpool_exists(log, variant, &zpool_path, zpool_id).await?;
-        ensure_zpool_imported(log, &zpool_name).await?;
+            ensure_zpool_exists(log, variant, &zpool_path, zpool_id, None)
+                .await?;
+        ensure_zpool_imported(log, &zpool_name, None).await?;
         ensure_zpool_failmode_is_continue(log, &zpool_name).await?;
 
         Ok(Self {
@@ -404,11 +405,15 @@ pub async fn check_if_zpool_exists(
     Ok(zpool_name)
 }
 
+/// Ensure the zpool on `zpool_path` exists, creating it if needed, and is
+/// imported. `search_dir` is passed to [`Zpool::import`]: it must be the
+/// directory holding `zpool_path` when that is a file (a synthetic disk).
 pub async fn ensure_zpool_exists(
     log: &Logger,
     variant: DiskVariant,
     zpool_path: &Utf8Path,
     zpool_id: Option<ZpoolUuid>,
+    search_dir: Option<&Utf8Path>,
 ) -> Result<ZpoolName, PooledDiskError> {
     let zpool_name = match Fstyp::get_zpool(&zpool_path).await {
         Ok(zpool_name) => {
@@ -462,7 +467,7 @@ pub async fn ensure_zpool_exists(
             zpool_name
         }
     };
-    Zpool::import(&zpool_name).await.map_err(|e| {
+    Zpool::import(&zpool_name, search_dir).await.map_err(|e| {
         warn!(log, "Failed to import zpool {zpool_name}"; &e);
         PooledDiskError::ZpoolImport(e)
     })?;
@@ -470,11 +475,13 @@ pub async fn ensure_zpool_exists(
     Ok(zpool_name)
 }
 
+/// Import `zpool_name`. See [`ensure_zpool_exists`] for `search_dir`.
 pub async fn ensure_zpool_imported(
     log: &Logger,
     zpool_name: &ZpoolName,
+    search_dir: Option<&Utf8Path>,
 ) -> Result<(), PooledDiskError> {
-    Zpool::import(&zpool_name).await.map_err(|e| {
+    Zpool::import(&zpool_name, search_dir).await.map_err(|e| {
         warn!(log, "Failed to import zpool {zpool_name}"; &e);
         PooledDiskError::ZpoolImport(e)
     })?;
