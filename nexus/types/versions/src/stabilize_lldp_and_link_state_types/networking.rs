@@ -45,8 +45,8 @@ pub struct LldpNeighbor {
     /// The LLDP system description advertised by the neighbor
     pub system_description: Option<String>,
 
-    /// The LLDP management IP(s) advertised by the neighbor
-    pub management_ip: Vec<LldpManagementAddress>,
+    /// The LLDP management address(es) advertised by the neighbor
+    pub management_addrs: Vec<LldpManagementAddress>,
 }
 
 /// Identifies the address and port/interface by which an LLDP peer
@@ -55,7 +55,7 @@ pub struct LldpNeighbor {
 pub struct LldpManagementAddress {
     pub addr: LldpNetworkAddress,
     pub interface_num: LldpInterfaceNum,
-    pub oid: Option<Vec<u8>>,
+    pub oid: Vec<u8>,
 }
 
 /// The address by which an LLDP neighbor may be reached.
@@ -71,7 +71,7 @@ pub struct LldpManagementAddress {
     JsonSchema,
     Serialize,
 )]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum LldpNetworkAddress {
     IpAddr(IpAddr),
 
@@ -82,7 +82,7 @@ pub enum LldpNetworkAddress {
 /// The port or interface through which an LLDP neighbor's
 /// address may be reached.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum LldpInterfaceNum {
     Unknown(u32),
     IfIndex(u32),
@@ -102,7 +102,7 @@ impl From<LldpNeighbor> for crate::v2025_11_20_00::networking::LldpNeighbor {
             system_name: value.system_name,
             system_description: value.system_description,
             management_ip: value
-                .management_ip
+                .management_addrs
                 .into_iter()
                 .map(Into::into)
                 .collect(),
@@ -115,7 +115,7 @@ impl From<LldpManagementAddress> for lldp_protocol::types::ManagementAddress {
         Self {
             addr: value.addr.into(),
             interface_num: value.interface_num.into(),
-            oid: value.oid,
+            oid: (!value.oid.is_empty()).then_some(value.oid),
         }
     }
 }

@@ -468,6 +468,7 @@ pub mod support_bundle {
 pub mod switch {
     pub use crate::v2025_11_20_00::switch::Switch;
 
+    pub use crate::v2026_12_11_01::switch::LinkFault;
     pub use crate::v2026_12_11_01::switch::LinkFec;
     pub use crate::v2026_12_11_01::switch::LinkSpeed;
     pub use crate::v2026_12_11_01::switch::LinkState;

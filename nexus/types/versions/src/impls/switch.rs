@@ -4,6 +4,7 @@
 
 //! Functional code for switch types.
 
+use crate::latest::switch::LinkFault;
 use crate::latest::switch::LinkState;
 use crate::latest::switch::PortMedia;
 use crate::latest::switch::ReceiverPower;
@@ -18,15 +19,19 @@ impl From<dpd_types::link::LinkState> for LinkState {
             dpd_types::link::LinkState::ConfigError(err) => {
                 LinkState::ConfigError(err)
             }
-            dpd_types::link::LinkState::Faulted(
-                dpd_types::fault::Fault::LinkFlap(err),
-            ) => LinkState::Faulted(format!("Link flap: {err}")),
-            dpd_types::link::LinkState::Faulted(
-                dpd_types::fault::Fault::Autoneg(err),
-            ) => LinkState::Faulted(format!("Autonegotiation: {err}")),
-            dpd_types::link::LinkState::Faulted(
-                dpd_types::fault::Fault::Injected(err),
-            ) => LinkState::Faulted(format!("Injected: {err}")),
+            dpd_types::link::LinkState::Faulted(fault) => {
+                LinkState::Faulted(fault.into())
+            }
+        }
+    }
+}
+
+impl From<dpd_types::fault::Fault> for LinkFault {
+    fn from(value: dpd_types::fault::Fault) -> Self {
+        match value {
+            dpd_types::fault::Fault::LinkFlap(flap) => LinkFault::Flap(flap),
+            dpd_types::fault::Fault::Autoneg(aneg) => LinkFault::Autoneg(aneg),
+            dpd_types::fault::Fault::Injected(e) => LinkFault::Injected(e),
         }
     }
 }

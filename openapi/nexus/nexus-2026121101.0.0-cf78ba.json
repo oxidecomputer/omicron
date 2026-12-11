@@ -26131,6 +26131,68 @@
           "speed"
         ]
       },
+      "LinkFault": {
+        "description": "Contextualizes a link's failure mode.",
+        "oneOf": [
+          {
+            "description": "The link is excessively toggling between \"Up\" and \"Down\" states. This may indicate marginal hardware or an unstable peer.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "flap"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "description": "The link's auto-negotiation / link training state machine is frequently restarting. Try inspecting the cable, transceiver, and peer configuration.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "autoneg"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "description": "The failure was artificially injected, likely for testing purposes.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "injected"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          }
+        ]
+      },
       "LinkFec": {
         "description": "The forward error correction mode of a link.",
         "oneOf": [
@@ -26288,7 +26350,7 @@
                 ]
               },
               "value": {
-                "type": "string"
+                "$ref": "#/components/schemas/LinkFault"
               }
             },
             "required": [
@@ -26397,44 +26459,62 @@
           {
             "type": "object",
             "properties": {
-              "unknown": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "unknown"
+                ]
+              },
+              "value": {
                 "type": "integer",
                 "format": "uint32",
                 "minimum": 0
               }
             },
             "required": [
-              "unknown"
-            ],
-            "additionalProperties": false
+              "type",
+              "value"
+            ]
           },
           {
             "type": "object",
             "properties": {
-              "if_index": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "if_index"
+                ]
+              },
+              "value": {
                 "type": "integer",
                 "format": "uint32",
                 "minimum": 0
               }
             },
             "required": [
-              "if_index"
-            ],
-            "additionalProperties": false
+              "type",
+              "value"
+            ]
           },
           {
             "type": "object",
             "properties": {
-              "port_number": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "port_number"
+                ]
+              },
+              "value": {
                 "type": "integer",
                 "format": "uint32",
                 "minimum": 0
               }
             },
             "required": [
-              "port_number"
-            ],
-            "additionalProperties": false
+              "type",
+              "value"
+            ]
           }
         ]
       },
@@ -26543,7 +26623,6 @@
             "$ref": "#/components/schemas/LldpInterfaceNum"
           },
           "oid": {
-            "nullable": true,
             "type": "array",
             "items": {
               "type": "integer",
@@ -26554,7 +26633,8 @@
         },
         "required": [
           "addr",
-          "interface_num"
+          "interface_num",
+          "oid"
         ]
       },
       "LldpNeighbor": {
@@ -26588,8 +26668,8 @@
             "description": "The port on which the neighbor was seen",
             "type": "string"
           },
-          "management_ip": {
-            "description": "The LLDP management IP(s) advertised by the neighbor",
+          "management_addrs": {
+            "description": "The LLDP management address(es) advertised by the neighbor",
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/LldpManagementAddress"
@@ -26612,7 +26692,7 @@
           "last_seen",
           "link_name",
           "local_port",
-          "management_ip"
+          "management_addrs"
         ]
       },
       "LldpNeighborResultsPage": {
@@ -26642,21 +26722,33 @@
           {
             "type": "object",
             "properties": {
-              "ip_addr": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ip_addr"
+                ]
+              },
+              "value": {
                 "type": "string",
                 "format": "ip"
               }
             },
             "required": [
-              "ip_addr"
-            ],
-            "additionalProperties": false
+              "type",
+              "value"
+            ]
           },
           {
             "description": "Includes all 802 media plus Ethernet \"canonical format\".",
             "type": "object",
             "properties": {
-              "ieee802": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ieee802"
+                ]
+              },
+              "value": {
                 "type": "array",
                 "items": {
                   "type": "integer",
@@ -26666,9 +26758,9 @@
               }
             },
             "required": [
-              "ieee802"
-            ],
-            "additionalProperties": false
+              "type",
+              "value"
+            ]
           }
         ]
       },
@@ -28835,35 +28927,47 @@
         "format": "uuid"
       },
       "ReceiverPower": {
-        "description": "A transceiver power measurement.\n\nThe SFF-8636 spec does not differentiate between \"peak-to-peak amplitude stays constant\", \"not implemented\", and \"no information\", so a value of zero may mean there is no measurement.",
+        "description": "A transceiver power measurement.",
         "oneOf": [
           {
             "description": "Average optical power in milliwatts.",
             "type": "object",
             "properties": {
-              "average": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "average"
+                ]
+              },
+              "value": {
                 "type": "number",
                 "format": "float"
               }
             },
             "required": [
-              "average"
-            ],
-            "additionalProperties": false
+              "type",
+              "value"
+            ]
           },
           {
-            "description": "Peak-to-peak measurement in milliwatts.",
+            "description": "Peak to peak \"Optical Modulation Amplitude\" measurement in milliwatts.\n\nA value of zero may actually mean there is no measurement. The SFF-8636 spec uses the same flag for both cases:\n\n> \"If the bit is set, the average power is monitored. If not, received power measurement is not supported, or OMA is monitored.\"",
             "type": "object",
             "properties": {
-              "peak_to_peak": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "peak_to_peak"
+                ]
+              },
+              "value": {
                 "type": "number",
                 "format": "float"
               }
             },
             "required": [
-              "peak_to_peak"
-            ],
-            "additionalProperties": false
+              "type",
+              "value"
+            ]
           }
         ]
       },

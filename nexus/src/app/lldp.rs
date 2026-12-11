@@ -145,7 +145,7 @@ impl super::Nexus {
                 },
                 system_name: n.system_info.system_name,
                 system_description: n.system_info.system_description,
-                management_ip: n
+                management_addrs: n
                     .system_info
                     .management_addresses
                     .into_iter()

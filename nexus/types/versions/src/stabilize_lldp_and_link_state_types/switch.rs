@@ -73,9 +73,26 @@ pub enum LinkState {
     /// The link is down.
     Down,
     /// The link is offline due to a fault.
-    Faulted(String),
+    Faulted(LinkFault),
     /// The link's state is not known.
     Unknown,
+}
+
+/// Contextualizes a link's failure mode.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum LinkFault {
+    /// The link is excessively toggling between "Up" and "Down" states.
+    /// This may indicate marginal hardware or an unstable peer.
+    Flap(String),
+
+    /// The link's auto-negotiation / link training state machine is
+    /// frequently restarting.
+    /// Try inspecting the cable, transceiver, and peer configuration.
+    Autoneg(String),
+
+    /// The failure was artificially injected, likely for testing purposes.
+    Injected(String),
 }
 
 /// Physical medium for the link.
@@ -107,17 +124,19 @@ pub struct XcvrMonitors {
 }
 
 /// A transceiver power measurement.
-///
-/// The SFF-8636 spec does not differentiate between "peak-to-peak amplitude
-/// stays constant", "not implemented", and "no information", so a value of
-/// zero may mean there is no measurement.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum ReceiverPower {
     /// Average optical power in milliwatts.
     Average(f32),
 
-    /// Peak-to-peak measurement in milliwatts.
+    /// Peak to peak "Optical Modulation Amplitude" measurement in milliwatts.
+    ///
+    /// A value of zero may actually mean there is no measurement.
+    /// The SFF-8636 spec uses the same flag for both cases:
+    ///
+    /// > "If the bit is set, the average power is monitored. If not, received
+    ///   power measurement is not supported, or OMA is monitored."
     PeakToPeak(f32),
 }
 
@@ -128,7 +147,21 @@ impl From<SwitchLinkState> for crate::v2025_11_20_00::switch::SwitchLinkState {
             LinkState::Down => json!("down"),
             LinkState::Unknown => json!("unknown"),
             LinkState::ConfigError(e) => json!({ "config_error": e }),
-            LinkState::Faulted(e) => json!({ "faulted": e }),
+            LinkState::Faulted(LinkFault::Flap(e)) => {
+                json!({ "faulted": {
+                    "LinkFlap": e
+                }})
+            }
+            LinkState::Faulted(LinkFault::Autoneg(e)) => {
+                json!({ "faulted": {
+                    "Autoneg": e
+                }})
+            }
+            LinkState::Faulted(LinkFault::Injected(e)) => {
+                json!({ "faulted": {
+                    "Injected": e
+                }})
+            }
         };
 
         let speed = match link.speed {
@@ -279,8 +312,13 @@ mod switch_type_tests {
 }
 "#;
 
-    /// Verifies the typed version converts properly
-    /// back into the former untyped version.
+    /// Verifies the typed version converts properly back into a subset
+    /// of the former untyped version.
+    ///
+    /// In stabilizing this API, we're only keeping the fields used by
+    /// the oxide CLI as of writing.
+    ///
+    /// The remaining fields are unstable and not worth committing to.
     #[test]
     fn legacy_conversion() -> anyhow::Result<()> {
         const LINK_KEYS: &[&str] = &[

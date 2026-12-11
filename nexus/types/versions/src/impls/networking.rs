@@ -85,7 +85,7 @@ impl From<lldpd_types::system_info::ManagementAddress>
         Self {
             addr: value.addr.into(),
             interface_num: value.interface_num.into(),
-            oid: value.oid,
+            oid: value.oid.unwrap_or_default(),
         }
     }
 }
