@@ -4,6 +4,7 @@
 
 //! Support Bundle interface to `sled-diagnostics` log collection.
 
+use super::STREAM_READ_BUF_BYTES;
 use camino_tempfile::tempfile_in;
 use dropshot::HttpError;
 use futures::StreamExt;
@@ -123,7 +124,7 @@ impl<'a> SupportBundleLogs<'a> {
             None,
             len,
             content_type,
-            ReaderStream::new(zip_file_async),
+            ReaderStream::with_capacity(zip_file_async, STREAM_READ_BUF_BYTES),
         )?)
     }
 
