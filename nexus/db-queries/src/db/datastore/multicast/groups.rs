@@ -1040,11 +1040,36 @@ mod tests {
                 has_sources: false,
                 ip_version: None,
             };
-            let result =
-                datastore.multicast_group_create(&opctx, &params).await;
+
+            let err = datastore
+                .multicast_group_create(&opctx, &params)
+                .await
+                .expect_err(
+                    "Third allocation should fail due to pool exhaustion",
+                );
             assert!(
-                result.is_err(),
-                "Third allocation should fail due to pool exhaustion"
+                matches!(err, external::Error::InsufficientCapacity { .. }),
+                "Received: {err:?}"
+            );
+        }
+
+        {
+            let params = MulticastGroupCreate {
+                identity: IdentityMetadataCreateParams {
+                    name: "first-group".parse().unwrap(),
+                    description: String::new(),
+                },
+                multicast_ip: None,
+                has_sources: false,
+                ip_version: None,
+            };
+            let err = datastore
+                .multicast_group_create(&opctx, &params)
+                .await
+                .expect_err("Taken name in a full pool should fail");
+            assert!(
+                matches!(err, external::Error::InsufficientCapacity { .. }),
+                "Received: {err:?}"
             );
         }
 

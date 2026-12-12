@@ -101,8 +101,8 @@ pub static HARDWARE_SLED_PROVISION_POLICY_URL: LazyLock<String> =
 pub static HARDWARE_SLED_EXPUNGE_URL: LazyLock<String> = LazyLock::new(|| {
     format!("/v1/system/hardware/sleds/{}/expunge", SLED_AGENT_UUID)
 });
-pub static DEMO_SLED_EXPUNGE_PARAMS: LazyLock<sled::SledExpungeParams> =
-    LazyLock::new(|| sled::SledExpungeParams {
+pub static DEMO_SLED_EXPUNGE_PARAMS: LazyLock<sled::SledExpunge> =
+    LazyLock::new(|| sled::SledExpunge {
         serial: "demo-serial".to_string(),
         override_limits: sled::SledExpungeLimitOverrides::default(),
     });
@@ -807,7 +807,7 @@ pub static DEMO_INSTANCE_CREATE: LazyLock<instance::InstanceCreate> =
     LazyLock::new(|| {
         InstanceCreateBuilder::new(DEMO_INSTANCE_NAME.as_str())
             .with_description("")
-            .with_ncpus(instance::InstanceCpuCount(1))
+            .with_ncpus(instance::InstanceCpuCount(2))
             .with_memory(ByteCount::from_gibibytes_u32(16))
             .with_hostname("demo-instance")
             .with_user_data(&[])
@@ -826,7 +826,7 @@ pub static DEMO_STOPPED_INSTANCE_CREATE: LazyLock<instance::InstanceCreate> =
     LazyLock::new(|| {
         InstanceCreateBuilder::new(DEMO_STOPPED_INSTANCE_NAME.as_str())
             .with_description("")
-            .with_ncpus(instance::InstanceCpuCount(1))
+            .with_ncpus(instance::InstanceCpuCount(2))
             .with_memory(ByteCount::from_gibibytes_u32(16))
             .with_hostname("demo-instance")
             .with_user_data(&[])
@@ -847,7 +847,7 @@ pub static DEMO_INSTANCE_UPDATE: LazyLock<instance::InstanceUpdate> =
         cpu_platform: Nullable(None),
         virtual_platform: instance::InstanceVirtualPlatform::GenericV1Latest,
         auto_restart_policy: Nullable(None),
-        ncpus: instance::InstanceCpuCount(1),
+        ncpus: instance::InstanceCpuCount(2),
         memory: ByteCount::from_gibibytes_u32(16),
         multicast_groups: None,
         enable_jumbo_frames: false,

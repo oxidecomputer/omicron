@@ -6484,7 +6484,7 @@ async fn test_instances_memory_rejected_less_than_min_memory_size(
     // Attempt to create the instance, observe a server error.
     let instance_name = "just-rainsticks";
     let instance = InstanceCreateBuilder::new(instance_name)
-        .with_ncpus(InstanceCpuCount(1))
+        .with_ncpus(InstanceCpuCount(2))
         .with_memory(ByteCount::from(MIN_MEMORY_BYTES_PER_INSTANCE / 2))
         .with_hostname("inst")
         .with_ssh_public_keys(None)
@@ -6523,7 +6523,7 @@ async fn test_instances_memory_not_divisible_by_min_memory_size(
     // Attempt to create the instance, observe a server error.
     let instance_name = "just-rainsticks";
     let instance = InstanceCreateBuilder::new(instance_name)
-        .with_ncpus(InstanceCpuCount(1))
+        .with_ncpus(InstanceCpuCount(2))
         .with_memory(ByteCount::from(1024 * 1024 * 1024 + 300))
         .with_hostname("inst")
         .with_ssh_public_keys(None)
@@ -6561,7 +6561,7 @@ async fn test_instances_memory_greater_than_max_size(
     // Attempt to create the instance, observe a server error.
     let instance_name = "just-rainsticks";
     let instance = InstanceCreateBuilder::new(instance_name)
-        .with_ncpus(InstanceCpuCount(1))
+        .with_ncpus(InstanceCpuCount(2))
         .with_memory(
             ByteCount::try_from(MAX_MEMORY_BYTES_PER_INSTANCE + (1 << 30))
                 .unwrap(),
@@ -7054,7 +7054,7 @@ async fn test_cannot_provision_instance_beyond_cpu_capacity(
     // succeed or fail if all these configs are visited in order and started in
     // sequence. Note that for this reason the order of these elements matters.
     let configs = vec![
-        ("too-many-cpus", nexus_test_utils::TEST_HARDWARE_THREADS + 1, Err(())),
+        ("too-many-cpus", nexus_test_utils::TEST_HARDWARE_THREADS + 2, Err(())),
         ("just-right-cpus", nexus_test_utils::TEST_HARDWARE_THREADS, Ok(())),
         (
             "insufficient-space",
@@ -7169,7 +7169,7 @@ async fn test_cannot_provision_instance_beyond_ram_capacity(
             .with_hostname(config.0)
             .with_user_data(&[])
             .with_ssh_public_keys(None)
-            .with_ncpus(InstanceCpuCount::try_from(i64::from(1)).unwrap())
+            .with_ncpus(InstanceCpuCount::try_from(i64::from(2)).unwrap())
             .with_memory(ByteCount::try_from(config.1).unwrap())
             .with_start(false)
             .finish();
@@ -7210,7 +7210,7 @@ async fn test_can_start_instance_with_cpu_platform(
 
     let instance_params = InstanceCreateBuilder::new("test")
         .with_description("probably serving data")
-        .with_ncpus(InstanceCpuCount(1))
+        .with_ncpus(InstanceCpuCount(2))
         .with_memory(ByteCount::from_gibibytes_u32(4))
         .with_hostname("test")
         .with_user_data(&[])
@@ -7322,7 +7322,7 @@ async fn test_can_start_turin_dense_instance_with_cpu_platform(
 
     let instance_params = InstanceCreateBuilder::new("test")
         .with_description("probably serving data")
-        .with_ncpus(InstanceCpuCount(1))
+        .with_ncpus(InstanceCpuCount(2))
         .with_memory(ByteCount::from_gibibytes_u32(4))
         .with_hostname("test")
         .with_user_data(&[])
@@ -7443,7 +7443,7 @@ async fn test_can_start_instance_with_virtual_platform(
     ];
 
     for platform in TEST_PLATFORMS.iter() {
-        let test_name = format!("test-{}", platform.name());
+        let test_name = format!("test-{}", platform.name().replace("_", "-"));
         let instance_params = InstanceCreateBuilder::new(test_name.as_str())
             .with_description("probably serving data")
             .with_ncpus(InstanceCpuCount(2))
@@ -7518,7 +7518,11 @@ async fn test_instance_virtual_platform_shape_constraints(
     let error = response
         .parsed_body::<HttpErrorResponseBody>()
         .expect("error response should parse successfully");
-    assert_eq!(error.message, "instance must be stopped to set boot disk");
+    assert_eq!(
+        error.message,
+        "unsupported value for \"ncpus\": virtual platform generic_v1_latest \
+        (currently: generic_v1p0) does not support odd vCPU counts"
+    );
 
     // Creating an instance with a workable CPU count will work though:
     let instance_params = InstanceCreateBuilder::new("test")
@@ -7552,7 +7556,40 @@ async fn test_instance_virtual_platform_shape_constraints(
         http::StatusCode::BAD_REQUEST,
     )
     .await;
-    assert_eq!(error.message, "instance must be stopped to set boot disk");
+    assert_eq!(
+        error.message,
+        "unsupported value for \"ncpus\": virtual platform generic_v1_latest \
+        (currently: generic_v1p0) does not support odd vCPU counts"
+    );
+
+    // As should going got a high vCPU count,
+    let error = expect_instance_reconfigure_err(
+        &client,
+        &instance.identity.id,
+        instance_compute_update(&instance, |update| {
+            update.ncpus = InstanceCpuCount::try_from(300).unwrap();
+        }),
+        http::StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_eq!(
+        error.message,
+        "unsupported value for \"ncpus\": CPU platform \"default\" does not \
+        support vCPU counts above 254"
+    );
+
+    // But a high vCPU count is allowed if the virtual platform supports it.
+    let instance = expect_instance_reconfigure_ok(
+        &client,
+        &instance.identity.id,
+        instance_compute_update(&instance, |update| {
+            update.ncpus = InstanceCpuCount::try_from(300).unwrap();
+            update.cpu_platform = Nullable(Some(InstanceCpuPlatform::AmdTurinV3));
+            update.virtual_platform = InstanceVirtualPlatform::GenericV1Latest;
+        }),
+    )
+    .await;
+    assert_eq!(instance.ncpus, InstanceCpuCount(300));
 }
 
 #[nexus_test]
@@ -7568,7 +7605,7 @@ async fn test_cannot_start_instance_with_unsatisfiable_cpu_platform(
     // starting it won't.
     let instance_params = InstanceCreateBuilder::new(instance_name)
         .with_description("probably serving data")
-        .with_ncpus(InstanceCpuCount(1))
+        .with_ncpus(InstanceCpuCount(2))
         .with_memory(ByteCount::from_gibibytes_u32(4))
         .with_hostname("test")
         .with_user_data(&[])
@@ -9994,6 +10031,7 @@ async fn test_instance_view_old_version_stop_timeout(
         PROJECT_NAME,
         InstanceCreateBuilder::new(instance_name)
             .with_stop_timeout_seconds(30.try_into().unwrap())
+            .with_virtual_platform(InstanceVirtualPlatform::GenericV0Latest)
             .with_start(false)
             .finish(),
     )

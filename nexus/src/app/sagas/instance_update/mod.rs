@@ -2020,7 +2020,7 @@ mod test {
                 boot_disk: None,
                 cpu_platform: None,
                 virtual_platform:
-                    instance_types::InstanceVirtualPlatform::GenericV1Latest,
+                    instance_types::InstanceVirtualPlatform::GenericV0Latest,
                 start: true,
                 auto_restart_policy: Default::default(),
                 anti_affinity_groups: Vec::new(),

@@ -204,10 +204,10 @@ pub mod instance {
 
     pub use crate::v2026_12_10_01::instance::InstanceCpuPlatform;
 
-    pub use crate::v2026_12_10_02::instance::Instance;
-    pub use crate::v2026_12_10_02::instance::InstanceCreate;
-    pub use crate::v2026_12_10_02::instance::InstanceUpdate;
-    pub use crate::v2026_12_10_02::instance::InstanceVirtualPlatform;
+    pub use crate::v2026_12_12_00::instance::Instance;
+    pub use crate::v2026_12_12_00::instance::InstanceCreate;
+    pub use crate::v2026_12_12_00::instance::InstanceUpdate;
+    pub use crate::v2026_12_12_00::instance::InstanceVirtualPlatform;
 }
 
 pub mod internet_gateway {
@@ -620,7 +620,6 @@ pub mod sled {
     pub use crate::v2026_12_08_00::sled::SledExpungeCubby;
     pub use crate::v2026_12_08_00::sled::SledExpungeCubbySource;
     pub use crate::v2026_12_08_00::sled::SledExpungeLimitOverrides;
-    pub use crate::v2026_12_08_00::sled::SledExpungeParams;
     pub use crate::v2026_12_08_00::sled::SledExpungePowerOffOutcome;
     pub use crate::v2026_12_08_00::sled::SledExpungePowerOffProgress;
     pub use crate::v2026_12_08_00::sled::SledExpungeRequest;
@@ -628,6 +627,8 @@ pub mod sled {
     pub use crate::v2026_12_08_00::sled::SledExpungeRequestStateKind;
     pub use crate::v2026_12_08_00::sled::SledExpungeResponse;
     pub use crate::v2026_12_08_00::sled::SledExpungeResponseOutcome;
+
+    pub use crate::v2026_12_11_00::sled::SledExpunge;
 }
 
 pub mod ssh_key {

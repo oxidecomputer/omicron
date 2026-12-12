@@ -8,6 +8,7 @@
                     propolis address: 127.0.0.1:12400
                              sled ID: 00000000-0000-0000-0000-000000000000
                         CPU platform: AmdMilan
+                    virtual platform: generic_v1p0
 
 === reason without failure ===
                                   ID: 00000000-0000-0000-0000-000000000000
@@ -19,6 +20,7 @@
                     propolis address: 127.0.0.1:12400
                              sled ID: 00000000-0000-0000-0000-000000000000
                         CPU platform: AmdMilan
+                    virtual platform: generic_v1p0
 
 === deleted with instance and serial ===
                                   ID: 00000000-0000-0000-0000-000000000000
@@ -31,4 +33,5 @@
                              sled ID: 00000000-0000-0000-0000-000000000000
                          sled serial: BRM00000000
                         CPU platform: AmdMilan
+                    virtual platform: generic_v1p0
 

@@ -5820,7 +5820,7 @@ checksum = "a4b8219c9c8c2c844dfd5772ec0bda5cd2a81d78c4579aba97f699721d46ab24"
 [[package]]
 name = "illumos-sys-hdrs"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/opte?rev=b1fd305a4fdc6cb4a3131b162b2d2e1ed936bfe5#b1fd305a4fdc6cb4a3131b162b2d2e1ed936bfe5"
+source = "git+https://github.com/oxidecomputer/opte?rev=9af527f4c2a8911ebef419fbfa3dcbfe37906034#9af527f4c2a8911ebef419fbfa3dcbfe37906034"
 dependencies = [
  "bitflags 2.11.0",
 ]
@@ -6611,7 +6611,7 @@ dependencies = [
 [[package]]
 name = "kstat-macro"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/opte?rev=b1fd305a4fdc6cb4a3131b162b2d2e1ed936bfe5#b1fd305a4fdc6cb4a3131b162b2d2e1ed936bfe5"
+source = "git+https://github.com/oxidecomputer/opte?rev=9af527f4c2a8911ebef419fbfa3dcbfe37906034#9af527f4c2a8911ebef419fbfa3dcbfe37906034"
 dependencies = [
  "quote",
  "syn 3.0.10",
@@ -10862,7 +10862,7 @@ dependencies = [
 [[package]]
 name = "opte"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/opte?rev=b1fd305a4fdc6cb4a3131b162b2d2e1ed936bfe5#b1fd305a4fdc6cb4a3131b162b2d2e1ed936bfe5"
+source = "git+https://github.com/oxidecomputer/opte?rev=9af527f4c2a8911ebef419fbfa3dcbfe37906034#9af527f4c2a8911ebef419fbfa3dcbfe37906034"
 dependencies = [
  "bitflags 2.11.0",
  "dyn-clone",
@@ -10881,7 +10881,7 @@ dependencies = [
 [[package]]
 name = "opte-api"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/opte?rev=b1fd305a4fdc6cb4a3131b162b2d2e1ed936bfe5#b1fd305a4fdc6cb4a3131b162b2d2e1ed936bfe5"
+source = "git+https://github.com/oxidecomputer/opte?rev=9af527f4c2a8911ebef419fbfa3dcbfe37906034#9af527f4c2a8911ebef419fbfa3dcbfe37906034"
 dependencies = [
  "illumos-sys-hdrs",
  "ingot",
@@ -10894,7 +10894,7 @@ dependencies = [
 [[package]]
 name = "opte-ioctl"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/opte?rev=b1fd305a4fdc6cb4a3131b162b2d2e1ed936bfe5#b1fd305a4fdc6cb4a3131b162b2d2e1ed936bfe5"
+source = "git+https://github.com/oxidecomputer/opte?rev=9af527f4c2a8911ebef419fbfa3dcbfe37906034#9af527f4c2a8911ebef419fbfa3dcbfe37906034"
 dependencies = [
  "libc",
  "libnet",
@@ -11105,7 +11105,7 @@ dependencies = [
 [[package]]
 name = "oxide-vpc"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/opte?rev=b1fd305a4fdc6cb4a3131b162b2d2e1ed936bfe5#b1fd305a4fdc6cb4a3131b162b2d2e1ed936bfe5"
+source = "git+https://github.com/oxidecomputer/opte?rev=9af527f4c2a8911ebef419fbfa3dcbfe37906034#9af527f4c2a8911ebef419fbfa3dcbfe37906034"
 dependencies = [
  "c8str",
  "cfg-if",
