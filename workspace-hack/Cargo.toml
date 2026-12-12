@@ -440,7 +440,7 @@ zip-164d15cefe24d7eb = { package = "zip", version = "4.6.1", default-features = 
 zip-181b0d20215bb231 = { package = "zip", version = "8.6.0", default-features = false, features = ["bzip2", "deflate"] }
 
 [target.x86_64-unknown-linux-gnu.dependencies]
-cookie = { version = "0.18.1", default-features = false, features = ["percent-encode"] }
+cookie = { version = "0.18.3", default-features = false, features = ["percent-encode"] }
 dof-468e82937335b1c9 = { package = "dof", version = "0.3.0", default-features = false, features = ["des"] }
 dof-9fbad63c4bcf4a8f = { package = "dof", version = "0.4.0", default-features = false, features = ["des"] }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3.4", default-features = false, features = ["std"] }
@@ -457,7 +457,7 @@ rustix-dff4ba8e3ae991db = { package = "rustix", version = "1.1.4", default-featu
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws-lc-rs"] }
 
 [target.x86_64-unknown-linux-gnu.build-dependencies]
-cookie = { version = "0.18.1", default-features = false, features = ["percent-encode"] }
+cookie = { version = "0.18.3", default-features = false, features = ["percent-encode"] }
 dof-468e82937335b1c9 = { package = "dof", version = "0.3.0", default-features = false, features = ["des"] }
 dof-9fbad63c4bcf4a8f = { package = "dof", version = "0.4.0", default-features = false, features = ["des"] }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3.4", default-features = false, features = ["std"] }
@@ -474,7 +474,7 @@ rustix-dff4ba8e3ae991db = { package = "rustix", version = "1.1.4", default-featu
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws-lc-rs"] }
 
 [target.x86_64-apple-darwin.dependencies]
-cookie = { version = "0.18.1", default-features = false, features = ["percent-encode"] }
+cookie = { version = "0.18.3", default-features = false, features = ["percent-encode"] }
 errno = { version = "0.3.14" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3.4", default-features = false, features = ["std"] }
 hyper-rustls = { version = "0.27.7", features = ["http2"] }
@@ -488,7 +488,7 @@ rustix-dff4ba8e3ae991db = { package = "rustix", version = "1.1.4", default-featu
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws-lc-rs"] }
 
 [target.x86_64-apple-darwin.build-dependencies]
-cookie = { version = "0.18.1", default-features = false, features = ["percent-encode"] }
+cookie = { version = "0.18.3", default-features = false, features = ["percent-encode"] }
 errno = { version = "0.3.14" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3.4", default-features = false, features = ["std"] }
 hyper-rustls = { version = "0.27.7", features = ["http2"] }
@@ -502,7 +502,7 @@ rustix-dff4ba8e3ae991db = { package = "rustix", version = "1.1.4", default-featu
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws-lc-rs"] }
 
 [target.aarch64-apple-darwin.dependencies]
-cookie = { version = "0.18.1", default-features = false, features = ["percent-encode"] }
+cookie = { version = "0.18.3", default-features = false, features = ["percent-encode"] }
 errno = { version = "0.3.14" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3.4", default-features = false, features = ["std"] }
 hyper-rustls = { version = "0.27.7", features = ["http2"] }
@@ -516,7 +516,7 @@ rustix-dff4ba8e3ae991db = { package = "rustix", version = "1.1.4", default-featu
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws-lc-rs"] }
 
 [target.aarch64-apple-darwin.build-dependencies]
-cookie = { version = "0.18.1", default-features = false, features = ["percent-encode"] }
+cookie = { version = "0.18.3", default-features = false, features = ["percent-encode"] }
 errno = { version = "0.3.14" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3.4", default-features = false, features = ["std"] }
 hyper-rustls = { version = "0.27.7", features = ["http2"] }
@@ -530,7 +530,7 @@ rustix-dff4ba8e3ae991db = { package = "rustix", version = "1.1.4", default-featu
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws-lc-rs"] }
 
 [target.x86_64-unknown-illumos.dependencies]
-cookie = { version = "0.18.1", default-features = false, features = ["percent-encode"] }
+cookie = { version = "0.18.3", default-features = false, features = ["percent-encode"] }
 dof-468e82937335b1c9 = { package = "dof", version = "0.3.0", default-features = false, features = ["des"] }
 dof-9fbad63c4bcf4a8f = { package = "dof", version = "0.4.0", default-features = false, features = ["des"] }
 errno = { version = "0.3.14" }
@@ -548,7 +548,7 @@ toml_edit-cdcf2f9584511fe6 = { package = "toml_edit", version = "0.19.15", featu
 winnow = { version = "1.0.3" }
 
 [target.x86_64-unknown-illumos.build-dependencies]
-cookie = { version = "0.18.1", default-features = false, features = ["percent-encode"] }
+cookie = { version = "0.18.3", default-features = false, features = ["percent-encode"] }
 dof-468e82937335b1c9 = { package = "dof", version = "0.3.0", default-features = false, features = ["des"] }
 dof-9fbad63c4bcf4a8f = { package = "dof", version = "0.4.0", default-features = false, features = ["des"] }
 errno = { version = "0.3.14" }
