@@ -671,7 +671,7 @@ dependencies = [
 [[package]]
 name = "bhyve_api"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=8cb7a6613c3451b8a99fd97379f7da1dbd62531e#8cb7a6613c3451b8a99fd97379f7da1dbd62531e"
+source = "git+https://github.com/oxidecomputer/propolis?rev=25938b8fcdf18e1c6dffe579b4aecbef85a7a669#25938b8fcdf18e1c6dffe579b4aecbef85a7a669"
 dependencies = [
  "bhyve_api_sys",
  "libc",
@@ -681,7 +681,7 @@ dependencies = [
 [[package]]
 name = "bhyve_api_sys"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=8cb7a6613c3451b8a99fd97379f7da1dbd62531e#8cb7a6613c3451b8a99fd97379f7da1dbd62531e"
+source = "git+https://github.com/oxidecomputer/propolis?rev=25938b8fcdf18e1c6dffe579b4aecbef85a7a669#25938b8fcdf18e1c6dffe579b4aecbef85a7a669"
 dependencies = [
  "libc",
  "strum 0.26.3",

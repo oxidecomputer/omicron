@@ -805,7 +805,7 @@ progenitor-extras = "0.4.0"
 # NOTE: if you change the pinned revision of the `bhyve_api` and propolis
 # dependencies, you must also update the references in package-manifest.toml to
 # match the new revision.
-bhyve_api = { git = "https://github.com/oxidecomputer/propolis", rev = "8cb7a6613c3451b8a99fd97379f7da1dbd62531e" }
+bhyve_api = { git = "https://github.com/oxidecomputer/propolis", rev = "25938b8fcdf18e1c6dffe579b4aecbef85a7a669" }
 propolis-api-types-versions = { git = "https://github.com/oxidecomputer/propolis", rev = "8cb7a6613c3451b8a99fd97379f7da1dbd62531e" }
 propolis_api_types = { git = "https://github.com/oxidecomputer/propolis", rev = "8cb7a6613c3451b8a99fd97379f7da1dbd62531e" }
 propolis-client = { git = "https://github.com/oxidecomputer/propolis", rev = "8cb7a6613c3451b8a99fd97379f7da1dbd62531e" }
