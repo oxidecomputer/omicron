@@ -787,7 +787,7 @@ pub static DEMO_INSTANCE_CREATE: LazyLock<instance::InstanceCreate> =
     LazyLock::new(|| {
         InstanceCreateBuilder::new(DEMO_INSTANCE_NAME.as_str())
             .with_description("")
-            .with_ncpus(instance::InstanceCpuCount(1))
+            .with_ncpus(instance::InstanceCpuCount(2))
             .with_memory(ByteCount::from_gibibytes_u32(16))
             .with_hostname("demo-instance")
             .with_user_data(&[])
@@ -806,7 +806,7 @@ pub static DEMO_STOPPED_INSTANCE_CREATE: LazyLock<instance::InstanceCreate> =
     LazyLock::new(|| {
         InstanceCreateBuilder::new(DEMO_STOPPED_INSTANCE_NAME.as_str())
             .with_description("")
-            .with_ncpus(instance::InstanceCpuCount(1))
+            .with_ncpus(instance::InstanceCpuCount(2))
             .with_memory(ByteCount::from_gibibytes_u32(16))
             .with_hostname("demo-instance")
             .with_user_data(&[])
@@ -827,7 +827,7 @@ pub static DEMO_INSTANCE_UPDATE: LazyLock<instance::InstanceUpdate> =
         cpu_platform: Nullable(None),
         virtual_platform: instance::InstanceVirtualPlatform::GenericV1Latest,
         auto_restart_policy: Nullable(None),
-        ncpus: instance::InstanceCpuCount(1),
+        ncpus: instance::InstanceCpuCount(2),
         memory: ByteCount::from_gibibytes_u32(16),
         multicast_groups: None,
         enable_jumbo_frames: false,

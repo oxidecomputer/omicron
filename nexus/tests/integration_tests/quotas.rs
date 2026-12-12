@@ -274,7 +274,7 @@ async fn test_quotas(cptestctx: &ControlPlaneTestContext) {
 
     // Ensure trying to provision an instance with empty quotas fails
     let err = system
-        .provision_instance(client, "instance", 1, 1)
+        .provision_instance(client, "instance", 2, 1)
         .await
         .unwrap()
         .parsed_body::<HttpErrorResponseBody>()
@@ -306,7 +306,7 @@ async fn test_quotas(cptestctx: &ControlPlaneTestContext) {
 
     // Ensure memory quota is enforced
     let err = system
-        .provision_instance(client, "instance", 1, 16)
+        .provision_instance(client, "instance", 2, 16)
         .await
         .unwrap()
         .parsed_body::<HttpErrorResponseBody>()

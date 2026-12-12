@@ -775,7 +775,7 @@ mod tests {
                 disks: Vec::new(),
                 boot_disk: None,
                 cpu_platform: None,
-                virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
+                virtual_platform: InstanceVirtualPlatform::GenericV0Latest,
                 ssh_public_keys: None,
                 start: true,
                 auto_restart_policy: None,
