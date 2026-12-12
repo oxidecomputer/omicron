@@ -3238,7 +3238,7 @@ dependencies = [
  "dropshot",
  "git-stub-vcs",
  "hickory-client",
- "hickory-proto 0.25.2",
+ "hickory-proto 0.26.4",
  "hickory-resolver 0.25.2",
  "hickory-server",
  "internal-dns-types",
@@ -5140,6 +5140,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "hickory-proto"
+version = "0.26.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "927c672dc4fd1e4b7cfcb7b751fe1d5766638080b8d243b78165ef660c2061e7"
+dependencies = [
+ "data-encoding",
+ "idna",
+ "ipnet",
+ "jni",
+ "once_cell",
+ "rand 0.10.4",
+ "ring",
+ "thiserror 2.0.18",
+ "tinyvec",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "hickory-resolver"
 version = "0.24.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6183,7 +6202,7 @@ dependencies = [
  "dropshot",
  "expectorate",
  "futures",
- "hickory-proto 0.25.2",
+ "hickory-proto 0.26.4",
  "hickory-resolver 0.25.2",
  "internal-dns-types",
  "omicron-common",
@@ -10572,7 +10591,6 @@ dependencies = [
  "gateway-messages",
  "generic-array 0.14.7",
  "getrandom 0.2.17",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "group 0.13.0",
  "group 0.14.0",
@@ -16742,7 +16760,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.4",
  "windows-sys 0.61.2",
@@ -17656,7 +17674,7 @@ dependencies = [
  "dns-server",
  "dns-service-client",
  "dropshot",
- "hickory-proto 0.25.2",
+ "hickory-proto 0.26.4",
  "hickory-resolver 0.25.2",
  "internal-dns-types",
  "omicron-workspace-hack",
@@ -18014,7 +18032,7 @@ version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 dependencies = [
- "rand 0.9.2",
+ "rand 0.10.4",
 ]
 
 [[package]]
