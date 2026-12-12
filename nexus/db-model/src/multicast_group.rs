@@ -47,7 +47,7 @@
 //!
 //! System-generated admin-local IPv6 multicast groups for internal forwarding:
 //! - Use IPv6 admin-local multicast scope (ff04::/16) per [RFC 7346]
-//!   with addresses allocated within [`UNDERLAY_MULTICAST_SUBNET`] (ff04::/64)
+//!   with addresses allocated within `ff04::/64`
 //! - Paired 1:1 with external groups for NAT-based forwarding
 //! - Handle rack-internal multicast traffic between switches
 //! - Use individual field pattern for system resources
@@ -75,8 +75,6 @@
 //!
 //! The RPW ensures eventual consistency between database state and dataplane
 //! configuration (applied via DPD to switches).
-//!
-//! [`UNDERLAY_MULTICAST_SUBNET`]: omicron_common::address::UNDERLAY_MULTICAST_SUBNET
 
 use std::net::IpAddr;
 

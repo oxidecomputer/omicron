@@ -61,50 +61,13 @@ pub const IPV6_MULTICAST_RANGE: Ipv6Net = Ipv6Net::new_unchecked(
 /// [RFC 4291 §2.7]: https://www.rfc-editor.org/rfc/rfc4291#section-2.7
 pub const IPV6_MULTICAST_PREFIX: u16 = 0xff00;
 
-/// Admin-local IPv6 multicast prefix (ff04::/16) as u16 for address
-/// construction and normalization of underlay multicast addresses.
-///
-/// See [RFC 4291 §2.7] and [RFC 7346] for IPv6 multicast address format
-/// and scope definitions.
-///
-/// [RFC 4291 §2.7]: https://www.rfc-editor.org/rfc/rfc4291#section-2.7
-/// [RFC 7346]: https://www.rfc-editor.org/rfc/rfc7346
-pub const IPV6_ADMIN_SCOPED_MULTICAST_PREFIX: u16 = 0xff04;
-
-/// Fixed underlay admin-local IPv6 multicast subnet (ff04::/64) used for
-/// internal multicast group allocation and external→underlay mapping.
-///
-/// Admin-local scope (4) is defined in [RFC 7346] as "the smallest scope that
-/// must be administratively configured."
-///
-/// Static for consistency across racks. The XOR-fold algorithm maps external
-/// multicast IPs into this /64 with an 8-bit salt, guaranteeing 256 unique
-/// addresses per external IP for collision retries. IP pool validation rejects
-/// ranges overlapping this prefix.
-///
-/// External pools may use other admin-local prefixes (e.g., `ff04:0:0:1::/64`)
-/// outside this range or other administratively configured scopes
-/// (e.g., site-local `ff05::/16`).
-///
-/// [RFC 7346]: https://www.rfc-editor.org/rfc/rfc7346
-// TODO: Expose this subnet via rack API (e.g., in `Rack` view or a dedicated
-// networking info endpoint) so operators can see reserved address ranges.
-pub const UNDERLAY_MULTICAST_SUBNET: Ipv6Net = Ipv6Net::new_unchecked(
-    Ipv6Addr::new(IPV6_ADMIN_SCOPED_MULTICAST_PREFIX, 0, 0, 0, 0, 0, 0, 0),
-    64,
-);
-
-/// Last address in the underlay multicast subnet (ff04::ffff:ffff:ffff:ffff).
-pub const UNDERLAY_MULTICAST_SUBNET_LAST: Ipv6Addr = Ipv6Addr::new(
-    IPV6_ADMIN_SCOPED_MULTICAST_PREFIX,
-    0,
-    0,
-    0,
-    0xffff,
-    0xffff,
-    0xffff,
-    0xffff,
-);
+// TODO: Remove this when LLDP no longer pulls in Dendrite 0f581e3.
+// At that rev, `dpd-types-versions` imports this constant from
+// `omicron-common`. https://github.com/oxidecomputer/lldp/pull/64 moves
+// LLDP off this rev.
+#[doc(hidden)]
+pub const UNDERLAY_MULTICAST_SUBNET: Ipv6Net =
+    Ipv6Net::new_unchecked(Ipv6Addr::new(0xff04, 0, 0, 0, 0, 0, 0, 0), 64);
 
 /// maximum possible value for a tcp or udp port
 pub const MAX_PORT: u16 = u16::MAX;

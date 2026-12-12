@@ -15353,6 +15353,7 @@ dependencies = [
  "ddm-admin-client",
  "ddm-api-types",
  "dpd-client 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=ec3d83e5c6b59a8938efc0835be51e88fb6cc406)",
+ "dpd-types 0.1.0 (git+https://github.com/oxidecomputer/dendrite?rev=ec3d83e5c6b59a8938efc0835be51e88fb6cc406)",
  "dropshot",
  "either",
  "futures",

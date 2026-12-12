@@ -6,6 +6,7 @@ use super::*;
 use anyhow::Context;
 use gateway_messages::SpPort;
 use omicron_common::OMICRON_DPD_TAG;
+use omicron_common::api::external::Vni;
 use omicron_test_utils::dev;
 use proptest::prelude::any;
 use proptest::prelude::proptest as proptest_macro;
@@ -97,7 +98,7 @@ struct TestInput {
     #[strategy(proptest::collection::btree_set(
         any::<NatEntry>().prop_filter(
             "non-service VNI",
-            |entry| entry.vni != Vni::SERVICES_VNI
+            |entry| entry.vni.as_u32() != Vni::SERVICES_VNI.as_u32()
         ),
         0..32,
     ).prop_filter(
@@ -187,7 +188,10 @@ impl TestInput {
     ) -> impl Iterator<Item = NatEntry> + '_ {
         self.desired_service_nat_entries
             .iter()
-            .map(NatEntry::from)
+            .map(|entry| NatEntry {
+                vni: network::Vni::new(entry.vni.as_u32()).unwrap(),
+                ..NatEntry::from(entry)
+            })
             .chain(self.preexisting_non_service_entries.iter().copied())
     }
 
@@ -243,11 +247,7 @@ impl TestInput {
                 .await
                 .context("failed while streaming ipv4 NAT entries")?
             {
-                all_entries.insert(
-                    NatEntry::try_from(e.clone()).with_context(|| {
-                        format!("failed to convert {e:?} to NatEntry")
-                    })?,
-                );
+                all_entries.insert(NatEntry::from(e));
             }
         }
 
@@ -266,11 +266,7 @@ impl TestInput {
                 .await
                 .context("failed while streaming ipv6 NAT entries")?
             {
-                all_entries.insert(
-                    NatEntry::try_from(e.clone()).with_context(|| {
-                        format!("failed to convert {e:?} to NatEntry")
-                    })?,
-                );
+                all_entries.insert(NatEntry::from(e));
             }
         }
 

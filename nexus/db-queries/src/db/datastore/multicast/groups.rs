@@ -11,7 +11,7 @@
 //! - Underlay groups: system-generated admin-local IPv6 multicast groups within
 //!   [`UNDERLAY_MULTICAST_SUBNET`] (ff04::/64)
 //!
-//! [`UNDERLAY_MULTICAST_SUBNET`]: omicron_common::address::UNDERLAY_MULTICAST_SUBNET
+//! [`UNDERLAY_MULTICAST_SUBNET`]: dpd_types::mcast::UNDERLAY_MULTICAST_SUBNET
 
 use std::net::IpAddr;
 
