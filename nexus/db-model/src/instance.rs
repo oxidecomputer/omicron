@@ -934,7 +934,7 @@ mod tests {
             boot_disk: None,
             cpu_platform: None,
             virtual_platform:
-                instance_types::InstanceVirtualPlatform::InitialV1,
+                instance_types::InstanceVirtualPlatform::GenericV0Latest,
             ssh_public_keys: None,
             start: false,
             auto_restart_policy: Default::default(),

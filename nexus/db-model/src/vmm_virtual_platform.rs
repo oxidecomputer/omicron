@@ -28,7 +28,7 @@ impl_enum_type!(
     )]
     pub enum VmmVirtualPlatform;
 
-    InitialV1P0 => b"initial_v1p0"
+    GenericV0P0 => b"generic_v0p0"
     GenericV1P0 => b"generic_v1p0"
 );
 
@@ -38,7 +38,7 @@ impl_enum_type!(
 impl From<VmmVirtualPlatform> for DbInstanceVirtualPlatform {
     fn from(value: VmmVirtualPlatform) -> Self {
         match value {
-            VmmVirtualPlatform::InitialV1P0 => Self::InitialV1P0,
+            VmmVirtualPlatform::GenericV0P0 => Self::GenericV0P0,
             VmmVirtualPlatform::GenericV1P0 => Self::GenericV1P0,
         }
     }
@@ -47,7 +47,7 @@ impl From<VmmVirtualPlatform> for DbInstanceVirtualPlatform {
 impl VmmVirtualPlatform {
     pub fn name(&self) -> &'static str {
         match self {
-            VmmVirtualPlatform::InitialV1P0 => "initial_v1p0",
+            VmmVirtualPlatform::GenericV0P0 => "generic_v0p0",
             VmmVirtualPlatform::GenericV1P0 => "generic_v1p0",
         }
     }

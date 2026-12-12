@@ -7436,8 +7436,8 @@ async fn test_can_start_instance_with_virtual_platform(
     // The test instance configuration is expected to be suitable for all of
     // them.
     const TEST_PLATFORMS: &'static [InstanceVirtualPlatform] = &[
-        InstanceVirtualPlatform::InitialV1P0,
-        InstanceVirtualPlatform::InitialV1Latest,
+        InstanceVirtualPlatform::GenericV0P0,
+        InstanceVirtualPlatform::GenericV0Latest,
         InstanceVirtualPlatform::GenericV1P0,
         InstanceVirtualPlatform::GenericV1Latest,
     ];
