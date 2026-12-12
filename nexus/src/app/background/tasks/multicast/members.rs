@@ -337,9 +337,9 @@ impl MulticastGroupReconciler {
                 // instance handlers when adding legit probe reconciliation pass(es).
                 MemberParentRef::Instance(_) => members.push(member),
                 MemberParentRef::Probe(probe_id) => {
-                    // Nothing writes probe members at this point: a probe
-                    // row would be unexpected here and is worth a warning.
-                    // By ignoring the row, we leave the dataplane state as is.
+                    // Nothing writes probe members at this point, and a probe
+                    // member existing here would be unexpected and worth
+                    // a warning. Ignoring it leaves the dataplane state as is.
                     warn!(
                         opctx.log,
                         "ignoring multicast group member with a probe parent";

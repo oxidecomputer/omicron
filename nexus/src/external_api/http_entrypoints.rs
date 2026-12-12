@@ -5485,13 +5485,9 @@ impl NexusExternalApi for NexusExternalApiImpl {
                     &pag_params,
                 )
                 .await?;
-            let results = members
-                .into_iter()
-                .map(instance_multicast_member)
-                .collect::<Result<Vec<_>, _>>()?;
             Ok(HttpResponseOk(ScanById::results_page(
                 &query,
-                results,
+                members,
                 &|_, member: &multicast::InstanceMulticastMember| {
                     member.identity.id
                 },
@@ -5535,7 +5531,7 @@ impl NexusExternalApi for NexusExternalApiImpl {
                     body.ip_version,
                 )
                 .await?;
-            Ok(HttpResponseCreated(instance_multicast_member(result)?))
+            Ok(HttpResponseCreated(result))
         })
         .await
     }
@@ -5616,9 +5612,8 @@ impl NexusExternalApi for NexusExternalApiImpl {
                     None, // Old API version doesn't support ip_version
                 )
                 .await?;
-            let member = v2026_01_08_00::multicast::MulticastGroupMember::from(
-                instance_multicast_member(result)?,
-            );
+            let member =
+                v2026_01_08_00::multicast::MulticastGroupMember::from(result);
             Ok(HttpResponseCreated(member.into()))
         };
         apictx
@@ -9894,61 +9889,5 @@ impl NexusExternalApi for NexusExternalApiImpl {
             .external_latencies
             .instrument_dropshot_handler(&rqctx, handler)
             .await
-    }
-}
-
-fn instance_multicast_member(
-    member: db::model::MulticastGroupMember,
-) -> Result<multicast::InstanceMulticastMember, HttpError> {
-    let member = multicast::MulticastGroupMember::from(member);
-    // Callers pass in rows from an instance-only query or from the
-    // instance attach. Returning a probe row here equates to having
-    // a broken query filter or problematic data.
-    multicast::InstanceMulticastMember::try_from(member).map_err(|probe| {
-        HttpError::for_internal_error(format!(
-            "multicast group member {} of group {} has probe parent {}, \
-             expected an instance",
-            probe.identity.id, probe.multicast_group_id, probe.probe_id
-        ))
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use std::net::IpAddr;
-
-    use http::StatusCode;
-    use ipnetwork::IpNetwork;
-    use nexus_db_queries::db::model::{MemberParentRef, MulticastGroupMember};
-    use omicron_uuid_kinds::{GenericUuid, InstanceUuid, ProbeUuid};
-    use uuid::Uuid;
-
-    use super::instance_multicast_member;
-
-    fn member_row(parent: MemberParentRef) -> MulticastGroupMember {
-        MulticastGroupMember::new(
-            Uuid::new_v4(),
-            Uuid::new_v4(),
-            IpNetwork::from(IpAddr::from([224, 1, 1, 1])),
-            parent,
-            None,
-            Vec::new(),
-        )
-    }
-
-    #[test]
-    fn test_instance_multicast_member_rejects_probe_parent() {
-        let instance_id = InstanceUuid::new_v4();
-        let member = instance_multicast_member(member_row(
-            MemberParentRef::Instance(instance_id),
-        ))
-        .expect("instance parent should convert");
-        assert_eq!(member.instance_id, instance_id.into_untyped_uuid());
-
-        let err = instance_multicast_member(member_row(
-            MemberParentRef::Probe(ProbeUuid::new_v4()),
-        ))
-        .expect_err("probe parent should be rejected");
-        assert_eq!(err.status_code, StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

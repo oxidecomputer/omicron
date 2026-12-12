@@ -1538,7 +1538,7 @@ async fn test_multicast_group_member_list_mixed_parents(
     let instance_member: InstanceMulticastMember =
         put_upsert(client, &join_url, &join_params).await;
 
-    // The nil UUID sorts ahead of the instance member, so the probe row is
+    // The nil UUID sorts ahead of the instance member. The probe member is
     // the first item on a `limit=1` page in the current version.
     let probe_member_id = uuid::Uuid::nil();
     let probe_id = uuid::Uuid::new_v4();
