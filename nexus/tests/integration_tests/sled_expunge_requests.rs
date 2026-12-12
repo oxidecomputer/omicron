@@ -60,10 +60,10 @@ use nexus_test_utils::resource_helpers::object_get;
 use nexus_test_utils::trust_quorum::commission_fake_trust_quorum_member;
 use nexus_types::external_api::rack::RackMembershipVersion;
 use nexus_types::external_api::sled::DEFAULT_MAX_CRUCIBLE_RESOURCES;
+use nexus_types::external_api::sled::SledExpunge;
 use nexus_types::external_api::sled::SledExpungeCubby;
 use nexus_types::external_api::sled::SledExpungeCubbySource;
 use nexus_types::external_api::sled::SledExpungeLimitOverrides;
-use nexus_types::external_api::sled::SledExpungeParams;
 use nexus_types::external_api::sled::SledExpungePowerOffOutcome;
 use nexus_types::external_api::sled::SledExpungeRequest;
 use nexus_types::external_api::sled::SledExpungeRequestState;
@@ -145,7 +145,7 @@ async fn sled_expunge_with_overrides(
     override_limits: SledExpungeLimitOverrides,
 ) -> Result<SledExpungeResponse, (StatusCode, String)> {
     let url = format!("/v1/system/hardware/sleds/{sled_id}/expunge");
-    let body = serde_json::to_value(SledExpungeParams {
+    let body = serde_json::to_value(SledExpunge {
         serial: serial.to_string(),
         override_limits,
     })

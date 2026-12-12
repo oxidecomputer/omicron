@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "2026121100.0.0"
+    "version": "2026121200.0.0"
   },
   "paths": {
     "/device/auth": {
@@ -8680,7 +8680,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SledExpungeParams"
+                "$ref": "#/components/schemas/SledExpunge"
               }
             }
           },
@@ -30345,6 +30345,30 @@
           }
         }
       },
+      "SledExpunge": {
+        "description": "Parameters for expunging a sled",
+        "type": "object",
+        "properties": {
+          "override_limits": {
+            "description": "Optional overrides for limits on this operation\n\nOverriding limits is dangerous and should only be done at the direction of Oxide support.",
+            "default": {
+              "max_crucible_resources": 50
+            },
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SledExpungeLimitOverrides"
+              }
+            ]
+          },
+          "serial": {
+            "description": "Serial number of the sled to expunge\n\nThis must exactly match the serial number of the sled in the path. It confirms that the caller means to expunge that sled.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "serial"
+        ]
+      },
       "SledExpungeCubby": {
         "description": "Cubby where the sled being expunged was last known to be, and how the system learned that",
         "type": "object",
@@ -30407,30 +30431,6 @@
             "minimum": 0
           }
         }
-      },
-      "SledExpungeParams": {
-        "description": "Parameters for expunging a sled",
-        "type": "object",
-        "properties": {
-          "override_limits": {
-            "description": "Optional overrides for limits on this operation\n\nOverriding limits is dangerous and should only be done at the direction of Oxide support.",
-            "default": {
-              "max_crucible_resources": 50
-            },
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SledExpungeLimitOverrides"
-              }
-            ]
-          },
-          "serial": {
-            "description": "Serial number of the sled to expunge\n\nThis must exactly match the serial number of the sled in the path. It confirms that the caller means to expunge that sled.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "serial"
-        ]
       },
       "SledExpungePowerOffOutcome": {
         "description": "Result of powering off the sled of an expunge request\n\nThe system powers a sled off before it expunges the sled. It first looks in the cubby where the sled was last seen. If the sled isn't there, it checks every sled cubby in the rack that holds a powered-on sled. The system keeps retrying until it has powered the sled off, has found it already powered off, or has identified every powered-on sled in the rack as some other sled.\n\nEvery outcome except `not_found` names the cubby the sled was found in. `not_found` names the cubby the sled was last known to be in, if there is one.",
