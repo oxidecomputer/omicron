@@ -277,10 +277,10 @@ async fn test_multicast_external_ip_scenarios(
         .await;
 
         // Verify initial multicast state
-        let initial_members =
+        let init_members =
             list_multicast_group_members(client, group_name).await;
-        assert_eq!(initial_members.len(), 1);
-        assert_eq!(initial_members[0].state, "Joined");
+        assert_eq!(init_members.len(), 1);
+        assert_eq!(init_members[0].state, "Joined");
 
         // Test 2 external IP allocation/deallocation cycles
         for cycle in 1..=2 {

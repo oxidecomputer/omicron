@@ -259,7 +259,6 @@ pub mod multicast {
     pub use crate::v2026_01_08_00::multicast::InstanceMulticastGroupPath;
     pub use crate::v2026_01_08_00::multicast::MulticastGroupIdentifier;
     pub use crate::v2026_01_08_00::multicast::MulticastGroupJoinSpec;
-    pub use crate::v2026_01_08_00::multicast::MulticastGroupMember;
     pub use crate::v2026_01_08_00::multicast::MulticastGroupMemberAdd;
     pub use crate::v2026_01_08_00::multicast::MulticastGroupMemberPath;
     pub use crate::v2026_01_08_00::multicast::MulticastGroupPath;
@@ -268,6 +267,10 @@ pub mod multicast {
     pub use crate::v2026_03_14_00::multicast::MulticastGroup;
     pub use crate::v2026_03_14_00::multicast::MulticastGroupCreate;
     pub use crate::v2026_03_14_00::multicast::MulticastGroupUpdate;
+
+    pub use crate::v2026_12_12_00::multicast::InstanceMulticastMember;
+    pub use crate::v2026_12_12_00::multicast::MulticastGroupMember;
+    pub use crate::v2026_12_12_00::multicast::ProbeMulticastMember;
 
     pub use crate::impls::multicast::validate_multicast_ip;
     pub use crate::impls::multicast::validate_source_ip;

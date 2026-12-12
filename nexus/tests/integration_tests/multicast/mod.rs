@@ -39,8 +39,8 @@ use nexus_types::external_api::ip_pool::{
     IpVersion, Ipv4Range,
 };
 use nexus_types::external_api::multicast::{
-    InstanceMulticastGroupJoin, MulticastGroup, MulticastGroupIdentifier,
-    MulticastGroupJoinSpec, MulticastGroupMember,
+    InstanceMulticastGroupJoin, InstanceMulticastMember, MulticastGroup,
+    MulticastGroupIdentifier, MulticastGroupJoinSpec, MulticastGroupMember,
 };
 use nexus_types::identity::{Asset, Resource};
 use omicron_common::api::external::{
@@ -493,13 +493,27 @@ pub(crate) async fn list_multicast_groups(
 pub(crate) async fn list_multicast_group_members(
     client: &ClientTestContext,
     group_name: &str,
-) -> Vec<MulticastGroupMember> {
+) -> Vec<InstanceMulticastMember> {
     let url = mcast_group_members_url(group_name);
     nexus_test_utils::resource_helpers::objects_list_page_authz::<
         MulticastGroupMember,
     >(client, &url)
     .await
     .items
+    .into_iter()
+    .map(expect_instance_member)
+    .collect()
+}
+
+fn expect_instance_member(
+    member: MulticastGroupMember,
+) -> InstanceMulticastMember {
+    match member {
+        MulticastGroupMember::Instance(member) => member,
+        MulticastGroupMember::Probe(member) => {
+            panic!("expected an 'Instance' member, Received {member:?}")
+        }
+    }
 }
 
 /// Wait for a multicast group to transition to the specified state.
@@ -560,7 +574,7 @@ pub(crate) async fn wait_for_member_state(
     group_name: &str,
     instance_id: Uuid,
     expected_state: nexus_db_model::MulticastGroupMemberState,
-) -> MulticastGroupMember {
+) -> InstanceMulticastMember {
     let client = &cptestctx.external_client;
     let lockstep_client = &cptestctx.lockstep_client;
     let expected_state_as_str = expected_state.to_string();
@@ -1229,7 +1243,7 @@ pub(crate) async fn multicast_group_attach_with_sources(
         "/v1/instances/{instance_name}/multicast-groups/{group_name}?project={project_name}"
     );
     let body = InstanceMulticastGroupJoin { source_ips, ip_version: None };
-    put_upsert::<_, MulticastGroupMember>(client, &url, &body).await;
+    put_upsert::<_, InstanceMulticastMember>(client, &url, &body).await;
 }
 
 /// Wait for multiple groups to become "Active".
