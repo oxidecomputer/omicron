@@ -400,6 +400,10 @@ async fn launch_probes(
                         },
                         name: format!("probe{i}").parse().unwrap(),
                         sled,
+                        // TODO: Join the test's multicast groups here and check
+                        // delivery to each sled. Probe members receive
+                        // traffic when the sled agent programs them into OPTE.
+                        multicast_groups: Vec::new(),
                     })
                     .send()
                     .await?;

@@ -9,13 +9,13 @@ use nexus_types::external_api::probe as probe_types;
 use nexus_types::identity::Resource;
 use omicron_common::api::external;
 use omicron_common::api::external::IdentityMetadataCreateParams;
+use omicron_uuid_kinds::ProbeUuid;
 use omicron_uuid_kinds::ProjectKind;
 use omicron_uuid_kinds::ProjectUuid;
 use omicron_uuid_kinds::SledKind;
 use omicron_uuid_kinds::SledUuid;
 use serde::Deserialize;
 use serde::Serialize;
-use uuid::Uuid;
 
 #[derive(
     Queryable,
@@ -28,6 +28,7 @@ use uuid::Uuid;
     Deserialize,
 )]
 #[diesel(table_name = probe)]
+#[resource(uuid_kind = ProbeKind)]
 pub struct Probe {
     #[diesel(embed)]
     pub identity: ProbeIdentity,
@@ -43,7 +44,7 @@ impl Probe {
     ) -> Self {
         Self {
             identity: ProbeIdentity::new(
-                Uuid::new_v4(),
+                ProbeUuid::new_v4(),
                 IdentityMetadataCreateParams {
                     name: p.identity.name.clone(),
                     description: p.identity.description.clone(),

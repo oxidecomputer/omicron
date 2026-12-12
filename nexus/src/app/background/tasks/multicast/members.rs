@@ -45,8 +45,6 @@
 //! - **Sled migration**: Detecting moves and updating dataplane configuration
 //!   (no transition to "Left")
 //! - **Cleanup**: Removing orphaned switch state for deleted members
-//! - **Extensible processing**: Support for different member types (designed for
-//!   future extension)
 //!
 //! ## Separation of Concerns: RPW +/- Sagas
 //!
@@ -127,7 +125,7 @@ use crate::app::multicast::dataplane::MulticastDataplaneClient;
 
 /// Pre-fetched instance state data for batch processing.
 /// Maps instance_id -> (is_valid_for_multicast, current_sled_id).
-type InstanceStateMap = HashMap<Uuid, (bool, Option<SledUuid>)>;
+type InstanceStateMap = HashMap<InstanceUuid, (bool, Option<SledUuid>)>;
 
 /// Backplane port mapping from DPD-client.
 /// Maps switch port ID to backplane link configuration.
@@ -143,8 +141,7 @@ enum MemberPortUnion {
     /// Union is complete: all "Joined" members were successfully resolved.
     Complete(BTreeSet<dpd_client::types::PortId>),
     /// Union is partial: some "Joined" members failed to resolve.
-    /// The port set may be incomplete.
-    Partial(BTreeSet<dpd_client::types::PortId>),
+    Partial,
 }
 
 /// Check if a DPD member is a rear/underlay port (instance member).
@@ -153,114 +150,6 @@ fn is_rear_underlay_member(
 ) -> bool {
     matches!(member.port_id, dpd_client::types::PortId::Rear(_))
         && member.direction == dpd_client::types::Direction::Underlay
-}
-
-/// Represents a sled_id update for a multicast group member.
-#[derive(Debug, Clone, Copy)]
-struct SledIdUpdate {
-    old: Option<DbTypedUuid<SledKind>>,
-    new: Option<DbTypedUuid<SledKind>>,
-}
-
-/// Trait for processing different types of multicast group members.
-trait MemberStateProcessor {
-    /// Process a member in "Joining" state.
-    async fn process_joining(
-        &self,
-        reconciler: &MulticastGroupReconciler,
-        opctx: &OpContext,
-        group: &MulticastGroup,
-        member: &MulticastGroupMember,
-        instance_states: &InstanceStateMap,
-        dataplane_client: &MulticastDataplaneClient,
-    ) -> Result<StateTransition, anyhow::Error>;
-
-    /// Process a member in "Joined" state.
-    async fn process_joined(
-        &self,
-        reconciler: &MulticastGroupReconciler,
-        opctx: &OpContext,
-        group: &MulticastGroup,
-        member: &MulticastGroupMember,
-        instance_states: &InstanceStateMap,
-        dataplane_client: &MulticastDataplaneClient,
-    ) -> Result<StateTransition, anyhow::Error>;
-
-    /// Process a member in "Left" state.
-    async fn process_left(
-        &self,
-        reconciler: &MulticastGroupReconciler,
-        opctx: &OpContext,
-        group: &MulticastGroup,
-        member: &MulticastGroupMember,
-        instance_states: &InstanceStateMap,
-        dataplane_client: &MulticastDataplaneClient,
-    ) -> Result<StateTransition, anyhow::Error>;
-}
-
-/// Processor for instance-based multicast group members.
-struct InstanceMemberProcessor;
-
-impl MemberStateProcessor for InstanceMemberProcessor {
-    async fn process_joining(
-        &self,
-        reconciler: &MulticastGroupReconciler,
-        opctx: &OpContext,
-        group: &MulticastGroup,
-        member: &MulticastGroupMember,
-        instance_states: &InstanceStateMap,
-        dataplane_client: &MulticastDataplaneClient,
-    ) -> Result<StateTransition, anyhow::Error> {
-        reconciler
-            .handle_instance_joining(
-                opctx,
-                group,
-                member,
-                instance_states,
-                dataplane_client,
-            )
-            .await
-    }
-
-    async fn process_joined(
-        &self,
-        reconciler: &MulticastGroupReconciler,
-        opctx: &OpContext,
-        group: &MulticastGroup,
-        member: &MulticastGroupMember,
-        instance_states: &InstanceStateMap,
-        dataplane_client: &MulticastDataplaneClient,
-    ) -> Result<StateTransition, anyhow::Error> {
-        reconciler
-            .handle_instance_joined(
-                opctx,
-                group,
-                member,
-                instance_states,
-                dataplane_client,
-            )
-            .await
-    }
-
-    async fn process_left(
-        &self,
-        reconciler: &MulticastGroupReconciler,
-        opctx: &OpContext,
-        group: &MulticastGroup,
-        member: &MulticastGroupMember,
-        instance_states: &InstanceStateMap,
-        dataplane_client: &MulticastDataplaneClient,
-    ) -> Result<StateTransition, anyhow::Error> {
-        reconciler
-            .handle_instance_left(
-                opctx,
-                group,
-                member,
-                instance_states,
-                dataplane_client,
-            )
-            .await
-    }
 }
 
 impl MulticastGroupReconciler {
@@ -280,6 +169,30 @@ impl MulticastGroupReconciler {
         trace!(opctx.log, "reconciling member state changes");
 
         let mut processed = 0;
+
+        match self
+            .datastore
+            .multicast_group_members_retain_expunged_probe_sleds(opctx)
+            .await
+        {
+            Ok(count) => {
+                processed += count;
+                if count > 0 {
+                    info!(
+                        opctx.log,
+                        "moved probe members on expunged sleds to 'Left'";
+                        "members_processed" => count
+                    );
+                }
+            }
+            Err(e) => {
+                warn!(
+                    opctx.log,
+                    "failed to move probe members on expunged sleds to 'Left'";
+                    "error" => %e
+                );
+            }
+        }
 
         // Get all groups that need member state processing ("Creating" and "Active")
         let groups = self.get_reconcilable_groups(opctx).await?;
@@ -333,31 +246,22 @@ impl MulticastGroupReconciler {
         let mut members = Vec::new();
         for member in self.get_group_members(opctx, group.id()).await? {
             match member.parent_ref() {
-                // TODO: Pass the extracted `InstanceUuid` to the batch lookup and
-                // instance handlers when adding legit probe reconciliation pass(es).
-                MemberParentRef::Instance(_) => members.push(member),
-                MemberParentRef::Probe(probe_id) => {
-                    // Nothing writes probe members at this point, and a probe
-                    // member existing here would be unexpected and worth
-                    // a warning. Ignoring it leaves the dataplane state as is.
-                    warn!(
-                        opctx.log,
-                        "ignoring multicast group member with a probe parent";
-                        "member_id" => %member.id,
-                        "probe_id" => %probe_id,
-                        "group_id" => %group.id()
-                    );
+                MemberParentRef::Instance(instance_id) => {
+                    members.push((member, instance_id))
                 }
+                MemberParentRef::Probe(_) => {}
             }
         }
 
         // Batch-fetch instance states for all members to avoid N+1 queries
+        let instance_ids: Vec<InstanceUuid> =
+            members.iter().map(|(_, instance_id)| *instance_id).collect();
         let instance_states =
-            self.batch_fetch_instance_states(opctx, &members).await?;
+            self.batch_fetch_instance_states(opctx, &instance_ids).await?;
 
         // Process members concurrently with configurable parallelism
         let mut results = stream::iter(members)
-            .map(|member| {
+            .map(|(member, instance_id)| {
                 let instance_states = &instance_states;
                 async move {
                     let res = self
@@ -365,6 +269,7 @@ impl MulticastGroupReconciler {
                             opctx,
                             group,
                             &member,
+                            instance_id,
                             instance_states,
                             dataplane_client,
                         )
@@ -423,13 +328,12 @@ impl MulticastGroupReconciler {
     }
 
     /// Main dispatch function for processing member state changes.
-    ///
-    /// Routes to appropriate node based on member type.
     async fn process_member_state(
         &self,
         opctx: &OpContext,
         group: &MulticastGroup,
         member: &MulticastGroupMember,
+        instance_id: InstanceUuid,
         instance_states: &InstanceStateMap,
         dataplane_client: &MulticastDataplaneClient,
     ) -> Result<StateTransition, anyhow::Error> {
@@ -458,44 +362,39 @@ impl MulticastGroupReconciler {
                 .await;
         }
 
-        let processor = InstanceMemberProcessor;
-
         match member.state {
             MulticastGroupMemberState::Joining => {
-                processor
-                    .process_joining(
-                        self,
-                        opctx,
-                        group,
-                        member,
-                        instance_states,
-                        dataplane_client,
-                    )
-                    .await
+                self.handle_instance_joining(
+                    opctx,
+                    group,
+                    member,
+                    instance_id,
+                    instance_states,
+                    dataplane_client,
+                )
+                .await
             }
             MulticastGroupMemberState::Joined => {
-                processor
-                    .process_joined(
-                        self,
-                        opctx,
-                        group,
-                        member,
-                        instance_states,
-                        dataplane_client,
-                    )
-                    .await
+                self.handle_instance_joined(
+                    opctx,
+                    group,
+                    member,
+                    instance_id,
+                    instance_states,
+                    dataplane_client,
+                )
+                .await
             }
             MulticastGroupMemberState::Left => {
-                processor
-                    .process_left(
-                        self,
-                        opctx,
-                        group,
-                        member,
-                        instance_states,
-                        dataplane_client,
-                    )
-                    .await
+                self.handle_instance_left(
+                    opctx,
+                    group,
+                    member,
+                    instance_id,
+                    instance_states,
+                    dataplane_client,
+                )
+                .await
             }
         }
     }
@@ -532,7 +431,7 @@ impl MulticastGroupReconciler {
             opctx.log,
             "member deleted due to parent group deletion";
             "member_id" => %member.id,
-            "instance_id" => %member.parent_id,
+            "parent_id" => %member.parent_id,
             "group_id" => %group.id(),
             "group_state" => ?group.state,
             "group_time_deleted" => ?group.time_deleted()
@@ -550,31 +449,53 @@ impl MulticastGroupReconciler {
         opctx: &OpContext,
         group: &MulticastGroup,
         member: &MulticastGroupMember,
+        instance_id: InstanceUuid,
         instance_states: &InstanceStateMap,
         dataplane_client: &MulticastDataplaneClient,
     ) -> Result<StateTransition, anyhow::Error> {
         // Extract pre-fetched instance state
         let (instance_valid, current_sled_id) =
-            self.get_instance_state_from_cache(instance_states, member);
+            self.get_instance_state_from_cache(instance_states, instance_id);
 
         // Execute reconciliation CAS operation
         let reconcile_res = self
             .execute_joining_reconciliation(
                 opctx,
                 group,
-                member,
+                instance_id,
                 instance_valid,
                 current_sled_id,
             )
             .await?;
 
-        // Process reconciliation result
-        self.process_joining_reconcile_result(
+        match reconcile_res.action {
+            ReconcileAction::TransitionedToLeft => {
+                return self
+                    .handle_transitioned_to_left(opctx, group, member)
+                    .await;
+            }
+            ReconcileAction::NotFound => {
+                return Ok(StateTransition::EntityGone);
+            }
+            ReconcileAction::UpdatedSledId { old, new } => {
+                debug!(
+                    opctx.log,
+                    "updated member sled_id, checking if ready to join";
+                    "member_id" => %member.id,
+                    "old_sled_id" => ?old,
+                    "new_sled_id" => ?new,
+                    "group_state" => ?group.state,
+                    "instance_valid" => instance_valid
+                );
+            }
+            ReconcileAction::NoChange => {}
+        }
+        self.try_complete_join_if_ready(
             opctx,
             group,
             member,
+            instance_id,
             instance_valid,
-            reconcile_res,
             dataplane_client,
         )
         .await
@@ -584,9 +505,9 @@ impl MulticastGroupReconciler {
     fn get_instance_state_from_cache(
         &self,
         instance_states: &InstanceStateMap,
-        member: &MulticastGroupMember,
+        instance_id: InstanceUuid,
     ) -> (bool, Option<SledUuid>) {
-        instance_states.get(&member.parent_id).copied().unwrap_or((false, None))
+        instance_states.get(&instance_id).copied().unwrap_or((false, None))
     }
 
     /// Execute the reconciliation CAS operation for a member in "Joining" state.
@@ -594,7 +515,7 @@ impl MulticastGroupReconciler {
         &self,
         opctx: &OpContext,
         group: &MulticastGroup,
-        member: &MulticastGroupMember,
+        instance_id: InstanceUuid,
         instance_valid: bool,
         current_sled_id: Option<SledUuid>,
     ) -> Result<ReconcileJoiningResult, anyhow::Error> {
@@ -604,52 +525,12 @@ impl MulticastGroupReconciler {
             .multicast_group_member_reconcile_joining(
                 opctx,
                 MulticastGroupUuid::from_untyped_uuid(group.id()),
-                InstanceUuid::from_untyped_uuid(member.parent_id),
+                instance_id,
                 instance_valid,
                 current_sled_id_db,
             )
             .await
             .context("failed to reconcile member in 'Joining' state")
-    }
-
-    /// Process the result of a "Joining" state reconciliation operation.
-    async fn process_joining_reconcile_result(
-        &self,
-        opctx: &OpContext,
-        group: &MulticastGroup,
-        member: &MulticastGroupMember,
-        instance_valid: bool,
-        reconcile_result: ReconcileJoiningResult,
-        dataplane_client: &MulticastDataplaneClient,
-    ) -> Result<StateTransition, anyhow::Error> {
-        match reconcile_result.action {
-            ReconcileAction::TransitionedToLeft => {
-                self.handle_transitioned_to_left(opctx, group, member).await
-            }
-
-            ReconcileAction::UpdatedSledId { old, new } => {
-                self.handle_sled_id_updated(
-                    opctx,
-                    group,
-                    member,
-                    instance_valid,
-                    SledIdUpdate { old, new },
-                    dataplane_client,
-                )
-                .await
-            }
-
-            ReconcileAction::NotFound | ReconcileAction::NoChange => {
-                self.handle_no_change_or_not_found(
-                    opctx,
-                    group,
-                    member,
-                    instance_valid,
-                    dataplane_client,
-                )
-                .await
-            }
-        }
     }
 
     /// Handle the case where a member was transitioned to "Left" state.
@@ -663,75 +544,13 @@ impl MulticastGroupReconciler {
             opctx.log,
             "multicast member lifecycle transition: 'Joining' → 'Left'";
             "member_id" => %member.id,
-            "instance_id" => %member.parent_id,
+            "parent_id" => %member.parent_id,
             "group_id" => %group.id(),
             "group_name" => group.name().as_str(),
             "group_multicast_ip" => %group.multicast_ip,
             "reason" => "instance_not_valid_for_multicast_traffic"
         );
         Ok(StateTransition::StateChanged)
-    }
-
-    /// Handle the case where a member's sled_id was updated.
-    async fn handle_sled_id_updated(
-        &self,
-        opctx: &OpContext,
-        group: &MulticastGroup,
-        member: &MulticastGroupMember,
-        instance_valid: bool,
-        sled_id_update: SledIdUpdate,
-        dataplane_client: &MulticastDataplaneClient,
-    ) -> Result<StateTransition, anyhow::Error> {
-        debug!(
-            opctx.log,
-            "updated member sled_id, checking if ready to join";
-            "member_id" => %member.id,
-            "old_sled_id" => ?sled_id_update.old,
-            "new_sled_id" => ?sled_id_update.new,
-            "group_state" => ?group.state,
-            "instance_valid" => instance_valid
-        );
-
-        self.try_complete_join_if_ready(
-            opctx,
-            group,
-            member,
-            instance_valid,
-            dataplane_client,
-        )
-        .await
-    }
-
-    /// Handle the case where no changes were made or member was not found.
-    async fn handle_no_change_or_not_found(
-        &self,
-        opctx: &OpContext,
-        group: &MulticastGroup,
-        member: &MulticastGroupMember,
-        instance_valid: bool,
-        dataplane_client: &MulticastDataplaneClient,
-    ) -> Result<StateTransition, anyhow::Error> {
-        // Check if member is already in Joined state
-        if member.state == MulticastGroupMemberState::Joined {
-            debug!(
-                opctx.log,
-                "member already in 'Joined' state, no action needed";
-                "member_id" => %member.id,
-                "group_id" => %group.id(),
-                "group_name" => group.name().as_str()
-            );
-            return Ok(StateTransition::NoChange);
-        }
-
-        // Try to complete the join if conditions are met
-        self.try_complete_join_if_ready(
-            opctx,
-            group,
-            member,
-            instance_valid,
-            dataplane_client,
-        )
-        .await
     }
 
     fn is_ready_to_join(
@@ -747,6 +566,7 @@ impl MulticastGroupReconciler {
         opctx: &OpContext,
         group: &MulticastGroup,
         member: &MulticastGroupMember,
+        instance_id: InstanceUuid,
         instance_valid: bool,
         dataplane_client: &MulticastDataplaneClient,
     ) -> Result<StateTransition, anyhow::Error> {
@@ -755,6 +575,7 @@ impl MulticastGroupReconciler {
                 opctx,
                 group,
                 member,
+                instance_id,
                 dataplane_client,
             )
             .await?;
@@ -779,14 +600,13 @@ impl MulticastGroupReconciler {
         opctx: &OpContext,
         group: &MulticastGroup,
         member: &MulticastGroupMember,
+        instance_id: InstanceUuid,
         instance_states: &InstanceStateMap,
         dataplane_client: &MulticastDataplaneClient,
     ) -> Result<StateTransition, anyhow::Error> {
         // Get pre-fetched instance state and sled_id
-        let (instance_valid, current_sled_id) = instance_states
-            .get(&member.parent_id)
-            .copied()
-            .unwrap_or((false, None));
+        let (instance_valid, current_sled_id) =
+            instance_states.get(&instance_id).copied().unwrap_or((false, None));
 
         match (instance_valid, current_sled_id) {
             // Invalid instance -> remove from dataplane and transition to "Left"
@@ -795,6 +615,7 @@ impl MulticastGroupReconciler {
                     opctx,
                     group,
                     member,
+                    instance_id,
                     dataplane_client,
                 )
                 .await
@@ -806,6 +627,7 @@ impl MulticastGroupReconciler {
                     opctx,
                     group,
                     member,
+                    instance_id,
                     sled_id,
                     dataplane_client,
                 )
@@ -814,8 +636,14 @@ impl MulticastGroupReconciler {
 
             // Valid instance with sled, sled unchanged -> verify configuration
             (true, Some(_)) => {
-                self.verify_members(opctx, group, member, dataplane_client)
-                    .await?;
+                self.verify_members(
+                    opctx,
+                    group,
+                    member,
+                    instance_id,
+                    dataplane_client,
+                )
+                .await?;
                 trace!(
                     opctx.log,
                     "member configuration verified, no changes needed";
@@ -831,6 +659,7 @@ impl MulticastGroupReconciler {
                     opctx,
                     group,
                     member,
+                    instance_id,
                     dataplane_client,
                 )
                 .await
@@ -844,6 +673,7 @@ impl MulticastGroupReconciler {
         opctx: &OpContext,
         group: &MulticastGroup,
         member: &MulticastGroupMember,
+        instance_id: InstanceUuid,
         dataplane_client: &MulticastDataplaneClient,
     ) -> Result<StateTransition, anyhow::Error> {
         // Remove from dataplane first
@@ -866,7 +696,7 @@ impl MulticastGroupReconciler {
             .multicast_group_member_to_left_if_current(
                 opctx,
                 MulticastGroupUuid::from_untyped_uuid(group.id()),
-                InstanceUuid::from_untyped_uuid(member.parent_id),
+                instance_id,
                 MulticastGroupMemberState::Joined,
             )
             .await
@@ -879,7 +709,7 @@ impl MulticastGroupReconciler {
                 opctx.log,
                 "skipping 'Joined' → 'Left' transition due to concurrent update";
                 "member_id" => %member.id,
-                "instance_id" => %member.parent_id,
+                "instance_id" => %instance_id,
                 "group_id" => %group.id()
             );
             return Ok(StateTransition::NoChange);
@@ -889,7 +719,7 @@ impl MulticastGroupReconciler {
             opctx.log,
             "multicast member lifecycle transition: 'Joined' → 'Left' (instance invalid)";
             "member_id" => %member.id,
-            "instance_id" => %member.parent_id,
+            "instance_id" => %instance_id,
             "group_id" => %group.id(),
             "group_multicast_ip" => %group.multicast_ip,
             "dpd_operation" => "remove_member_from_underlay_group",
@@ -904,6 +734,7 @@ impl MulticastGroupReconciler {
         opctx: &OpContext,
         group: &MulticastGroup,
         member: &MulticastGroupMember,
+        instance_id: InstanceUuid,
         new_sled_id: SledUuid,
         dataplane_client: &MulticastDataplaneClient,
     ) -> Result<StateTransition, anyhow::Error> {
@@ -911,7 +742,7 @@ impl MulticastGroupReconciler {
             opctx.log,
             "detected sled migration for 'Joined' member: re-applying configuration";
             "member_id" => %member.id,
-            "instance_id" => %member.parent_id,
+            "instance_id" => %instance_id,
             "group_id" => %group.id(),
             "group_name" => group.name().as_str(),
             "group_multicast_ip" => %group.multicast_ip,
@@ -939,7 +770,7 @@ impl MulticastGroupReconciler {
             .datastore
             .multicast_group_member_update_sled_id_if_current(
                 opctx,
-                InstanceUuid::from_untyped_uuid(member.parent_id),
+                instance_id,
                 member.sled_id,
                 Some(new_sled_id.into()),
             )
@@ -967,6 +798,7 @@ impl MulticastGroupReconciler {
                 opctx,
                 group,
                 member,
+                instance_id,
                 dataplane_client,
             )
             .await
@@ -976,7 +808,7 @@ impl MulticastGroupReconciler {
                     opctx.log,
                     "member configuration re-applied after sled migration";
                     "member_id" => %member.id,
-                    "instance_id" => %member.parent_id,
+                    "instance_id" => %instance_id,
                     "group_id" => %group.id(),
                     "group_name" => group.name().as_str(),
                     "group_multicast_ip" => %group.multicast_ip,
@@ -1022,7 +854,7 @@ impl MulticastGroupReconciler {
                     .multicast_group_member_set_state_if_current(
                         opctx,
                         MulticastGroupUuid::from_untyped_uuid(group.id()),
-                        InstanceUuid::from_untyped_uuid(member.parent_id),
+                        instance_id,
                         MulticastGroupMemberState::Joined,
                         MulticastGroupMemberState::Joining,
                     )
@@ -1054,6 +886,7 @@ impl MulticastGroupReconciler {
         opctx: &OpContext,
         group: &MulticastGroup,
         member: &MulticastGroupMember,
+        instance_id: InstanceUuid,
         dataplane_client: &MulticastDataplaneClient,
     ) -> Result<StateTransition, anyhow::Error> {
         warn!(
@@ -1082,7 +915,7 @@ impl MulticastGroupReconciler {
             .multicast_group_member_set_state_if_current(
                 opctx,
                 MulticastGroupUuid::from_untyped_uuid(group.id()),
-                InstanceUuid::from_untyped_uuid(member.parent_id),
+                instance_id,
                 MulticastGroupMemberState::Joined,
                 MulticastGroupMemberState::Left,
             )
@@ -1106,7 +939,7 @@ impl MulticastGroupReconciler {
             opctx.log,
             "multicast member forced to 'Left' state due to missing sled_id";
             "member_id" => %member.id,
-            "instance_id" => %member.parent_id,
+            "instance_id" => %instance_id,
             "group_id" => %group.id(),
             "group_multicast_ip" => %group.multicast_ip,
             "dpd_operation" => "remove_member_from_underlay_group",
@@ -1121,14 +954,13 @@ impl MulticastGroupReconciler {
         opctx: &OpContext,
         group: &MulticastGroup,
         member: &MulticastGroupMember,
+        instance_id: InstanceUuid,
         instance_states: &InstanceStateMap,
         dataplane_client: &MulticastDataplaneClient,
     ) -> Result<StateTransition, anyhow::Error> {
         // Get pre-fetched instance state and sled_id
-        let (instance_valid, current_sled_id) = instance_states
-            .get(&member.parent_id)
-            .copied()
-            .unwrap_or((false, None));
+        let (instance_valid, current_sled_id) =
+            instance_states.get(&instance_id).copied().unwrap_or((false, None));
 
         // Handle permanent deletion first
         if member.time_deleted.is_some() {
@@ -1160,7 +992,13 @@ impl MulticastGroupReconciler {
         // Handle reactivation: instance valid and group active -> transition to "Joining"
         if instance_valid && group.state == MulticastGroupState::Active {
             return self
-                .reactivate_left_member(opctx, group, member, current_sled_id)
+                .reactivate_left_member(
+                    opctx,
+                    group,
+                    member,
+                    instance_id,
+                    current_sled_id,
+                )
                 .await;
         }
 
@@ -1175,6 +1013,7 @@ impl MulticastGroupReconciler {
         opctx: &OpContext,
         group: &MulticastGroup,
         member: &MulticastGroupMember,
+        instance_id: InstanceUuid,
         current_sled_id: Option<SledUuid>,
     ) -> Result<StateTransition, anyhow::Error> {
         debug!(
@@ -1191,7 +1030,7 @@ impl MulticastGroupReconciler {
                 .multicast_group_member_left_to_joining_if_current(
                     opctx,
                     MulticastGroupUuid::from_untyped_uuid(group.id()),
-                    InstanceUuid::from_untyped_uuid(member.parent_id),
+                    instance_id,
                     sled_id.into(),
                 )
                 .await
@@ -1203,7 +1042,7 @@ impl MulticastGroupReconciler {
                 .multicast_group_member_set_state_if_current(
                     opctx,
                     MulticastGroupUuid::from_untyped_uuid(group.id()),
-                    InstanceUuid::from_untyped_uuid(member.parent_id),
+                    instance_id,
                     MulticastGroupMemberState::Left,
                     MulticastGroupMemberState::Joining,
                 )
@@ -1242,31 +1081,25 @@ impl MulticastGroupReconciler {
     async fn batch_fetch_instance_states(
         &self,
         opctx: &OpContext,
-        members: &[MulticastGroupMember],
+        instance_ids: &[InstanceUuid],
     ) -> Result<InstanceStateMap, anyhow::Error> {
         let mut state_map = HashMap::new();
 
-        if members.is_empty() {
+        if instance_ids.is_empty() {
             return Ok(state_map);
         }
-
-        // Extract unique instance IDs
-        let instance_ids: Vec<InstanceUuid> = members
-            .iter()
-            .map(|m| InstanceUuid::from_untyped_uuid(m.parent_id))
-            .collect();
 
         // Use datastore method to batch-fetch instance and VMM data
         let instance_vmm_data = self
             .datastore
-            .instance_and_vmm_batch_fetch(opctx, &instance_ids)
+            .instance_and_vmm_batch_fetch(opctx, instance_ids)
             .await
             .context("failed to batch-fetch instance and VMM data")?;
 
         // Build the state map from the fetched data
-        state_map.extend(members.iter().map(|member| {
+        state_map.extend(instance_ids.iter().map(|&instance_id| {
             let (is_valid, sled_id) = if let Some((instance, vmm_opt)) =
-                instance_vmm_data.get(&member.parent_id)
+                instance_vmm_data.get(&instance_id.into_untyped_uuid())
             {
                 let is_valid = matches!(
                     instance.nexus_state.state(),
@@ -1288,13 +1121,13 @@ impl MulticastGroupReconciler {
                 (false, None)
             };
 
-            (member.parent_id, (is_valid, sled_id))
+            (instance_id, (is_valid, sled_id))
         }));
 
         debug!(
             opctx.log,
             "batch-fetched instance states for multicast reconciliation";
-            "member_count" => members.len(),
+            "member_count" => instance_ids.len(),
             "instances_found" => instance_vmm_data.len()
         );
 
@@ -1309,14 +1142,13 @@ impl MulticastGroupReconciler {
         &self,
         opctx: &OpContext,
         member: &MulticastGroupMember,
+        instance_id: InstanceUuid,
     ) -> Result<Option<DbTypedUuid<SledKind>>, anyhow::Error> {
         debug!(
             opctx.log,
             "member has no sled_id, attempting to look up instance sled";
             "member" => ?member
         );
-
-        let instance_id = InstanceUuid::from_untyped_uuid(member.parent_id);
 
         // Try to get instance state
         let instance_state = match self
@@ -1377,7 +1209,7 @@ impl MulticastGroupReconciler {
                 self.datastore
                     .multicast_group_member_update_sled_id(
                         opctx,
-                        InstanceUuid::from_untyped_uuid(member.parent_id),
+                        instance_id,
                         Some(sled_id.into()),
                     )
                     .await
@@ -1402,6 +1234,7 @@ impl MulticastGroupReconciler {
         opctx: &OpContext,
         group: &MulticastGroup,
         member: &MulticastGroupMember,
+        instance_id: InstanceUuid,
         dataplane_client: &MulticastDataplaneClient,
     ) -> Result<(), anyhow::Error> {
         debug!(
@@ -1416,7 +1249,11 @@ impl MulticastGroupReconciler {
             Some(id) => id,
             None => {
                 match self
-                    .lookup_and_update_member_sled_id(opctx, member)
+                    .lookup_and_update_member_sled_id(
+                        opctx,
+                        member,
+                        instance_id,
+                    )
                     .await?
                 {
                     Some(id) => id,
@@ -1440,7 +1277,7 @@ impl MulticastGroupReconciler {
             .multicast_group_member_set_state_if_current(
                 opctx,
                 MulticastGroupUuid::from_untyped_uuid(group.id()),
-                InstanceUuid::from_untyped_uuid(member.parent_id),
+                instance_id,
                 MulticastGroupMemberState::Joining,
                 MulticastGroupMemberState::Joined,
             )
@@ -1534,7 +1371,7 @@ impl MulticastGroupReconciler {
             opctx.log,
             "multicast member configuration applied to switch forwarding tables";
             "member_id" => %member.id,
-            "instance_id" => %member.parent_id,
+            "parent_id" => %member.parent_id,
             "sled_id" => %sled_id,
             "port_count" => port_configs.len(),
             "dpd_operation" => "add_member_to_underlay_multicast_group"
@@ -1578,7 +1415,7 @@ impl MulticastGroupReconciler {
             opctx.log,
             "multicast member configuration removed from switch forwarding tables";
             "member_id" => %member.id,
-            "instance_id" => %member.parent_id,
+            "parent_id" => %member.parent_id,
             "sled_id" => %sled_id,
             "port_count" => port_configs.len(),
             "dpd_operation" => "remove_member_from_underlay_multicast_group",
@@ -1684,101 +1521,41 @@ impl MulticastGroupReconciler {
         if failure_cnt == 0 {
             Ok(MemberPortUnion::Complete(active_member_ports))
         } else {
-            Ok(MemberPortUnion::Partial(active_member_ports))
+            Ok(MemberPortUnion::Partial)
         }
     }
 
-    /// Remove member by querying DPD directly when sled info is unavailable.
-    /// (Used when `sled_id` unavailable or resolution fails).
-    async fn remove_member_fallback(
+    /// Prune rear underlay ports outside the union of joined membership ports.
+    ///
+    /// We bypass the member identified by `exclude_member_id` (if its
+    /// supplied). Pruning requires resolving every remaining joined
+    /// member's set of ports.
+    pub(super) async fn prune_stale_member_ports(
         &self,
         opctx: &OpContext,
-        member: &MulticastGroupMember,
+        group_id: Uuid,
         underlay_group: &nexus_db_model::UnderlayMulticastGroup,
         dataplane_client: &MulticastDataplaneClient,
+        exclude_member_id: Option<Uuid>,
     ) -> Result<(), anyhow::Error> {
-        // Sled resolution failed or no sled_id available (e.g., removed
-        // from inventory, or member.sled_id=NULL).
-        //
-        // We only remove rear/underlay ports to avoid interfering with
-        // other member types (i.e., uplink/external members).
-        info!(
-            opctx.log,
-            "using fallback path: querying DPD directly for member removal";
-            "member_id" => %member.id,
-            "member_sled_id" => ?member.sled_id,
-            "reason" => "sled_id_unavailable_or_resolution_failed"
-        );
-
-        let current_members = dataplane_client
-            .fetch_underlay_members(underlay_group.multicast_ip.ip())
-            .await
-            .context("failed to fetch DPD state for member removal")?;
-
-        // Compute union of active member ports across all currently
-        // "Joined" members for this group. We will only remove ports that are
-        // not required by any active member.
-        //
-        // We exclude the current member from the union since we're removing it.
-        let active_member_ports = match self
+        let MemberPortUnion::Complete(ports) = self
             .compute_active_member_ports(
                 opctx,
-                member.external_group_id,
+                group_id,
                 dataplane_client,
-                Some(member.id.into_untyped_uuid()),
+                exclude_member_id,
             )
-            .await
-        {
-            Ok(MemberPortUnion::Complete(ports)) => ports,
-            Ok(MemberPortUnion::Partial(_ports)) => {
-                // Union is partial (some members failed resolution)
-                // Skip pruning to avoid removing ports that may still be needed
-                info!(
-                    opctx.log,
-                    "union incomplete: skipping stale port removal to avoid disrupting unresolved members";
-                    "member_id" => %member.id,
-                    "reason" => "some_joined_members_failed_port_resolution"
-                );
-                return Ok(());
-            }
-            Err(e) => {
-                // Failed to compute union (avoid removing anything)
-                info!(
-                    opctx.log,
-                    "failed to compute active member ports for fallback removal: skipping cleanup";
-                    "member_id" => %member.id,
-                    "error" => %e
-                );
-                return Ok(());
-            }
+            .await?
+        else {
+            anyhow::bail!("could not resolve all joined ports for {group_id}");
         };
-
-        if let Some(members) = current_members {
-            for current_member in &members {
-                // Only consider rear/underlay ports (instance members)
-                if !is_rear_underlay_member(current_member) {
-                    continue;
-                }
-
-                // Remove only if not in union of active member ports
-                if !active_member_ports.contains(&current_member.port_id) {
-                    dataplane_client
-                        .remove_member(underlay_group, current_member.clone())
-                        .await
-                        .context(
-                            "failed to remove member from DPD (fallback)",
-                        )?;
-
-                    info!(
-                        opctx.log,
-                        "removed stale rear/underlay member via fallback";
-                        "member_id" => %member.id,
-                        "port_id" => %current_member.port_id
-                    );
-                }
-            }
-        }
-        Ok(())
+        dataplane_client
+            .retain_underlay_members(underlay_group, |member| {
+                !is_rear_underlay_member(member)
+                    || ports.contains(&member.port_id)
+            })
+            .await
+            .context("failed to prune stale multicast ports")
     }
 
     /// Remove member dataplane configuration (via DPD-client).
@@ -1835,11 +1612,12 @@ impl MulticastGroupReconciler {
 
         // Fallback: query DPD directly when `sled_id` unavailable or
         // resolution fails
-        self.remove_member_fallback(
+        self.prune_stale_member_ports(
             opctx,
-            member,
+            member.external_group_id,
             &underlay_group,
             dataplane_client,
+            Some(member.id.into_untyped_uuid()),
         )
         .await?;
 
@@ -1884,12 +1662,6 @@ impl MulticastGroupReconciler {
 
     /// Verify that a "Joined" member is consistent with dataplane configuration.
     ///
-    /// This function ensures the member is on the correct switch ports by:
-    /// - Fetching current DPD state to see what ports the member is actually on
-    /// - Computing expected ports from a refreshed cache
-    /// - Removing the member from any unexpected/stale rear ports
-    /// - Adding the member to expected ports
-    ///
     /// This handles cases like `sp_slot` changes where the sled's physical
     /// location changed but the `sled_id` stayed the same.
     async fn verify_members(
@@ -1897,6 +1669,7 @@ impl MulticastGroupReconciler {
         opctx: &OpContext,
         group: &MulticastGroup,
         member: &MulticastGroupMember,
+        instance_id: InstanceUuid,
         dataplane_client: &MulticastDataplaneClient,
     ) -> Result<(), anyhow::Error> {
         debug!(
@@ -1965,7 +1738,7 @@ impl MulticastGroupReconciler {
                     .multicast_group_member_to_left_if_current(
                         opctx,
                         MulticastGroupUuid::from_untyped_uuid(group.id()),
-                        InstanceUuid::from_untyped_uuid(member.parent_id),
+                        instance_id,
                         MulticastGroupMemberState::Joined,
                     )
                     .await
@@ -1982,113 +1755,6 @@ impl MulticastGroupReconciler {
                 return Ok(());
             }
         };
-
-        // Fetch current DPD state to identify stale ports
-        // We fetch from one switch since all should be consistent
-        let current_dpd_members = dataplane_client
-            .fetch_underlay_members(underlay_group.multicast_ip.ip())
-            .await
-            .context(
-                "failed to fetch current underlay group members from DPD",
-            )?;
-
-        // Build union of active member ports across all currently
-        // joined members for this group. This avoids removing ports needed by
-        // other members while verifying a single member.
-        let active_member_ports = match self
-            .compute_active_member_ports(
-                opctx,
-                group.id(),
-                dataplane_client,
-                None, // Don't exclude any member
-            )
-            .await
-        {
-            Ok(MemberPortUnion::Complete(ports)) => Some(ports),
-            Ok(MemberPortUnion::Partial(_ports)) => {
-                // Union is partial (skip stale port removal)
-                info!(
-                    opctx.log,
-                    "union incomplete: skipping stale port removal to avoid disrupting unresolved members";
-                    "member_id" => %member.id,
-                    "group_id" => %group.id(),
-                    "reason" => "some_joined_members_failed_port_resolution"
-                );
-                None
-            }
-            Err(e) => {
-                // Failed to compute union (skip stale port removal)
-                info!(
-                    opctx.log,
-                    "failed to compute active member ports for verification: skipping stale port removal";
-                    "member_id" => %member.id,
-                    "group_id" => %group.id(),
-                    "error" => %e
-                );
-                None
-            }
-        };
-
-        // Only prune stale ports if we successfully resolved All "Joined" members.
-        // If we could not compute active member ports or if some members failed
-        // to resolve, avoid removing anything to prevent disrupting other members.
-        // We'll still proceed to ensure adding expected ports for this member.
-        let mut stale_ports = Vec::new();
-        if let Some(ref active_ports) = active_member_ports {
-            if let Some(current_members) = &current_dpd_members {
-                for current_member in current_members {
-                    // Only consider rear ports with underlay direction
-                    if !is_rear_underlay_member(current_member) {
-                        continue;
-                    }
-
-                    // If this port is not in our active member set, it's stale
-                    if !active_ports.contains(&current_member.port_id) {
-                        stale_ports.push(current_member.clone());
-                    }
-                }
-            }
-        }
-
-        // Remove stale ports first
-        if !stale_ports.is_empty() {
-            info!(
-                opctx.log,
-                "detected member on stale ports: removing before verifying expected ports";
-                "member_id" => %member.id,
-                "sled_id" => %sled_id,
-                "group_id" => %group.id(),
-                "stale_port_count" => stale_ports.len(),
-                "reason" => "sled_physical_location_changed_or_cache_refresh"
-            );
-
-            for stale_member in &stale_ports {
-                match dataplane_client
-                    .remove_member(&underlay_group, stale_member.clone())
-                    .await
-                {
-                    Ok(()) => {
-                        debug!(
-                            opctx.log,
-                            "removed member from stale port";
-                            "member_id" => %member.id,
-                            "old_port_id" => %stale_member.port_id,
-                            "sled_id" => %sled_id
-                        );
-                    }
-                    Err(e) => {
-                        // Continue as the port might have been removed already
-                        warn!(
-                            opctx.log,
-                            "failed to remove member from stale port (may already be gone)";
-                            "member_id" => %member.id,
-                            "port_id" => %stale_member.port_id,
-                            "error" => %e
-                        );
-                    }
-                }
-            }
-        }
 
         // Add member to all expected ports
         for port_config in &expected_port_configs {
@@ -2130,8 +1796,7 @@ impl MulticastGroupReconciler {
             "member verification completed";
             "member_id" => %member.id,
             "sled_id" => %sled_id,
-            "expected_port_count" => expected_port_configs.len(),
-            "stale_ports_removed" => stale_ports.len()
+            "expected_port_count" => expected_port_configs.len()
         );
 
         Ok(())

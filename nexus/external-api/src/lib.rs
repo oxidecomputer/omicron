@@ -109,6 +109,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_13_00, MULTICAST_PROBE_ENROLLMENT),
     (2026_12_12_00, MULTICAST_MEMBER_PARENT_KIND),
     (2026_12_11_00, RENAME_SLED_EXPUNGE_PARAMS),
     (2026_12_10_01, INSTANCE_CPU_TYPE_TURIN_V3),
@@ -10184,13 +10185,29 @@ pub trait NexusExternalApi {
         method = POST,
         path = "/experimental/v1/probes",
         tags = ["experimental"], // system/probes: only one tag is allowed
-        versions = VERSION_POOL_SELECTION_ENUMS..,
+        versions = VERSION_MULTICAST_PROBE_ENROLLMENT..,
     }]
     async fn probe_create(
         rqctx: RequestContext<Self::Context>,
         query_params: Query<latest::project::ProjectSelector>,
         new_probe: TypedBody<latest::probe::ProbeCreate>,
     ) -> Result<HttpResponseCreated<Probe>, HttpError>;
+
+    /// Create instrumentation probe
+    #[endpoint {
+        operation_id = "probe_create",
+        method = POST,
+        path = "/experimental/v1/probes",
+        tags = ["experimental"], // system/probes: only one tag is allowed
+        versions = VERSION_POOL_SELECTION_ENUMS..VERSION_MULTICAST_PROBE_ENROLLMENT,
+    }]
+    async fn probe_create_v2026_01_05_00(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<v2025_11_20_00::project::ProjectSelector>,
+        new_probe: TypedBody<v2026_01_05_00::probe::ProbeCreate>,
+    ) -> Result<HttpResponseCreated<Probe>, HttpError> {
+        Self::probe_create(rqctx, query_params, new_probe.map(Into::into)).await
+    }
 
     /// Create instrumentation probe
     #[endpoint {
@@ -10205,7 +10222,12 @@ pub trait NexusExternalApi {
         query_params: Query<v2025_11_20_00::project::ProjectSelector>,
         new_probe: TypedBody<v2025_11_20_00::probe::ProbeCreate>,
     ) -> Result<HttpResponseCreated<Probe>, HttpError> {
-        Self::probe_create(rqctx, query_params, new_probe.map(Into::into)).await
+        Self::probe_create_v2026_01_05_00(
+            rqctx,
+            query_params,
+            new_probe.map(Into::into),
+        )
+        .await
     }
 
     /// Delete instrumentation probe

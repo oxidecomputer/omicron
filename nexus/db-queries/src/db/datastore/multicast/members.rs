@@ -19,6 +19,7 @@ use slog::debug;
 use uuid::Uuid;
 
 use nexus_db_errors::{ErrorHandler, public_error_from_diesel};
+use nexus_types::external_api::sled::SledPolicy;
 use omicron_common::api::external::{
     self, CreateResult, DataPageParams, DeleteResult, ListResultVec,
     LookupType, ResourceType, UpdateResult,
@@ -27,12 +28,14 @@ use omicron_uuid_kinds::{
     GenericUuid, InstanceUuid, MulticastGroupUuid, SledKind,
 };
 
+use crate::authz;
 use crate::context::OpContext;
 use crate::db::datastore::DataStore;
 use crate::db::datastore::multicast::ops;
 use crate::db::model::{
-    DbTypedUuid, MulticastGroupMember, MulticastGroupMemberParentKind,
-    MulticastGroupMemberState,
+    DbTypedUuid, MemberParentRef, MulticastGroupMember,
+    MulticastGroupMemberParentKind, MulticastGroupMemberState,
+    to_db_sled_policy,
 };
 use crate::db::pagination::paginated;
 
@@ -122,7 +125,7 @@ impl DataStore {
         let attach_result =
             ops::member_attach::AttachMemberToGroupStatement::new(
                 group_id,
-                instance_id,
+                MemberParentRef::Instance(instance_id),
                 Uuid::new_v4(),
                 source_networks,
             )
@@ -334,6 +337,47 @@ impl DataStore {
         Ok(rows_updated > 0)
     }
 
+    /// Move probe members on expunged sleds to "Left" and clear their
+    /// `sled_id`.
+    pub async fn multicast_group_members_retain_expunged_probe_sleds(
+        &self,
+        opctx: &OpContext,
+    ) -> UpdateResult<usize> {
+        use nexus_db_schema::schema::multicast_group_member::dsl;
+        use nexus_db_schema::schema::sled::dsl as sled_dsl;
+
+        opctx.authorize(authz::Action::Modify, &authz::FLEET).await?;
+        let conn = self.pool_connection_authorized(opctx).await?;
+
+        let expunged_sleds: Vec<DbTypedUuid<SledKind>> = sled_dsl::sled
+            .filter(
+                sled_dsl::sled_policy
+                    .eq(to_db_sled_policy(SledPolicy::Expunged)),
+            )
+            .select(sled_dsl::id)
+            .load_async(&*conn)
+            .await
+            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
+
+        if expunged_sleds.is_empty() {
+            return Ok(0);
+        }
+
+        diesel::update(dsl::multicast_group_member)
+            .filter(dsl::parent_kind.eq(MulticastGroupMemberParentKind::Probe))
+            .filter(dsl::time_deleted.is_null())
+            .filter(dsl::state.ne(MulticastGroupMemberState::Left))
+            .filter(dsl::sled_id.eq_any(expunged_sleds))
+            .set((
+                dsl::state.eq(MulticastGroupMemberState::Left),
+                dsl::sled_id.eq(Option::<DbTypedUuid<SledKind>>::None),
+                dsl::time_modified.eq(Utc::now()),
+            ))
+            .execute_async(&*conn)
+            .await
+            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
+    }
+
     /// List multicast group memberships for a specific instance.
     ///
     /// Only returns active (non-deleted) memberships.
@@ -376,10 +420,8 @@ impl DataStore {
     /// When `has_any_source_member` is true, pass `None` to DPD for sources
     /// (disabling switch-level filtering). Otherwise, use `specific_sources`.
     ///
-    /// # Parent Kinds
-    ///
-    /// Collects source IPs from non-removed members of each parent kind, while
-    /// in any state. See [`MulticastGroupMemberParentKind`].
+    /// A probe can be the first member of an SSM group. DPD needs its
+    /// sources to create the group, even while the probe is in "Joining".
     pub async fn multicast_groups_source_filter_state(
         &self,
         opctx: &OpContext,
@@ -4105,11 +4147,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_multicast_shared_readers_include_probe_members() {
+    async fn test_multicast_shared_readers_with_probe_members() {
         use nexus_db_schema::schema::multicast_group_member::dsl;
 
         let logctx = dev::test_setup_log(
-            "test_multicast_shared_readers_include_probe_members",
+            "test_multicast_shared_readers_with_probe_members",
         );
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
@@ -4134,8 +4176,9 @@ mod tests {
         let probe_source: IpAddr = "10.0.0.1".parse().unwrap();
         let now = Utc::now();
         let conn = datastore.pool_connection_authorized(&opctx).await.unwrap();
-        diesel::insert_into(dsl::multicast_group_member)
-            .values(MulticastGroupMemberValues {
+        let probe_members = [vec![IpNetwork::from(probe_source)], vec![]]
+            .into_iter()
+            .map(|source_ips| MulticastGroupMemberValues {
                 id: Uuid::new_v4(),
                 time_created: now,
                 time_modified: now,
@@ -4143,22 +4186,32 @@ mod tests {
                 external_group_id: group.id(),
                 parent_id: Uuid::new_v4(),
                 sled_id: None,
-                state: MulticastGroupMemberState::Joined,
+                state: MulticastGroupMemberState::Joining,
                 multicast_ip: group.multicast_ip,
-                source_ips: vec![IpNetwork::from(probe_source)],
+                source_ips,
                 parent_kind: MulticastGroupMemberParentKind::Probe,
             })
+            .collect::<Vec<_>>();
+        diesel::insert_into(dsl::multicast_group_member)
+            .values(probe_members)
             .execute_async(&*conn)
             .await
             .unwrap();
+
+        let view = datastore
+            .multicast_group_fetch_with_sources(&opctx, group_id)
+            .await
+            .unwrap();
+        assert_eq!(view.source_ips, vec![probe_source]);
+        assert!(view.has_any_source_member);
 
         let source_state = datastore
             .multicast_groups_source_filter_state(&opctx, &[group_id])
             .await
             .unwrap();
         let state = source_state.get(&group.id()).unwrap();
-        assert!(state.specific_sources.contains(&probe_source));
-        assert!(!state.has_any_source_member);
+        assert_eq!(state.specific_sources, BTreeSet::from([probe_source]));
+        assert!(state.has_any_source_member);
 
         assert!(
             !datastore
@@ -4168,6 +4221,122 @@ mod tests {
                 .await
                 .unwrap(),
             "a probe-only group should not be marked for removal"
+        );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    #[tokio::test]
+    async fn test_multicast_probe_members_on_sled_expunge() {
+        use MulticastGroupMemberParentKind::{Instance, Probe};
+        use nexus_db_lookup::LookupPath;
+        use nexus_db_schema::schema::multicast_group_member::dsl;
+
+        let logctx =
+            dev::test_setup_log("test_multicast_probe_members_on_sled_expunge");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+
+        let expunged_sled = SledUuid::new_v4();
+        let live_sled = SledUuid::new_v4();
+        for sled_id in [expunged_sled, live_sled] {
+            sled_upsert_expect_written(
+                &datastore,
+                SledUpdateBuilder::new().sled_id(sled_id).build(),
+            )
+            .await;
+        }
+
+        let now = Utc::now();
+        let group_id = Uuid::new_v4();
+        let members = [
+            (1, Probe, expunged_sled, None),
+            (2, Probe, live_sled, None),
+            (3, Instance, expunged_sled, None),
+            (4, Probe, expunged_sled, Some(now)),
+        ]
+        .into_iter()
+        .map(|(id, parent_kind, sled_id, time_deleted)| {
+            MulticastGroupMemberValues {
+                id: Uuid::from_u128(id),
+                time_created: now,
+                time_modified: now,
+                time_deleted,
+                external_group_id: group_id,
+                parent_id: Uuid::new_v4(),
+                sled_id: Some(sled_id.into()),
+                state: match parent_kind {
+                    Instance => MulticastGroupMemberState::Joined,
+                    Probe => MulticastGroupMemberState::Joining,
+                },
+                multicast_ip: "224.2.0.1".parse().unwrap(),
+                source_ips: vec![],
+                parent_kind,
+            }
+        })
+        .collect::<Vec<_>>();
+        let conn = datastore.pool_connection_authorized(&opctx).await.unwrap();
+        diesel::insert_into(dsl::multicast_group_member)
+            .values(members)
+            .execute_async(&*conn)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            datastore
+                .multicast_group_members_retain_expunged_probe_sleds(&opctx)
+                .await
+                .unwrap(),
+            0,
+            "probe members should stay 'Joining' until their sled is expunged"
+        );
+
+        let (.., authz_sled) = LookupPath::new(&opctx, datastore)
+            .sled_id(expunged_sled)
+            .lookup_for(crate::authz::Action::Modify)
+            .await
+            .unwrap();
+        datastore
+            .sled_set_policy_to_expunged(&opctx, &authz_sled)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            datastore
+                .multicast_group_members_retain_expunged_probe_sleds(&opctx)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            datastore
+                .multicast_group_members_retain_expunged_probe_sleds(&opctx)
+                .await
+                .unwrap(),
+            0,
+            "the first pass should have moved every probe member on the expunged sled"
+        );
+
+        let rows: Vec<MulticastGroupMember> = dsl::multicast_group_member
+            .filter(dsl::external_group_id.eq(group_id))
+            .order(dsl::id.asc())
+            .select(MulticastGroupMember::as_select())
+            .load_async(&*conn)
+            .await
+            .unwrap();
+        let observed = rows
+            .iter()
+            .map(|m| (m.state, m.sled_id.map(SledUuid::from)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            observed,
+            [
+                (MulticastGroupMemberState::Left, None),
+                (MulticastGroupMemberState::Joining, Some(live_sled)),
+                (MulticastGroupMemberState::Joined, Some(expunged_sled)),
+                (MulticastGroupMemberState::Joining, Some(expunged_sled)),
+            ]
         );
 
         db.terminate().await;
