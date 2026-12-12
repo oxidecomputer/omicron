@@ -78,11 +78,15 @@ impl From<InstanceVirtualPlatform> for instance_api::InstanceVirtualPlatform {
 impl InstanceVirtualPlatform {
     pub fn select_vmm_platform(&self) -> VmmVirtualPlatform {
         match self {
-            InstanceVirtualPlatform::GenericV0P0 => VmmVirtualPlatform::GenericV0P0,
+            InstanceVirtualPlatform::GenericV0P0 => {
+                VmmVirtualPlatform::GenericV0P0
+            }
             InstanceVirtualPlatform::GenericV0Latest => {
                 VmmVirtualPlatform::GenericV0P0
             }
-            InstanceVirtualPlatform::GenericV1P0 => VmmVirtualPlatform::GenericV1P0,
+            InstanceVirtualPlatform::GenericV1P0 => {
+                VmmVirtualPlatform::GenericV1P0
+            }
             InstanceVirtualPlatform::GenericV1Latest => {
                 VmmVirtualPlatform::GenericV1P0
             }
