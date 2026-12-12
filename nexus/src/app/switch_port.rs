@@ -6,6 +6,7 @@ use db::datastore::SwitchPortSettingsCombinedResult;
 use dpd_client::types::LinkId;
 use dpd_client::types::PortId;
 use http::StatusCode;
+use macaddr::MacAddr6;
 use nexus_db_queries::authz;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db;
@@ -13,7 +14,10 @@ use nexus_db_queries::db::DataStore;
 use nexus_db_queries::db::datastore::UpdatePrecondition;
 use nexus_db_queries::db::model::{SwitchPort, SwitchPortSettings};
 use nexus_types::external_api::networking;
+use nexus_types::external_api::switch::LinkFec;
+use nexus_types::external_api::switch::LinkView;
 use nexus_types::external_api::switch::SwitchLinkState;
+use nexus_types::external_api::switch::XcvrMonitors;
 use omicron_common::api::external::http_pagination::PaginatedBy;
 use omicron_common::api::external::{
     CreateResult, DataPageParams, DeleteResult, Error, ListResultVec,
@@ -312,7 +316,7 @@ impl super::Nexus {
             &format!("no client for switch {switch:?}"),
         ))?;
 
-        let status = dpd
+        let link = dpd
             .link_get(&port_id, &link_id)
             .await
             .map_err(|e| {
@@ -324,31 +328,29 @@ impl super::Nexus {
 
         let monitors = match dpd.transceiver_monitors_get(&port_id).await {
             Ok(resp) => Some(resp.into_inner()),
+            Err(e) if Some(StatusCode::NOT_FOUND) == e.status() => None,
             Err(e) => {
-                if let Some(StatusCode::NOT_FOUND) = e.status() {
-                    None
-                } else {
-                    return Err(Error::internal_error(&format!(
-                        "failed to get txr monitors for {port} {e}"
-                    )));
-                }
+                return Err(Error::internal_error(&format!(
+                    "failed to get txr monitors for {port} {e}"
+                )));
             }
         };
 
-        let link_json = serde_json::to_value(status).map_err(|e| {
-            Error::internal_error(&format!(
-                "failed to marshal link info to json: {e}"
-            ))
-        })?;
-        let monitors_json = match monitors {
-            Some(x) => Some(serde_json::to_value(x).map_err(|e| {
-                Error::internal_error(&format!(
-                    "failed to marshal monitors to json: {e}"
-                ))
-            })?),
-            None => None,
-        };
-        Ok(SwitchLinkState::new(link_json, monitors_json))
+        Ok(SwitchLinkState {
+            link: LinkView {
+                mac: MacAddr6::from(link.address.a).into(),
+                link_state: link.link_state.into(),
+                enabled: link.enabled,
+                presence: link.presence,
+                kr: link.kr,
+                autoneg: link.autoneg,
+                fsm_state: link.fsm_state,
+                speed: link.speed.into(),
+                fec: link.fec.map(LinkFec::from),
+                media: link.media.into(),
+            },
+            monitors: monitors.map(XcvrMonitors::from),
+        })
     }
 }
 

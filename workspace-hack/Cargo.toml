@@ -112,7 +112,7 @@ itertools-594e8ee84c453af0 = { package = "itertools", version = "0.13.0" }
 jiff = { version = "0.2.34", features = ["serde"] }
 lalrpop-util = { version = "0.19.12" }
 lazy_static = { version = "1.5.0", default-features = false, features = ["spin_no_std"] }
-libc = { version = "0.2.185", features = ["extra_traits"] }
+libc = { version = "0.2.191", features = ["extra_traits"] }
 litemap = { version = "0.8.1", default-features = false, features = ["alloc"] }
 log = { version = "0.4.33", default-features = false, features = ["std"] }
 managed = { version = "0.8.0", default-features = false, features = ["alloc", "map"] }
@@ -322,7 +322,7 @@ itertools-594e8ee84c453af0 = { package = "itertools", version = "0.13.0" }
 jiff = { version = "0.2.34", features = ["serde"] }
 lalrpop-util = { version = "0.19.12" }
 lazy_static = { version = "1.5.0", default-features = false, features = ["spin_no_std"] }
-libc = { version = "0.2.185", features = ["extra_traits"] }
+libc = { version = "0.2.191", features = ["extra_traits"] }
 litemap = { version = "0.8.1", default-features = false, features = ["alloc"] }
 log = { version = "0.4.33", default-features = false, features = ["std"] }
 managed = { version = "0.8.0", default-features = false, features = ["alloc", "map"] }

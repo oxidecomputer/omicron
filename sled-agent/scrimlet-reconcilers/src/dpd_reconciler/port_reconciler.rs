@@ -10,13 +10,12 @@ use bootstrap_agent_lockstep_types::scrimlet_reconcilers::dpd::{
 };
 use daft::Diffable;
 use dpd_client::Client;
+use dpd_client::PortFec as DpdPortFec;
 use dpd_client::types::LinkCreate as DpdLinkCreate;
 use dpd_client::types::LinkId as DpdLinkId;
 use dpd_client::types::LinkSettings as DpdLinkSettings;
-use dpd_client::types::PortFec as DpdPortFec;
 use dpd_client::types::PortId as DpdPortId;
 use dpd_client::types::PortSettings as DpdPortSettings;
-use dpd_client::types::PortSpeed as DpdPortSpeed;
 use dpd_client::types::Qsfp as DpdQsfp;
 use dpd_client::types::TxEq as DpdTxEq;
 use iddqd::IdOrdItem;
@@ -439,6 +438,8 @@ impl TryFrom<(DpdQsfp, DpdPortSettings)> for DiffablePortSettings {
         // We just confirmed there's exactly one link; take ownership of it.
         let sole_link = links.into_values().next().unwrap();
 
+        let fec = sole_link.params.fec.map(LinkFec::from);
+        let speed = sole_link.params.speed.into();
         let tx_eq = sole_link.params.tx_eq.map(|t| TxEqConfig {
             main: t.main,
             post1: t.post1,
@@ -446,24 +447,6 @@ impl TryFrom<(DpdQsfp, DpdPortSettings)> for DiffablePortSettings {
             pre1: t.pre1,
             pre2: t.pre2,
         });
-
-        let fec = sole_link.params.fec.map(|f| match f {
-            DpdPortFec::Firecode => LinkFec::Firecode,
-            DpdPortFec::None => LinkFec::None,
-            DpdPortFec::Rs => LinkFec::Rs,
-        });
-
-        let speed = match sole_link.params.speed {
-            DpdPortSpeed::Speed0G => LinkSpeed::Speed0G,
-            DpdPortSpeed::Speed1G => LinkSpeed::Speed1G,
-            DpdPortSpeed::Speed10G => LinkSpeed::Speed10G,
-            DpdPortSpeed::Speed25G => LinkSpeed::Speed25G,
-            DpdPortSpeed::Speed40G => LinkSpeed::Speed40G,
-            DpdPortSpeed::Speed50G => LinkSpeed::Speed50G,
-            DpdPortSpeed::Speed100G => LinkSpeed::Speed100G,
-            DpdPortSpeed::Speed200G => LinkSpeed::Speed200G,
-            DpdPortSpeed::Speed400G => LinkSpeed::Speed400G,
-        };
 
         // dont consider link local addresses in change computation
         let addrs = sole_link
@@ -493,23 +476,8 @@ impl From<&'_ DiffablePortSettings> for DpdPortSettings {
         let addrs = port.addrs.iter().copied().collect();
         let kr = false; //NOTE: kr does not apply to user configurable links.
 
-        let fec = port.fec.map(|f| match f {
-            LinkFec::Firecode => DpdPortFec::Firecode,
-            LinkFec::None => DpdPortFec::None,
-            LinkFec::Rs => DpdPortFec::Rs,
-        });
-
-        let speed = match port.speed {
-            LinkSpeed::Speed0G => DpdPortSpeed::Speed0G,
-            LinkSpeed::Speed1G => DpdPortSpeed::Speed1G,
-            LinkSpeed::Speed10G => DpdPortSpeed::Speed10G,
-            LinkSpeed::Speed25G => DpdPortSpeed::Speed25G,
-            LinkSpeed::Speed40G => DpdPortSpeed::Speed40G,
-            LinkSpeed::Speed50G => DpdPortSpeed::Speed50G,
-            LinkSpeed::Speed100G => DpdPortSpeed::Speed100G,
-            LinkSpeed::Speed200G => DpdPortSpeed::Speed200G,
-            LinkSpeed::Speed400G => DpdPortSpeed::Speed400G,
-        };
+        let fec = port.fec.map(DpdPortFec::from);
+        let speed = port.speed.into();
 
         let tx_eq = port.tx_eq.map(|t| DpdTxEq {
             main: t.main,

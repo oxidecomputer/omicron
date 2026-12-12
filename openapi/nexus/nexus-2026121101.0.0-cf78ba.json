@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "2026121100.0.0"
+    "version": "2026121101.0.0"
   },
   "paths": {
     "/device/auth": {
@@ -25256,52 +25256,6 @@
           "stop_timeout_seconds"
         ]
       },
-      "InterfaceNum": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "unknown": {
-                "type": "integer",
-                "format": "uint32",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "unknown"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "if_index": {
-                "type": "integer",
-                "format": "uint32",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "if_index"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "port_number": {
-                "type": "integer",
-                "format": "uint32",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "port_number"
-            ],
-            "additionalProperties": false
-          }
-        ]
-      },
       "InternetGateway": {
         "description": "An internet gateway provides a path between VPC networks and external networks.",
         "type": "object",
@@ -26177,6 +26131,68 @@
           "speed"
         ]
       },
+      "LinkFault": {
+        "description": "Contextualizes a link's failure mode.",
+        "oneOf": [
+          {
+            "description": "The link is excessively toggling between \"Up\" and \"Down\" states. This may indicate marginal hardware or an unstable peer.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "flap"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "description": "The link's auto-negotiation / link training state machine is frequently restarting. Try inspecting the cable, transceiver, and peer configuration.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "autoneg"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "description": "The failure was artificially injected, likely for testing purposes.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "injected"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          }
+        ]
+      },
       "LinkFec": {
         "description": "The forward error correction mode of a link.",
         "oneOf": [
@@ -26267,6 +26283,237 @@
             "type": "string",
             "enum": [
               "speed400_g"
+            ]
+          }
+        ]
+      },
+      "LinkState": {
+        "description": "The state of a data link with a peer.",
+        "oneOf": [
+          {
+            "description": "An error was encountered while trying to configure the link in the switch hardware.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "config_error"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "description": "The link is up.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "up"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "description": "The link is down.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "down"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "description": "The link is offline due to a fault.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "faulted"
+                ]
+              },
+              "value": {
+                "$ref": "#/components/schemas/LinkFault"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "description": "The link's state is not known.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "unknown"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          }
+        ]
+      },
+      "LinkView": {
+        "description": "Summarizes properties of an ethernet-capable link within a switch port.",
+        "type": "object",
+        "properties": {
+          "autoneg": {
+            "description": "True if this link is configured to autonegotiate with its peer.",
+            "type": "boolean"
+          },
+          "enabled": {
+            "description": "True if this link is enabled.",
+            "type": "boolean"
+          },
+          "fec": {
+            "nullable": true,
+            "description": "The error-correction scheme for this link.\n\nAbsent if a default scheme was requested, but that default has not yet been determined for the link.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LinkFec"
+              }
+            ]
+          },
+          "fsm_state": {
+            "description": "Current state in the autonegotiation/link-training finite state machine.",
+            "type": "string"
+          },
+          "kr": {
+            "description": "True if this link is in KR mode, i.e., is on a cabled backplane.",
+            "type": "boolean"
+          },
+          "link_state": {
+            "description": "The link's current operational status.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LinkState"
+              }
+            ]
+          },
+          "mac": {
+            "description": "The link's MAC address.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MacAddr"
+              }
+            ]
+          },
+          "media": {
+            "description": "The physical media underlying this link.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PortMedia"
+              }
+            ]
+          },
+          "presence": {
+            "description": "True if the transceiver module has detected a media presence.",
+            "type": "boolean"
+          },
+          "speed": {
+            "description": "The speed of the link.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LinkSpeed"
+              }
+            ]
+          }
+        },
+        "required": [
+          "autoneg",
+          "enabled",
+          "fsm_state",
+          "kr",
+          "link_state",
+          "mac",
+          "media",
+          "presence",
+          "speed"
+        ]
+      },
+      "LldpInterfaceNum": {
+        "description": "The port or interface through which an LLDP neighbor's address may be reached.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "unknown"
+                ]
+              },
+              "value": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "if_index"
+                ]
+              },
+              "value": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "port_number"
+                ]
+              },
+              "value": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "type",
+              "value"
             ]
           }
         ]
@@ -26365,8 +26612,33 @@
           "enabled"
         ]
       },
+      "LldpManagementAddress": {
+        "description": "Identifies the address and port/interface by which an LLDP peer may be reached.",
+        "type": "object",
+        "properties": {
+          "addr": {
+            "$ref": "#/components/schemas/LldpNetworkAddress"
+          },
+          "interface_num": {
+            "$ref": "#/components/schemas/LldpInterfaceNum"
+          },
+          "oid": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0
+            }
+          }
+        },
+        "required": [
+          "addr",
+          "interface_num",
+          "oid"
+        ]
+      },
       "LldpNeighbor": {
-        "description": "Information about LLDP advertisements from other network entities directly connected to a switch port.  This structure contains both metadata about when and where the neighbor was seen, as well as the specific information the neighbor was advertising.",
+        "description": "Information about LLDP advertisements from other network entities directly connected to a switch port. This structure contains both metadata about when and where the neighbor was seen, as well as the specific information the neighbor was advertising.",
         "type": "object",
         "properties": {
           "chassis_id": {
@@ -26396,11 +26668,11 @@
             "description": "The port on which the neighbor was seen",
             "type": "string"
           },
-          "management_ip": {
-            "description": "The LLDP management IP(s) advertised by the neighbor",
+          "management_addrs": {
+            "description": "The LLDP management address(es) advertised by the neighbor",
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ManagementAddress"
+              "$ref": "#/components/schemas/LldpManagementAddress"
             }
           },
           "system_description": {
@@ -26420,7 +26692,7 @@
           "last_seen",
           "link_name",
           "local_port",
-          "management_ip"
+          "management_addrs"
         ]
       },
       "LldpNeighborResultsPage": {
@@ -26442,6 +26714,54 @@
         },
         "required": [
           "items"
+        ]
+      },
+      "LldpNetworkAddress": {
+        "description": "The address by which an LLDP neighbor may be reached.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ip_addr"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "format": "ip"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "description": "Includes all 802 media plus Ethernet \"canonical format\".",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ieee802"
+                ]
+              },
+              "value": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "minimum": 0
+                }
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          }
         ]
       },
       "LoopbackAddress": {
@@ -26567,30 +26887,6 @@
         "pattern": "^([0-9a-fA-F]{0,2}:){5}[0-9a-fA-F]{0,2}$",
         "minLength": 5,
         "maxLength": 17
-      },
-      "ManagementAddress": {
-        "type": "object",
-        "properties": {
-          "addr": {
-            "$ref": "#/components/schemas/NetworkAddress"
-          },
-          "interface_num": {
-            "$ref": "#/components/schemas/InterfaceNum"
-          },
-          "oid": {
-            "nullable": true,
-            "type": "array",
-            "items": {
-              "type": "integer",
-              "format": "uint8",
-              "minimum": 0
-            }
-          }
-        },
-        "required": [
-          "addr",
-          "interface_num"
-        ]
       },
       "MaxPathConfig": {
         "type": "integer",
@@ -26931,40 +27227,6 @@
                 "$ref": "#/components/schemas/Name"
               }
             ]
-          }
-        ]
-      },
-      "NetworkAddress": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "ip_addr": {
-                "type": "string",
-                "format": "ip"
-              }
-            },
-            "required": [
-              "ip_addr"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "i_e_e_e802": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "minimum": 0
-                }
-              }
-            },
-            "required": [
-              "i_e_e_e802"
-            ],
-            "additionalProperties": false
           }
         ]
       },
@@ -27517,6 +27779,17 @@
               "type"
             ]
           }
+        ]
+      },
+      "PortMedia": {
+        "description": "Physical medium for the link.",
+        "type": "string",
+        "enum": [
+          "copper",
+          "optical",
+          "cpu",
+          "none",
+          "unknown"
         ]
       },
       "PrivateIpConfig": {
@@ -28652,6 +28925,51 @@
         },
         "type": "string",
         "format": "uuid"
+      },
+      "ReceiverPower": {
+        "description": "A transceiver power measurement.",
+        "oneOf": [
+          {
+            "description": "Average optical power in milliwatts.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "average"
+                ]
+              },
+              "value": {
+                "type": "number",
+                "format": "float"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "description": "Peak to peak \"Optical Modulation Amplitude\" measurement in milliwatts.\n\nA value of zero may actually mean there is no measurement. The SFF-8636 spec uses the same flag for both cases:\n\n> \"If the bit is set, the average power is monitored. If not, received power measurement is not supported, or OMA is monitored.\"",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "peak_to_peak"
+                ]
+              },
+              "value": {
+                "type": "number",
+                "format": "float"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          }
+        ]
       },
       "RelatedProblem": {
         "description": "A problem that is a cause or consequence of another problem",
@@ -31803,7 +32121,32 @@
           }
         ]
       },
-      "SwitchLinkState": {},
+      "SwitchLinkState": {
+        "description": "Summarizes the current configuration and state of a switch data link.",
+        "type": "object",
+        "properties": {
+          "link": {
+            "description": "Link summary info.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LinkView"
+              }
+            ]
+          },
+          "monitors": {
+            "nullable": true,
+            "description": "Transceiver summary info.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/XcvrMonitors"
+              }
+            ]
+          }
+        },
+        "required": [
+          "link"
+        ]
+      },
       "SwitchPort": {
         "description": "A switch port represents a physical external port on a rack switch.",
         "type": "object",
@@ -35064,6 +35407,38 @@
           "description",
           "public_key"
         ]
+      },
+      "XcvrMonitors": {
+        "description": "Transceiver monitor information.\n\nA field may be omitted if the module doesn't implement it.",
+        "type": "object",
+        "properties": {
+          "receiver_power": {
+            "nullable": true,
+            "description": "The measured input optical power in milliwatts.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReceiverPower"
+            }
+          },
+          "transmitter_bias_current": {
+            "nullable": true,
+            "description": "The output laser bias current in milliamps.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            }
+          },
+          "transmitter_power": {
+            "nullable": true,
+            "description": "The measured output optical power in milliwatts.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            }
+          }
+        }
       },
       "NameOrIdSortMode": {
         "description": "Supported set of sort modes for scanning by name or id",
