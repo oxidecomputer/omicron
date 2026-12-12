@@ -563,9 +563,24 @@ impl<'parent> ProblemSetBuilder<'parent> {
     /// with the given ID. This is true if there is a new active problem request
     /// with that ID, *or* if the parent sitrep contains an active problem with
     /// that ID.
-    pub fn contains(&self, id: &ProblemUuid) -> bool {
+    pub fn contains_problem(&self, id: &ProblemUuid) -> bool {
         self.pending_revisions.contains_key(id)
             || self.parent_problems.as_ref().map_or(false, |p| p.contains(id))
+    }
+
+    /// Returns `true` if the problem set being constructed contains an
+    /// unresolved problem with the given ID.
+    ///
+    /// This is `false` if no problem with that ID exists, if the problem was
+    /// resolved in the parent sitrep, or if a pending revision resolves it in
+    /// this sitrep.
+    pub fn contains_active_problem(&self, id: &ProblemUuid) -> bool {
+        if let Some(pending) = self.pending_revisions.get(id) {
+            return !pending.is_resolved();
+        }
+        self.parent_problems
+            .and_then(|p| p.by_id().get(id))
+            .is_some_and(|p| !p.is_resolved())
     }
 
     /// Builds the set of problems for the new sitrep, along with a report for
@@ -1223,6 +1238,41 @@ mod tests {
         // A problem resolved in the parent sitrep cannot be revised, so it
         // has no activity and gets no report.
         assert!(next_reports.is_empty());
+        logctx.cleanup_successful();
+    }
+
+    /// `contains_active_problem` returns true as long as the problem with the
+    /// requested UUID is unresolved as of the sitrep being built, whether
+    /// it was carried forward from the parent or requested in this sitrep.
+    #[test]
+    fn contains_active_problem() {
+        let logctx = dev::test_setup_log("contains_active_problem");
+        let parent = parent_problem();
+        let parent_id = parent.id;
+        let parent_problems = AllProblems::try_from_iter([parent])
+            .expect("parent problem is valid");
+        let mut problems = builder(&logctx.log, Some(&parent_problems));
+        let new_id =
+            problems.request_active_problem(DE, request(), "new problem").id();
+        assert!(problems.contains_active_problem(&parent_id));
+        assert!(problems.contains_active_problem(&new_id));
+        assert!(!problems.contains_active_problem(&ProblemUuid::new_v4()));
+
+        problems
+            .revise(DE, &parent_id)
+            .expect("unresolved")
+            .resolve(Utc::now(), "it got better");
+        problems
+            .revise(DE, &new_id)
+            .expect("unresolved")
+            .resolve(Utc::now(), "it got better");
+        assert!(!problems.contains_active_problem(&parent_id));
+        assert!(!problems.contains_active_problem(&new_id));
+
+        let (built, _) = problems.build();
+        let next = builder(&logctx.log, Some(&built));
+        assert!(!next.contains_active_problem(&parent_id));
+        assert!(!next.contains_active_problem(&new_id));
         logctx.cleanup_successful();
     }
 }

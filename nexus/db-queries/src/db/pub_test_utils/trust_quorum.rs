@@ -8,6 +8,7 @@ use crate::db::DataStore;
 use crate::db::datastore::TqPrepareStatusOutcome;
 use nexus_types::trust_quorum::IsLrtqUpgrade;
 use nexus_types::trust_quorum::ProposedTrustQuorumConfig;
+use nexus_types::trust_quorum::TrustQuorumAbortKind;
 use nexus_types::trust_quorum::TrustQuorumConfig;
 use nexus_types::trust_quorum::TrustQuorumConfigState;
 use omicron_uuid_kinds::RackUuid;
@@ -159,6 +160,7 @@ impl TrustQuorumConfigDriver<'_> {
                 self.opctx,
                 self.authz_tq(),
                 Epoch(epoch),
+                TrustQuorumAbortKind::Operator,
                 TEST_TQ_ABORT_REASON.to_string(),
             )
             .await

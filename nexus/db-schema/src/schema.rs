@@ -596,6 +596,7 @@ table! {
         time_created -> Timestamptz,
         time_modified -> Timestamptz,
         device_token_max_ttl_seconds -> Nullable<Int8>,
+        agreement_text -> Nullable<Text>,
     }
 }
 
@@ -3787,6 +3788,7 @@ table! {
         time_committed -> Nullable<Timestamptz>,
         time_aborted -> Nullable<Timestamptz>,
         abort_reason -> Nullable<Text>,
+        abort_kind -> Nullable<crate::enums::TrustQuorumAbortKindEnum>,
     }
 }
 

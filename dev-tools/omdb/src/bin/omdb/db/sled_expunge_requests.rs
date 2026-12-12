@@ -424,7 +424,7 @@ mod tests {
                 SledExpungeRequestState::PoweringOff {
                     cubby: Some(SledExpungeRecordedCubby {
                         slot: 2,
-                        source: Source::AtCreation(Creation::LiveScan),
+                        source: Source::AtCreation(Creation::Inventory),
                     }),
                     last_error: Some(String::from(
                         "test last error: the sled's power state is unknown",

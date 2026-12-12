@@ -427,7 +427,7 @@ impl CaseBuilder {
             // Otherwise, if the link was added in this sitrep, the problem
             // should also exist in this sitrep! If it doesn't, remove it and
             // log a warning.
-            if !problems.contains(&link.problem_id) {
+            if !problems.contains_problem(&link.problem_id) {
                 report_log
                     .warning(
                         &self.log,

@@ -135,6 +135,7 @@ define_enums! {
     SwitchPortGeometryEnum => "switch_port_geometry",
     SwitchSlotEnum => "switch_slot",
     TargetReleaseSourceEnum => "target_release_source",
+    TrustQuorumAbortKindEnum => "trust_quorum_abort_kind",
     TrustQuorumConfigurationStateEnum => "trust_quorum_configuration_state",
     TrustQuorumMemberStateEnum => "trust_quorum_member_state",
     UpstairsRepairNotificationTypeEnum => "upstairs_repair_notification_type",

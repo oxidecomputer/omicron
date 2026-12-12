@@ -8683,6 +8683,8 @@ async fn cmd_db_trust_quorum_list_configs(
         #[tabled(display_with = "option_datetime_rfc3339_concise")]
         time_aborted: Option<DateTime<Utc>>,
         #[tabled(display_with = "display_option_blank")]
+        abort_kind: Option<String>,
+        #[tabled(display_with = "display_option_blank")]
         abort_reason: Option<String>,
     }
 
@@ -8710,6 +8712,7 @@ async fn cmd_db_trust_quorum_list_configs(
             time_committing: config.time_committing,
             time_committed: config.time_committed,
             time_aborted: config.time_aborted,
+            abort_kind: config.abort_kind.map(|kind| format!("{kind:?}")),
             abort_reason: config.abort_reason,
         })
         .collect();

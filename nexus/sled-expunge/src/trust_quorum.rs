@@ -5,6 +5,7 @@
 use chrono::TimeDelta;
 use nexus_types::trust_quorum::SledTqRemovalPreparing;
 use nexus_types::trust_quorum::SledTqRemovalStatus;
+use nexus_types::trust_quorum::TrustQuorumAbortKind;
 
 /// How long a removal may stay preparing before we indicate to the operator
 /// (via `last_error`) that it is stuck.
@@ -18,7 +19,23 @@ pub enum TqDecision {
     AdvanceToPoweringOff,
     Wait,
     Stuck(SledTqRemovalPreparing),
-    Abort { reason: String },
+    Abort {
+        reason: String,
+    },
+    /// The removal was aborted with the `Prehistoric` kind.
+    ///
+    /// This can only exist for rows added before sled expunge requests were
+    /// introduced, so the presence of these is an invariant violation.
+    AbortKindPrehistoric,
+    /// The removal was aborted because the sled coordinating
+    /// it was no longer in service. This cannot happen through supported
+    /// mechanisms, because:
+    ///
+    /// * The coordinator is chosen from in-service sleds.
+    /// * Trust Quorum has an expunge gate which bans expunging members of the
+    ///   latest configuration. (In other words, the sled must be removed from
+    ///   TQ before it is expunged.)
+    AbortKindCoordinatorNotInService,
 }
 
 impl TqDecision {
@@ -35,8 +52,18 @@ impl TqDecision {
                     TqDecision::Stuck(preparing)
                 }
             }
-            SledTqRemovalStatus::RemovalAborted { reason } => {
-                TqDecision::Abort { reason }
+            SledTqRemovalStatus::RemovalAborted { kind, reason } => {
+                match kind {
+                    TrustQuorumAbortKind::Operator => {
+                        TqDecision::Abort { reason }
+                    }
+                    TrustQuorumAbortKind::CoordinatorNotInService => {
+                        TqDecision::AbortKindCoordinatorNotInService
+                    }
+                    TrustQuorumAbortKind::Prehistoric => {
+                        TqDecision::AbortKindPrehistoric
+                    }
+                }
             }
         }
     }
@@ -87,25 +114,48 @@ mod tests {
                 expected: TqDecision::AdvanceToPoweringOff,
             },
             TqCase {
-                description: "an aborted removal aborts with its reason",
+                description: "a request aborts when the operator aborts \
+                              the TQ removal",
                 status: SledTqRemovalStatus::RemovalAborted {
-                    reason: "coordinator gave up".to_string(),
+                    kind: TrustQuorumAbortKind::Operator,
+                    reason: "operator gave up".to_string(),
                 },
                 age: TimeDelta::zero(),
                 expected: TqDecision::Abort {
-                    reason: "coordinator gave up".to_string(),
+                    reason: "operator gave up".to_string(),
                 },
             },
             TqCase {
                 description: "an aborted removal aborts even past the \
                               threshold",
                 status: SledTqRemovalStatus::RemovalAborted {
-                    reason: "coordinator gave up".to_string(),
+                    kind: TrustQuorumAbortKind::Operator,
+                    reason: "operator gave up".to_string(),
                 },
                 age: REMOVAL_PREPARING_ATTENTION_THRESHOLD,
                 expected: TqDecision::Abort {
+                    reason: "operator gave up".to_string(),
+                },
+            },
+            TqCase {
+                description: "a removal aborted because the coordinator was \
+                              not in service is an invariant violation",
+                status: SledTqRemovalStatus::RemovalAborted {
+                    kind: TrustQuorumAbortKind::CoordinatorNotInService,
                     reason: "coordinator gave up".to_string(),
                 },
+                age: TimeDelta::zero(),
+                expected: TqDecision::AbortKindCoordinatorNotInService,
+            },
+            TqCase {
+                description: "a removal aborted with the prehistoric kind \
+                              is an invariant violation",
+                status: SledTqRemovalStatus::RemovalAborted {
+                    kind: TrustQuorumAbortKind::Prehistoric,
+                    reason: "aborted long ago".to_string(),
+                },
+                age: TimeDelta::zero(),
+                expected: TqDecision::AbortKindPrehistoric,
             },
             TqCase {
                 description: "a preparing removal one second before the \

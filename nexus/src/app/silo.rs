@@ -7,9 +7,12 @@
 use crate::app::external_client::ExternalClientBuilder;
 use anyhow::Context;
 use chrono::TimeDelta;
+use chrono::Utc;
 use nexus_db_lookup::LookupPath;
 use nexus_db_lookup::lookup;
+use nexus_db_model::MAX_AGREEMENT_TEXT_CHARS;
 use nexus_db_model::SiloAuthSettings;
+use nexus_db_model::SiloAuthSettingsUpdate;
 use nexus_db_model::{DnsGroup, UserProvisionType};
 use nexus_db_queries::authz::ApiResource;
 use nexus_db_queries::context::OpContext;
@@ -46,6 +49,7 @@ use omicron_uuid_kinds::SiloUserUuid;
 use omicron_uuid_kinds::SiloUuid;
 use slog_error_chain::InlineErrorChain;
 use std::net::IpAddr;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 use uuid::Uuid;
 
@@ -268,11 +272,63 @@ impl super::Nexus {
         // separate permission
         let (.., authz_silo) =
             silo_lookup.lookup_for(authz::Action::Modify).await?;
-        self.db_datastore
+
+        if let Some(text) = &settings.agreement_text.0 {
+            let len = text.chars().count();
+            if len > MAX_AGREEMENT_TEXT_CHARS {
+                return Err(Error::invalid_value(
+                    "agreement_text",
+                    format!(
+                        "must be at most {MAX_AGREEMENT_TEXT_CHARS} characters \
+                         (got {len})"
+                    ),
+                ));
+            }
+
+            if text.trim().is_empty() {
+                return Err(Error::invalid_value(
+                    "agreement_text",
+                    "must not be empty (pass `null` to have no login \
+                        agreement)"
+                        .to_string(),
+                ));
+            }
+        }
+
+        let result = self
+            .db_datastore
             .silo_auth_settings_update(
                 opctx,
                 &authz_silo,
                 settings.clone().into(),
+            )
+            .await?;
+
+        self.background_tasks
+            .activate(&self.background_tasks.task_external_endpoints);
+        Ok(result)
+    }
+
+    pub(crate) async fn silo_update_device_token_max_ttl(
+        &self,
+        opctx: &OpContext,
+        silo_lookup: &lookup::Silo<'_>,
+        device_token_max_ttl_seconds: Option<NonZeroU32>,
+    ) -> UpdateResult<SiloAuthSettings> {
+        let (.., authz_silo) =
+            silo_lookup.lookup_for(authz::Action::Modify).await?;
+        self.db_datastore
+            .silo_auth_settings_update(
+                opctx,
+                &authz_silo,
+                SiloAuthSettingsUpdate {
+                    device_token_max_ttl_seconds: Some(
+                        device_token_max_ttl_seconds
+                            .map(|ttl| ttl.get().into()),
+                    ),
+                    agreement_text: None,
+                    time_modified: Utc::now(),
+                },
             )
             .await
     }

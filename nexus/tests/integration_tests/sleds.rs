@@ -35,6 +35,7 @@ use nexus_types::external_api::rack::RackMembershipStatus;
 use nexus_types::external_api::sled::Sled;
 use nexus_types::external_api::sled::SledInstance;
 use nexus_types::internal_api::background::TrustQuorumManagerStatus;
+use nexus_types::trust_quorum::TrustQuorumAbortKind;
 use nexus_types::trust_quorum::TrustQuorumConfig;
 use nexus_types::trust_quorum::TrustQuorumConfigState;
 use omicron_common::api::external::LookupType;
@@ -592,9 +593,10 @@ async fn test_trust_quorum_manager_aborts_config_with_coordinator_not_in_service
     }
     let config = tq.config(2).await;
     assert_eq!(
-        (config.state, config.abort_reason),
+        (config.state, config.abort_kind, config.abort_reason),
         (
             TrustQuorumConfigState::Aborted,
+            Some(TrustQuorumAbortKind::CoordinatorNotInService),
             Some(format!(
                 "Coordinator {} is no longer an in-service sled in rack {}; \
                  aborted by the trust quorum background task.",
@@ -648,6 +650,7 @@ fn assert_abort_returned(
     config: &TrustQuorumConfig,
 ) {
     assert_eq!(config.state, TrustQuorumConfigState::Aborted);
+    assert_eq!(config.abort_kind, Some(TrustQuorumAbortKind::Operator));
     let expected =
         serde_json::to_value(RackMembershipStatus::from(config.clone()))
             .expect("serialized rack membership status");

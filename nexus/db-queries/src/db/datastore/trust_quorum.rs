@@ -20,6 +20,7 @@ use nexus_db_errors::OptionalError;
 use nexus_db_errors::TransactionError;
 use nexus_db_errors::public_error_from_diesel;
 use nexus_db_lookup::DbConnection;
+use nexus_db_model::DbTrustQuorumAbortKind;
 use nexus_db_model::DbTrustQuorumConfigurationState;
 use nexus_db_model::DbTrustQuorumMemberState;
 use nexus_db_model::DbTypedUuid;
@@ -31,8 +32,8 @@ use nexus_types::sled_expunge::SledExpungeRequest;
 use nexus_types::trust_quorum::IsLrtqUpgrade;
 use nexus_types::trust_quorum::ProposedTrustQuorumConfig;
 use nexus_types::trust_quorum::{
-    TrustQuorumConfig, TrustQuorumConfigState, TrustQuorumMemberData,
-    TrustQuorumMemberState,
+    TrustQuorumAbortKind, TrustQuorumConfig, TrustQuorumConfigState,
+    TrustQuorumMemberData, TrustQuorumMemberState,
 };
 use omicron_common::api::external::DataPageParams;
 use omicron_common::api::external::Error;
@@ -661,6 +662,7 @@ impl DataStore {
             time_committed: config.time_committed,
             time_aborted: config.time_aborted,
             abort_reason: config.abort_reason,
+            abort_kind: config.abort_kind.map(TrustQuorumAbortKind::from),
         }))
     }
 
@@ -1419,6 +1421,7 @@ impl DataStore {
         opctx: &OpContext,
         authz_tq: authz::TrustQuorumConfig,
         epoch: Epoch,
+        abort_kind: TrustQuorumAbortKind,
         abort_reason: String,
     ) -> Result<TrustQuorumConfig, Error> {
         opctx.authorize(authz::Action::Modify, &authz_tq).await?;
@@ -1461,6 +1464,7 @@ impl DataStore {
                                 &c,
                                 rack_id.into(),
                                 db_epoch,
+                                abort_kind,
                                 abort_reason,
                             )
                             .await
@@ -1563,6 +1567,7 @@ impl DataStore {
                 time_committed: config.time_committed,
                 time_aborted: config.time_aborted,
                 abort_reason: config.abort_reason.clone(),
+                abort_kind: config.abort_kind.map(DbTrustQuorumAbortKind::from),
             })
             .execute_async(conn)
             .await?;
@@ -1842,6 +1847,7 @@ impl DataStore {
         conn: &async_bb8_diesel::Connection<DbConnection>,
         rack_id: DbTypedUuid<RackKind>,
         epoch: i64,
+        abort_kind: TrustQuorumAbortKind,
         abort_reason: String,
     ) -> Result<(), TransactionError<Error>> {
         use nexus_db_schema::schema::trust_quorum_configuration::dsl;
@@ -1857,6 +1863,8 @@ impl DataStore {
                 dsl::state.eq(DbTrustQuorumConfigurationState::Aborted),
                 dsl::time_aborted.eq(Some(now_db_precision())),
                 dsl::abort_reason.eq(Some(abort_reason)),
+                dsl::abort_kind
+                    .eq(Some(DbTrustQuorumAbortKind::from(abort_kind))),
             ))
             .execute_async(conn)
             .await?;
@@ -2398,6 +2406,7 @@ mod tests {
                 opctx,
                 make_authz_tq(rack_id),
                 Epoch(2),
+                TrustQuorumAbortKind::Operator,
                 "test".into(),
             )
             .await
@@ -3328,6 +3337,7 @@ mod tests {
                 opctx,
                 make_authz_tq(rack_id),
                 Epoch(epoch),
+                TrustQuorumAbortKind::Operator,
                 "test".into(),
             )
         };
@@ -3360,6 +3370,7 @@ mod tests {
         let aborted = abort(2).await.expect("aborted the latest configuration");
         assert_eq!(aborted.state, TrustQuorumConfigState::Aborted);
         assert_eq!(aborted.abort_reason.as_deref(), Some("test"));
+        assert_eq!(aborted.abort_kind, Some(TrustQuorumAbortKind::Operator));
 
         // Aborting is idempotent
         assert_eq!(
@@ -3891,6 +3902,7 @@ mod tests {
                 opctx,
                 make_authz_tq(rack_id),
                 Epoch(2),
+                TrustQuorumAbortKind::Operator,
                 "test".into(),
             )
             .await

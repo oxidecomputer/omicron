@@ -21,24 +21,70 @@ WITH
       FROM
         (
           SELECT
-            ip_pool_id,
-            id AS ip_pool_range_id,
-            first_address + generate_series(0, last_address - first_address) AS candidate_ip
+            r.ip_pool_id,
+            r.id AS ip_pool_range_id,
+            COALESCE(
+              CASE
+              WHEN NOT
+                EXISTS(
+                  SELECT
+                    1
+                  FROM
+                    multicast_group AS g
+                  WHERE
+                    g.ip_pool_id = $13
+                    AND g.ip_pool_range_id = r.id
+                    AND g.multicast_ip = r.first_address
+                    AND g.time_deleted IS NULL
+                )
+              THEN r.first_address
+              END,
+              (
+                SELECT
+                  g.multicast_ip + 1
+                FROM
+                  multicast_group AS g
+                WHERE
+                  g.ip_pool_id = $14
+                  AND g.ip_pool_range_id = r.id
+                  AND g.multicast_ip < r.last_address
+                  AND g.time_deleted IS NULL
+                  AND NOT
+                      EXISTS(
+                        SELECT
+                          1
+                        FROM
+                          multicast_group AS g2
+                        WHERE
+                          g2.ip_pool_id = $15
+                          AND g2.ip_pool_range_id = r.id
+                          AND g2.multicast_ip
+                            = CASE WHEN g.multicast_ip < r.last_address THEN g.multicast_ip + 1 END
+                          AND g2.time_deleted IS NULL
+                      )
+                ORDER BY
+                  g.multicast_ip
+                LIMIT
+                  1
+              )
+            )
+              AS candidate_ip
           FROM
-            ip_pool_range
+            ip_pool_range AS r
           WHERE
-            ip_pool_id = $13
-            AND time_deleted IS NULL
-            AND (first_address << '224.0.0.0/4'::INET OR first_address << 'ff00::/8'::INET)
+            r.ip_pool_id = $16
+            AND r.time_deleted IS NULL
+            AND (r.first_address << '224.0.0.0/4'::INET OR r.first_address << 'ff00::/8'::INET)
         )
-        LEFT JOIN multicast_group ON multicast_ip = candidate_ip AND time_deleted IS NULL
       WHERE
-        candidate_ip IS NOT NULL AND multicast_ip IS NULL
+        candidate_ip IS NOT NULL
+      ORDER BY
+        candidate_ip
       LIMIT
         1
     ),
   previously_allocated_group
-    AS (SELECT * FROM multicast_group WHERE id = $14 AND time_deleted IS NULL),
+    AS (SELECT * FROM multicast_group WHERE id = $17 AND time_deleted IS NULL),
   multicast_group
     AS (
       INSERT

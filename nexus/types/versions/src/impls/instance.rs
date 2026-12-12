@@ -209,6 +209,7 @@ impl InstanceCpuPlatform {
             InstanceCpuPlatform::AmdMilan => "amd_milan",
             InstanceCpuPlatform::AmdTurin => "amd_turin",
             InstanceCpuPlatform::AmdTurinV2 => "amd_turin_v2",
+            InstanceCpuPlatform::AmdTurinV3 => "amd_turin_v3",
         }
     }
 }

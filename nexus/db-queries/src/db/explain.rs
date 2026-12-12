@@ -29,6 +29,15 @@ pub trait ExplainableAsync<Q> {
         self,
         conn: &async_bb8_diesel::Connection<DbConnection>,
     ) -> Result<String, DieselError>;
+
+    /// Asynchronously issues an `EXPLAIN (OPT)` statement.
+    ///
+    /// Use this to check whether a scan inside a correlated subquery needs
+    /// an index join to fetch columns from the primary index.
+    async fn explain_opt_async(
+        self,
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+    ) -> Result<String, DieselError>;
 }
 
 #[async_trait]
@@ -45,10 +54,14 @@ where
         self,
         conn: &async_bb8_diesel::Connection<DbConnection>,
     ) -> Result<String, DieselError> {
-        Ok(ExplainStatement { query: self }
-            .get_results_async::<String>(conn)
-            .await?
-            .join("\n"))
+        ExplainStatement::<_, false> { query: self }.fetch(conn).await
+    }
+
+    async fn explain_opt_async(
+        self,
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+    ) -> Result<String, DieselError> {
+        ExplainStatement::<_, true> { query: self }.fetch(conn).await
     }
 }
 
@@ -60,30 +73,45 @@ where
 // all of the output or none of it.
 //
 // See the [`Explainable`] trait for why this exists.
-struct ExplainStatement<Q> {
+struct ExplainStatement<Q, const OPT: bool> {
     query: Q,
 }
 
-impl<Q> QueryId for ExplainStatement<Q>
+impl<Q, const OPT: bool> ExplainStatement<Q, OPT>
+where
+    Q: QueryFragment<Pg> + QueryId + Send + 'static,
+{
+    async fn fetch(
+        self,
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+    ) -> Result<String, DieselError> {
+        Ok(self.get_results_async::<String>(conn).await?.join("\n"))
+    }
+}
+
+impl<Q, const OPT: bool> QueryId for ExplainStatement<Q, OPT>
 where
     Q: QueryId + 'static,
 {
-    type QueryId = ExplainStatement<Q>;
+    type QueryId = ExplainStatement<Q, OPT>;
     const HAS_STATIC_QUERY_ID: bool = Q::HAS_STATIC_QUERY_ID;
 }
 
-impl<Q> Query for ExplainStatement<Q> {
+impl<Q, const OPT: bool> Query for ExplainStatement<Q, OPT> {
     type SqlType = diesel::sql_types::Text;
 }
 
-impl<Q> RunQueryDsl<DbConnection> for ExplainStatement<Q> {}
+impl<Q, const OPT: bool> RunQueryDsl<DbConnection>
+    for ExplainStatement<Q, OPT>
+{
+}
 
-impl<Q> QueryFragment<Pg> for ExplainStatement<Q>
+impl<Q, const OPT: bool> QueryFragment<Pg> for ExplainStatement<Q, OPT>
 where
     Q: QueryFragment<Pg>,
 {
     fn walk_ast<'b>(&'b self, mut out: AstPass<'_, 'b, Pg>) -> QueryResult<()> {
-        out.push_sql("EXPLAIN ");
+        out.push_sql(if OPT { "EXPLAIN (OPT) " } else { "EXPLAIN " });
         self.query.walk_ast(out.reborrow())?;
         Ok(())
     }

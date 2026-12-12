@@ -30,6 +30,7 @@ use nexus_types::external_api::{
     silo::{Silo, SiloAuthSettings, SiloAuthSettingsUpdate},
     user::CurrentUser,
 };
+use omicron_common::api::external::Nullable;
 use omicron_uuid_kinds::SiloUserUuid;
 
 use http::{StatusCode, header, method::Method};
@@ -318,6 +319,7 @@ async fn test_device_token_expiration(cptestctx: &ControlPlaneTestContext) {
         "/v1/auth-settings",
         &SiloAuthSettingsUpdate {
             device_token_max_ttl_seconds: NonZeroU32::new(3).into(),
+            agreement_text: Nullable(None),
         },
     )
     .await;
@@ -384,7 +386,10 @@ async fn test_device_token_expiration(cptestctx: &ControlPlaneTestContext) {
     let settings: SiloAuthSettings = object_put(
         testctx,
         "/v1/auth-settings",
-        &SiloAuthSettingsUpdate { device_token_max_ttl_seconds: None.into() },
+        &SiloAuthSettingsUpdate {
+            device_token_max_ttl_seconds: None.into(),
+            agreement_text: Nullable(None),
+        },
     )
     .await;
     assert_eq!(settings.device_token_max_ttl_seconds, None);
@@ -460,6 +465,7 @@ async fn test_device_token_request_ttl(cptestctx: &ControlPlaneTestContext) {
     // Set silo max TTL to 10 seconds
     let settings = SiloAuthSettingsUpdate {
         device_token_max_ttl_seconds: NonZeroU32::new(10).into(),
+        agreement_text: Nullable(None),
     };
     let _: SiloAuthSettings =
         object_put(testctx, "/v1/auth-settings", &settings).await;
@@ -586,6 +592,7 @@ async fn test_device_token_clamps_to_auth_token_when_no_ttl_specified(
         "/v1/auth-settings",
         &SiloAuthSettingsUpdate {
             device_token_max_ttl_seconds: NonZeroU32::new(15).into(),
+            agreement_text: Nullable(None),
         },
     )
     .await;
@@ -651,6 +658,7 @@ async fn test_device_token_cannot_exceed_auth_token_expiration(
         "/v1/auth-settings",
         &SiloAuthSettingsUpdate {
             device_token_max_ttl_seconds: NonZeroU32::new(15).into(),
+            agreement_text: Nullable(None),
         },
     )
     .await;
@@ -725,6 +733,7 @@ async fn test_session_auth_does_not_clamp_device_token_ttl(
         "/v1/auth-settings",
         &SiloAuthSettingsUpdate {
             device_token_max_ttl_seconds: NonZeroU32::new(15).into(),
+            agreement_text: Nullable(None),
         },
     )
     .await;

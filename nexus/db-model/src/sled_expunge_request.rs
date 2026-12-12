@@ -147,7 +147,6 @@ impl_enum_type!(
     pub enum DbSledExpungeSpSlotSource;
 
     Inventory => b"inventory"
-    LiveScan => b"live_scan"
     FoundAfterAbsent => b"found_after_absent"
     Relocated => b"relocated"
 );
@@ -158,9 +157,6 @@ impl From<SledExpungeSpSlotSource> for DbSledExpungeSpSlotSource {
             SledExpungeSpSlotSource::AtCreation(
                 SledExpungeCreationSpSlotSource::Inventory,
             ) => Self::Inventory,
-            SledExpungeSpSlotSource::AtCreation(
-                SledExpungeCreationSpSlotSource::LiveScan,
-            ) => Self::LiveScan,
             SledExpungeSpSlotSource::FoundAfterAbsent => Self::FoundAfterAbsent,
             SledExpungeSpSlotSource::Relocated => Self::Relocated,
         }
@@ -172,9 +168,6 @@ impl From<DbSledExpungeSpSlotSource> for SledExpungeSpSlotSource {
         match source {
             DbSledExpungeSpSlotSource::Inventory => {
                 Self::AtCreation(SledExpungeCreationSpSlotSource::Inventory)
-            }
-            DbSledExpungeSpSlotSource::LiveScan => {
-                Self::AtCreation(SledExpungeCreationSpSlotSource::LiveScan)
             }
             DbSledExpungeSpSlotSource::FoundAfterAbsent => {
                 Self::FoundAfterAbsent
@@ -259,19 +252,22 @@ impl SledExpungeRequestChanges {
         now: DateTime<Utc>,
     ) -> Self {
         let state = DbSledExpungeRequestState::from(transition.target_kind());
-        let (power_off_outcome, stop_reason) = match transition {
-            SledExpungeRequestTransition::ToPoweringOff => (None, None),
+        let mut power_off_outcome = None;
+        let mut stop_reason = None;
+        match transition {
+            SledExpungeRequestTransition::ToPoweringOff => {}
             SledExpungeRequestTransition::ToExpunging { outcome } => {
-                (Some(DbSledExpungePowerOffOutcome::from(outcome)), None)
+                power_off_outcome =
+                    Some(DbSledExpungePowerOffOutcome::from(outcome));
             }
-            SledExpungeRequestTransition::Done => (None, None),
+            SledExpungeRequestTransition::Done => {}
             SledExpungeRequestTransition::Abort { reason } => {
-                (None, Some(reason))
+                stop_reason = Some(reason);
             }
             SledExpungeRequestTransition::InvariantViolation { reason } => {
-                (None, Some(reason))
+                stop_reason = Some(reason);
             }
-        };
+        }
         Self {
             state: Some(state),
             power_off_outcome,
