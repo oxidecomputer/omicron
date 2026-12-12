@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "68.0.0"
+    "version": "69.0.0"
   },
   "paths": {
     "/artifacts": {
@@ -3593,6 +3593,18 @@
           "port"
         ]
       },
+      "BhyveFeatureFlag": {
+        "description": "Flags that enable optional bhyve enlightenments.",
+        "oneOf": [
+          {
+            "description": "Advertise support for 15-bit Extended Destination IDs in MSIs and I/O APIC Redirection Table Entries, allowing guests to address more than 255 vCPUs without interrupt remapping.",
+            "type": "string",
+            "enum": [
+              "ext_msi_dest_id"
+            ]
+          }
+        ]
+      },
       "BlobStorageBackend": {
         "description": "A storage backend for a disk whose initial contents are given explicitly by the specification.",
         "type": "object",
@@ -3651,7 +3663,7 @@
             ]
           },
           "cpu_topology": {
-            "description": "A *very* simplistic description of this VM's CPU topology.",
+            "description": "The CPU topology to present to the guest.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/CpuTopology"
@@ -3674,7 +3686,7 @@
             "minimum": 0
           },
           "guest_hv_interface": {
-            "description": "The hypervisor platform to expose to the guest. The default is a bhyve-compatible interface with no additional features.\n\nFor compatibility with older versions of Propolis, this field is only serialized if it specifies a non-default interface.",
+            "description": "The hypervisor platform to expose to the guest. The default is a bhyve-compatible interface with no additional features.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/GuestHypervisorInterface"
@@ -5791,7 +5803,7 @@
         "description": "A hypervisor interface to expose to the guest.",
         "oneOf": [
           {
-            "description": "Expose a bhyve-like interface (\"bhyve bhyve \" as the hypervisor ID in leaf 0x4000_0000 and no additional leaves or features).",
+            "description": "Expose a bhyve-like interface (\"bhyve bhyve \" as the hypervisor ID in leaf 0x4000_0000) with the supplied features enabled.",
             "type": "object",
             "properties": {
               "type": {
@@ -5799,10 +5811,27 @@
                 "enum": [
                   "bhyve"
                 ]
+              },
+              "value": {
+                "type": "object",
+                "properties": {
+                  "features": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/BhyveFeatureFlag"
+                    },
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "features"
+                ],
+                "additionalProperties": false
               }
             },
             "required": [
-              "type"
+              "type",
+              "value"
             ],
             "additionalProperties": false
           },
@@ -5960,9 +5989,21 @@
       },
       "HyperVFeatureFlag": {
         "description": "Flags that enable \"simple\" Hyper-V enlightenments that require no feature-specific configuration.",
-        "type": "string",
-        "enum": [
-          "reference_tsc"
+        "oneOf": [
+          {
+            "description": "Expose the partition reference time MSR and the reference TSC page.",
+            "type": "string",
+            "enum": [
+              "reference_tsc"
+            ]
+          },
+          {
+            "description": "Advertise support for 15-bit Extended Destination IDs in MSIs and I/O APIC Redirection Table Entries, allowing guests to address more than 255 vCPUs without interrupt remapping.",
+            "type": "string",
+            "enum": [
+              "extended_ioapic_rte"
+            ]
+          }
         ]
       },
       "I440Fx": {

@@ -467,7 +467,7 @@ pub trait SledAgentApi {
         operation_id = "vmm_register",
         method = PUT,
         path = "/vmms/{propolis_id}",
-        versions = VERSION_PROPOLIS_CPU_TOPOLOGY..
+        versions = VERSION_PROPOLIS_BHYVE_ENLIGHTENMENTS..
     }]
     async fn vmm_register(
         rqctx: RequestContext<Self::Context>,
