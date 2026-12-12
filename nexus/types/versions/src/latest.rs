@@ -204,8 +204,9 @@ pub mod instance {
 
     pub use crate::v2026_12_10_01::instance::Instance;
     pub use crate::v2026_12_10_01::instance::InstanceCpuPlatform;
-    pub use crate::v2026_12_10_01::instance::InstanceCreate;
-    pub use crate::v2026_12_10_01::instance::InstanceUpdate;
+
+    pub use crate::v2026_12_12_02::instance::InstanceCreate;
+    pub use crate::v2026_12_12_02::instance::InstanceUpdate;
 }
 
 pub mod internet_gateway {
@@ -256,22 +257,19 @@ pub mod multicast {
     pub use crate::v2025_11_20_00::multicast::MulticastGroupIpLookupPath;
     pub use crate::v2025_11_20_00::multicast::MulticastGroupMemberRemove;
 
-    pub use crate::v2026_01_08_00::multicast::InstanceMulticastGroupJoin;
-    pub use crate::v2026_01_08_00::multicast::InstanceMulticastGroupPath;
-    pub use crate::v2026_01_08_00::multicast::MulticastGroupIdentifier;
-    pub use crate::v2026_01_08_00::multicast::MulticastGroupJoinSpec;
-    pub use crate::v2026_01_08_00::multicast::MulticastGroupMember;
     pub use crate::v2026_01_08_00::multicast::MulticastGroupMemberAdd;
-    pub use crate::v2026_01_08_00::multicast::MulticastGroupMemberPath;
-    pub use crate::v2026_01_08_00::multicast::MulticastGroupPath;
-    pub use crate::v2026_01_08_00::multicast::MulticastGroupSelector;
 
-    pub use crate::v2026_03_14_00::multicast::MulticastGroup;
     pub use crate::v2026_03_14_00::multicast::MulticastGroupCreate;
     pub use crate::v2026_03_14_00::multicast::MulticastGroupUpdate;
 
-    pub use crate::impls::multicast::validate_multicast_ip;
-    pub use crate::impls::multicast::validate_source_ip;
+    pub use crate::v2026_12_12_02::multicast::InstanceMulticastGroupJoin;
+    pub use crate::v2026_12_12_02::multicast::InstanceMulticastGroupPath;
+    pub use crate::v2026_12_12_02::multicast::MulticastGroup;
+    pub use crate::v2026_12_12_02::multicast::MulticastGroupIdentifier;
+    pub use crate::v2026_12_12_02::multicast::MulticastGroupJoinSpec;
+    pub use crate::v2026_12_12_02::multicast::MulticastGroupMember;
+    pub use crate::v2026_12_12_02::multicast::MulticastGroupPath;
+    pub use crate::v2026_12_12_02::multicast::MulticastGroupSelector;
 }
 
 pub mod multirack {

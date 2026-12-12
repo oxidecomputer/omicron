@@ -113,8 +113,6 @@
 //! - Last member leaves → state="Deleting" (implicit lifecycle)
 //! - RPW cleans up switch config and associated resources
 //! - RPW hard-deletes the row (uses `diesel::delete`)
-//! - Note: `deallocate_external_multicast_group` (IP pool deallocation) sets
-//!   `time_deleted` directly for cleanup
 //!
 //! **Members** use dual-purpose "Left" state with soft-delete:
 //! - Instance stopped: state="Left", time_deleted=NULL
@@ -132,7 +130,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dpd_types::mcast::UNDERLAY_MULTICAST_SUBNET;
+use dpd_types::mcast::{UNDERLAY_MULTICAST_SUBNET, UnderlayMulticastIpv6};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use internal_dns_resolver::Resolver;
@@ -190,8 +188,10 @@ pub(crate) enum StateTransition {
     StateChanged,
     /// Entity needs cleanup/removal.
     NeedsCleanup,
-    /// Entity was deleted during processing by another operation.
-    EntityGone,
+    /// The external group was deleted by another operation.
+    GroupDeleted,
+    /// Processing can continue on a later pass.
+    Deferred,
 }
 
 /// Switch port configuration for multicast group members.
@@ -392,7 +392,10 @@ impl MulticastGroupReconciler {
 ///
 /// [RFC 7346]: https://www.rfc-editor.org/rfc/rfc7346
 /// [binary probing]: https://courses.grainger.illinois.edu/CS473/fa2025/notes/05-hashing.pdf
-fn map_external_to_underlay_ip(external_ip: IpAddr, salt: u8) -> Ipv6Addr {
+fn map_external_to_underlay_ip(
+    external_ip: IpAddr,
+    salt: u8,
+) -> UnderlayMulticastIpv6 {
     // Derive constants from the underlay multicast subnet
     let host_bits = u128::BITS - u32::from(UNDERLAY_MULTICAST_SUBNET.width());
     let host_mask = !u128::from(UNDERLAY_MULTICAST_SUBNET.mask_addr());
@@ -418,7 +421,8 @@ fn map_external_to_underlay_ip(external_ip: IpAddr, salt: u8) -> Ipv6Addr {
     let salted = (host_value ^ u128::from(salt)) & host_mask;
 
     // Combine prefix + host (masking guarantees result stays in prefix)
-    Ipv6Addr::from(prefix_base | salted)
+    UnderlayMulticastIpv6::new(Ipv6Addr::from(prefix_base | salted))
+        .expect("host bits are masked into UNDERLAY_MULTICAST_SUBNET")
 }
 
 impl BackgroundTask for MulticastGroupReconciler {
@@ -599,7 +603,7 @@ mod tests {
     #[test]
     fn test_map_ipv4_to_underlay_ipv6() {
         let ipv4 = Ipv4Addr::new(224, 1, 2, 3);
-        let ipv6 = map_external_to_underlay_ip(IpAddr::V4(ipv4), 0);
+        let ipv6 = map_external_to_underlay_ip(IpAddr::V4(ipv4), 0).ip();
 
         // Should be ff04::e001:203
         // (224=0xe0, 1=0x01, 2=0x02, 3=0x03)
@@ -622,7 +626,7 @@ mod tests {
     #[test]
     fn test_map_ipv4_edge_cases() {
         let ipv4_min = Ipv4Addr::new(224, 0, 0, 1);
-        let ipv6 = map_external_to_underlay_ip(IpAddr::V4(ipv4_min), 0);
+        let ipv6 = map_external_to_underlay_ip(IpAddr::V4(ipv4_min), 0).ip();
         assert_eq!(
             ipv6.segments(),
             [
@@ -639,7 +643,7 @@ mod tests {
 
         // Test maximum IPv4 multicast address using production prefix
         let ipv4_max = Ipv4Addr::new(239, 255, 255, 255);
-        let ipv6 = map_external_to_underlay_ip(IpAddr::V4(ipv4_max), 0);
+        let ipv6 = map_external_to_underlay_ip(IpAddr::V4(ipv4_max), 0).ip();
         assert_eq!(
             ipv6.segments(),
             [
@@ -674,7 +678,8 @@ mod tests {
                 0x3333,
                 0x4444,
             );
-            let underlay = map_external_to_underlay_ip(IpAddr::V6(ipv6), 0);
+            let underlay =
+                map_external_to_underlay_ip(IpAddr::V6(ipv6), 0).ip();
             assert!(UNDERLAY_MULTICAST_SUBNET.contains(underlay));
             set.insert(underlay);
         }
@@ -688,7 +693,7 @@ mod tests {
         let ipv6 = Ipv6Addr::new(
             0xff0e, 0x1234, 0x5678, 0x9abc, 0x7ef0, 0x1122, 0x3344, 0x5566,
         );
-        let underlay = map_external_to_underlay_ip(IpAddr::V6(ipv6), 0);
+        let underlay = map_external_to_underlay_ip(IpAddr::V6(ipv6), 0).ip();
 
         // Expected: XOR of upper 64 bits (ff0e:1234:5678:9abc) and
         // lower 64 bits (7ef0:1122:3344:5566) = 81fe:0316:653c:cfda
@@ -709,7 +714,8 @@ mod tests {
         let ipv6_site_local = Ipv6Addr::new(
             0xff05, 0x1234, 0x5678, 0x9abc, 0xdef0, 0x1234, 0x5678, 0x9abc,
         );
-        let ipv6 = map_external_to_underlay_ip(IpAddr::V6(ipv6_site_local), 0);
+        let ipv6 =
+            map_external_to_underlay_ip(IpAddr::V6(ipv6_site_local), 0).ip();
 
         // /64 XOR folds 64-bit upper half (ff05:1234:5678:9abc) with
         // 64-bit lower half (def0:1234:5678:9abc) into host portion.
@@ -738,7 +744,7 @@ mod tests {
             0x6666,
             0x7777,
         );
-        let ipv6 = map_external_to_underlay_ip(IpAddr::V6(ipv6_admin), 0);
+        let ipv6 = map_external_to_underlay_ip(IpAddr::V6(ipv6_admin), 0).ip();
 
         // /64 XOR folds upper half (ff04:1111:2222:3333) with
         // lower half (4444:5555:6666:7777) into host portion.
@@ -768,9 +774,10 @@ mod tests {
             0xff0e, 0xabcd, 0xef00, 0x0123, 0xdef0, 0x1122, 0x3344, 0x5566,
         );
 
-        let res_site = map_external_to_underlay_ip(IpAddr::V6(ipv6_site), 0);
+        let res_site =
+            map_external_to_underlay_ip(IpAddr::V6(ipv6_site), 0).ip();
         let res_global =
-            map_external_to_underlay_ip(IpAddr::V6(ipv6_global), 0);
+            map_external_to_underlay_ip(IpAddr::V6(ipv6_global), 0).ip();
 
         assert_ne!(res_site, res_global);
     }
@@ -790,7 +797,8 @@ mod tests {
             0xdef0,
         );
 
-        let underlay = map_external_to_underlay_ip(IpAddr::V6(external), 0);
+        let underlay =
+            map_external_to_underlay_ip(IpAddr::V6(external), 0).ip();
 
         assert_ne!(external, underlay);
 
@@ -816,7 +824,7 @@ mod tests {
     #[test]
     fn test_xor_fold_64bit_ipv4_placement() {
         let ipv4 = Ipv4Addr::new(224, 1, 1, 1);
-        let underlay = map_external_to_underlay_ip(IpAddr::V4(ipv4), 0);
+        let underlay = map_external_to_underlay_ip(IpAddr::V4(ipv4), 0).ip();
 
         assert_eq!(
             underlay.segments(),
@@ -840,10 +848,12 @@ mod tests {
     fn test_xor_fold_salt_changes_output() {
         let external = Ipv6Addr::new(0xff05, 0, 0, 0, 0, 0, 0, 0x1234);
 
-        let res_salt_0 = map_external_to_underlay_ip(IpAddr::V6(external), 0);
-        let res_salt_1 = map_external_to_underlay_ip(IpAddr::V6(external), 1);
+        let res_salt_0 =
+            map_external_to_underlay_ip(IpAddr::V6(external), 0).ip();
+        let res_salt_1 =
+            map_external_to_underlay_ip(IpAddr::V6(external), 1).ip();
         let res_salt_255 =
-            map_external_to_underlay_ip(IpAddr::V6(external), 255);
+            map_external_to_underlay_ip(IpAddr::V6(external), 255).ip();
 
         // All results should be different
         assert_ne!(res_salt_0, res_salt_1, "salt 0 vs 1 should differ");
@@ -859,9 +869,9 @@ mod tests {
         );
         let salt = 42u8;
 
-        let res1 = map_external_to_underlay_ip(IpAddr::V6(external), salt);
-        let res2 = map_external_to_underlay_ip(IpAddr::V6(external), salt);
-        let res3 = map_external_to_underlay_ip(IpAddr::V6(external), salt);
+        let res1 = map_external_to_underlay_ip(IpAddr::V6(external), salt).ip();
+        let res2 = map_external_to_underlay_ip(IpAddr::V6(external), salt).ip();
+        let res3 = map_external_to_underlay_ip(IpAddr::V6(external), salt).ip();
 
         assert_eq!(res1, res2);
         assert_eq!(res2, res3);
@@ -876,7 +886,7 @@ mod tests {
         // Test various salt values including edge cases (salt is u8, range 0-255)
         for salt in [0u8, 1, 127, 128, 255] {
             let underlay =
-                map_external_to_underlay_ip(IpAddr::V6(external), salt);
+                map_external_to_underlay_ip(IpAddr::V6(external), salt).ip();
 
             // The salt is XORed into the host bits before we add the prefix.
             assert!(
@@ -891,8 +901,8 @@ mod tests {
     fn test_xor_fold_salt_ipv4_changes_output() {
         let ipv4 = Ipv4Addr::new(224, 1, 1, 1);
 
-        let res_salt_0 = map_external_to_underlay_ip(IpAddr::V4(ipv4), 0);
-        let res_salt_1 = map_external_to_underlay_ip(IpAddr::V4(ipv4), 1);
+        let res_salt_0 = map_external_to_underlay_ip(IpAddr::V4(ipv4), 0).ip();
+        let res_salt_1 = map_external_to_underlay_ip(IpAddr::V4(ipv4), 1).ip();
 
         assert_ne!(
             res_salt_0, res_salt_1,
@@ -928,7 +938,9 @@ mod tests {
         let external = Ipv6Addr::new(0xff05, 0, 0, 0, 0, 0, 0, 0x1234);
 
         let results: HashSet<Ipv6Addr> = (0u8..=255)
-            .map(|salt| map_external_to_underlay_ip(IpAddr::V6(external), salt))
+            .map(|salt| {
+                map_external_to_underlay_ip(IpAddr::V6(external), salt).ip()
+            })
             .collect();
 
         assert_eq!(
@@ -970,7 +982,8 @@ mod tests {
         let ipv4_result = map_external_to_underlay_ip(
             IpAddr::V4(Ipv4Addr::new(224, 1, 1, 1)),
             0,
-        );
+        )
+        .ip();
         assert_eq!(
             ipv4_result,
             "ff04::e001:101".parse::<Ipv6Addr>().unwrap(),
@@ -984,7 +997,8 @@ mod tests {
                 "ff3e:1234:5678:9abc:def0:1234:5678:9abc".parse().unwrap(),
             ),
             0,
-        );
+        )
+        .ip();
         assert_eq!(
             ipv6_result,
             "ff04::21ce:0:0:0".parse::<Ipv6Addr>().unwrap(),
@@ -1002,15 +1016,18 @@ mod tests {
         let site_local = map_external_to_underlay_ip(
             IpAddr::V6("ff05::1234".parse().unwrap()),
             0,
-        );
+        )
+        .ip();
         let org_local = map_external_to_underlay_ip(
             IpAddr::V6("ff08::1234".parse().unwrap()),
             0,
-        );
+        )
+        .ip();
         let global = map_external_to_underlay_ip(
             IpAddr::V6("ff0e::1234".parse().unwrap()),
             0,
-        );
+        )
+        .ip();
 
         // All should be different (XOR-fold incorporates scope bits)
         assert_ne!(site_local, org_local, "ff05 vs ff08 should differ");
@@ -1042,7 +1059,8 @@ mod tests {
         let admin_simple = map_external_to_underlay_ip(
             IpAddr::V6("ff04::1234".parse().unwrap()),
             0,
-        );
+        )
+        .ip();
         assert_eq!(
             admin_simple,
             "ff04::ff04:0:0:1234".parse::<Ipv6Addr>().unwrap(),
@@ -1055,7 +1073,8 @@ mod tests {
                 "ff0e:1234:5678:9abc:ff0e:1234:5678:9abc".parse().unwrap(),
             ),
             0,
-        );
+        )
+        .ip();
         assert_eq!(
             symmetric,
             "ff04::".parse::<Ipv6Addr>().unwrap(),
@@ -1073,7 +1092,9 @@ mod tests {
 
         // Collect results for salts 0-15
         let results: Vec<Ipv6Addr> = (0u8..16)
-            .map(|salt| map_external_to_underlay_ip(IpAddr::V6(external), salt))
+            .map(|salt| {
+                map_external_to_underlay_ip(IpAddr::V6(external), salt).ip()
+            })
             .collect();
 
         // All should be unique
@@ -1119,7 +1140,7 @@ mod tests {
             let external: IpAddr = external.parse().unwrap();
             let expected: Ipv6Addr = expected.parse().unwrap();
             assert_eq!(
-                map_external_to_underlay_ip(external, salt),
+                map_external_to_underlay_ip(external, salt).ip(),
                 expected,
                 "{external} with salt {salt}"
             );

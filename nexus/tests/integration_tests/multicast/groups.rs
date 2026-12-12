@@ -21,7 +21,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use dpd_client::types as dpd_types;
+use dpd_client::types::{IpSrc, MulticastGroupResponse};
 use dropshot::HttpErrorResponseBody;
 use dropshot::ResultsPage;
 use http::{Method, StatusCode};
@@ -51,6 +51,45 @@ use omicron_common::api::external::IdentityMetadataCreateParams;
 use omicron_uuid_kinds::InstanceUuid;
 
 use super::*;
+
+#[nexus_test]
+async fn test_multicast_group_waits_for_first_member(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    use nexus_db_model::MulticastGroupState;
+    use nexus_db_queries::db::pub_test_utils::multicast::create_test_group;
+    use omicron_common::api::external::Error;
+
+    let datastore = cptestctx.server.server_context().nexus.datastore();
+    let opctx =
+        OpContext::for_tests(cptestctx.logctx.log.clone(), datastore.clone());
+    create_multicast_ip_pool(&cptestctx.external_client, "mcast-pool").await;
+    ensure_multicast_test_ready(cptestctx).await;
+
+    let group =
+        create_test_group(&opctx, datastore, "pending-group", "224.2.0.5")
+            .await;
+    let ip = group.multicast_ip.ip();
+    activate_multicast_reconciler(&cptestctx.lockstep_client).await;
+
+    let observed = dpd_client(cptestctx).multicast_group_get(&ip).await;
+    assert!(
+        matches!(
+            &observed,
+            Err(dpd_client::Error::ErrorResponse(resp))
+                if resp.status() == StatusCode::NOT_FOUND
+        ),
+        "Group without a member should be absent from DPD: {observed:?}"
+    );
+    match datastore.multicast_group_lookup_by_ip(&opctx, ip).await {
+        Ok(stored) => {
+            assert_eq!(stored.state, MulticastGroupState::Creating);
+            assert_eq!(stored.underlay_group_id, None);
+        }
+        Err(Error::ObjectNotFound { .. }) => {}
+        Err(err) => panic!("Failed to look up multicast group: {err}"),
+    }
+}
 
 /// Test that multicast IP pools reject invalid ranges at the pool level
 #[nexus_test]
@@ -392,59 +431,26 @@ async fn test_multicast_group_member_operations(
     let group: MulticastGroup = object_get(client, &group_get_url).await;
     let external_multicast_ip = group.multicast_ip;
 
-    // List all groups in DPD to find both external and underlay groups
-    let dpd_groups = dpd_client
-        .multicast_groups_list(None, None)
-        .await
-        .expect("Should list DPD groups");
-
-    // Find the external IPv4 group (should exist but may not have members)
     let expect_msg =
         format!("External group {external_multicast_ip} should exist in DPD");
-    dpd_groups
-        .items
-        .iter()
-        .find(|g| {
-            let ip = match g {
-                dpd_types::MulticastGroupResponse::External {
-                    group_ip,
-                    ..
-                } => group_ip.ip(),
-                dpd_types::MulticastGroupResponse::Underlay {
-                    group_ip,
-                    ..
-                } => IpAddr::V6(group_ip.ip()),
-            };
-            ip == external_multicast_ip
-                && matches!(
-                    g,
-                    dpd_types::MulticastGroupResponse::External { .. }
-                )
-        })
-        .expect(&expect_msg);
-
-    // Directly get the underlay IPv6 group by finding the admin-local address
-    // First find the underlay group IP from the list to get the exact IPv6 address
-    let underlay_ip = dpd_groups
-        .items
-        .iter()
-        .find_map(|g| {
-            match g {
-                dpd_types::MulticastGroupResponse::Underlay {
-                    group_ip,
-                    ..
-                } => {
-                    // Check if it starts with ff04 (admin-local multicast)
-                    if group_ip.ip().segments()[0] == 0xff04 {
-                        Some(*group_ip)
-                    } else {
-                        None
-                    }
-                }
-                dpd_types::MulticastGroupResponse::External { .. } => None,
-            }
-        })
-        .expect("Should find underlay group IP in DPD response");
+    let dpd_group = dpd_client
+        .multicast_group_get(&external_multicast_ip)
+        .await
+        .expect(&expect_msg)
+        .into_inner();
+    let underlay_ip = match dpd_group {
+        MulticastGroupResponse::External {
+            group_ip,
+            internal_forwarding,
+            ..
+        } => {
+            assert_eq!(group_ip.ip(), external_multicast_ip);
+            internal_forwarding.nat_target.internal_ip
+        }
+        MulticastGroupResponse::Underlay { .. } => {
+            panic!("Expected External group from DPD, got Underlay");
+        }
+    };
 
     // Get the underlay group directly
     let underlay_group = dpd_client
@@ -1071,8 +1077,7 @@ async fn test_cannot_delete_multicast_pool_with_groups(
 /// - IPv4/IPv6 source address family validation
 /// - Multiple SSM groups from same pool with different sources
 ///
-/// SSM groups (per `is_ssm_address`) require source IPs
-/// to be specified on join. The group's `source_ips` field shows the union
+/// SSM joins require sources. The group's `source_ips` field shows the union
 /// of all member sources.
 #[nexus_test]
 async fn test_ssm_source_ip_behavior(cptestctx: &ControlPlaneTestContext) {
@@ -1219,8 +1224,8 @@ async fn test_ssm_source_ip_behavior(cptestctx: &ControlPlaneTestContext) {
         .into_inner();
 
     let dpd_sources = match dpd_response {
-        dpd_types::MulticastGroupResponse::External { sources, .. } => sources,
-        dpd_types::MulticastGroupResponse::Underlay { .. } => {
+        MulticastGroupResponse::External { sources: srcs, .. } => srcs,
+        MulticastGroupResponse::Underlay { .. } => {
             panic!("Expected External group from DPD, got Underlay");
         }
     };
@@ -1230,8 +1235,8 @@ async fn test_ssm_source_ip_behavior(cptestctx: &ControlPlaneTestContext) {
         .iter()
         .flatten()
         .filter_map(|src| match src {
-            dpd_types::IpSrc::Exact(ip) => Some(*ip),
-            dpd_types::IpSrc::Any => None, // Any-source (ASM) wildcard
+            IpSrc::Exact(ip) => Some(*ip),
+            IpSrc::Any => None, // Any-source (ASM) wildcard
         })
         .collect();
     dpd_source_ips.sort();

@@ -20,7 +20,6 @@ use nexus_db_model::{
 };
 use nexus_types::external_api::vpc;
 use nexus_types::identity::Resource;
-use nexus_types::multicast::MulticastGroupCreate;
 use omicron_common::address::{IpRange, Ipv4Range};
 use omicron_common::api::external::{IdentityMetadataCreateParams, LookupType};
 use omicron_uuid_kinds::{GenericUuid, MulticastGroupUuid, SledUuid};
@@ -29,6 +28,9 @@ use crate::authz;
 use crate::context::OpContext;
 use crate::db::DataStore;
 use crate::db::datastore::multicast::range::MulticastRange;
+use crate::db::datastore::multicast::{
+    MulticastGroupAllocationParams, MulticastIpAllocation,
+};
 use crate::db::pub_test_utils::helpers::{
     SledUpdateBuilder, create_project, sled_upsert_expect_written,
 };
@@ -205,14 +207,14 @@ pub async fn create_test_group_with_state(
     multicast_ip: &str,
     make_active: bool,
 ) -> nexus_db_model::ExternalMulticastGroup {
-    let params = MulticastGroupCreate {
+    let params = MulticastGroupAllocationParams {
         identity: IdentityMetadataCreateParams {
             name: group_name.parse().unwrap(),
             description: format!("Test group: {group_name}"),
         },
-        multicast_ip: Some(multicast_ip.parse().unwrap()),
-        has_sources: false,
-        ip_version: None,
+        ip_allocation: MulticastIpAllocation::Explicit {
+            ip: multicast_ip.parse().unwrap(),
+        },
     };
 
     let group = datastore

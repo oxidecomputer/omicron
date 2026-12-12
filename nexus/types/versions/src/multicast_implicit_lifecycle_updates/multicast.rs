@@ -17,9 +17,6 @@ use std::net::IpAddr;
 use std::str::FromStr;
 use uuid::Uuid;
 
-// Re-use validators from initial module.
-use crate::v2025_11_20_00::multicast::validate_source_ips_param;
-
 use omicron_common::api::external::Name;
 
 /// Identifier for a multicast group: can be a Name, UUID, or IP address.
@@ -143,7 +140,7 @@ pub struct MulticastGroupJoinSpec {
 
     /// Source IPs for source-filtered multicast (SSM). Optional for ASM groups,
     /// required for SSM groups (232.0.0.0/8, ff3x::/32).
-    #[serde(default, deserialize_with = "validate_source_ips_param")]
+    #[serde(default)]
     pub source_ips: Option<Vec<IpAddr>>,
 
     /// IP version for pool selection when creating a group by name.
@@ -160,7 +157,7 @@ pub struct MulticastGroupJoinSpec {
 pub struct InstanceMulticastGroupJoin {
     /// Source IPs for source-filtered multicast (SSM). Optional for ASM groups,
     /// required for SSM groups (232.0.0.0/8, ff3x::/32).
-    #[serde(default, deserialize_with = "validate_source_ips_param")]
+    #[serde(default)]
     pub source_ips: Option<Vec<IpAddr>>,
 
     /// IP version for pool selection when creating a group by name.
@@ -183,7 +180,7 @@ pub struct MulticastGroupMemberAdd {
     pub instance: NameOrId,
     /// Source IPs for source-filtered multicast (SSM). Optional for ASM groups,
     /// required for SSM groups (232.0.0.0/8, ff3x::/32).
-    #[serde(default, deserialize_with = "validate_source_ips_param")]
+    #[serde(default)]
     pub source_ips: Option<Vec<IpAddr>>,
 }
 

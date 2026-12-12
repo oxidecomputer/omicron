@@ -80,6 +80,7 @@ use nexus_types::external_api::vpc::{Vpc, VpcRouter, VpcSubnet};
 use nexus_types::sled_expunge::SledExpungeRequestCreateError;
 use nexus_types_versions::v2025_11_20_00;
 use nexus_types_versions::v2026_01_01_00;
+use nexus_types_versions::v2026_01_08_00;
 use omicron_common::address::IpRange;
 use omicron_common::api::external::DataPageParams;
 use omicron_common::api::external::Disk;
@@ -5583,7 +5584,7 @@ impl NexusExternalApi for NexusExternalApiImpl {
         path_params: Path<
             v2025_11_20_00::multicast::InstanceMulticastGroupPath,
         >,
-        query_params: Query<project::OptionalProjectSelector>,
+        query_params: Query<v2025_11_20_00::project::OptionalProjectSelector>,
     ) -> Result<
         HttpResponseCreated<v2025_11_20_00::multicast::MulticastGroupMember>,
         HttpError,
@@ -5591,7 +5592,10 @@ impl NexusExternalApi for NexusExternalApiImpl {
         let apictx = rqctx.context();
         let handler = async {
             let path: multicast::InstanceMulticastGroupPath =
-                path_params.into_inner().into();
+                v2026_01_08_00::multicast::InstanceMulticastGroupPath::from(
+                    path_params.into_inner(),
+                )
+                .try_into()?;
             let query = query_params.into_inner();
             let opctx =
                 crate::context::op_context_for_external_api(&rqctx).await?;
@@ -5618,6 +5622,8 @@ impl NexusExternalApi for NexusExternalApiImpl {
                 )
                 .await?;
             let member = multicast::MulticastGroupMember::try_from(result)?;
+            let member =
+                v2026_01_08_00::multicast::MulticastGroupMember::from(member);
             Ok(HttpResponseCreated(member.into()))
         };
         apictx

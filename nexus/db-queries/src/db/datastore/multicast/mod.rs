@@ -30,6 +30,8 @@ pub mod ops;
 pub mod range;
 
 pub use groups::ExternalMulticastGroupWithSources;
+pub use groups::MulticastGroupAllocationParams;
+pub use groups::MulticastIpAllocation;
 
 /// Result of attempting to ensure an underlay multicast group exists.
 #[derive(Debug)]

@@ -145,3 +145,5 @@ pub mod v2026_12_10_01;
 pub mod v2026_12_11_00;
 #[path = "multicast_ssm_docs/mod.rs"]
 pub mod v2026_12_12_01;
+#[path = "multicast_checked_joins/mod.rs"]
+pub mod v2026_12_12_02;

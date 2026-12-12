@@ -1579,6 +1579,75 @@ async fn test_ssm_without_sources_fails_create_and_reconfigure(
         "Create error should mention SSM or source IPs: {create_error_message}"
     );
 
+    // Case: Instance creation with an invalid explicit group IP should fail
+    let invalid_ip_instance = "ssm-invalid-group-ip-instance";
+    let old_api_version =
+        nexus_external_api::VERSION_MULTICAST_SSM_DOCS.to_string();
+    for (group_ip, api_version) in [
+        ("ff04::1", None),
+        ("232.0.0.0", None),
+        ("ff04::1", Some(old_api_version.as_str())),
+        ("232.0.0.0", Some(old_api_version.as_str())),
+    ] {
+        let mut params = serde_json::to_value(InstanceCreate {
+            identity: IdentityMetadataCreateParams {
+                name: invalid_ip_instance.parse().unwrap(),
+                description: "Instance should fail with an invalid group IP"
+                    .into(),
+            },
+            hostname: invalid_ip_instance.parse().unwrap(),
+            multicast_groups: vec![],
+            ..instance_params_with_ssm.clone()
+        })
+        .expect("instance params should serialize");
+        params["multicast_groups"] = serde_json::json!([{ "group": group_ip }]);
+        let mut request =
+            RequestBuilder::new(client, Method::POST, &instance_url)
+                .body(Some(&params))
+                .expect_status(Some(StatusCode::BAD_REQUEST));
+        if let Some(version) = api_version {
+            request =
+                request.header(omicron_common::api::VERSION_HEADER, version);
+        }
+        let err = NexusRequest::new(request)
+            .authn_as(AuthnMode::PrivilegedUser)
+            .execute()
+            .await
+            .expect("instance create with an invalid group IP should fail");
+
+        let err_body: dropshot::HttpErrorResponseBody =
+            err.parsed_body().expect("error body should parse");
+        assert!(
+            err_body.message.contains("invalid multicast group address")
+                && err_body.message.contains(group_ip),
+            "{group_ip} ({api_version:?}): Received: {}",
+            err_body.message
+        );
+    }
+
+    {
+        use async_bb8_diesel::{AsyncRunQueryDsl, AsyncSimpleConnection};
+        use diesel::prelude::*;
+        use nexus_db_queries::db::queries::ALLOW_FULL_TABLE_SCAN_SQL;
+        use nexus_db_schema::schema::instance::dsl;
+
+        let datastore = cptestctx.server.server_context().nexus.datastore();
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        let rows: i64 = datastore
+            .transaction_non_retry_wrapper("count_instances")
+            .transaction(&conn, |conn| async move {
+                conn.batch_execute_async(ALLOW_FULL_TABLE_SCAN_SQL).await?;
+                dsl::instance
+                    .filter(dsl::name.eq(invalid_ip_instance))
+                    .count()
+                    .get_result_async(&conn)
+                    .await
+            })
+            .await
+            .unwrap();
+        assert_eq!(rows, 0, "Received {rows} instance rows, deleted included");
+    }
+
     // Case: Instance reconfiguration while adding SSM group without sources
     // should fail
     //
@@ -1597,7 +1666,7 @@ async fn test_ssm_without_sources_fails_create_and_reconfigure(
         external_ips: Vec::new(),
         disks: Vec::new(),
         boot_disk: None,
-        start: true,
+        start: false,
         auto_restart_policy: None,
         anti_affinity_groups: Vec::new(),
         enable_jumbo_frames: false,
@@ -1608,15 +1677,10 @@ async fn test_ssm_without_sources_fails_create_and_reconfigure(
 
     let instance: Instance =
         object_create(client, &instance_url, &instance_params_no_mcast).await;
-    let instance_id = InstanceUuid::from_untyped_uuid(instance.identity.id);
-
-    let nexus = &cptestctx.server.server_context().nexus;
-    instance_simulate(nexus, &instance_id).await;
-    instance_wait_for_state(client, instance_id, InstanceState::Running).await;
 
     // Try to reconfigure to add SSM group without sources
     let update_params = InstanceUpdate {
-        ncpus: InstanceCpuCount(2),
+        ncpus: InstanceCpuCount(4),
         memory: ByteCount::from_gibibytes_u32(4),
         boot_disk: Nullable(None),
         auto_restart_policy: Nullable(None),
@@ -1651,6 +1715,9 @@ async fn test_ssm_without_sources_fails_create_and_reconfigure(
             || reconfig_error_message.contains("source"),
         "Reconfigure error should mention SSM or source IPs: {reconfig_error_message}"
     );
+
+    let after: Instance = object_get(client, &update_url).await;
+    assert_eq!(after.ncpus, instance.ncpus);
 
     cleanup_instances(cptestctx, client, project_name, &[instance_name]).await;
 }

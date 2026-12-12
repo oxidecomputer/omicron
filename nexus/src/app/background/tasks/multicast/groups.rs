@@ -74,18 +74,16 @@
 //! - **DB failures**: Operations retried in subsequent reconciler passes
 //! - **Partial cleanup**: "Deleting" state preserved until complete cleanup
 
-use std::net::IpAddr;
-
 use anyhow::Context;
 use chrono::Utc;
-use dpd_types::mcast::is_ssm_address;
+use dpd_types::mcast::SourceFilter;
 use futures::stream::{self, StreamExt};
 use slog::{debug, error, info, trace, warn};
+use slog_error_chain::InlineErrorChain;
 
 use nexus_db_model::{MulticastGroup, MulticastGroupState, SqlU8};
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::datastore::multicast::EnsureUnderlayResult;
-use nexus_db_queries::db::datastore::multicast::members::SourceFilterState;
 use nexus_types::identity::Resource;
 use omicron_common::api::external::{self, DataPageParams};
 use omicron_uuid_kinds::{GenericUuid, MulticastGroupUuid};
@@ -94,7 +92,7 @@ use super::{
     MulticastGroupReconciler, StateTransition, map_external_to_underlay_ip,
 };
 use crate::app::multicast::dataplane::{
-    GroupUpdateParams, MulticastDataplaneClient,
+    GroupUpdateParams, MulticastDataplaneClient, group_source_filter,
 };
 use crate::app::saga::create_saga_dag;
 use crate::app::sagas;
@@ -118,49 +116,34 @@ fn dpd_state_matches_tag(
     }
 }
 
-/// Check if DPD sources match the expected state based on source filter.
+/// Check if DPD sources match the filter built by [`group_source_filter`].
 ///
-/// Source filtering logic per RFC 4607:
-/// - SSM (per `is_ssm_address`): always expect specific sources. API
-///   validation prevents SSM joins without sources attached.
-/// - ASM: expect specific sources for when all members specify sources;
-///   containing an any-source member or an empty source list,
-///   dpd reports `None` (any source).
+/// DPD reports an unrestricted (ASM) filter as `None` and an exact filter as
+/// its sorted sources.
 fn dpd_state_matches_sources(
     dpd_group: &dpd_client::types::MulticastGroupExternalResponse,
-    source_filter: &SourceFilterState,
-    group: &MulticastGroup,
+    expected: &SourceFilter,
 ) -> bool {
-    let group_ip = group.multicast_ip.ip();
-
-    // Expected DPD state based on source filter logic (RFC 4607)
-    let expected_sources = if is_ssm_address(group_ip) {
-        Some(&source_filter.specific_sources)
-    } else if source_filter.has_any_source_member
-        || source_filter.specific_sources.is_empty()
-    {
-        None
-    } else {
-        Some(&source_filter.specific_sources)
-    };
-
-    match (&dpd_group.sources, expected_sources) {
-        (None, None) => true,
-        (Some(_), None) => false, // DPD has sources but shouldn't
-        (None, Some(_)) => false, // DPD missing sources
-        (Some(dpd_srcs), Some(expected)) => {
-            // Extract exact IPs from DPD sources
-            let mut dpd_ips: Vec<_> = dpd_srcs
+    let expected = expected.exact_sources().map(|sources| {
+        sources.iter().map(|source| source.ip()).collect::<Vec<_>>()
+    });
+    let reported = dpd_group
+        .sources
+        .as_ref()
+        .and_then(|sources| {
+            sources
                 .iter()
-                .filter_map(|src| match src {
-                    dpd_client::types::IpSrc::Exact(ip) => Some(ip),
-                    _ => None,
+                .map(|source| match source {
+                    dpd_client::types::IpSrc::Exact(ip) => Some(*ip),
+                    dpd_client::types::IpSrc::Any => None,
                 })
-                .collect();
-            dpd_ips.sort_unstable();
-            dpd_ips.into_iter().eq(expected.iter())
-        }
-    }
+                .collect::<Option<Vec<_>>>()
+        })
+        .map(|mut ips| {
+            ips.sort_unstable();
+            ips
+        });
+    reported == expected
 }
 
 /// Trait for processing different types of multicast groups
@@ -247,17 +230,19 @@ impl MulticastGroupReconciler {
     ) -> anyhow::Result<Option<nexus_db_model::UnderlayMulticastGroup>> {
         let initial_salt: u8 = group.underlay_salt.map_or(0, |s| *s);
         let group_id = MulticastGroupUuid::from_untyped_uuid(group.id());
+        let group_ip = group
+            .dpd_multicast_ip()
+            .context("invalid stored external multicast address")?;
 
         for salt in initial_salt..=u8::MAX {
-            let underlay_ip =
-                map_external_to_underlay_ip(group.multicast_ip.ip(), salt);
+            let underlay_ip = map_external_to_underlay_ip(group_ip.ip(), salt);
 
             let result = self
                 .datastore
                 .ensure_underlay_multicast_group(
                     opctx,
                     group.clone(),
-                    IpAddr::V6(underlay_ip).into(),
+                    underlay_ip,
                 )
                 .await;
 
@@ -409,13 +394,14 @@ impl MulticastGroupReconciler {
                         "transition" => ?transition
                     );
                 }
-                Err(e) => {
+                Err(err) => {
                     warn!(
                         opctx.log,
                         "failed to process multicast group";
                         "state" => %state,
-                        "group" => ?group,
-                        "error" => %e
+                        "group_id" => %group.id(),
+                        "multicast_ip" => %group.multicast_ip,
+                        "error" => InlineErrorChain::new(&*err)
                     );
                 }
             }
@@ -520,7 +506,7 @@ impl MulticastGroupReconciler {
             "group_id" => %group.id(),
             "group_name" => group.name().as_str(),
             "multicast_ip" => %group.multicast_ip,
-            "multicast_scope" => if group.multicast_ip.ip().is_ipv4() { "IPv4_External" } else { "IPv6_External" },
+            "ip_version" => if group.multicast_ip.ip().is_ipv4() { "v4" } else { "v6" },
             "vni" => ?group.vni,
             "underlay_linked" => group.underlay_group_id.is_some()
         );
@@ -574,15 +560,8 @@ impl MulticastGroupReconciler {
         // equivalent front port discovery mechanism, which would be
         // configurable, and later learned (i.e., via `mcastd`/IGMP).
 
-        // Handle underlay group creation/linking (same logic as before)
-        if !self.process_creating_group_inner(opctx, group).await? {
-            return Ok(StateTransition::EntityGone);
-        }
-
-        // Successfully started saga - the saga will handle state transition to "Active".
-        // We return NoChange because the reconciler shouldn't change the state;
-        // the saga applies external + underlay configuration via DPD.
-        Ok(StateTransition::NoChange)
+        // Handle underlay group creation/linking
+        self.process_creating_group_inner(opctx, group).await
     }
 
     /// External group handler for groups in "Deleting" state.
@@ -598,7 +577,7 @@ impl MulticastGroupReconciler {
             "group_id" => %group.id(),
             "group_name" => group.name().as_str(),
             "multicast_ip" => %group.multicast_ip,
-            "multicast_scope" => if group.multicast_ip.ip().is_ipv4() { "IPv4_External" } else { "IPv6_External" },
+            "ip_version" => if group.multicast_ip.ip().is_ipv4() { "v4" } else { "v6" },
             "underlay_group_id" => ?group.underlay_group_id,
             "dpd_cleanup_required" => true
         );
@@ -621,6 +600,9 @@ impl MulticastGroupReconciler {
         let underlay_group_id = group
             .underlay_group_id
             .context("active multicast group missing underlay_group_id")?;
+        let group_ip = group
+            .dpd_multicast_ip()
+            .context("invalid stored external multicast address")?;
 
         // Get source filter state for DPD comparison/update.
         let group_id = MulticastGroupUuid::from_untyped_uuid(group.id());
@@ -631,42 +613,47 @@ impl MulticastGroupReconciler {
             .context("failed to fetch source filter state")?;
         let source_filter =
             filter_state_map.get(&group.id()).cloned().unwrap_or_default();
+        let Some(expected_sources) =
+            group_source_filter(group_ip, &source_filter)
+                .context("failed to build multicast group source filter")?
+        else {
+            debug!(
+                opctx.log,
+                "skipping SSM multicast group without member sources";
+                "group_id" => %group.id()
+            );
+            return Ok(StateTransition::Deferred);
+        };
 
         // Check if DPD state matches DB state (read-before-write for drift detection)
         let needs_update = match dataplane_client
-            .fetch_external_group_for_drift_check(group.multicast_ip.ip())
+            .fetch_external_groups_for_drift_check(group_ip)
             .await
         {
-            Ok(Some(dpd_group)) => {
-                let tag_matches = dpd_state_matches_tag(&dpd_group, group);
-                let sources_match = dpd_state_matches_sources(
-                    &dpd_group,
-                    &source_filter,
-                    group,
-                );
-
-                let needs_update = !tag_matches || !sources_match;
-
-                if needs_update {
-                    debug!(
-                        opctx.log,
-                        "detected DPD state mismatch for active group";
-                        "group_id" => %group.id(),
-                        "tag_matches" => tag_matches,
-                        "sources_match" => sources_match
-                    );
-                }
-
-                needs_update
-            }
-            Ok(None) => {
-                // Group not found in DPD
-                debug!(
-                    opctx.log,
-                    "active group not found in DPD, will update";
-                    "group_id" => %group.id()
-                );
-                true
+            Ok(groups) => {
+                groups.is_empty()
+                    || groups.iter().any(|(switch, dpd_group)| {
+                        let Some(dpd_group) = dpd_group else {
+                            return true;
+                        };
+                        let tag_matches =
+                            dpd_state_matches_tag(dpd_group, group);
+                        let sources_match = dpd_state_matches_sources(
+                            dpd_group,
+                            &expected_sources,
+                        );
+                        if !tag_matches || !sources_match {
+                            debug!(
+                                opctx.log,
+                                "detected DPD state mismatch for active group";
+                                "group_id" => %group.id(),
+                                "switch" => ?switch,
+                                "tag_matches" => tag_matches,
+                                "sources_match" => sources_match
+                            );
+                        }
+                        !tag_matches || !sources_match
+                    })
             }
             Err(e) => {
                 // Error fetching from DPD -> log and retry
@@ -703,7 +690,7 @@ impl MulticastGroupReconciler {
                 .update_groups(GroupUpdateParams {
                     external_group: group,
                     underlay_group: &underlay_group,
-                    source_filter: &source_filter,
+                    source_filter: &expected_sources,
                 })
                 .await
             {
@@ -733,17 +720,38 @@ impl MulticastGroupReconciler {
     }
 
     /// Process a single multicast group in "Creating" state.
-    /// Returns `false` if the group was deleted during processing.
     async fn process_creating_group_inner(
         &self,
         opctx: &OpContext,
         group: &MulticastGroup,
-    ) -> Result<bool, anyhow::Error> {
+    ) -> Result<StateTransition, anyhow::Error> {
         debug!(
             opctx.log,
             "processing creating multicast group";
             "group" => ?group
         );
+
+        let group_ip = group
+            .dpd_multicast_ip()
+            .context("invalid stored external multicast address")?;
+        if !self
+            .datastore
+            .multicast_group_has_members(
+                opctx,
+                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                group_ip.is_ssm(),
+            )
+            .await
+            .context("failed to check multicast group members")?
+        {
+            debug!(
+                opctx.log,
+                "deferring multicast group without an eligible member";
+                "group_id" => %group.id(),
+                "ssm" => group_ip.is_ssm()
+            );
+            return Ok(StateTransition::Deferred);
+        }
 
         // Handle underlay group creation/linking
         let underlay_group = match group.underlay_group_id {
@@ -772,7 +780,7 @@ impl MulticastGroupReconciler {
                 );
                 match self.ensure_underlay_for_external(opctx, &group).await? {
                     Some(underlay) => underlay,
-                    None => return Ok(false), // Group deleted during processing
+                    None => return Ok(StateTransition::GroupDeleted),
                 }
             }
         };
@@ -818,7 +826,12 @@ impl MulticastGroupReconciler {
             "expected_outcome" => "Creating → Active"
         );
 
-        Ok(true)
+        // Successfully started the saga: the saga will handle the state
+        // transition to "Active."
+        //
+        // We return NoChange because the reconciler shouldn't change the state;
+        // the saga applies external + underlay configuration via DPD.
+        Ok(StateTransition::NoChange)
     }
 
     /// Process a single multicast group in "Deleting" state.
@@ -882,20 +895,104 @@ impl MulticastGroupReconciler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::network_conversions::VniType;
 
     use std::collections::BTreeSet;
-    use std::net::IpAddr;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-    use dpd_client::types::ExternalNatTarget;
-    use uuid::Uuid;
-
-    use nexus_db_model::{
-        ExternalMulticastGroup, ExternalMulticastGroupIdentity, Generation,
-        MulticastGroupState, Vni,
+    use dpd_types::mcast::{
+        ExternalMulticastIp, ExternalMulticastIpFamily, SourceEntry,
     };
-    use omicron_common::api::external::IdentityMetadataCreateParams;
+    use proptest::prelude::*;
+    use test_strategy::proptest;
+
+    use nexus_db_queries::db::datastore::multicast::members::SourceFilterState;
     use omicron_common::api::external::Vni as OmicronVni;
+
+    use crate::app::multicast::dataplane::dpd_sources;
+    use crate::app::multicast::group_ip_strategy;
+    use crate::app::network_conversions::VniType;
+
+    fn expected_filter(
+        group_ip: ExternalMulticastIp,
+        state: &SourceFilterState,
+    ) -> SourceFilter {
+        group_source_filter(group_ip, state)
+            .unwrap_or_else(|err| panic!("invalid member source: {err}"))
+            .unwrap_or_else(|| panic!("{group_ip} has no sources to program"))
+    }
+
+    #[proptest]
+    fn prop_dpd_sources_round_trip_through_dendrite(
+        #[strategy(group_ip_strategy())] group_ip: ExternalMulticastIp,
+        #[strategy(proptest::collection::btree_set(any::<u16>(), 0..4))]
+        hosts: BTreeSet<u16>,
+        has_any_source_member: bool,
+    ) {
+        let specific_sources = hosts
+            .iter()
+            .map(|host| match group_ip.family() {
+                ExternalMulticastIpFamily::V4(_) => {
+                    let [high, low] = host.to_be_bytes();
+                    IpAddr::V4(Ipv4Addr::new(10, 0, high, low))
+                }
+                ExternalMulticastIpFamily::V6(_) => IpAddr::V6(Ipv6Addr::new(
+                    0x2001, 0xdb8, 0, 0, 0, 0, 0, *host,
+                )),
+            })
+            .collect::<BTreeSet<_>>();
+        let state =
+            SourceFilterState { specific_sources, has_any_source_member };
+
+        let filter = group_source_filter(group_ip, &state)
+            .unwrap_or_else(|err| panic!("{group_ip}: {err}"));
+        prop_assert_eq!(
+            filter.is_none(),
+            group_ip.is_ssm() && state.specific_sources.is_empty()
+        );
+        let Some(filter) = filter else {
+            return Ok(());
+        };
+
+        let request = dpd_sources(&filter)
+            .into_iter()
+            .map(|source| {
+                SourceEntry::try_from(source)
+                    .unwrap_or_else(|err| panic!("{group_ip}: {err}"))
+            })
+            .collect::<Vec<_>>();
+        let stored = SourceFilter::from_entries(group_ip, Some(&request))
+            .unwrap_or_else(|err| panic!("{group_ip}: {err}"));
+        let readback = stored.to_ip_sources().map(|srcs| {
+            srcs.into_iter()
+                .map(|source| match source {
+                    dpd_types::mcast::IpSrc::Exact(ip) => ip,
+                    dpd_types::mcast::IpSrc::Any => {
+                        panic!("{group_ip}: readback has an any-source entry")
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+        let expected_readback = (group_ip.is_ssm()
+            || !(has_any_source_member || state.specific_sources.is_empty()))
+        .then(|| state.specific_sources.iter().copied().collect::<Vec<_>>());
+        prop_assert_eq!(&readback, &expected_readback);
+
+        let reported = readback.map(|ips| {
+            ips.into_iter()
+                .map(dpd_client::types::IpSrc::Exact)
+                .collect::<Vec<_>>()
+        });
+        prop_assert!(
+            dpd_state_matches_sources(
+                &create_dpd_group(reported.clone()),
+                &filter
+            ),
+            "{} {:?}: reported {:?}",
+            group_ip,
+            state,
+            reported
+        );
+    }
 
     fn create_dpd_group(
         sources: Option<Vec<dpd_client::types::IpSrc>>,
@@ -910,150 +1007,84 @@ mod tests {
             },
             internal_forwarding:
                 dpd_client::types::ExternalInternalForwarding {
-                    nat_target: ExternalNatTarget {
+                    nat_target: dpd_client::types::ExternalNatTarget {
                         inner_mac: dpd_client::types::MacAddr {
-                            a: [0x33, 0x33, 0, 0, 0, 1],
+                            a: [0x33, 0x33, 0x00, 0x00, 0x00, 0x01],
                         },
-                        internal_ip: "ff04::1".parse().unwrap(),
+                        internal_ip: "ff04::1".parse().unwrap_or_else(|err| {
+                            panic!("failed to parse ff04::1: {err}")
+                        }),
                         vni: OmicronVni::DEFAULT_MULTICAST_VNI.into_vni(),
                     },
                 },
         }
     }
 
-    fn create_group(multicast_ip: &str) -> MulticastGroup {
-        ExternalMulticastGroup {
-            identity: ExternalMulticastGroupIdentity::new(
-                Uuid::new_v4(),
-                IdentityMetadataCreateParams {
-                    name: "test-group".parse().unwrap(),
-                    description: "test".to_string(),
-                },
-            ),
-            ip_pool_id: Uuid::new_v4(),
-            ip_pool_range_id: Uuid::new_v4(),
-            vni: Vni(OmicronVni::DEFAULT_MULTICAST_VNI),
-            multicast_ip: multicast_ip.parse().unwrap(),
-            underlay_group_id: None,
-            underlay_salt: None,
-            tag: Some("test-tag".to_string()),
-            state: MulticastGroupState::Active,
-            version_added: Generation::new(),
-            version_removed: None,
+    #[test]
+    fn test_dpd_state_matches_sources_cases() {
+        struct Case {
+            name: &'static str,
+            reported: Option<&'static [&'static str]>,
+            matches: bool,
+        }
+
+        let cases = [
+            Case {
+                name: "SSM sources in a different order",
+                reported: Some(&["10.0.0.2", "10.0.0.1"]),
+                matches: true,
+            },
+            Case {
+                name: "SSM sources missing",
+                reported: None,
+                matches: false,
+            },
+            Case {
+                name: "SSM wrong sources",
+                reported: Some(&["10.0.0.1", "10.0.0.3"]),
+                matches: false,
+            },
+        ];
+
+        let group_ip =
+            ExternalMulticastIp::new("232.1.1.1".parse().unwrap()).unwrap();
+        let source_filter = SourceFilterState {
+            specific_sources: ["10.0.0.1", "10.0.0.2"]
+                .into_iter()
+                .map(|ip| ip.parse().unwrap())
+                .collect(),
+            has_any_source_member: false,
+        };
+        let expected = expected_filter(group_ip, &source_filter);
+        for Case { name, reported, matches } in cases {
+            let dpd_group = create_dpd_group(reported.map(|ips| {
+                ips.iter()
+                    .map(|ip| {
+                        dpd_client::types::IpSrc::Exact(ip.parse().unwrap())
+                    })
+                    .collect()
+            }));
+            assert_eq!(
+                dpd_state_matches_sources(&dpd_group, &expected),
+                matches,
+                "{name}: Received the opposite match result"
+            );
         }
     }
 
     #[test]
-    fn test_dpd_state_matches_sources_ssm_with_sources() {
-        // SSM address (232.x.x.x) with specific sources from all members
-        let source_filter = SourceFilterState {
-            specific_sources: BTreeSet::from([
-                "10.0.0.1".parse::<IpAddr>().unwrap(),
-                "10.0.0.2".parse::<IpAddr>().unwrap(),
-            ]),
-            has_any_source_member: false,
-        };
+    fn test_dpd_state_matches_sources_asm_without_sources() {
+        let group_ip =
+            ExternalMulticastIp::new("224.1.1.1".parse().unwrap()).unwrap();
+        let expected = expected_filter(group_ip, &SourceFilterState::default());
 
-        let group = create_group("232.1.1.1"); // SSM address
-
-        // DPD has matching sources
-        let dpd_group = create_dpd_group(Some(vec![
-            dpd_client::types::IpSrc::Exact("10.0.0.1".parse().unwrap()),
-            dpd_client::types::IpSrc::Exact("10.0.0.2".parse().unwrap()),
-        ]));
-        assert!(dpd_state_matches_sources(&dpd_group, &source_filter, &group));
-
-        // DPD has sources in different order (should still match)
-        let dpd_group = create_dpd_group(Some(vec![
-            dpd_client::types::IpSrc::Exact("10.0.0.2".parse().unwrap()),
-            dpd_client::types::IpSrc::Exact("10.0.0.1".parse().unwrap()),
-        ]));
-        assert!(dpd_state_matches_sources(&dpd_group, &source_filter, &group));
-
-        // DPD missing sources (mismatch)
-        let dpd_group = create_dpd_group(None);
-        assert!(!dpd_state_matches_sources(&dpd_group, &source_filter, &group));
-
-        // DPD has wrong sources (mismatch)
-        let dpd_group = create_dpd_group(Some(vec![
-            dpd_client::types::IpSrc::Exact("10.0.0.1".parse().unwrap()),
-            dpd_client::types::IpSrc::Exact("10.0.0.3".parse().unwrap()), // wrong
-        ]));
-        assert!(!dpd_state_matches_sources(&dpd_group, &source_filter, &group));
-    }
-
-    #[test]
-    fn test_dpd_state_matches_sources_ssm_ignores_has_any_source_member() {
-        // SSM address with has_any_source_member=true should still use specific_sources
-        // per RFC 4607: SSM MUST have source specification. The has_any_source_member
-        // flag is ignored for SSM because API validation prevents SSM joins without
-        // sources. This is defense-in-depth.
-        let source_filter = SourceFilterState {
-            specific_sources: BTreeSet::from([
-                "10.0.0.1".parse::<IpAddr>().unwrap(),
-                "10.0.0.2".parse::<IpAddr>().unwrap(),
-            ]),
-            has_any_source_member: true, // Ignored for SSM
-        };
-
-        let group = create_group("232.1.1.1"); // SSM address
-
-        // DPD should have specific sources (RFC 4607 compliance)
-        let dpd_group = create_dpd_group(Some(vec![
-            dpd_client::types::IpSrc::Exact("10.0.0.1".parse().unwrap()),
-            dpd_client::types::IpSrc::Exact("10.0.0.2".parse().unwrap()),
-        ]));
-        assert!(dpd_state_matches_sources(&dpd_group, &source_filter, &group));
-
-        // DPD has None (mismatch: SSM must have sources)
-        let dpd_group = create_dpd_group(None);
-        assert!(!dpd_state_matches_sources(&dpd_group, &source_filter, &group));
-    }
-
-    #[test]
-    fn test_dpd_state_matches_sources_asm_address() {
-        // ASM address with all members specifying sources: expect those
-        // sources in DPD.
-        let source_filter = SourceFilterState {
-            specific_sources: BTreeSet::from(["10.0.0.1"
-                .parse::<IpAddr>()
-                .unwrap()]),
-            has_any_source_member: false,
-        };
-
-        let group = create_group("224.1.1.1"); // ASM address (not 232.x.x.x)
-
-        // DPD has matching sources (correct)
-        let dpd_group =
-            create_dpd_group(Some(vec![dpd_client::types::IpSrc::Exact(
+        assert_eq!(dpd_sources(&expected), vec![dpd_client::types::IpSrc::Any]);
+        assert!(dpd_state_matches_sources(&create_dpd_group(None), &expected));
+        assert!(!dpd_state_matches_sources(
+            &create_dpd_group(Some(vec![dpd_client::types::IpSrc::Exact(
                 "10.0.0.1".parse().unwrap(),
-            )]));
-        assert!(dpd_state_matches_sources(&dpd_group, &source_filter, &group));
-
-        // DPD has None (mismatch: ASM with all-specific should have sources)
-        let dpd_group = create_dpd_group(None);
-        assert!(!dpd_state_matches_sources(&dpd_group, &source_filter, &group));
-    }
-
-    #[test]
-    fn test_dpd_state_matches_sources_asm_with_any_source_member() {
-        // ASM address with has_any_source_member=true - expects None from DPD
-        let source_filter = SourceFilterState {
-            specific_sources: BTreeSet::new(),
-            has_any_source_member: true,
-        };
-
-        let group = create_group("224.1.1.1"); // ASM address
-
-        // DPD has None (correct for ASM with any-source members)
-        let dpd_group = create_dpd_group(None);
-        assert!(dpd_state_matches_sources(&dpd_group, &source_filter, &group));
-
-        // DPD has sources (mismatch: should be none)
-        let dpd_group =
-            create_dpd_group(Some(vec![dpd_client::types::IpSrc::Exact(
-                "10.0.0.1".parse().unwrap(),
-            )]));
-        assert!(!dpd_state_matches_sources(&dpd_group, &source_filter, &group));
+            )])),
+            &expected
+        ));
     }
 }
