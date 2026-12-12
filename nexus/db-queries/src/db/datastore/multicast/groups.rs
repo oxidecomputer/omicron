@@ -645,35 +645,10 @@ impl DataStore {
         let name = data.name.to_string();
         let explicit_ip = data.explicit_address.is_some();
 
-        NextExternalMulticastGroup::new(data).get_result_async(conn).await.map_err(|e| {
-            match e {
-                NotFound => {
-                    if explicit_ip {
-                        external::Error::invalid_request(
-                            "Requested multicast IP address is not available in the specified pool range",
-                        )
-                    } else {
-                        external::Error::insufficient_capacity(
-                            "No multicast IP addresses available",
-                            "NextExternalMulticastGroup::new returned NotFound",
-                        )
-                    }
-                }
-                // Multicast group: name conflict
-                DatabaseError(UniqueViolation, ..) => {
-                    public_error_from_diesel(
-                        e,
-                        ErrorHandler::Conflict(
-                            ResourceType::MulticastGroup,
-                            &name,
-                        ),
-                    )
-                }
-                _ => {
-                    crate::db::queries::external_multicast_group::from_diesel(e)
-                }
-            }
-        })
+        NextExternalMulticastGroup::new(data)
+            .get_result_async(conn)
+            .await
+            .map_err(|e| allocation_error_from_diesel(e, &name, explicit_ip))
     }
 
     /// Deallocate an external multicast group address for IP pool cleanup.
@@ -913,6 +888,51 @@ impl DataStore {
         }
 
         Ok(())
+    }
+}
+
+fn allocation_error_from_diesel(
+    e: diesel::result::Error,
+    name: &str,
+    explicit_ip: bool,
+) -> external::Error {
+    match e {
+        NotFound => {
+            if explicit_ip {
+                external::Error::invalid_request(
+                    "Requested multicast IP address is not available in the specified pool range",
+                )
+            } else {
+                external::Error::insufficient_capacity(
+                    "No multicast IP addresses available",
+                    "NextExternalMulticastGroup::new returned NotFound",
+                )
+            }
+        }
+        DatabaseError(UniqueViolation, ref info)
+            if info.constraint_name()
+                == Some("lookup_external_multicast_by_ip") =>
+        {
+            if explicit_ip {
+                external::Error::invalid_request(
+                    "Requested multicast IP address not available",
+                )
+            } else {
+                external::Error::unavail(
+                    "concurrent allocation took the selected multicast IP address",
+                )
+            }
+        }
+        DatabaseError(UniqueViolation, ref info)
+            if info.constraint_name()
+                == Some("lookup_multicast_group_by_name") =>
+        {
+            public_error_from_diesel(
+                e,
+                ErrorHandler::Conflict(ResourceType::MulticastGroup, name),
+            )
+        }
+        _ => crate::db::queries::external_multicast_group::from_diesel(e),
     }
 }
 
@@ -2978,5 +2998,93 @@ mod tests {
 
         db.terminate().await;
         logctx.cleanup_successful();
+    }
+
+    /// Error metadata for a duplicate key in `multicast_group`. The allocator
+    /// uses the constraint name to distinguish between IP and group name
+    /// conflicts.
+    struct UniqueViolationInfo {
+        constraint: Option<&'static str>,
+    }
+
+    // The `DatabaseErrorInformation` impl for `String` returns `None` for
+    // `constraint_name()`.
+    impl diesel::result::DatabaseErrorInformation for UniqueViolationInfo {
+        fn message(&self) -> &str {
+            "duplicate key value violates unique constraint"
+        }
+        fn details(&self) -> Option<&str> {
+            None
+        }
+        fn hint(&self) -> Option<&str> {
+            None
+        }
+        fn table_name(&self) -> Option<&str> {
+            Some("multicast_group")
+        }
+        fn column_name(&self) -> Option<&str> {
+            None
+        }
+        fn constraint_name(&self) -> Option<&str> {
+            self.constraint
+        }
+        fn statement_position(&self) -> Option<i32> {
+            None
+        }
+    }
+
+    fn unique_violation(
+        constraint: Option<&'static str>,
+    ) -> diesel::result::Error {
+        DatabaseError(
+            UniqueViolation,
+            Box::new(UniqueViolationInfo { constraint }),
+        )
+    }
+
+    #[test]
+    fn test_allocation_error_from_diesel_unique_violations() {
+        for explicit_ip in [false, true] {
+            let err = allocation_error_from_diesel(
+                unique_violation(Some("lookup_external_multicast_by_ip")),
+                "racer",
+                explicit_ip,
+            );
+            if explicit_ip {
+                assert!(
+                    matches!(err, external::Error::InvalidRequest { .. }),
+                    "explicit_ip: {explicit_ip}: Received {err:?}"
+                );
+            } else {
+                assert!(
+                    matches!(err, external::Error::ServiceUnavailable { .. }),
+                    "explicit_ip: {explicit_ip}: Received {err:?}"
+                );
+                assert!(err.retryable(), "Received {err:?}");
+            }
+
+            let err = allocation_error_from_diesel(
+                unique_violation(Some("lookup_multicast_group_by_name")),
+                "racer",
+                explicit_ip,
+            );
+            assert!(
+                matches!(err, external::Error::ObjectAlreadyExists { .. }),
+                "explicit_ip: {explicit_ip}: Received {err:?}"
+            );
+
+            for constraint in [Some("multicast_group_pkey"), None] {
+                let err = allocation_error_from_diesel(
+                    unique_violation(constraint),
+                    "racer",
+                    explicit_ip,
+                );
+                assert!(
+                    matches!(err, external::Error::InternalError { .. }),
+                    "explicit_ip: {explicit_ip}, constraint: {constraint:?}: \
+                     Received {err:?}"
+                );
+            }
+        }
     }
 }

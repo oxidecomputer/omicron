@@ -446,12 +446,22 @@ impl super::Nexus {
             Ok(created) => {
                 Ok(MulticastGroupUuid::from_untyped_uuid(created.identity.id))
             }
-            Err(external::Error::ObjectAlreadyExists { .. }) => {
+            Err(
+                create_err @ (external::Error::ObjectAlreadyExists { .. }
+                | external::Error::InvalidRequest { .. }),
+            ) => {
                 // Another request created it first -> re-lookup
-                let group = self
+                let group = match self
                     .db_datastore
                     .multicast_group_lookup_by_ip(opctx, ip)
-                    .await?;
+                    .await
+                {
+                    Ok(group) => group,
+                    Err(external::Error::ObjectNotFound { .. }) => {
+                        return Err(create_err);
+                    }
+                    Err(e) => return Err(e),
+                };
                 // Authorize Read for audit trail symmetry
                 let authz_group = authz::MulticastGroup::new(
                     authz::FLEET,
@@ -559,7 +569,8 @@ impl super::Nexus {
             }
             Err(
                 create_err @ (external::Error::ObjectAlreadyExists { .. }
-                | external::Error::InsufficientCapacity { .. }),
+                | external::Error::InsufficientCapacity { .. }
+                | external::Error::ServiceUnavailable { .. }),
             ) => {
                 // Another request created it first -> re-lookup
                 let db_group =
