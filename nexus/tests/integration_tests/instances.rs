@@ -7550,6 +7550,40 @@ async fn test_instance_virtual_platform_shape_constraints(
         "unsupported value for \"ncpus\": virtual platform generic_v1_latest \
         (currently: generic_v1p0) does not support odd vCPU counts"
     );
+
+    // As should going got a high vCPU count,
+    let error = expect_instance_reconfigure_err(
+        &client,
+        &instance.identity.id,
+        instance_compute_update(&instance, |update| {
+            update.ncpus = InstanceCpuCount::try_from(300).unwrap();
+        }),
+        http::StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_eq!(
+        error.message,
+        "unsupported value for \"ncpus\": virtual platform generic_v1_latest \
+        (currently: generic_v1p0) does not support odd vCPU counts"
+    );
+
+    // But a high vCPU count is allowed if the virtual platform supports it.
+    let error = expect_instance_reconfigure_err(
+        &client,
+        &instance.identity.id,
+        instance_compute_update(&instance, |update| {
+            update.ncpus = InstanceCpuCount::try_from(300).unwrap();
+            update.cpu_platform = InstanceCpuPlatform::AmdTurinV3;
+            update.virtual_platform = InstanceVirtualPlatform::GenericV1Latest;
+        }),
+        http::StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_eq!(
+        error.message,
+        "unsupported value for \"ncpus\": virtual platform generic_v1_latest \
+        (currently: generic_v1p0) does not support odd vCPU counts"
+    );
 }
 
 #[nexus_test]

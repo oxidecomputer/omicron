@@ -88,8 +88,10 @@ use sled_agent_types::inventory::NetworkInterface;
 // cores.
 const MAX_CPUS_NO_X2APIC: u16 = 254;
 // The actual "maximum" with x2APIC is probably around 4096 before exploring
-// potentially-unimplemented parts of Propolis CPUID specialization.
-const MAX_CPUS_X2APIC: u16 = 254;
+// potentially-unimplemented parts of Propolis CPUID specialization. In
+// practice, we should test configurations as we raise this, so limit to what
+// Nexus would allow.
+const MAX_CPUS_X2APIC: u16 = crate::app::MAX_VCPU_PER_INSTANCE;
 
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct PlatformDefinition {
@@ -192,12 +194,12 @@ impl PlatformDefinition {
                         return Err(Error::invalid_value(
                             "ncpus",
                             format!(
-                                "CPU platform {} does not support vCPU \
+                                "CPU platform \"{}\" does not support vCPU \
                                 counts above {}",
                                 self.cpu_platform
                                     .map(|p| p.name())
                                     .unwrap_or_else(|| { "default" }),
-                                MAX_CPUS_X2APIC,
+                                MAX_CPUS_NO_X2APIC,
                             ),
                         ));
                     }
