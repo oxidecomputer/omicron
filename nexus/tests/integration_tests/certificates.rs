@@ -589,8 +589,8 @@ async fn test_system_certificates_authz(cptestctx: &ControlPlaneTestContext) {
     .await;
     let admin = AuthnMode::SiloUser(admin_id);
 
-    // Create a fleet viewer. Fleet viewers can read every silo but can't
-    // manage any silo's certificates.
+    // Create a fleet viewer. Fleet viewers can list and view any silo's
+    // certificates, but can't create or delete them.
     let viewer_id = create_local_user(
         client,
         &silo,
@@ -666,6 +666,45 @@ async fn test_system_certificates_authz(cptestctx: &ControlPlaneTestContext) {
         expect_status(client, &admin, method, url, 404).await;
     }
 
+    // A fleet viewer can list and view certificates in any silo, by name or
+    // by ID.
+    let list: ResultsPage<Certificate> =
+        NexusRequest::object_get(client, &other_url)
+            .authn_as(viewer.clone())
+            .execute_and_parse_unwrap()
+            .await;
+    assert_eq!(list.items.len(), 1);
+    assert_eq!(list.items[0].identity.id, other_cert.identity.id);
+    for url in [&other_by_name_url, &other_by_id_url] {
+        let fetched: Certificate = NexusRequest::object_get(client, url)
+            .authn_as(viewer.clone())
+            .execute_and_parse_unwrap()
+            .await;
+        assert_eq!(fetched.identity.id, other_cert.identity.id);
+    }
+
+    // A fleet viewer can also view their own silo's certificate through the
+    // current-silo endpoint, even though they aren't a silo admin.
+    let fetched: Certificate = NexusRequest::object_get(
+        client,
+        &format!("/v1/certificates/{CERT_NAME}"),
+    )
+    .authn_as(viewer.clone())
+    .execute_and_parse_unwrap()
+    .await;
+    assert_eq!(fetched.identity.id, created.identity.id);
+
+    // A fleet viewer still can't reach another silo's certificate by ID
+    // through the current-silo endpoint.
+    expect_status(
+        client,
+        &viewer,
+        Method::GET,
+        &format!("/v1/certificates/{}", other_cert.identity.id),
+        404,
+    )
+    .await;
+
     // A fleet viewer can't create certificates. This must fail on
     // authorization before the certificate is validated against the silo's
     // DNS names, so an invalid certificate also produces a 403.
@@ -678,10 +717,11 @@ async fn test_system_certificates_authz(cptestctx: &ControlPlaneTestContext) {
     expect_post_status(client, &viewer, &other_url, &params, 403).await;
     expect_post_status(client, &viewer, &other_url, &bad_params, 403).await;
 
-    // A fleet viewer can't list, view, or delete certificates either.
-    expect_status(client, &viewer, Method::GET, &other_url, 403).await;
-    expect_status(client, &viewer, Method::GET, &other_by_id_url, 404).await;
-    expect_status(client, &viewer, Method::DELETE, &other_by_id_url, 404).await;
+    // A fleet viewer can't delete certificates either (403 since they can read
+    // the certificate).
+    expect_status(client, &viewer, Method::DELETE, &other_by_name_url, 403)
+        .await;
+    expect_status(client, &viewer, Method::DELETE, &other_by_id_url, 403).await;
 
     // A silo collaborator can read their own silo, so these get past the silo
     // lookup, but they still can't list, create, view, or delete certificates.
