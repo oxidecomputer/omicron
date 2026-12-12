@@ -19,13 +19,10 @@ use nexus_db_model::PhysicalDisk;
 use nexus_db_model::Zpool;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
-use nexus_types::identity::Asset;
 use nexus_types::internal_api::background::PhysicalDiskAdoptionStatus;
 use nexus_types::inventory::Collection;
 use omicron_common::api::external;
-use omicron_common::api::external::DataPageParams;
 use omicron_uuid_kinds::CollectionUuid;
-use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::ZpoolUuid;
 use serde_json::json;
 use slog_error_chain::InlineErrorChain;
@@ -35,7 +32,6 @@ use tokio::sync::watch;
 pub struct PhysicalDiskAdoption {
     datastore: Arc<DataStore>,
     disable: bool,
-    rack_id: RackUuid,
     rx_inventory_collection: watch::Receiver<Option<Arc<Collection>>>,
 }
 
@@ -44,14 +40,8 @@ impl PhysicalDiskAdoption {
         datastore: Arc<DataStore>,
         rx_inventory_collection: watch::Receiver<Option<Arc<Collection>>>,
         disable: bool,
-        rack_id: RackUuid,
     ) -> Self {
-        PhysicalDiskAdoption {
-            datastore,
-            disable,
-            rack_id,
-            rx_inventory_collection,
-        }
+        PhysicalDiskAdoption { datastore, disable, rx_inventory_collection }
     }
 
     /// Insert disks and zpools for any adoptable physical disks
@@ -147,49 +137,6 @@ impl BackgroundTask for PhysicalDiskAdoption {
                 return json!(status);
             }
 
-            // Only adopt physical disks after rack handoff has completed.
-            //
-            // This prevents a race condition where the same physical disks
-            // are inserted simultaneously at handoff time and inside this
-            // background task. This is bad because the handoff transaction will
-            // fail if the same disk already exists.
-            //
-            // TODO-multirack: This will only work for clusters smaller than
-            // a page.
-            let result = self
-                .datastore
-                .rack_list_initialized(opctx, &DataPageParams::max_page())
-                .await;
-            match result {
-                Ok(racks) => {
-                    if !racks.iter().any(|r| r.id() == self.rack_id) {
-                        info!(
-                            &opctx.log,
-                            "Physical Disk Adoption: Rack not yet initialized";
-                            "rack_id" => %self.rack_id,
-                        );
-                        let msg = format!(
-                            "rack not yet initialized: {}",
-                            self.rack_id
-                        );
-                        status.errors.push(msg);
-                        return json!(status);
-                    }
-                }
-                Err(err) => {
-                    let err = InlineErrorChain::new(&err);
-                    warn!(
-                        &opctx.log,
-                        "Physical Disk Adoption: \
-                         failed to query for initialized racks";
-                        &err,
-                    );
-                    let err = format!("failed to query database: {err}");
-                    status.errors.push(err);
-                    return json!(status);
-                }
-            }
-
             // Grab the most-recently-loaded collection ID. The ID is `Copy`, so
             // we can grab it and then unlock the watch channel.
             let Some(collection_id) = self
@@ -238,6 +185,22 @@ impl BackgroundTask for PhysicalDiskAdoption {
                 // adoption below so we fall through.
             }
 
+            // NOTE: the previous datastore call to enable disk adoption for new
+            // disks will filter out disks on racks that have `initialized` set
+            // to `false`, which is important so that this background task
+            // doesn't race with RSS and try to automatically add the same disks
+            // RSS is trying to add before it gets a chance to do it. HOWEVER...
+            // this next call does no such filtering. Currently this is fine,
+            // because the only other way to insert an adoption request is via
+            // the `physical_disk_enable_adoption` external Nexus API, and the
+            // external API isn't enabled until RSS handoff completes.
+            //
+            // If we ever add another way to make adoption requests that's
+            // doable for a rack with `initialized` set to `false` (including,
+            // potentially, if we change the way multirack adoption works so
+            // that there's a phase where the `rack` row is set to `false`
+            // before we finish work related to completing the rack adoption)
+            // then we may need to revisit this.
             self.physical_disk_adopt(opctx, collection_id, &mut status).await
         }
         .boxed()
