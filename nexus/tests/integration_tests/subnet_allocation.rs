@@ -56,7 +56,7 @@ async fn create_instance_expect_failure(
         ]);
     let new_instance = InstanceCreateBuilder::new(name)
         .with_description("")
-        .with_ncpus(InstanceCpuCount(1))
+        .with_ncpus(InstanceCpuCount(2))
         .with_memory(ByteCount::from_gibibytes_u32(1))
         .with_hostname(name)
         .with_user_data(&[])

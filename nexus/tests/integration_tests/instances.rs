@@ -7054,7 +7054,7 @@ async fn test_cannot_provision_instance_beyond_cpu_capacity(
     // succeed or fail if all these configs are visited in order and started in
     // sequence. Note that for this reason the order of these elements matters.
     let configs = vec![
-        ("too-many-cpus", nexus_test_utils::TEST_HARDWARE_THREADS + 1, Err(())),
+        ("too-many-cpus", nexus_test_utils::TEST_HARDWARE_THREADS + 2, Err(())),
         ("just-right-cpus", nexus_test_utils::TEST_HARDWARE_THREADS, Ok(())),
         (
             "insufficient-space",
@@ -7545,7 +7545,11 @@ async fn test_instance_virtual_platform_shape_constraints(
         http::StatusCode::BAD_REQUEST,
     )
     .await;
-    assert_eq!(error.message, "instance must be stopped to set boot disk");
+    assert_eq!(
+        error.message,
+        "unsupported value for \"ncpus\": virtual platform generic_v1_latest \
+        (currently: generic_v1p0) does not support odd vCPU counts"
+    );
 }
 
 #[nexus_test]
