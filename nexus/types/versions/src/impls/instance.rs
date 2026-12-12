@@ -222,10 +222,10 @@ impl Display for InstanceCpuPlatform {
 impl InstanceVirtualPlatform {
     pub fn name(&self) -> &'static str {
         match self {
-            InstanceVirtualPlatform::InitialV1P0 => "initial_v1p0",
-            InstanceVirtualPlatform::InitialV1Latest => "initial_latest",
+            InstanceVirtualPlatform::GenericV0P0 => "generic_v0p0",
+            InstanceVirtualPlatform::GenericV0Latest => "generic_v0_latest",
             InstanceVirtualPlatform::GenericV1P0 => "generic_v1p0",
-            InstanceVirtualPlatform::GenericV1Latest => "generic_latest",
+            InstanceVirtualPlatform::GenericV1Latest => "generic_v1_latest",
         }
     }
 }

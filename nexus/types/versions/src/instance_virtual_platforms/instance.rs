@@ -76,8 +76,8 @@ use crate::v2026_11_30_00::instance::StopTimeoutSeconds;
 #[derive(Copy, Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InstanceVirtualPlatform {
-    InitialV1P0,
-    InitialV1Latest,
+    GenericV0P0,
+    GenericV0Latest,
     GenericV1P0,
     GenericV1Latest,
 }
@@ -152,7 +152,7 @@ impl From<v2026_11_30_00::instance::Instance> for Instance {
             runtime: value.runtime,
             auto_restart_status: value.auto_restart_status,
             cpu_platform: value.cpu_platform,
-            virtual_platform: InstanceVirtualPlatform::InitialV1Latest,
+            virtual_platform: InstanceVirtualPlatform::GenericV0Latest,
             enable_jumbo_frames: value.enable_jumbo_frames,
             stop_timeout_seconds: value.stop_timeout_seconds,
         }
@@ -163,7 +163,7 @@ impl TryFrom<Instance> for v2026_11_30_00::instance::Instance {
     type Error = Unrepresentable;
 
     fn try_from(value: Instance) -> Result<Self, Self::Error> {
-        if value.virtual_platform != InstanceVirtualPlatform::InitialV1Latest {
+        if value.virtual_platform != InstanceVirtualPlatform::GenericV0Latest {
             return Err(Unrepresentable {
                 what: "a virtual platform other than \"initial_latest\"",
             });
@@ -315,7 +315,7 @@ impl From<v2026_11_30_00::instance::InstanceCreate> for InstanceCreate {
     fn from(old: v2026_11_30_00::instance::InstanceCreate) -> Self {
         InstanceCreate {
             identity: old.identity,
-            virtual_platform: InstanceVirtualPlatform::InitialV1Latest,
+            virtual_platform: InstanceVirtualPlatform::GenericV0Latest,
             ncpus: old.ncpus,
             memory: old.memory,
             hostname: old.hostname,
@@ -433,7 +433,7 @@ pub struct InstanceUpdate {
 impl From<v2026_11_30_00::instance::InstanceUpdate> for InstanceUpdate {
     fn from(old: v2026_11_30_00::instance::InstanceUpdate) -> Self {
         Self {
-            virtual_platform: InstanceVirtualPlatform::InitialV1Latest,
+            virtual_platform: InstanceVirtualPlatform::GenericV0Latest,
             ncpus: old.ncpus,
             memory: old.memory,
             boot_disk: old.boot_disk,

@@ -2220,7 +2220,7 @@ mod test {
             boot_disk: None,
             cpu_platform: None,
             virtual_platform:
-                instance_types::InstanceVirtualPlatform::InitialV1,
+                instance_types::InstanceVirtualPlatform::GenericV0P0,
             start: true,
             auto_restart_policy: None,
             anti_affinity_groups: Vec::new(),
@@ -2253,7 +2253,7 @@ mod test {
                 "10.1.9.42".parse().unwrap(),
                 420,
                 db::model::VmmCpuPlatform::SledDefault,
-                db::model::VmmVirtualPlatform::InitialV1,
+                db::model::VmmVirtualPlatform::GenericV0P0,
             );
             vmm.state = VmmState::Destroyed;
             vmm.stop_for_update_disposition_generation = Some(

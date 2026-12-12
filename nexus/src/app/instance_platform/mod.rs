@@ -79,7 +79,6 @@ use nexus_db_model::{
 };
 
 use nexus_db_queries::db;
-use nexus_types::external_api::instance;
 use omicron_common::api::external::Error;
 use sled_agent_client::types::{Cpuid, CpuidVendor, VmmSpec};
 use sled_agent_types::inventory::NetworkInterface;
@@ -117,7 +116,7 @@ impl PlatformDefinition {
             // `CpuPlatform::AmdMilan` in the initial platform happens to report
             // L1 and L2 caches as being shared as if there was SMT, but the
             // rest of the CPU topology does not indicate SMT.
-            VmmVirtualPlatform::InitialV1P0 => false,
+            VmmVirtualPlatform::GenericV0P0 => false,
             VmmVirtualPlatform::GenericV1P0 => true,
         }
     }
@@ -157,7 +156,7 @@ impl PlatformDefinition {
             // socket) counts, but we don't (and probably won't) test such
             // configurations. Lets just avoid the problem entirely until
             // someone asks:
-            VmmVirtualPlatform::InitialV1P0 => {
+            VmmVirtualPlatform::GenericV0P0 => {
                 if num_cpus > MAX_CPUS_NO_X2APIC {
                     return Err(Error::invalid_value(
                         "ncpus",
@@ -223,7 +222,7 @@ impl super::Nexus {
         ssh_keys: &[db::model::SshKey],
     ) -> Result<VmmSpec, Error> {
         match vmm.virtual_platform {
-            db::model::VmmVirtualPlatform::InitialV1P0 => {
+            db::model::VmmVirtualPlatform::GenericV0P0 => {
                 versions::initial::generate_vmm_spec(
                     self, reason, instance, vmm, disks, nics, ssh_keys,
                 )

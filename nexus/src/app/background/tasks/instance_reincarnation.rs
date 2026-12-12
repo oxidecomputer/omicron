@@ -503,7 +503,7 @@ mod test {
                     propolis_ip: "10.1.9.42".parse().unwrap(),
                     propolis_port: 420.into(),
                     cpu_platform: VmmCpuPlatform::SledDefault,
-                    virtual_platform: VmmVirtualPlatform::InitialV1,
+                    virtual_platform: VmmVirtualPlatform::GenericV0P0,
                     time_state_updated: Utc::now(),
                     generation: Generation::new(),
                     state: VmmState::SagaUnwound,

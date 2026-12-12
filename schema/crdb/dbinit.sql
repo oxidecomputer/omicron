@@ -1414,10 +1414,10 @@ CREATE TYPE IF NOT EXISTS omicron.public.instance_cpu_platform AS ENUM (
 );
 
 CREATE TYPE IF NOT EXISTS omicron.public.instance_virtual_platform AS ENUM (
-  'initial_v1',
-  'initial_latest',
-  'generic_v1',
-  'generic_latest'
+  'generic_v0p0',
+  'generic_v0_latest',
+  'generic_v1p0',
+  'generic_v1_latest'
 );
 
 /*
@@ -6926,8 +6926,8 @@ CREATE TYPE IF NOT EXISTS omicron.public.vmm_cpu_platform AS ENUM (
 );
 
 CREATE TYPE IF NOT EXISTS omicron.public.vmm_virtual_platform AS ENUM (
-  'initial_v1',
-  'generic_v1'
+  'generic_v0p0',
+  'generic_v1p0'
 );
 
 /* Describes why a VMM record is in the 'failed' `vmm_state`. */

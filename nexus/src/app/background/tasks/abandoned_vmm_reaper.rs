@@ -250,7 +250,7 @@ mod tests {
                         propolis_ip: "::1".parse().unwrap(),
                         propolis_port: 12345.into(),
                         cpu_platform: VmmCpuPlatform::SledDefault,
-                        virtual_platform: VmmVirtualPlatform::InitialV1,
+                        virtual_platform: VmmVirtualPlatform::GenericV0P0,
                         state: VmmState::Destroyed,
                         time_state_updated: Utc::now(),
                         generation: Generation::new(),

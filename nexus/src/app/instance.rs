@@ -3650,7 +3650,7 @@ mod tests {
                 .unwrap(),
             0,
             VmmCpuPlatform::SledDefault,
-            VmmVirtualPlatform::InitialV1,
+            VmmVirtualPlatform::GenericV0P0,
         );
 
         (instance, vmm)

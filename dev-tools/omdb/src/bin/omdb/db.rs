@@ -8740,7 +8740,7 @@ mod tests {
             "127.0.0.1".parse().unwrap(),
             12400,
             db::model::VmmCpuPlatform::AmdMilan,
-            db::model::VmmVirtualPlatform::InitialV1,
+            db::model::VmmVirtualPlatform::GenericV0P0,
         );
         vmm.time_created = when;
         vmm.time_state_updated = when;
