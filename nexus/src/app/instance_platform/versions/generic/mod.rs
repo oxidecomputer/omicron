@@ -18,10 +18,12 @@ use nexus_types::identity::Resource;
 use omicron_common::api::external::Error;
 use sled_agent_client::types::VirtioSocket;
 use sled_agent_client::types::{
+    BhyveFeatureFlag,
     BlobStorageBackend, Board, BootOrderEntry, BootSettings, Chipset,
     Component, CrucibleStorageBackend, FileStorageBackend, I440Fx,
     InstanceSpec, NvmeDisk, QemuPvpanic, SerialPort, SerialPortNumber,
     SmbiosType1Input, SpecKey, VirtioDisk, VirtioNetworkBackend, VirtioNic,
+    GuestHypervisorInterface,
     VmmSpec,
 };
 // TODO: this is gross, and a lie, but this is how sled-agent-client re-exports the propolis-client
@@ -459,7 +461,7 @@ pub(crate) async fn generate_vmm_spec(
             chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
             cpuid,
             cpus,
-            guest_hv_interface: None,
+            guest_hv_interface: Some(GuestHypervisorInterface::Bhyve { features: [BhyveFeatureFlag::ExtMsiDestId].into() }),
             memory_mb: instance.memory.to_whole_mebibytes(),
             cpu_topology: CpuTopology::single_socket_zen3_zen5(),
         },
