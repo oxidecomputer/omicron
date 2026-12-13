@@ -2098,7 +2098,11 @@ mod tests {
         let first_mgs = both_mgs[0].clone();
         first_mgs
             .client
-            .sp_power_state_set(&SpType::Sled, 0, PowerState::A2)
+            .sp_power_state_set()
+            .type_(SpType::Sled)
+            .slot(0)
+            .body(PowerState::A2)
+            .send()
             .await
             .expect("put sim gimlet 0 in A2");
 
@@ -2524,7 +2528,11 @@ mod tests {
         let gimlet3 = sim_gimlet_baseboard_id(3);
         first_mgs
             .client
-            .ignition_command(&SpType::Sled, 2, IgnitionCommand::PowerOff)
+            .ignition_command()
+            .type_(SpType::Sled)
+            .slot(2)
+            .command(IgnitionCommand::PowerOff)
+            .send()
             .await
             .expect("powered off the sled in cubby 2");
         let inventory = SledExpungeSpSlotSource::AtCreation(
@@ -3003,7 +3011,11 @@ mod tests {
         let only_up0 =
             RackMgs::new(RackGateways { rack_id, gateways: vec![up0.clone()] });
         up0.client
-            .sp_power_state_set(&SpType::Sled, 0, PowerState::A2)
+            .sp_power_state_set()
+            .type_(SpType::Sled)
+            .slot(0)
+            .body(PowerState::A2)
+            .send()
             .await
             .expect("put sim gimlet 0 in A2");
         assert_eq!(

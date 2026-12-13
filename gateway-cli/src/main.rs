@@ -396,36 +396,57 @@ async fn main_impl() -> Result<()> {
 
     match args.command {
         Command::State { sp } => {
-            let info = client.sp_get(&sp.typ, sp.slot).await?.into_inner();
+            let info = client
+                .sp_get()
+                .type_(sp.typ)
+                .slot(sp.slot)
+                .send()
+                .await?
+                .into_inner();
             dumper.dump(&info)?;
         }
         Command::Ignition { sp } => {
             if let Some(sp) = sp {
-                let info =
-                    client.ignition_get(&sp.typ, sp.slot).await?.into_inner();
+                let info = client
+                    .ignition_get()
+                    .type_(sp.typ)
+                    .slot(sp.slot)
+                    .send()
+                    .await?
+                    .into_inner();
                 dumper.dump(&info)?;
             } else {
-                let info = client.ignition_list().await?.into_inner();
+                let info = client.ignition_list().send().await?.into_inner();
                 dumper.dump(&info)?;
             }
         }
         Command::IgnitionCommand { sp, command } => {
-            client.ignition_command(&sp.typ, sp.slot, command).await?;
+            client
+                .ignition_command()
+                .type_(sp.typ)
+                .slot(sp.slot)
+                .command(command)
+                .send()
+                .await?;
         }
         Command::ComponentActiveSlot { sp, component, set_slot, persist } => {
             if let Some(slot) = set_slot {
                 client
-                    .sp_component_active_slot_set(
-                        &sp.typ,
-                        sp.slot,
-                        &component,
-                        persist,
-                        &SpComponentFirmwareSlot { slot },
-                    )
+                    .sp_component_active_slot_set()
+                    .type_(sp.typ)
+                    .slot(sp.slot)
+                    .component(&component)
+                    .persist(persist)
+                    .body(SpComponentFirmwareSlot { slot })
+                    .send()
                     .await?;
             } else {
                 let info = client
-                    .sp_component_active_slot_get(&sp.typ, sp.slot, &component)
+                    .sp_component_active_slot_get()
+                    .type_(sp.typ)
+                    .slot(sp.slot)
+                    .component(&component)
+                    .send()
                     .await?
                     .into_inner();
                 dumper.dump(&info)?;
@@ -457,11 +478,18 @@ async fn main_impl() -> Result<()> {
                     verbose: startup_verbose,
                 };
                 client
-                    .sp_startup_options_set(&sp.typ, sp.slot, &options)
+                    .sp_startup_options_set()
+                    .type_(sp.typ)
+                    .slot(sp.slot)
+                    .body(options)
+                    .send()
                     .await?;
             } else {
                 let info = client
-                    .sp_startup_options_get(&sp.typ, sp.slot)
+                    .sp_startup_options_get()
+                    .type_(sp.typ)
+                    .slot(sp.slot)
+                    .send()
                     .await?
                     .into_inner();
                 dumper.dump(&info)?;
@@ -476,7 +504,10 @@ async fn main_impl() -> Result<()> {
         } => {
             if clear {
                 client
-                    .sp_installinator_image_id_delete(&sp.typ, sp.slot)
+                    .sp_installinator_image_id_delete()
+                    .type_(sp.typ)
+                    .slot(sp.slot)
+                    .send()
                     .await?;
             } else {
                 // clap guarantees these are not `None` when `clear` is false.
@@ -484,33 +515,46 @@ async fn main_impl() -> Result<()> {
                 let host_phase_2 = host_phase_2.unwrap();
                 let control_plane = control_plane.unwrap();
                 client
-                    .sp_installinator_image_id_set(
-                        &sp.typ,
-                        sp.slot,
-                        &InstallinatorImageId {
-                            update_id,
-                            host_phase_2: host_phase_2.0.into(),
-                            control_plane: control_plane.0.into(),
-                        },
-                    )
+                    .sp_installinator_image_id_set()
+                    .type_(sp.typ)
+                    .slot(sp.slot)
+                    .body(InstallinatorImageId {
+                        update_id,
+                        host_phase_2: host_phase_2.0.into(),
+                        control_plane: control_plane.0.into(),
+                    })
+                    .send()
                     .await?;
             }
         }
         Command::Inventory { sp } => {
-            let info =
-                client.sp_component_list(&sp.typ, sp.slot).await?.into_inner();
+            let info = client
+                .sp_component_list()
+                .type_(sp.typ)
+                .slot(sp.slot)
+                .send()
+                .await?
+                .into_inner();
             dumper.dump(&info)?;
         }
         Command::ComponentDetails { sp, component } => {
             let info = client
-                .sp_component_get(&sp.typ, sp.slot, &component)
+                .sp_component_get()
+                .type_(sp.typ)
+                .slot(sp.slot)
+                .component(&component)
+                .send()
                 .await?
                 .into_inner();
             dumper.dump(&info)?;
         }
         Command::ComponentClearStatus { sp, component } => {
             client
-                .sp_component_clear_status(&sp.typ, sp.slot, &component)
+                .sp_component_clear_status()
+                .type_(sp.typ)
+                .slot(sp.slot)
+                .component(&component)
+                .send()
                 .await?;
         }
         Command::UsartAttach {
@@ -522,11 +566,11 @@ async fn main_impl() -> Result<()> {
             uart_logfile,
         } => {
             let upgraded = client
-                .sp_component_serial_console_attach(
-                    &sp.typ,
-                    sp.slot,
-                    SERIAL_CONSOLE_COMPONENT,
-                )
+                .sp_component_serial_console_attach()
+                .type_(sp.typ)
+                .slot(sp.slot)
+                .component(SERIAL_CONSOLE_COMPONENT)
+                .send()
                 .await
                 .map_err(|err| {
                     anyhow!(
@@ -553,11 +597,11 @@ async fn main_impl() -> Result<()> {
         }
         Command::UsartDetach { sp } => {
             client
-                .sp_component_serial_console_detach(
-                    &sp.typ,
-                    sp.slot,
-                    SERIAL_CONSOLE_COMPONENT,
-                )
+                .sp_component_serial_console_detach()
+                .type_(sp.typ)
+                .slot(sp.slot)
+                .component(SERIAL_CONSOLE_COMPONENT)
+                .send()
                 .await?;
         }
         Command::UploadRecoveryHostPhase2 { path } => {
@@ -566,7 +610,9 @@ async fn main_impl() -> Result<()> {
                     format!("failed to open {}", path.display())
                 })?;
             let info = client
-                .recovery_host_phase2_upload(image_stream)
+                .recovery_host_phase2_upload()
+                .body(image_stream)
+                .send()
                 .await?
                 .into_inner();
             dumper.dump(&info)?;
@@ -579,25 +625,40 @@ async fn main_impl() -> Result<()> {
         }
         Command::UpdateStatus { sp, component } => {
             let info = client
-                .sp_component_update_status(&sp.typ, sp.slot, &component)
+                .sp_component_update_status()
+                .type_(sp.typ)
+                .slot(sp.slot)
+                .component(&component)
+                .send()
                 .await?
                 .into_inner();
             dumper.dump(&info)?;
         }
         Command::UpdateAbort { sp, component, update_id } => {
-            let body = UpdateAbortBody { id: update_id };
             client
-                .sp_component_update_abort(&sp.typ, sp.slot, &component, &body)
+                .sp_component_update_abort()
+                .type_(sp.typ)
+                .slot(sp.slot)
+                .component(&component)
+                .body(UpdateAbortBody { id: update_id })
+                .send()
                 .await?;
         }
         Command::PowerState { sp, new_power_state } => {
             if let Some(power_state) = new_power_state {
                 client
-                    .sp_power_state_set(&sp.typ, sp.slot, power_state)
+                    .sp_power_state_set()
+                    .type_(sp.typ)
+                    .slot(sp.slot)
+                    .body(power_state)
+                    .send()
                     .await?;
             } else {
                 let info = client
-                    .sp_power_state_get(&sp.typ, sp.slot)
+                    .sp_power_state_get()
+                    .type_(sp.typ)
+                    .slot(sp.slot)
+                    .send()
                     .await?
                     .into_inner();
                 dumper.dump(&info)?;
@@ -606,10 +667,22 @@ async fn main_impl() -> Result<()> {
         Command::Reset { sp } => {
             let component =
                 gateway_messages::SpComponent::SP_ITSELF.const_as_str();
-            client.sp_component_reset(&sp.typ, sp.slot, component).await?;
+            client
+                .sp_component_reset()
+                .type_(sp.typ)
+                .slot(sp.slot)
+                .component(component)
+                .send()
+                .await?;
         }
         Command::ResetComponent { sp, component } => {
-            client.sp_component_reset(&sp.typ, sp.slot, &component).await?;
+            client
+                .sp_component_reset()
+                .type_(sp.typ)
+                .slot(sp.slot)
+                .component(&component)
+                .send()
+                .await?;
         }
     }
 
@@ -628,15 +701,24 @@ async fn update(
     println!("generated update ID {update_id}");
 
     client
-        .sp_component_update(
-            &sp.typ, sp.slot, component, slot, &update_id, image,
-        )
+        .sp_component_update()
+        .type_(sp.typ)
+        .slot(sp.slot)
+        .component(component)
+        .firmware_slot(slot)
+        .id(update_id)
+        .body(image)
+        .send()
         .await
         .context("failed to start update")?;
 
     loop {
         let status = client
-            .sp_component_update_status(&sp.typ, sp.slot, component)
+            .sp_component_update_status()
+            .type_(sp.typ)
+            .slot(sp.slot)
+            .component(component)
+            .send()
             .await
             .context("failed to get update status")?
             .into_inner();

@@ -79,69 +79,75 @@ impl SpTestState {
         sp_slot: u16,
     ) -> Result<SpTestState, GatewayClientError> {
         let caboose_sp_active = mgs_client
-            .sp_component_caboose_get(
-                &sp_type,
-                sp_slot,
-                SpComponent::SP_ITSELF.const_as_str(),
-                0,
-            )
+            .sp_component_caboose_get()
+            .type_(sp_type)
+            .slot(sp_slot)
+            .component(SpComponent::SP_ITSELF.const_as_str())
+            .firmware_slot(0)
+            .send()
             .await?
             .into_inner();
         let caboose_sp_inactive = mgs_client
-            .sp_component_caboose_get(
-                &sp_type,
-                sp_slot,
-                SpComponent::SP_ITSELF.const_as_str(),
-                1,
-            )
+            .sp_component_caboose_get()
+            .type_(sp_type)
+            .slot(sp_slot)
+            .component(SpComponent::SP_ITSELF.const_as_str())
+            .firmware_slot(1)
+            .send()
             .await
             .map(|c| c.into_inner());
         let caboose_rot_a = mgs_client
-            .sp_component_caboose_get(
-                &sp_type,
-                sp_slot,
-                SpComponent::ROT.const_as_str(),
-                0,
-            )
+            .sp_component_caboose_get()
+            .type_(sp_type)
+            .slot(sp_slot)
+            .component(SpComponent::ROT.const_as_str())
+            .firmware_slot(0)
+            .send()
             .await
             .map(|c| c.into_inner());
         let caboose_rot_b = mgs_client
-            .sp_component_caboose_get(
-                &sp_type,
-                sp_slot,
-                SpComponent::ROT.const_as_str(),
-                1,
-            )
+            .sp_component_caboose_get()
+            .type_(sp_type)
+            .slot(sp_slot)
+            .component(SpComponent::ROT.const_as_str())
+            .firmware_slot(1)
+            .send()
             .await
             .map(|c| c.into_inner());
         let caboose_stage0 = mgs_client
-            .sp_component_caboose_get(
-                &sp_type,
-                sp_slot,
-                SpComponent::STAGE0.const_as_str(),
-                0,
-            )
+            .sp_component_caboose_get()
+            .type_(sp_type)
+            .slot(sp_slot)
+            .component(SpComponent::STAGE0.const_as_str())
+            .firmware_slot(0)
+            .send()
             .await?
             .into_inner();
         let caboose_stage0_next = mgs_client
-            .sp_component_caboose_get(
-                &sp_type,
-                sp_slot,
-                SpComponent::STAGE0.const_as_str(),
-                1,
-            )
+            .sp_component_caboose_get()
+            .type_(sp_type)
+            .slot(sp_slot)
+            .component(SpComponent::STAGE0.const_as_str())
+            .firmware_slot(1)
+            .send()
             .await
             .map(|c| c.into_inner());
-        let sp_info = mgs_client.sp_get(&sp_type, sp_slot).await?.into_inner();
+        let sp_info = mgs_client
+            .sp_get()
+            .type_(sp_type)
+            .slot(sp_slot)
+            .send()
+            .await?
+            .into_inner();
         let sp_boot_info = mgs_client
-            .sp_rot_boot_info(
-                &sp_type,
-                sp_slot,
-                SpComponent::ROT.const_as_str(),
-                &GetRotBootInfoParams {
-                    version: RotBootInfo::HIGHEST_KNOWN_VERSION,
-                },
-            )
+            .sp_rot_boot_info()
+            .type_(sp_type)
+            .slot(sp_slot)
+            .component(SpComponent::ROT.const_as_str())
+            .body(GetRotBootInfoParams {
+                version: RotBootInfo::HIGHEST_KNOWN_VERSION,
+            })
+            .send()
             .await?
             .into_inner();
 
@@ -153,11 +159,13 @@ impl SpTestState {
             host_phase_1_active_slot = Some(
                 M2Slot::from_mgs_firmware_slot(
                     mgs_client
-                        .sp_component_active_slot_get(
-                            &sp_type,
-                            sp_slot,
+                        .sp_component_active_slot_get()
+                        .type_(sp_type)
+                        .slot(sp_slot)
+                        .component(
                             SpComponent::HOST_CPU_BOOT_FLASH.const_as_str(),
                         )
+                        .send()
                         .await?
                         .into_inner()
                         .slot,

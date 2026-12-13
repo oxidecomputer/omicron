@@ -36,7 +36,11 @@ async fn pmbus_vpd() {
         (SpType::Sled, 1, "2023-02-28", "FP1C481053"),
     ] {
         let vpd = client
-            .sp_component_vpd_get(&sp_type, slot, "ibc")
+            .sp_component_vpd_get()
+            .type_(sp_type)
+            .slot(slot)
+            .component("ibc")
+            .send()
             .await
             .unwrap()
             .into_inner();
@@ -62,7 +66,11 @@ async fn tmp11x_vpd() {
         (1, "dev-2", 0x1201, 0x1202, 0x1203),
     ] {
         let vpd = client
-            .sp_component_vpd_get(&SpType::Sled, slot, component)
+            .sp_component_vpd_get()
+            .type_(SpType::Sled)
+            .slot(slot)
+            .component(component)
+            .send()
             .await
             .unwrap()
             .into_inner();
@@ -87,7 +95,11 @@ async fn single_barcode_vpd() {
     let client = &testctx.client;
     for (slot, serial_number) in [(0, "2SHRKFN1"), (1, "2SHRKFN2")] {
         let vpd = client
-            .sp_component_vpd_get(&SpType::Sled, slot, "dev-6")
+            .sp_component_vpd_get()
+            .type_(SpType::Sled)
+            .slot(slot)
+            .component("dev-6")
+            .send()
             .await
             .unwrap()
             .into_inner();
@@ -110,7 +122,11 @@ async fn fan_tray_barcode_vpd() {
     let testctx = setup::test_setup("fan_tray_barcode_vpd", SpPort::One).await;
     let client = &testctx.client;
     let vpd = client
-        .sp_component_vpd_get(&SpType::Sled, 0, "fan-tray-vpd")
+        .sp_component_vpd_get()
+        .type_(SpType::Sled)
+        .slot(0)
+        .component("fan-tray-vpd")
+        .send()
         .await
         .unwrap()
         .into_inner();

@@ -34,7 +34,7 @@ pub async fn poll_cubbies(
     log: &Logger,
     mgs: &MgsClient,
 ) -> Result<BTreeMap<u8, SledState>, MgsError<types::Error>> {
-    let ignition = mgs.ignition_list().await?.into_inner();
+    let ignition = mgs.ignition_list().send().await?.into_inner();
 
     let mut states = BTreeMap::new();
     for sp in
@@ -51,7 +51,13 @@ pub async fn poll_cubbies(
                 states.insert(cubby, SledState::Absent);
             }
             SpIgnition::Present { power, .. } if power => {
-                match mgs.sp_get(&sp.id.typ, sp.id.slot).await {
+                match mgs
+                    .sp_get()
+                    .type_(sp.id.typ)
+                    .slot(sp.id.slot)
+                    .send()
+                    .await
+                {
                     Ok(state) => {
                         let state = state.into_inner();
                         let baseboard = BaseboardId {

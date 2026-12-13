@@ -1535,7 +1535,7 @@ async fn map_switch_zone_addrs(
         );
 
         info!(log, "determining switch slot managed by switch zone"; "zone_address" => #?addr);
-        let switch_id = match mgs_client.sp_local_switch_id().await {
+        let switch_id = match mgs_client.sp_local_switch_id().send().await {
             Ok(switch) => {
                 info!(
                     log,

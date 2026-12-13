@@ -89,7 +89,7 @@ async fn write_sled_cubby_info(
             .into_iter()
             .filter(|sp| matches!(sp.typ, SpType::Sled))
         {
-            match mgs_client.sp_get(&sp.typ, sp.slot).await {
+            match mgs_client.sp_get().type_(sp.typ).slot(sp.slot).send().await {
                 Ok(s) => {
                     let sp_state = s.into_inner();
                     if let Some(sled) =
@@ -150,6 +150,7 @@ pub async fn get_available_sps(
 ) -> anyhow::Result<Vec<SpIdentifier>> {
     let ignition_info = mgs_client
         .ignition_list()
+        .send()
         .await
         .context("failed to get ignition info from MGS")?
         .into_inner();

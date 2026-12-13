@@ -979,12 +979,12 @@ impl UpdateDriver {
                 async move |_cx| {
                     let caboose = update_cx
                         .mgs_client
-                        .sp_component_caboose_get(
-                            &update_cx.sp.typ,
-                            update_cx.sp.slot,
-                            SpComponent::SP_ITSELF.const_as_str(),
-                            sp_firmware_slot,
-                        )
+                        .sp_component_caboose_get()
+                        .type_(update_cx.sp.typ)
+                        .slot(update_cx.sp.slot)
+                        .component(SpComponent::SP_ITSELF.const_as_str())
+                        .firmware_slot(sp_firmware_slot)
+                        .send()
                         .await
                         .map_err(|error| {
                             UpdateTerminalError::GetSpCabooseFailed { error }
@@ -1285,7 +1285,10 @@ impl UpdateDriver {
                 async |_cx| {
                     let state = update_cx
                         .mgs_client
-                        .sp_get(&update_cx.sp.typ, update_cx.sp.slot)
+                        .sp_get()
+                        .type_(update_cx.sp.typ)
+                        .slot(update_cx.sp.slot)
+                        .send()
                         .await
                         .map(|response| response.into_inner())
                         .map_err(|error| UpdateTerminalError::SpGetFailed {
@@ -1501,11 +1504,11 @@ impl UpdateDriver {
 
                     update_cx
                         .mgs_client
-                        .sp_installinator_image_id_set(
-                            &update_cx.sp.typ,
-                            update_cx.sp.slot,
-                            &installinator_image_id,
-                        )
+                        .sp_installinator_image_id_set()
+                        .type_(update_cx.sp.typ)
+                        .slot(update_cx.sp.slot)
+                        .body(installinator_image_id)
+                        .send()
                         .await
                         .map_err(|error| {
                             // HTTP-ERROR-FULL-CAUSE-CHAIN
@@ -1539,21 +1542,21 @@ impl UpdateDriver {
 
                     update_cx
                         .mgs_client
-                        .sp_startup_options_set(
-                            &update_cx.sp.typ,
-                            update_cx.sp.slot,
-                            &HostStartupOptions {
-                                boot_net: false,
-                                boot_ramdisk: false,
-                                bootrd: false,
-                                kbm: false,
-                                kmdb: false,
-                                kmdb_boot: false,
-                                phase2_recovery_mode: true,
-                                prom: false,
-                                verbose: false,
-                            },
-                        )
+                        .sp_startup_options_set()
+                        .type_(update_cx.sp.typ)
+                        .slot(update_cx.sp.slot)
+                        .body(HostStartupOptions {
+                            boot_net: false,
+                            boot_ramdisk: false,
+                            bootrd: false,
+                            kbm: false,
+                            kmdb: false,
+                            kmdb_boot: false,
+                            phase2_recovery_mode: true,
+                            prom: false,
+                            verbose: false,
+                        })
+                        .send()
                         .await
                         .map_err(|error| {
                             UpdateTerminalError::SetHostStartupOptionsFailed {
@@ -1612,10 +1615,10 @@ impl UpdateDriver {
             async move |_cx| {
                 if let Err(err) = update_cx
                     .mgs_client
-                        .sp_installinator_image_id_delete(
-                            &update_cx.sp.typ,
-                            update_cx.sp.slot,
-                        )
+                        .sp_installinator_image_id_delete()
+                        .type_(update_cx.sp.typ)
+                        .slot(update_cx.sp.slot)
+                        .send()
                         .await
                 {
                     warn!(
@@ -1662,21 +1665,21 @@ impl UpdateDriver {
                     // Set "standard boot".
                     update_cx
                         .mgs_client
-                        .sp_startup_options_set(
-                            &update_cx.sp.typ,
-                            update_cx.sp.slot,
-                            &HostStartupOptions {
-                                boot_net: false,
-                                boot_ramdisk: false,
-                                bootrd: false,
-                                kbm: false,
-                                kmdb: false,
-                                kmdb_boot: false,
-                                phase2_recovery_mode: false,
-                                prom: false,
-                                verbose: false,
-                            },
-                        )
+                        .sp_startup_options_set()
+                        .type_(update_cx.sp.typ)
+                        .slot(update_cx.sp.slot)
+                        .body(HostStartupOptions {
+                            boot_net: false,
+                            boot_ramdisk: false,
+                            bootrd: false,
+                            kbm: false,
+                            kmdb: false,
+                            kmdb_boot: false,
+                            phase2_recovery_mode: false,
+                            prom: false,
+                            verbose: false,
+                        })
+                        .send()
                         .await
                         .map_err(|error| {
                             // HTTP-ERROR-FULL-CAUSE-CHAIN
@@ -1836,12 +1839,12 @@ impl RotInterrogation {
         client: &gateway_client::Client,
     ) -> bool {
         let sp_caboose = client
-            .sp_component_caboose_get(
-                &self.sp.typ,
-                self.sp.slot,
-                SpComponent::SP_ITSELF.const_as_str(),
-                0,
-            )
+            .sp_component_caboose_get()
+            .type_(self.sp.typ)
+            .slot(self.sp.slot)
+            .component(SpComponent::SP_ITSELF.const_as_str())
+            .firmware_slot(0)
+            .send()
             .await
             .ok()
             .map(|v| v.into_inner());
@@ -1977,12 +1980,12 @@ impl UpdateContext {
         // Read the caboose of the currently running version (always 0)
         let caboose = self
             .mgs_client
-            .sp_component_caboose_get(
-                &self.sp.typ,
-                self.sp.slot,
-                SpComponent::STAGE0.const_as_str(),
-                0,
-            )
+            .sp_component_caboose_get()
+            .type_(self.sp.typ)
+            .slot(self.sp.slot)
+            .component(SpComponent::STAGE0.const_as_str())
+            .firmware_slot(0)
+            .send()
             .await
             .map(|v| v.into_inner())
             .map_err(|error| {
@@ -2055,12 +2058,12 @@ impl UpdateContext {
         // Read the caboose of the currently-active slot.
         let caboose = self
             .mgs_client
-            .sp_component_caboose_get(
-                &self.sp.typ,
-                self.sp.slot,
-                SpComponent::ROT.const_as_str(),
-                rot_active_slot,
-            )
+            .sp_component_caboose_get()
+            .type_(self.sp.typ)
+            .slot(self.sp.slot)
+            .component(SpComponent::ROT.const_as_str())
+            .firmware_slot(rot_active_slot)
+            .send()
             .await
             .map_err(|error| UpdateTerminalError::GetRotCabooseFailed {
                 error,
@@ -2106,11 +2109,11 @@ impl UpdateContext {
         &self,
     ) -> Result<RotKeyTableHash, UpdateTerminalError> {
         self.mgs_client
-            .sp_rot_cmpa_get(
-                &self.sp.typ,
-                self.sp.slot,
-                SpComponent::ROT.const_as_str(),
-            )
+            .sp_rot_cmpa_get()
+            .type_(self.sp.typ)
+            .slot(self.sp.slot)
+            .component(SpComponent::ROT.const_as_str())
+            .send()
             .await
             .map_err(anyhow::Error::from)
             .and_then(|response| {
@@ -2262,7 +2265,10 @@ impl UpdateContext {
         // installinator tells us it has failed.
         if let Err(err) = self
             .mgs_client
-            .sp_host_phase2_progress_delete(&self.sp.typ, self.sp.slot)
+            .sp_host_phase2_progress_delete()
+            .type_(self.sp.typ)
+            .slot(self.sp.slot)
+            .send()
             .await
         {
             warn!(
@@ -2301,7 +2307,10 @@ impl UpdateContext {
     ) {
         match self
             .mgs_client
-            .sp_host_phase2_progress_get(&self.sp.typ, self.sp.slot)
+            .sp_host_phase2_progress_get()
+            .type_(self.sp.typ)
+            .slot(self.sp.slot)
+            .send()
             .await
             .map(|response| response.into_inner())
         {
@@ -2344,7 +2353,11 @@ impl UpdateContext {
     ) -> Result<StepResult<()>, UpdateTerminalError> {
         info!(self.log, "moving host to {power_state:?}");
         self.mgs_client
-            .sp_power_state_set(&self.sp.typ, self.sp.slot, power_state)
+            .sp_power_state_set()
+            .type_(self.sp.typ)
+            .slot(self.sp.slot)
+            .body(power_state)
+            .send()
             .await
             .map(|response| response.into_inner())
             .map_err(|error| UpdateTerminalError::UpdatePowerStateFailed {
@@ -2355,15 +2368,14 @@ impl UpdateContext {
 
     async fn get_rot_boot_info(&self) -> anyhow::Result<RotState> {
         self.mgs_client
-            .sp_rot_boot_info(
-                &self.sp.typ,
-                self.sp.slot,
-                SpComponent::ROT.const_as_str(),
-                &GetRotBootInfoParams {
-                    version:
-                        gateway_messages::RotBootInfo::HIGHEST_KNOWN_VERSION,
-                },
-            )
+            .sp_rot_boot_info()
+            .type_(self.sp.typ)
+            .slot(self.sp.slot)
+            .component(SpComponent::ROT.const_as_str())
+            .body(GetRotBootInfoParams {
+                version: gateway_messages::RotBootInfo::HIGHEST_KNOWN_VERSION,
+            })
+            .send()
             .await
             .context("failed to get RoT boot info")
             .map(|res| res.into_inner())
@@ -2374,7 +2386,11 @@ impl UpdateContext {
         component: &str,
     ) -> anyhow::Result<u16> {
         self.mgs_client
-            .sp_component_active_slot_get(&self.sp.typ, self.sp.slot, component)
+            .sp_component_active_slot_get()
+            .type_(self.sp.typ)
+            .slot(self.sp.slot)
+            .component(component)
+            .send()
             .await
             .context("failed to get component active slot")
             .map(|res| res.into_inner().slot)
@@ -2387,13 +2403,13 @@ impl UpdateContext {
         persist: bool,
     ) -> anyhow::Result<()> {
         self.mgs_client
-            .sp_component_active_slot_set(
-                &self.sp.typ,
-                self.sp.slot,
-                component,
-                persist,
-                &SpComponentFirmwareSlot { slot },
-            )
+            .sp_component_active_slot_set()
+            .type_(self.sp.typ)
+            .slot(self.sp.slot)
+            .component(component)
+            .persist(persist)
+            .body(SpComponentFirmwareSlot { slot })
+            .send()
             .await
             .context("failed to set component active slot")
             .map(|res| res.into_inner())
@@ -2401,7 +2417,11 @@ impl UpdateContext {
 
     async fn reset_sp_component(&self, component: &str) -> anyhow::Result<()> {
         self.mgs_client
-            .sp_component_reset(&self.sp.typ, self.sp.slot, component)
+            .sp_component_reset()
+            .type_(self.sp.typ)
+            .slot(self.sp.slot)
+            .component(component)
+            .send()
             .await
             .context("failed to reset SP")
             .map(|res| res.into_inner())
@@ -2423,11 +2443,11 @@ impl UpdateContext {
         loop {
             let status = self
                 .mgs_client
-                .sp_component_update_status(
-                    &self.sp.typ,
-                    self.sp.slot,
-                    component,
-                )
+                .sp_component_update_status()
+                .type_(self.sp.typ)
+                .slot(self.sp.slot)
+                .component(component)
+                .send()
                 .await?
                 .into_inner();
 
@@ -2559,9 +2579,9 @@ async fn upload_trampoline_phase_2_to_mgs(
         };
 
         match mgs_client
-            .recovery_host_phase2_upload(reqwest::Body::wrap_stream(
-                image_stream,
-            ))
+            .recovery_host_phase2_upload()
+            .body(reqwest::Body::wrap_stream(image_stream))
+            .send()
             .await
         {
             Ok(response) => {
@@ -2656,14 +2676,14 @@ impl<'a> SpComponentUpdateContext<'a> {
                     // here for the file upload.
                     update_cx
                         .mgs_client
-                        .sp_component_update(
-                            &update_cx.sp.typ,
-                            update_cx.sp.slot,
-                            component_name,
-                            firmware_slot,
-                            &update_id,
-                            reqwest::Body::wrap_stream(data_stream),
-                        )
+                        .sp_component_update()
+                        .type_(update_cx.sp.typ)
+                        .slot(update_cx.sp.slot)
+                        .component(component_name)
+                        .firmware_slot(firmware_slot)
+                        .id(update_id)
+                        .body(reqwest::Body::wrap_stream(data_stream))
+                        .send()
                         .await
                         .map_err(|error| {
                             SpComponentUpdateTerminalError::SpComponentUpdateFailed {

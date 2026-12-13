@@ -99,6 +99,7 @@ impl ThisSledSwitchSlot {
             // We are a scrimlet - see if we know our own slot yet.
             let err = match client
                 .sp_local_switch_id()
+                .send()
                 .await
                 .map(|resp| resp.into_inner())
             {

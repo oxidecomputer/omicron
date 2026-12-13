@@ -39,7 +39,10 @@ async fn discovery_both_locations() {
     for (switch, expected_serial) in [(0, "SimSidecar0"), (1, "SimSidecar1")] {
         for client in [client0, client1] {
             let state = client
-                .sp_get(&SpType::Switch, switch)
+                .sp_get()
+                .type_(SpType::Switch)
+                .slot(switch)
+                .send()
                 .await
                 .unwrap()
                 .into_inner();
@@ -70,11 +73,11 @@ async fn cannot_reset_local_switch() {
     for (switch, client) in [(0, client0), (1, client1)] {
         // Resetting the client's local switch SP should fail...
         let err = client
-            .sp_component_reset(
-                &SpType::Switch,
-                switch,
-                SpComponent::SP_ITSELF.const_as_str(),
-            )
+            .sp_component_reset()
+            .type_(SpType::Switch)
+            .slot(switch)
+            .component(SpComponent::SP_ITSELF.const_as_str())
+            .send()
             .await
             .unwrap_err();
         match err {
@@ -90,11 +93,11 @@ async fn cannot_reset_local_switch() {
         // ... but resetting the _other_ switch should succeed.
         let other_switch = switch ^ 1;
         client
-            .sp_component_reset(
-                &SpType::Switch,
-                other_switch,
-                SpComponent::SP_ITSELF.const_as_str(),
-            )
+            .sp_component_reset()
+            .type_(SpType::Switch)
+            .slot(other_switch)
+            .component(SpComponent::SP_ITSELF.const_as_str())
+            .send()
             .await
             .unwrap();
     }

@@ -137,7 +137,7 @@ impl<'a> Collector<'a> {
         );
 
         // First, determine the gateway's rack ID.
-        let rack_id = client.rack_id_get().await.with_context(|| {
+        let rack_id = client.rack_id_get().send().await.with_context(|| {
             format!("MGS {:?}: determining gateway's rack ID", client.baseurl())
         });
         let rack_id = match rack_id {
@@ -151,12 +151,13 @@ impl<'a> Collector<'a> {
         let log = log.new(o!("rack_id" => rack_id.to_string()));
 
         // Next, see which SPs MGS can see via Ignition.
-        let ignition_result = client.ignition_list().await.with_context(|| {
-            format!(
-                "MGS {:?} (rack {rack_id}): listing ignition targets",
-                client.baseurl()
-            )
-        });
+        let ignition_result =
+            client.ignition_list().send().await.with_context(|| {
+                format!(
+                    "MGS {:?} (rack {rack_id}): listing ignition targets",
+                    client.baseurl()
+                )
+            });
 
         // Select only the SPs that appear powered on.
         //
@@ -191,8 +192,13 @@ impl<'a> Collector<'a> {
         for sp in sps {
             // First, fetch the state of the SP.  If that fails, report the
             // error but continue.
-            let result =
-                client.sp_get(&sp.typ, sp.slot).await.with_context(|| {
+            let result = client
+                .sp_get()
+                .type_(sp.typ)
+                .slot(sp.slot)
+                .send()
+                .await
+                .with_context(|| {
                     format!(
                         "MGS {:?} (rack {rack_id}): fetching state of SP {:?}",
                         client.baseurl(),
@@ -230,11 +236,13 @@ impl<'a> Collector<'a> {
                     .found_host_phase_1_active_slot_already(&baseboard_id)
                 {
                     let result = client
-                        .sp_component_active_slot_get(
-                            &sp.typ,
-                            sp.slot,
+                        .sp_component_active_slot_get()
+                        .type_(sp.typ)
+                        .slot(sp.slot)
+                        .component(
                             SpComponent::HOST_CPU_BOOT_FLASH.const_as_str(),
                         )
+                        .send()
                         .await
                         .with_context(|| {
                             format!(
@@ -375,7 +383,12 @@ impl<'a> Collector<'a> {
                 };
 
                 let result = client
-                    .sp_component_caboose_get(&sp.typ, sp.slot, component, slot)
+                    .sp_component_caboose_get()
+                    .type_(sp.typ)
+                    .slot(sp.slot)
+                    .component(component)
+                    .firmware_slot(slot)
+                    .send()
                     .await
                     .with_context(|| {
                         format!(
@@ -422,34 +435,38 @@ impl<'a> Collector<'a> {
 
                 let result = match which {
                     RotPageWhich::Cmpa => client
-                        .sp_rot_cmpa_get(&sp.typ, sp.slot, component)
+                        .sp_rot_cmpa_get()
+                        .type_(sp.typ)
+                        .slot(sp.slot)
+                        .component(component)
+                        .send()
                         .await
                         .map(|response| response.into_inner().base64_data),
                     RotPageWhich::CfpaActive => client
-                        .sp_rot_cfpa_get(
-                            &sp.typ,
-                            sp.slot,
-                            component,
-                            &GetCfpaParams { slot: RotCfpaSlot::Active },
-                        )
+                        .sp_rot_cfpa_get()
+                        .type_(sp.typ)
+                        .slot(sp.slot)
+                        .component(component)
+                        .body(GetCfpaParams { slot: RotCfpaSlot::Active })
+                        .send()
                         .await
                         .map(|response| response.into_inner().base64_data),
                     RotPageWhich::CfpaInactive => client
-                        .sp_rot_cfpa_get(
-                            &sp.typ,
-                            sp.slot,
-                            component,
-                            &GetCfpaParams { slot: RotCfpaSlot::Inactive },
-                        )
+                        .sp_rot_cfpa_get()
+                        .type_(sp.typ)
+                        .slot(sp.slot)
+                        .component(component)
+                        .body(GetCfpaParams { slot: RotCfpaSlot::Inactive })
+                        .send()
                         .await
                         .map(|response| response.into_inner().base64_data),
                     RotPageWhich::CfpaScratch => client
-                        .sp_rot_cfpa_get(
-                            &sp.typ,
-                            sp.slot,
-                            component,
-                            &GetCfpaParams { slot: RotCfpaSlot::Scratch },
-                        )
+                        .sp_rot_cfpa_get()
+                        .type_(sp.typ)
+                        .slot(sp.slot)
+                        .component(component)
+                        .body(GetCfpaParams { slot: RotCfpaSlot::Scratch })
+                        .send()
                         .await
                         .map(|response| response.into_inner().base64_data),
                 }
@@ -913,7 +930,10 @@ async fn collect_one_psc(
     }
 
     let components = client
-        .sp_component_list(&sp.typ, sp.slot)
+        .sp_component_list()
+        .type_(sp.typ)
+        .slot(sp.slot)
+        .send()
         .await
         .with_context(|| {
             format!(
@@ -969,10 +989,13 @@ async fn collect_one_psc(
         // If the PSU is present (or might be present), try to read its
         // identity.
         let presence = component.presence;
-        let state =
-            if let Some(status) = PsuStatus::from_presence(presence) {
-                let identity = client
-                .sp_component_vpd_get(&sp.typ, sp.slot, &id)
+        let state = if let Some(status) = PsuStatus::from_presence(presence) {
+            let identity = client
+                .sp_component_vpd_get()
+                .type_(sp.typ)
+                .slot(sp.slot)
+                .component(id)
+                .send()
                 .await
                 .with_context(|| {
                     format!(
@@ -983,10 +1006,12 @@ async fn collect_one_psc(
                 .and_then(|response| {
                     let vpd = match response.into_inner() {
                         ComponentVpd::Pmbus(vpd) => vpd,
-                        other => return Err(anyhow!(
-                            "expected a PSU to report PMBus VPD, but got \
+                        other => {
+                            return Err(anyhow!(
+                                "expected a PSU to report PMBus VPD, but got \
                             {other:?} instead",
-                        )),
+                            ));
+                        }
                     };
                     Ok(convert_psu_vpd(&ctx, in_progress, vpd))
                 })
@@ -1005,10 +1030,10 @@ async fn collect_one_psc(
                     );
                     error.to_string()
                 });
-                Some(PsuState { status, identity })
-            } else {
-                None
-            };
+            Some(PsuState { status, identity })
+        } else {
+            None
+        };
 
         let psu = Psu {
             time_collected: now_db_precision(),

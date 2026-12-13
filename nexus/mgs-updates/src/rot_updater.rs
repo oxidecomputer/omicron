@@ -55,7 +55,12 @@ impl SpComponentUpdateHelperImpl for ReconfiguratorRotUpdater {
             // Verify that the device is the one we think it is.
             let state = mgs_clients
             .try_all_serially(log, move |mgs_client| async move {
-                mgs_client.sp_get(&update.sp_type, update.slot_id).await
+                mgs_client
+                    .sp_get()
+                    .type_(update.sp_type)
+                    .slot(update.slot_id)
+                    .send()
+                    .await
             })
             .await?
             .into_inner();
@@ -106,12 +111,12 @@ impl SpComponentUpdateHelperImpl for ReconfiguratorRotUpdater {
             let caboose = mgs_clients
             .try_all_serially(log, move |mgs_client| async move {
                 mgs_client
-                    .sp_component_caboose_get(
-                        &update.sp_type,
-                        update.slot_id,
-                        SpComponent::ROT.const_as_str(),
-                        active.to_u16(),
-                    )
+                    .sp_component_caboose_get()
+                    .type_(update.sp_type)
+                    .slot(update.slot_id)
+                    .component(SpComponent::ROT.const_as_str())
+                    .firmware_slot(active.to_u16())
+                    .send()
                     .await
             })
             .await?
@@ -156,12 +161,14 @@ impl SpComponentUpdateHelperImpl for ReconfiguratorRotUpdater {
             let found_inactive_caboose_result = mgs_clients
                 .try_all_serially(log, move |mgs_client| async move {
                     mgs_client
-                        .sp_component_caboose_get(
-                            &update.sp_type,
-                            update.slot_id,
-                            SpComponent::ROT.const_as_str(),
+                        .sp_component_caboose_get()
+                        .type_(update.sp_type)
+                        .slot(update.slot_id)
+                        .component(SpComponent::ROT.const_as_str())
+                        .firmware_slot(
                             expected_active_slot.slot().toggled().to_u16(),
                         )
+                        .send()
                         .await
                 })
                 .await;
@@ -222,13 +229,13 @@ impl SpComponentUpdateHelperImpl for ReconfiguratorRotUpdater {
                         .to_u16();
                     let persist = true;
                     mgs_client
-                        .sp_component_active_slot_set(
-                            &update.sp_type,
-                            update.slot_id,
-                            SpComponent::ROT.const_as_str(),
-                            persist,
-                            &SpComponentFirmwareSlot { slot: inactive_slot },
-                        )
+                        .sp_component_active_slot_set()
+                        .type_(update.sp_type)
+                        .slot(update.slot_id)
+                        .component(SpComponent::ROT.const_as_str())
+                        .persist(persist)
+                        .body(SpComponentFirmwareSlot { slot: inactive_slot })
+                        .send()
                         .await?;
                     Ok::<_, GatewayClientError>(())
                 })
@@ -241,11 +248,11 @@ impl SpComponentUpdateHelperImpl for ReconfiguratorRotUpdater {
             mgs_clients
                 .try_all_serially(log, move |mgs_client| async move {
                     mgs_client
-                        .sp_component_reset(
-                            &update.sp_type,
-                            update.slot_id,
-                            SpComponent::ROT.const_as_str(),
-                        )
+                        .sp_component_reset()
+                        .type_(update.sp_type)
+                        .slot(update.slot_id)
+                        .component(SpComponent::ROT.const_as_str())
+                        .send()
                         .await
                 })
                 .await?;
@@ -280,14 +287,14 @@ pub async fn wait_for_boot_info(
         match mgs_clients
             .try_all_serially(log, |mgs_client| async move {
                 mgs_client
-                    .sp_rot_boot_info(
-                        &sp_type,
-                        sp_slot,
-                        SpComponent::ROT.const_as_str(),
-                        &GetRotBootInfoParams {
-                            version: RotBootInfo::HIGHEST_KNOWN_VERSION,
-                        },
-                    )
+                    .sp_rot_boot_info()
+                    .type_(sp_type)
+                    .slot(sp_slot)
+                    .component(SpComponent::ROT.const_as_str())
+                    .body(GetRotBootInfoParams {
+                        version: RotBootInfo::HIGHEST_KNOWN_VERSION,
+                    })
+                    .send()
                     .await
             })
             .await

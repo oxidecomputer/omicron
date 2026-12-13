@@ -739,6 +739,7 @@ async fn test_sled_expunge_absent_at_creation() {
         let error = gateway
             .client
             .ignition_list()
+            .send()
             .await
             .expect_err("MGS can't list ignition with its sidecar silent");
         assert_eq!(

@@ -96,7 +96,10 @@ async fn save_sp_dumps(
 ) -> Result<(), StepError> {
     let fetch_dumps = async {
         let dump_count = mgs_client
-            .sp_task_dump_count(&sp.typ, sp.slot)
+            .sp_task_dump_count()
+            .type_(sp.typ)
+            .slot(sp.slot)
+            .send()
             .await
             .context("failed to get task dump count from SP")?
             .into_inner();
@@ -104,7 +107,11 @@ async fn save_sp_dumps(
         let mut dumps = Vec::with_capacity(dump_count as usize);
         for i in 0..dump_count {
             let task_dump = mgs_client
-                .sp_task_dump_get(&sp.typ, sp.slot, i)
+                .sp_task_dump_get()
+                .type_(sp.typ)
+                .slot(sp.slot)
+                .task_dump_index(i)
+                .send()
                 .await
                 .with_context(|| {
                     format!("failed to get task dump {i} from SP")

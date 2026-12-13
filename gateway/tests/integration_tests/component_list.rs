@@ -32,8 +32,14 @@ async fn component_list() {
     assert!(sim_state.iter().all(|sp| sp.state.is_ok()));
 
     // Get the component list for sled 0.
-    let resp =
-        client.sp_component_list(&SpType::Sled, 0).await.unwrap().into_inner();
+    let resp = client
+        .sp_component_list()
+        .type_(SpType::Sled)
+        .slot(0)
+        .send()
+        .await
+        .unwrap()
+        .into_inner();
 
     assert_eq!(
         resp.components,
@@ -152,8 +158,14 @@ async fn component_list() {
     );
 
     // Get the component list for sled 1.
-    let resp =
-        client.sp_component_list(&SpType::Sled, 1).await.unwrap().into_inner();
+    let resp = client
+        .sp_component_list()
+        .type_(SpType::Sled)
+        .slot(1)
+        .send()
+        .await
+        .unwrap()
+        .into_inner();
 
     assert_eq!(
         resp.components,
@@ -266,7 +278,10 @@ async fn component_list() {
 
     // Get the component list for switch 0.
     let resp = client
-        .sp_component_list(&SpType::Switch, 0)
+        .sp_component_list()
+        .type_(SpType::Switch)
+        .slot(0)
+        .send()
         .await
         .unwrap()
         .into_inner();

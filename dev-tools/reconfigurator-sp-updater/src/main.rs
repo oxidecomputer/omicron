@@ -205,6 +205,7 @@ impl Inventory {
     ) -> anyhow::Result<Inventory> {
         let sp_list_ignition = mgs_client
             .ignition_list()
+            .send()
             .await
             .context("listing ignition")?
             .into_inner();
@@ -220,7 +221,10 @@ impl Inventory {
             }),
         )
         .then(async move |sp_id| {
-            c.sp_get(&sp_id.typ, sp_id.slot)
+            c.sp_get()
+                .type_(sp_id.typ)
+                .slot(sp_id.slot)
+                .send()
                 .await
                 .with_context(|| format!("fetching info about SP {:?}", sp_id))
                 .map(|s| (sp_id.typ, sp_id.slot, s))

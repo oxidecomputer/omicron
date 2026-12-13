@@ -50,7 +50,12 @@ impl SpComponentUpdateHelperImpl for ReconfiguratorRotBootloaderUpdater {
             // Verify that the device is the one we think it is.
             let state = mgs_clients
                 .try_all_serially(log, move |mgs_client| async move {
-                    mgs_client.sp_get(&update.sp_type, update.slot_id).await
+                    mgs_client
+                        .sp_get()
+                        .type_(update.sp_type)
+                        .slot(update.slot_id)
+                        .send()
+                        .await
                 })
                 .await?
                 .into_inner();
@@ -72,12 +77,12 @@ impl SpComponentUpdateHelperImpl for ReconfiguratorRotBootloaderUpdater {
             let caboose = mgs_clients
                 .try_all_serially(log, move |mgs_client| async move {
                     mgs_client
-                        .sp_component_caboose_get(
-                            &update.sp_type,
-                            update.slot_id,
-                            &SpComponent::STAGE0.to_string(),
-                            0,
-                        )
+                        .sp_component_caboose_get()
+                        .type_(update.sp_type)
+                        .slot(update.slot_id)
+                        .component(SpComponent::STAGE0.to_string())
+                        .firmware_slot(0)
+                        .send()
                         .await
                 })
                 .await?
@@ -120,17 +125,17 @@ impl SpComponentUpdateHelperImpl for ReconfiguratorRotBootloaderUpdater {
             let found_stage0_next_caboose_result = mgs_clients
                 .try_all_serially(log, move |mgs_client| async move {
                     mgs_client
-                        .sp_component_caboose_get(
-                            &update.sp_type,
-                            update.slot_id,
-                            // The naming here is a bit confusing because "stage0"
-                            // sometimes refers to the component (RoT bootloader)
-                            // and sometimes refers to the active slot for that
-                            // component. Here, we're accessing the inactive slot
-                            // for it. The component is still "stage0".
-                            &SpComponent::STAGE0.to_string(),
-                            1,
-                        )
+                        .sp_component_caboose_get()
+                        .type_(update.sp_type)
+                        .slot(update.slot_id)
+                        // The naming here is a bit confusing because "stage0"
+                        // sometimes refers to the component (RoT bootloader)
+                        // and sometimes refers to the active slot for that
+                        // component. Here, we're accessing the inactive slot
+                        // for it. The component is still "stage0".
+                        .component(SpComponent::STAGE0.to_string())
+                        .firmware_slot(1)
+                        .send()
                         .await
                 })
                 .await;
@@ -177,11 +182,11 @@ impl SpComponentUpdateHelperImpl for ReconfiguratorRotBootloaderUpdater {
             mgs_clients
                 .try_all_serially(log, move |mgs_client| async move {
                     mgs_client
-                        .sp_component_reset(
-                            &update.sp_type,
-                            update.slot_id,
-                            &SpComponent::ROT.to_string(),
-                        )
+                        .sp_component_reset()
+                        .type_(update.sp_type)
+                        .slot(update.slot_id)
+                        .component(SpComponent::ROT.to_string())
+                        .send()
                         .await
                 })
                 .await?;
@@ -238,13 +243,13 @@ impl SpComponentUpdateHelperImpl for ReconfiguratorRotBootloaderUpdater {
                 .try_all_serially(log, move |mgs_client| async move {
                     let persist = true;
                     mgs_client
-                        .sp_component_active_slot_set(
-                            &update.sp_type,
-                            update.slot_id,
-                            &SpComponent::STAGE0.to_string(),
-                            persist,
-                            &SpComponentFirmwareSlot { slot: 1 },
-                        )
+                        .sp_component_active_slot_set()
+                        .type_(update.sp_type)
+                        .slot(update.slot_id)
+                        .component(SpComponent::STAGE0.to_string())
+                        .persist(persist)
+                        .body(SpComponentFirmwareSlot { slot: 1 })
+                        .send()
                         .await?;
                     Ok::<_, GatewayClientError>(())
                 })
@@ -257,11 +262,11 @@ impl SpComponentUpdateHelperImpl for ReconfiguratorRotBootloaderUpdater {
             mgs_clients
                 .try_all_serially(log, move |mgs_client| async move {
                     mgs_client
-                        .sp_component_reset(
-                            &update.sp_type,
-                            update.slot_id,
-                            &SpComponent::ROT.to_string(),
-                        )
+                        .sp_component_reset()
+                        .type_(update.sp_type)
+                        .slot(update.slot_id)
+                        .component(SpComponent::ROT.to_string())
+                        .send()
                         .await
                 })
                 .await?;

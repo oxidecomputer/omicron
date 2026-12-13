@@ -316,7 +316,7 @@ impl ServerContext {
         // might be racing ourself (if this function is being called multiple
         // times concurrently), but that's fine: all invocations can query MGS,
         // and only one will succeed in setting the cache.
-        match self.mgs_client.sp_local_switch_id().await {
+        match self.mgs_client.sp_local_switch_id().send().await {
             Ok(response) => {
                 let switch_id = response.into_inner();
 

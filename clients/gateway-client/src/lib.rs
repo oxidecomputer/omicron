@@ -47,7 +47,7 @@ use types::ComponentFirmwareHashStatus;
 // calls into Nexus, the current scheme is okay.)
 progenitor::generate_api!(
     spec = "../../openapi/gateway/gateway-latest.json",
-    interface = Positional,
+    interface = Builder,
     inner_type = slog::Logger,
     hooks = Expected,
     derives = [schemars::JsonSchema],
@@ -152,12 +152,12 @@ impl Client {
             SpComponent::HOST_CPU_BOOT_FLASH.const_as_str();
 
         let need_to_start_hashing = match self
-            .sp_component_hash_firmware_get(
-                &sp_type,
-                sp_slot,
-                PHASE1_FLASH,
-                phase1_slot,
-            )
+            .sp_component_hash_firmware_get()
+            .type_(sp_type)
+            .slot(sp_slot)
+            .component(PHASE1_FLASH)
+            .firmware_slot(phase1_slot)
+            .send()
             .await
             .map_err(|err| HostPhase1HashError::RequestError {
                 kind: "get hash",
@@ -178,17 +178,17 @@ impl Client {
             // best to make this operation idempotent; in particular, it will
             // catch a `HashInProgress` error here and return an HTTP success.
             // We'll return any other error.
-            self.sp_component_hash_firmware_start(
-                &sp_type,
-                sp_slot,
-                PHASE1_FLASH,
-                phase1_slot,
-            )
-            .await
-            .map_err(|err| HostPhase1HashError::RequestError {
-                kind: "start hashing",
-                err,
-            })?;
+            self.sp_component_hash_firmware_start()
+                .type_(sp_type)
+                .slot(sp_slot)
+                .component(PHASE1_FLASH)
+                .firmware_slot(phase1_slot)
+                .send()
+                .await
+                .map_err(|err| HostPhase1HashError::RequestError {
+                    kind: "start hashing",
+                    err,
+                })?;
         }
 
         let start = Instant::now();
@@ -198,12 +198,12 @@ impl Client {
                 return Err(HostPhase1HashError::Timeout(timeout));
             }
             match self
-                .sp_component_hash_firmware_get(
-                    &sp_type,
-                    sp_slot,
-                    PHASE1_FLASH,
-                    phase1_slot,
-                )
+                .sp_component_hash_firmware_get()
+                .type_(sp_type)
+                .slot(sp_slot)
+                .component(PHASE1_FLASH)
+                .firmware_slot(phase1_slot)
+                .send()
                 .await
                 .map_err(|err| HostPhase1HashError::RequestError {
                     kind: "get hash",

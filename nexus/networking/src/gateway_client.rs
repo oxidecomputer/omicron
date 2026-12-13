@@ -82,6 +82,7 @@ impl GatewayClient {
             || async move {
                 client
                     .rack_id_get()
+                    .send()
                     .await
                     .map(|rsp| rsp.into_inner().rack_id)
                     .map_err(|e| match e {
@@ -144,7 +145,14 @@ impl GatewayClient {
         sp_type: SpType,
         slot: u16,
     ) -> Result<SpReading, GatewaySpError> {
-        let state = self.client.sp_get(&sp_type, slot).await?.into_inner();
+        let state = self
+            .client
+            .sp_get()
+            .type_(sp_type)
+            .slot(slot)
+            .send()
+            .await?
+            .into_inner();
         let baseboard_id = BaseboardId {
             part_number: state.model,
             serial_number: state.serial_number,
@@ -159,6 +167,7 @@ impl GatewayClient {
         let ignition = self
             .client
             .ignition_list()
+            .send()
             .await
             .map_err(GatewayIgnitionError::from_ignition_request)?
             .into_inner();
@@ -173,7 +182,11 @@ impl GatewayClient {
         slot: u16,
     ) -> Result<(), GatewayIgnitionError> {
         self.client
-            .ignition_command(&sp_type, slot, IgnitionCommand::PowerOff)
+            .ignition_command()
+            .type_(sp_type)
+            .slot(slot)
+            .command(IgnitionCommand::PowerOff)
+            .send()
             .await
             .map_err(GatewayIgnitionError::from_ignition_request)?;
         Ok(())

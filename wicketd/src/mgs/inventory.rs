@@ -127,7 +127,7 @@ async fn ignition_fetching_task(
             }
         }
 
-        let results = match mgs_client.ignition_list().await {
+        let results = match mgs_client.ignition_list().send().await {
             Ok(response) => response.into_inner(),
             Err(err) => {
                 warn!(
@@ -471,7 +471,13 @@ async fn sp_fetching_task(
             }
         }
 
-        let state = match mgs_client.sp_get(&id.typ, id.slot).await {
+        let state = match mgs_client
+            .sp_get()
+            .type_(id.typ)
+            .slot(id.slot)
+            .send()
+            .await
+        {
             Ok(response) => response.into_inner(),
             Err(err) => {
                 warn!(
@@ -552,31 +558,36 @@ async fn sp_fetching_task(
         // state change.
 
         if prev_state.as_ref() != Some(&state) || !components.is_read() {
-            components =
-                match mgs_client.sp_component_list(&id.typ, id.slot).await {
-                    Ok(response) => {
-                        mgs_received = Instant::now();
-                        Fetched::Read(response.into_inner().components)
-                    }
-                    Err(err) => {
-                        warn!(
-                            log, "Failed to get component list for sp";
-                            "sp" => ?id,
-                            "err" => %err,
-                        );
-                        Fetched::Error(MgsFetchError::new(&err))
-                    }
-                };
+            components = match mgs_client
+                .sp_component_list()
+                .type_(id.typ)
+                .slot(id.slot)
+                .send()
+                .await
+            {
+                Ok(response) => {
+                    mgs_received = Instant::now();
+                    Fetched::Read(response.into_inner().components)
+                }
+                Err(err) => {
+                    warn!(
+                        log, "Failed to get component list for sp";
+                        "sp" => ?id,
+                        "err" => %err,
+                    );
+                    Fetched::Error(MgsFetchError::new(&err))
+                }
+            };
         }
 
         if prev_state.as_ref() != Some(&state) || !caboose_active.is_read() {
             caboose_active = match mgs_client
-                .sp_component_caboose_get(
-                    &id.typ,
-                    id.slot,
-                    SpComponent::SP_ITSELF.const_as_str(),
-                    0,
-                )
+                .sp_component_caboose_get()
+                .type_(id.typ)
+                .slot(id.slot)
+                .component(SpComponent::SP_ITSELF.const_as_str())
+                .firmware_slot(0)
+                .send()
                 .await
             {
                 Ok(response) => {
@@ -596,12 +607,12 @@ async fn sp_fetching_task(
 
         if prev_state.as_ref() != Some(&state) || !caboose_inactive.is_read() {
             caboose_inactive = match mgs_client
-                .sp_component_caboose_get(
-                    &id.typ,
-                    id.slot,
-                    SpComponent::SP_ITSELF.const_as_str(),
-                    1,
-                )
+                .sp_component_caboose_get()
+                .type_(id.typ)
+                .slot(id.slot)
+                .component(SpComponent::SP_ITSELF.const_as_str())
+                .firmware_slot(1)
+                .send()
                 .await
             {
                 Ok(response) => {
@@ -622,12 +633,12 @@ async fn sp_fetching_task(
         if let Some(RotFetch::Read(rot)) = rot.as_mut() {
             if prev_state.as_ref() != Some(&state) || !rot.caboose_a.is_read() {
                 rot.caboose_a = match mgs_client
-                    .sp_component_caboose_get(
-                        &id.typ,
-                        id.slot,
-                        SpComponent::ROT.const_as_str(),
-                        0,
-                    )
+                    .sp_component_caboose_get()
+                    .type_(id.typ)
+                    .slot(id.slot)
+                    .component(SpComponent::ROT.const_as_str())
+                    .firmware_slot(0)
+                    .send()
                     .await
                 {
                     Ok(response) => {
@@ -647,12 +658,12 @@ async fn sp_fetching_task(
 
             if prev_state.as_ref() != Some(&state) || !rot.caboose_b.is_read() {
                 rot.caboose_b = match mgs_client
-                    .sp_component_caboose_get(
-                        &id.typ,
-                        id.slot,
-                        SpComponent::ROT.const_as_str(),
-                        1,
-                    )
+                    .sp_component_caboose_get()
+                    .type_(id.typ)
+                    .slot(id.slot)
+                    .component(SpComponent::ROT.const_as_str())
+                    .firmware_slot(1)
+                    .send()
                     .await
                 {
                     Ok(response) => {
@@ -675,12 +686,12 @@ async fn sp_fetching_task(
                     || !caboose_stage0.is_read()
                 {
                     *caboose_stage0 = match mgs_client
-                        .sp_component_caboose_get(
-                            &id.typ,
-                            id.slot,
-                            SpComponent::STAGE0.const_as_str(),
-                            0,
-                        )
+                        .sp_component_caboose_get()
+                        .type_(id.typ)
+                        .slot(id.slot)
+                        .component(SpComponent::STAGE0.const_as_str())
+                        .firmware_slot(0)
+                        .send()
                         .await
                     {
                         Ok(response) => {
@@ -706,12 +717,12 @@ async fn sp_fetching_task(
                     || !caboose_stage0next.is_read()
                 {
                     *caboose_stage0next = match mgs_client
-                        .sp_component_caboose_get(
-                            &id.typ,
-                            id.slot,
-                            SpComponent::STAGE0.const_as_str(),
-                            1,
-                        )
+                        .sp_component_caboose_get()
+                        .type_(id.typ)
+                        .slot(id.slot)
+                        .component(SpComponent::STAGE0.const_as_str())
+                        .firmware_slot(1)
+                        .send()
                         .await
                     {
                         Ok(response) => {

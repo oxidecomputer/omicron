@@ -426,16 +426,19 @@ impl Ingester {
                 "restart_id" => ?restart_id,
                 "gateway_addr" => %addr,
             );
-            let res = client
-                .sp_ereports_ingest(
-                    &sp_type,
-                    slot,
-                    committed_ena.as_ref(),
-                    LIMIT,
-                    &restart_id,
-                    start_ena.as_ref(),
-                )
-                .await;
+            let mut request = client
+                .sp_ereports_ingest()
+                .type_(sp_type)
+                .slot(slot)
+                .limit(LIMIT)
+                .restart_id(*restart_id);
+            if let Some(committed_ena) = committed_ena {
+                request = request.committed(*committed_ena);
+            }
+            if let Some(start_ena) = start_ena {
+                request = request.start_at(*start_ena);
+            }
+            let res = request.send().await;
             match res {
                 Ok(ereports) => {
                     return Some(ereports.into_inner());
@@ -919,16 +922,14 @@ mod tests {
                 .first()
                 .expect("at least one MGS client should be resolved")
                 .client
-                .sp_ereports_ingest(
-                    &sp_type,
-                    sp_slot,
-                    None,
-                    // Request the maximum possible limit to ensure all ereports
-                    // that the SP simulator would possibly return are included.
-                    std::num::NonZeroU32::new(255).unwrap(),
-                    &EreporterRestartUuid::nil(),
-                    None,
-                )
+                .sp_ereports_ingest()
+                .type_(sp_type)
+                .slot(sp_slot)
+                // Request the maximum possible limit to ensure all ereports
+                // that the SP simulator would possibly return are included.
+                .limit(std::num::NonZeroU32::new(255).unwrap())
+                .restart_id(EreporterRestartUuid::nil())
+                .send()
                 .await
                 .expect("probing the SP's ereports via MGS should succeed")
                 .into_inner();

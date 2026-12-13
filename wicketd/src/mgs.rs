@@ -231,7 +231,7 @@ impl MgsManager {
         // get responses from any other endpoint anyway, so it's fine to wait
         // until this succeeds.
         let all_sp_ids = loop {
-            match self.mgs_client.sp_all_ids().await {
+            match self.mgs_client.sp_all_ids().send().await {
                 Ok(response) => break response.into_inner(),
                 Err(err) => {
                     const RETRY_INTERVAL: Duration = Duration::from_secs(1);

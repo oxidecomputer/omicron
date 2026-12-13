@@ -26,18 +26,17 @@ impl EreportRequest {
         client: &gateway_client::Client,
     ) -> ereport_types::Ereports {
         let Self { sled, restart_id, start_ena, committed_ena, limit } = self;
-        client
-            .sp_ereports_ingest(
-                &SpType::Sled,
-                sled,
-                committed_ena.as_ref(),
-                limit.try_into().unwrap(),
-                &restart_id,
-                Some(&start_ena),
-            )
-            .await
-            .unwrap()
-            .into_inner()
+        let mut request = client
+            .sp_ereports_ingest()
+            .type_(SpType::Sled)
+            .slot(sled)
+            .limit(limit)
+            .restart_id(restart_id)
+            .start_at(start_ena);
+        if let Some(committed_ena) = committed_ena {
+            request = request.committed(committed_ena);
+        }
+        request.send().await.unwrap().into_inner()
     }
 }
 

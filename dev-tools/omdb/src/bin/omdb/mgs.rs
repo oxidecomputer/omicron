@@ -121,6 +121,7 @@ async fn cmd_mgs_inventory(
     println!("ALL CONFIGURED SPs\n");
     let mut sp_ids = mgs_client
         .sp_all_ids()
+        .send()
         .await
         .context("listing SP identifiers")?
         .into_inner();
@@ -132,6 +133,7 @@ async fn cmd_mgs_inventory(
     println!("SPs FOUND THROUGH IGNITION\n");
     let sp_list_ignition = mgs_client
         .ignition_list()
+        .send()
         .await
         .context("listing ignition")?
         .into_inner();
@@ -156,7 +158,10 @@ async fn cmd_mgs_inventory(
             }
         }))
         .then(async move |sp_id| {
-            c.sp_get(&sp_id.typ, sp_id.slot)
+            c.sp_get()
+                .type_(sp_id.typ)
+                .slot(sp_id.slot)
+                .send()
                 .await
                 .with_context(|| format!("fetching info about SP {:?}", sp_id))
                 .map(|s| (sp_id, s))
@@ -502,7 +507,10 @@ async fn show_sp_details(
     }
 
     let component_list = mgs_client
-        .sp_component_list(&sp_id.typ, sp_id.slot)
+        .sp_component_list()
+        .type_(sp_id.typ)
+        .slot(sp_id.slot)
+        .send()
         .await
         .with_context(|| format!("fetching components for SP {:?}", sp_id));
     let list = match component_list {
@@ -590,12 +598,12 @@ async fn show_sp_details(
 
         for i in 0..1 {
             let r = mgs_client
-                .sp_component_caboose_get(
-                    &sp_id.typ,
-                    sp_id.slot,
-                    &c.component,
-                    i,
-                )
+                .sp_component_caboose_get()
+                .type_(sp_id.typ)
+                .slot(sp_id.slot)
+                .component(&c.component)
+                .firmware_slot(i)
+                .send()
                 .await
                 .with_context(|| {
                     format!(

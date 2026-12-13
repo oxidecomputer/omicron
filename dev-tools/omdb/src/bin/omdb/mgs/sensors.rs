@@ -266,7 +266,8 @@ async fn sp_info(
     //
     // First, get a component list.
     //
-    let components = mgs_client.sp_component_list(&type_, slot).await?;
+    let components =
+        mgs_client.sp_component_list().type_(type_).slot(slot).send().await?;
     timestamps.push(std::time::Instant::now());
 
     //
@@ -275,18 +276,23 @@ async fn sp_info(
     // of the sensor as well as the retrieved value.
     //
     for c in &components.components {
-        let details =
-            match mgs_client.sp_component_get(&type_, slot, &c.component).await
+        let details = match mgs_client
+            .sp_component_get()
+            .type_(type_)
+            .slot(slot)
+            .component(&c.component)
+            .send()
+            .await
+        {
+            Ok(s) => s,
+            Err(gateway_client::Error::ErrorResponse(rsp))
+                if rsp.error_code.as_deref()
+                    == Some("UnsupportedComponentDetails") =>
             {
-                Ok(s) => s,
-                Err(gateway_client::Error::ErrorResponse(rsp))
-                    if rsp.error_code.as_deref()
-                        == Some("UnsupportedComponentDetails") =>
-                {
-                    continue;
-                }
-                Err(e) => return Err(e.into()),
-            };
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
         for s in details.iter().filter_map(|detail| match detail {
             SpComponentDetails::Measurement { kind, name, value } => {
                 Some((Sensor { name: name.clone(), kind: *kind }, Some(*value)))
@@ -322,7 +328,7 @@ async fn sp_info_mgs(
     // First, get all of the SPs that we can see via Ignition
     //
     let all_sp_list =
-        mgs_client.ignition_list().await.context("listing ignition")?;
+        mgs_client.ignition_list().send().await.context("listing ignition")?;
 
     let mut sp_list = all_sp_list
         .iter()
@@ -679,7 +685,11 @@ async fn sp_read_sensors(
 
     for (component, ids) in work.iter() {
         for (value, id) in mgs_client
-            .sp_component_get(&id.typ, id.slot, component.device())
+            .sp_component_get()
+            .type_(id.typ)
+            .slot(id.slot)
+            .component(component.device())
+            .send()
             .await?
             .iter()
             .filter_map(|detail| match detail {

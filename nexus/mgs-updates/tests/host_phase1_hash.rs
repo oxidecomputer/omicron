@@ -39,12 +39,12 @@ impl Phase1HashStatusChecker<'_> {
         for (firmware_slot, expected_status) in expected {
             let status = self
                 .mgs_client
-                .sp_component_hash_firmware_get(
-                    &self.sp_type,
-                    self.sp_slot,
-                    self.sp_component,
-                    *firmware_slot,
-                )
+                .sp_component_hash_firmware_get()
+                .type_(self.sp_type)
+                .slot(self.sp_slot)
+                .component(self.sp_component)
+                .firmware_slot(*firmware_slot)
+                .send()
                 .await
                 .expect("got firmware hash status");
             assert_eq!(
@@ -88,12 +88,12 @@ async fn test_host_phase1_hashing() {
     // both slots.
     for firmware_slot in [0, 1] {
         let status = mgs_client
-            .sp_component_hash_firmware_get(
-                &sp_type,
-                sp_slot,
-                sp_component,
-                firmware_slot,
-            )
+            .sp_component_hash_firmware_get()
+            .type_(sp_type)
+            .slot(sp_slot)
+            .component(sp_component)
+            .firmware_slot(firmware_slot)
+            .send()
             .await
             .expect("got firmware hash status");
         match status.into_inner() {
@@ -104,7 +104,12 @@ async fn test_host_phase1_hashing() {
 
     // Start hashing firmware slot 0.
     mgs_client
-        .sp_component_hash_firmware_start(&sp_type, sp_slot, sp_component, 0)
+        .sp_component_hash_firmware_start()
+        .type_(sp_type)
+        .slot(sp_slot)
+        .component(sp_component)
+        .firmware_slot(0)
+        .send()
         .await
         .expect("started firmware hashing");
 
@@ -120,7 +125,12 @@ async fn test_host_phase1_hashing() {
     // We can start hashing firmware slot 0 again; this should be a no-op while
     // hashing is being done.
     mgs_client
-        .sp_component_hash_firmware_start(&sp_type, sp_slot, sp_component, 0)
+        .sp_component_hash_firmware_start()
+        .type_(sp_type)
+        .slot(sp_slot)
+        .component(sp_component)
+        .firmware_slot(0)
+        .send()
         .await
         .expect("starting hashing while hashing should be okay");
 
@@ -156,7 +166,12 @@ async fn test_host_phase1_hashing() {
 
     // Repeat, but slot 1.
     mgs_client
-        .sp_component_hash_firmware_start(&sp_type, sp_slot, sp_component, 1)
+        .sp_component_hash_firmware_start()
+        .type_(sp_type)
+        .slot(sp_slot)
+        .component(sp_component)
+        .firmware_slot(1)
+        .send()
         .await
         .expect("started firmware hashing");
     hashing_complete_sender.complete_next_hashing_attempt();
@@ -175,20 +190,24 @@ async fn test_host_phase1_hashing() {
     {
         let update_id = Uuid::new_v4();
         mgs_client
-            .sp_component_update(
-                &sp_type,
-                sp_slot,
-                sp_component,
-                1,
-                &update_id,
-                fake_phase1,
-            )
+            .sp_component_update()
+            .type_(sp_type)
+            .slot(sp_slot)
+            .component(sp_component)
+            .firmware_slot(1)
+            .id(update_id)
+            .body(fake_phase1)
+            .send()
             .await
             .expect("started slot 1 update");
         wait_for_condition(
             || async {
                 let update_status = mgs_client
-                    .sp_component_update_status(&sp_type, sp_slot, sp_component)
+                    .sp_component_update_status()
+                    .type_(sp_type)
+                    .slot(sp_slot)
+                    .component(sp_component)
+                    .send()
                     .await
                     .expect("got update status")
                     .into_inner();
@@ -244,7 +263,12 @@ async fn test_host_phase1_hashing() {
 
     // Start hashing firmware slot 1.
     mgs_client
-        .sp_component_hash_firmware_start(&sp_type, sp_slot, sp_component, 1)
+        .sp_component_hash_firmware_start()
+        .type_(sp_type)
+        .slot(sp_slot)
+        .component(sp_component)
+        .firmware_slot(1)
+        .send()
         .await
         .expect("started firmware hashing");
     phase1_checker

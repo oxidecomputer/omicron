@@ -116,7 +116,10 @@ async fn save_sp_components(
     let file_stem = format!("{}_{}", sp.typ, sp.slot);
     let fetch_components = async {
         let components = mgs_client
-            .sp_component_list(&sp.typ, sp.slot)
+            .sp_component_list()
+            .type_(sp.typ)
+            .slot(sp.slot)
+            .send()
             .await?
             .into_inner()
             .components;
@@ -137,7 +140,11 @@ async fn save_sp_components(
             }
 
             let (details, error) = match mgs_client
-                .sp_component_get(&sp.typ, sp.slot, &info.component)
+                .sp_component_get()
+                .type_(sp.typ)
+                .slot(sp.slot)
+                .component(&info.component)
+                .send()
                 .await
             {
                 Ok(details) => (details.into_inner(), None),

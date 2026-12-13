@@ -40,7 +40,12 @@ impl SpComponentUpdateHelperImpl for ReconfiguratorSpUpdater {
             // Verify that the device is the one we think it is.
             let state = mgs_clients
                 .try_all_serially(log, move |mgs_client| async move {
-                    mgs_client.sp_get(&update.sp_type, update.slot_id).await
+                    mgs_client
+                        .sp_get()
+                        .type_(update.sp_type)
+                        .slot(update.slot_id)
+                        .send()
+                        .await
                 })
                 .await?
                 .into_inner();
@@ -62,12 +67,12 @@ impl SpComponentUpdateHelperImpl for ReconfiguratorSpUpdater {
             let caboose = mgs_clients
                 .try_all_serially(log, move |mgs_client| async move {
                     mgs_client
-                        .sp_component_caboose_get(
-                            &update.sp_type,
-                            update.slot_id,
-                            SpComponent::SP_ITSELF.const_as_str(),
-                            0,
-                        )
+                        .sp_component_caboose_get()
+                        .type_(update.sp_type)
+                        .slot(update.slot_id)
+                        .component(SpComponent::SP_ITSELF.const_as_str())
+                        .firmware_slot(0)
+                        .send()
                         .await
                 })
                 .await?
@@ -108,12 +113,12 @@ impl SpComponentUpdateHelperImpl for ReconfiguratorSpUpdater {
             let found_inactive_caboose_result = mgs_clients
                 .try_all_serially(log, move |mgs_client| async move {
                     mgs_client
-                        .sp_component_caboose_get(
-                            &update.sp_type,
-                            update.slot_id,
-                            SpComponent::SP_ITSELF.const_as_str(),
-                            1,
-                        )
+                        .sp_component_caboose_get()
+                        .type_(update.sp_type)
+                        .slot(update.slot_id)
+                        .component(SpComponent::SP_ITSELF.const_as_str())
+                        .firmware_slot(1)
+                        .send()
                         .await
                 })
                 .await;
@@ -149,11 +154,11 @@ impl SpComponentUpdateHelperImpl for ReconfiguratorSpUpdater {
                 .try_all_serially(log, move |mgs_client| async move {
                     debug!(log, "attempting to reset device");
                     mgs_client
-                        .sp_component_reset(
-                            &update.sp_type,
-                            update.slot_id,
-                            SpComponent::SP_ITSELF.const_as_str(),
-                        )
+                        .sp_component_reset()
+                        .type_(update.sp_type)
+                        .slot(update.slot_id)
+                        .component(SpComponent::SP_ITSELF.const_as_str())
+                        .send()
                         .await
                 })
                 .await?;

@@ -177,7 +177,12 @@ impl ReconfiguratorHostPhase1Updater {
         // Verify that the device is the one we think it is.
         let state = mgs_clients
             .try_all_serially(log, move |mgs_client| async move {
-                mgs_client.sp_get(&update.sp_type, update.slot_id).await
+                mgs_client
+                    .sp_get()
+                    .type_(update.sp_type)
+                    .slot(update.slot_id)
+                    .send()
+                    .await
             })
             .await?
             .into_inner();
@@ -207,11 +212,13 @@ impl ReconfiguratorHostPhase1Updater {
             let slot = mgs_clients
                 .try_all_serially(log, |mgs_client| async move {
                     mgs_client
-                        .sp_component_active_slot_get(
-                            &update.sp_type,
-                            update.slot_id,
+                        .sp_component_active_slot_get()
+                        .type_(update.sp_type)
+                        .slot(update.slot_id)
+                        .component(
                             SpComponent::HOST_CPU_BOOT_FLASH.const_as_str(),
                         )
+                        .send()
                         .await
                 })
                 .await?
@@ -474,13 +481,13 @@ impl ReconfiguratorHostPhase1Updater {
             .try_all_serially(log, |mgs_client| async move {
                 let persist = true;
                 mgs_client
-                    .sp_component_active_slot_set(
-                        &update.sp_type,
-                        update.slot_id,
-                        SpComponent::HOST_CPU_BOOT_FLASH.const_as_str(),
-                        persist,
-                        &SpComponentFirmwareSlot { slot: new_active_slot },
-                    )
+                    .sp_component_active_slot_set()
+                    .type_(update.sp_type)
+                    .slot(update.slot_id)
+                    .component(SpComponent::HOST_CPU_BOOT_FLASH.const_as_str())
+                    .persist(persist)
+                    .body(SpComponentFirmwareSlot { slot: new_active_slot })
+                    .send()
                     .await
             })
             .await?;
@@ -500,11 +507,11 @@ impl ReconfiguratorHostPhase1Updater {
         mgs_clients
             .try_all_serially(log, |mgs_client| async move {
                 mgs_client
-                    .sp_component_reset(
-                        &update.sp_type,
-                        update.slot_id,
-                        SpComponent::SP_ITSELF.const_as_str(),
-                    )
+                    .sp_component_reset()
+                    .type_(update.sp_type)
+                    .slot(update.slot_id)
+                    .component(SpComponent::SP_ITSELF.const_as_str())
+                    .send()
                     .await
             })
             .await?;

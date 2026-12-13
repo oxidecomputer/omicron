@@ -298,14 +298,14 @@ pub(crate) async fn apply_update(
             let data = data.clone();
             async move {
                 client
-                    .sp_component_update(
-                        &sp_type,
-                        sp_slot,
-                        component,
-                        sp_update.firmware_slot,
-                        &sp_update.update_id.as_untyped_uuid(),
-                        reqwest::Body::from(data.clone()),
-                    )
+                    .sp_component_update()
+                    .type_(sp_type)
+                    .slot(sp_slot)
+                    .component(component)
+                    .firmware_slot(sp_update.firmware_slot)
+                    .id(*sp_update.update_id.as_untyped_uuid())
+                    .body(reqwest::Body::from(data.clone()))
+                    .send()
                     .await?;
                 info!(
                     log,
@@ -524,7 +524,11 @@ async fn wait_for_delivery(
         let status = mgs_clients
             .try_all_serially(log, |client| async move {
                 let update_status = client
-                    .sp_component_update_status(&sp_type, sp_slot, component)
+                    .sp_component_update_status()
+                    .type_(sp_type)
+                    .slot(sp_slot)
+                    .component(component)
+                    .send()
                     .await?;
 
                 debug!(
@@ -621,9 +625,13 @@ async fn abort_update(
 
     mgs_clients
         .try_all_serially(log, |mgs_client| async move {
-            let arg = UpdateAbortBody { id: update_id };
             mgs_client
-                .sp_component_update_abort(&sp_type, sp_slot, component, &arg)
+                .sp_component_update_abort()
+                .type_(sp_type)
+                .slot(sp_slot)
+                .component(component)
+                .body(UpdateAbortBody { id: update_id })
+                .send()
                 .await
         })
         .await
