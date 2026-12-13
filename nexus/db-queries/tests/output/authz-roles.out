@@ -380,8 +380,8 @@ resource: Silo "silo1": certificate list
 
   USER                              Q  R LC RP  M MP CC  D
   fleet-admin                       ✘  ✘  ✔  ✘  ✘  ✘  ✔  ✘
-  fleet-collaborator                ✘  ✘  ✘  ✘  ✘  ✘  ✘  ✘
-  fleet-viewer                      ✘  ✘  ✘  ✘  ✘  ✘  ✘  ✘
+  fleet-collaborator                ✘  ✘  ✔  ✘  ✘  ✘  ✘  ✘
+  fleet-viewer                      ✘  ✘  ✔  ✘  ✘  ✘  ✘  ✘
   silo1-admin                       ✘  ✘  ✔  ✘  ✘  ✘  ✔  ✘
   silo1-collaborator                ✘  ✘  ✘  ✘  ✘  ✘  ✘  ✘
   silo1-limited-collaborator        ✘  ✘  ✘  ✘  ✘  ✘  ✘  ✘
@@ -401,8 +401,8 @@ resource: Certificate "silo1-certificate"
 
   USER                              Q  R LC RP  M MP CC  D
   fleet-admin                       ✘  ✔  ✘  ✔  ✔  ✔  ✘  ✔
-  fleet-collaborator                ∅  ∅  ∅  ∅  ∅  ∅  ∅  ∅
-  fleet-viewer                      ∅  ∅  ∅  ∅  ∅  ∅  ∅  ∅
+  fleet-collaborator                ✘  ✔  ✘  ✔  ✘  ✘  ✘  ✘
+  fleet-viewer                      ✘  ✔  ✘  ✔  ✘  ✘  ✘  ✘
   silo1-admin                       ✘  ✔  ✘  ✔  ✔  ✔  ✘  ✔
   silo1-collaborator                ∅  ∅  ∅  ∅  ∅  ∅  ∅  ∅
   silo1-limited-collaborator        ∅  ∅  ∅  ∅  ∅  ∅  ∅  ∅
@@ -1556,8 +1556,8 @@ resource: Silo "silo2": certificate list
 
   USER                              Q  R LC RP  M MP CC  D
   fleet-admin                       ✘  ✘  ✔  ✘  ✘  ✘  ✔  ✘
-  fleet-collaborator                ✘  ✘  ✘  ✘  ✘  ✘  ✘  ✘
-  fleet-viewer                      ✘  ✘  ✘  ✘  ✘  ✘  ✘  ✘
+  fleet-collaborator                ✘  ✘  ✔  ✘  ✘  ✘  ✘  ✘
+  fleet-viewer                      ✘  ✘  ✔  ✘  ✘  ✘  ✘  ✘
   silo1-admin                       ✘  ✘  ✘  ✘  ✘  ✘  ✘  ✘
   silo1-collaborator                ✘  ✘  ✘  ✘  ✘  ✘  ✘  ✘
   silo1-limited-collaborator        ✘  ✘  ✘  ✘  ✘  ✘  ✘  ✘
@@ -1577,8 +1577,8 @@ resource: Certificate "silo2-certificate"
 
   USER                              Q  R LC RP  M MP CC  D
   fleet-admin                       ✘  ✔  ✘  ✔  ✔  ✔  ✘  ✔
-  fleet-collaborator                ∅  ∅  ∅  ∅  ∅  ∅  ∅  ∅
-  fleet-viewer                      ∅  ∅  ∅  ∅  ∅  ∅  ∅  ∅
+  fleet-collaborator                ✘  ✔  ✘  ✔  ✘  ✘  ✘  ✘
+  fleet-viewer                      ✘  ✔  ✘  ✔  ✘  ✘  ✘  ✘
   silo1-admin                       ∅  ∅  ∅  ∅  ∅  ∅  ∅  ∅
   silo1-collaborator                ∅  ∅  ∅  ∅  ∅  ∅  ∅  ∅
   silo1-limited-collaborator        ∅  ∅  ∅  ∅  ∅  ∅  ∅  ∅
