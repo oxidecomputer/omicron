@@ -4504,8 +4504,9 @@ pub trait NexusExternalApi {
         let resp = Self::instance_view_v2026_12_10_01(
             rqctx,
             query_params,
-            path_params
-        ).await?;
+            path_params,
+        )
+        .await?;
         Ok(HttpResponseOk(to_older(&requested, resp.0)?))
     }
 
@@ -4853,8 +4854,9 @@ pub trait NexusExternalApi {
         let resp = Self::instance_reboot_v2026_12_10_01(
             rqctx,
             query_params,
-            path_params
-        ).await?;
+            path_params,
+        )
+        .await?;
         Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 
@@ -5013,8 +5015,9 @@ pub trait NexusExternalApi {
         let resp = Self::instance_start_v2026_12_10_01(
             rqctx,
             query_params,
-            path_params
-        ).await?;
+            path_params,
+        )
+        .await?;
         Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 
@@ -5169,8 +5172,9 @@ pub trait NexusExternalApi {
         let resp = Self::instance_stop_v2026_12_10_01(
             rqctx,
             query_params,
-            path_params
-        ).await?;
+            path_params,
+        )
+        .await?;
         Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 

@@ -27,6 +27,12 @@ use crate::v2026_11_30_00::instance::StopTimeoutSeconds;
 use crate::v2026_12_10_01;
 use crate::v2026_12_10_01::instance::InstanceCpuPlatform;
 
+// Chosen so that while we are making virtual platforms configurable today, the
+// behavior chosen by defaults doesn't change. It might change later!
+fn virt_platform_default() -> InstanceVirtualPlatform {
+    InstanceVirtualPlatform::GenericV0Latest
+}
+
 /// The baseline configuration for an instance's emulated hardware.
 ///
 /// Instance virtual platforms specify guest software's perception of emulated
@@ -196,6 +202,8 @@ pub struct InstanceCreate {
     /// specific virtual platforms, or be incompatible with other virtual
     /// platforms.  See the documentation of `InstanceVirtualPlatform` for
     /// more details.
+    ///
+    #[serde(default = "virt_platform_default")]
     pub virtual_platform: InstanceVirtualPlatform,
     /// The number of vCPUs to be allocated to the instance.
     pub ncpus: InstanceCpuCount,

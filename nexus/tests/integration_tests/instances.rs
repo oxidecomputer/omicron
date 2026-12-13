@@ -7584,7 +7584,8 @@ async fn test_instance_virtual_platform_shape_constraints(
         &instance.identity.id,
         instance_compute_update(&instance, |update| {
             update.ncpus = InstanceCpuCount::try_from(300).unwrap();
-            update.cpu_platform = Nullable(Some(InstanceCpuPlatform::AmdTurinV3));
+            update.cpu_platform =
+                Nullable(Some(InstanceCpuPlatform::AmdTurinV3));
             update.virtual_platform = InstanceVirtualPlatform::GenericV1Latest;
         }),
     )
