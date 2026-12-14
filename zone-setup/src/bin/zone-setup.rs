@@ -310,9 +310,10 @@ async fn chrony_setup(
 
     // The NTP zone delivers a logadm fragment into /etc/logadm.d/ that needs to
     // be added to the system's /etc/logadm.conf. The service which does this,
-    // logadm-upgrade, skips fragments older than /etc/logadm.conf. The zone
-    // overlay replaces that file after the fragment is installed, so ensure
-    // the fragment is newer by bumping its mtime.
+    // logadm-upgrade, very surprisingly skips fragments older than
+    // /etc/logadm.conf, tracked as https://www.illumos.org/issues/16815. The
+    // zone overlay replaces that file after the fragment is installed, so
+    // ensure the fragment is newer by bumping its mtime.
     //
     // Open the fragment read-only: once it has mode 444 it can't be opened
     // for writing, because this service runs without the file_dac_write
