@@ -742,8 +742,8 @@ output.intermediate_only = true
 service_name = "lldp"
 source.type = "prebuilt"
 source.repo = "lldp"
-source.commit = "10f5fc8ba985bd23f7698d09222eb2923bb40863"
-source.sha256 = "06340e80674e0a96b29f2b5eb9fe052e0b6c41e793d23c04b5a17e63b5a6749c"
+source.commit = "f8f04a1a854cab2e8304b570aff77f4bc9aae2f3"
+source.sha256 = "72565eb4326cbf2f856be152f5d66cb39beb04cd005b9d9d122212733f97b26d"
 output.type = "zone"
 output.intermediate_only = true
 
