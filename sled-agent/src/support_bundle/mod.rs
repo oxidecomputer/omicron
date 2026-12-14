@@ -4,3 +4,6 @@
 
 pub mod logs;
 pub mod storage;
+
+/// Buffer size for a `ReaderStream` used to send a file to an HTTP client.
+const STREAM_READ_BUF_BYTES: usize = 64 * 1024;
