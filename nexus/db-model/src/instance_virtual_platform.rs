@@ -72,7 +72,7 @@ impl From<InstanceVirtualPlatform> for instance_api::InstanceVirtualPlatform {
 /// request.
 ///
 /// Concretely, an InstanceVirtualPlatform's `GenericV0Latest` means "some
-/// GenerivV0P<X>", whatever is the most recent. It's even possible that "most
+/// `GenericV0P<X>`", whatever is the most recent. It's even possible that "most
 /// recent" changes across an instance's stop/start, such as if rack software
 /// has been updated! That "pick a version of this platform that will do"
 /// behavior happens.. here.
