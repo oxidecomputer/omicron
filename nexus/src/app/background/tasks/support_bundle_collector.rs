@@ -54,7 +54,7 @@ pub const TEMPDIR: &str = "/var/tmp";
 /// within a single streaming request.
 pub const CHUNK_SIZE: NonZeroU64 = NonZeroU64::new(1024 * 1024 * 1024).unwrap();
 
-/// Buffer size for the `ReaderStream` that sends a bundle to a sled agent.
+/// Buffer size for the `ReaderStream` used to send a bundle to a sled agent.
 const STREAM_READ_BUF_BYTES: usize = 64 * 1024;
 
 fn authz_support_bundle_from_id(id: SupportBundleUuid) -> authz::SupportBundle {

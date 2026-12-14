@@ -77,11 +77,8 @@ fn reader_stream_bench(c: &mut Criterion) {
     // to 0 each time, matching sled-agent streaming an unlinked tempfile).
     let std_file = make_tempfile(total_bytes);
 
-    let variants: [(&str, Option<usize>); 3] = [
-        ("4KiB", None),
-        ("64KiB", Some(64 * 1024)),
-        ("128KiB", Some(128 * 1024)),
-    ];
+    let variants: [(&str, usize); 3] =
+        [("4KiB", 4 * 1024), ("64KiB", 64 * 1024), ("128KiB", 128 * 1024)];
 
     let mut group = c.benchmark_group("reader_stream_tcp");
     group.sample_size(20);
@@ -111,10 +108,8 @@ fn reader_stream_bench(c: &mut Criterion) {
                                 listener.accept().await.unwrap();
                             let mut f = tokio::fs::File::from_std(dup);
                             f.seek(std::io::SeekFrom::Start(0)).await.unwrap();
-                            let mut stream = match cap {
-                                None => ReaderStream::new(f),
-                                Some(c) => ReaderStream::with_capacity(f, c),
-                            };
+                            let mut stream =
+                                ReaderStream::with_capacity(f, cap);
                             while let Some(chunk) = stream.next().await {
                                 let bytes = chunk.unwrap();
                                 sock.write_all(&bytes).await.unwrap();
