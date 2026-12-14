@@ -14,6 +14,7 @@ use crate::db::datastore::Disk;
 use nexus_db_queries::db;
 use nexus_types::identity::Resource;
 use omicron_common::api::external::Error;
+use sled_agent_client::CpuTopology;
 use sled_agent_client::types::VirtioSocket;
 use sled_agent_client::types::{
     BlobStorageBackend, Board, BootOrderEntry, BootSettings, Chipset,
@@ -22,7 +23,6 @@ use sled_agent_client::types::{
     SmbiosType1Input, SpecKey, VirtioDisk, VirtioNetworkBackend, VirtioNic,
     VmmSpec,
 };
-use sled_agent_client::CpuTopology;
 use sled_agent_types::inventory::NetworkInterface;
 use uuid::Uuid;
 

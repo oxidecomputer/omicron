@@ -13,6 +13,7 @@ use crate::app::LOCAL_STORAGE_WORKERS;
 use crate::db::datastore::Disk;
 use nexus_db_queries::db;
 use omicron_common::api::external::Error;
+use sled_agent_client::CpuTopology;
 use sled_agent_client::types::VirtioSocket;
 use sled_agent_client::types::{
     BlobStorageBackend, Board, BootOrderEntry, BootSettings, Chipset,
@@ -20,7 +21,6 @@ use sled_agent_client::types::{
     InstanceSpec, NvmeDisk, PciPath, QemuPvpanic, SerialPort, SerialPortNumber,
     SpecKey, VirtioDisk, VirtioNetworkBackend, VirtioNic, VmmSpec,
 };
-use sled_agent_client::CpuTopology;
 use sled_agent_types::inventory::NetworkInterface;
 use uuid::Uuid;
 
