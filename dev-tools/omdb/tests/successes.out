@@ -955,10 +955,6 @@ task: "fm_rendezvous"
         deleted, but still in the sitrep:         0
         known to have been published:             0
         failed to ensure:                         0
-      revisions created:                          0
-      revisions made current:                     0
-      alert links created:                        0
-      support bundle links created:               0
     creating requested alerts:
       started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
       alerts requested:                      0
@@ -1723,10 +1719,6 @@ task: "fm_rendezvous"
         deleted, but still in the sitrep:         0
         known to have been published:             0
         failed to ensure:                         0
-      revisions created:                          0
-      revisions made current:                     0
-      alert links created:                        0
-      support bundle links created:               0
     creating requested alerts:
       started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
       alerts requested:                      0
