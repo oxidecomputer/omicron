@@ -169,13 +169,18 @@ pub struct Instance {
 
     /// The instance's virtual platform.
     ///
-    /// A virtual platform describes how a virtual machine is presented to a
-    /// guest, as well as some aspects of how it operates. Different virtual
+    /// A virtual platform describes how a virtual machine is presented to guest
+    /// software, as well as some aspects of how it operates. Different virtual
     /// platforms may constrain allowed instance settings, such as compatible
-    /// CPU platforms, vCPU counts, or other parameters. Revisions of the same
-    /// virtual platform have matching constraints; while they can be selected
-    /// more freely, older revisions of a virtual platform should only be useful
-    /// for debugging.
+    /// CPU platforms, vCPU counts, or other parameters. Minor versions of the
+    /// same virtual platform have matching constraints; they can be selected
+    /// freely.
+    ///
+    /// While the constraints on Nexus instantiating an instance's platform
+    /// match across minor versions, an instance's virtual platform may specify
+    /// a specific minor version out of caution, or due to expected or observed
+    /// software incompatibility. Instances specifying a specific minor version
+    /// of virtual platform must not be autonomously upgraded.
     pub virtual_platform: InstanceVirtualPlatform,
 }
 
@@ -867,7 +872,7 @@ pub struct InstanceUpdate {
 
 impl InstanceUpdate {
     // Clippy, like the rest of us, is unhappy about InstanceUpdate.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn new(
         boot_disk_id: Option<Uuid>,
         auto_restart_policy: Option<instance_types::InstanceAutoRestartPolicy>,
