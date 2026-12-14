@@ -5,10 +5,6 @@
         deleted, but still in the sitrep:         2
         known to have been published:             7
 /!\     failed to ensure:                         3
-      revisions created:                          8
-      revisions made current:                     6
-      alert links created:                        3
-      support bundle links created:               1
       problem 00000000-0000-0000-0000-000000000001: created
         current revision:              1
         revisions created:             1
