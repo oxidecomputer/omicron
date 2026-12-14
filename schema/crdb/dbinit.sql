@@ -1587,8 +1587,8 @@ CREATE TABLE IF NOT EXISTS omicron.public.instance (
     /*
      * A selector for the required virtual platform for this instance.
      *
-     * This can select either a specific VMM virtual platform, or more specify
-     * how one should be selected when a virtual machine for this instance is
+     * This can select either a specific VMM virtual platform, or specify how
+     * one should be selected when a virtual machine for this instance is
      * created.
      */
     virtual_platform omicron.public.instance_virtual_platform NOT NULL,
