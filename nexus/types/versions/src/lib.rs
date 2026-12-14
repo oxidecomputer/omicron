@@ -145,3 +145,5 @@ pub mod v2026_12_10_01;
 pub mod v2026_12_11_00;
 #[path = "stabilize_lldp_and_link_state_types/mod.rs"]
 pub mod v2026_12_11_01;
+#[path = "add_problem_resolutions/mod.rs"]
+pub mod v2026_12_14_00;
