@@ -121,7 +121,7 @@ pub struct ProblemRevision {
 }
 
 impl ProblemRevision {
-    /// Constructs the `problem_revision` record that should be created for a
+    /// Constructs the `problem_revision` record that should be created
     /// for a sitrep revision request for `problem_id`.
     pub fn from_sitrep(
         problem_id: ProblemUuid,
