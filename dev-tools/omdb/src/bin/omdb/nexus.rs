@@ -5041,10 +5041,6 @@ impl fmt::Display for ProblemRendezvousStatusDisplay<'_> {
         let mut problems_already_created = 0;
         let mut problems_deleted = 0;
         let mut problems_published = 0;
-        let mut revisions_made_current = 0;
-        let mut revisions_created = 0;
-        let mut alert_links_created = 0;
-        let mut support_bundle_links_created = 0;
         let mut problems_failed = 0;
         for problem in problems {
             problems_failed += usize::from(problem.ensure_error.is_some());
@@ -5061,11 +5057,6 @@ impl fmt::Display for ProblemRendezvousStatusDisplay<'_> {
             if problem.record.has_been_published() {
                 problems_published += 1;
             }
-            revisions_made_current += problem.revisions_made_current;
-            revisions_created += problem.revisions_created;
-            alert_links_created += problem.alert_links_created;
-            support_bundle_links_created +=
-                problem.support_bundle_links_created;
         }
         const REQUESTED: &str = "total problems requested in this sitrep:";
         const REQUESTED_THIS_SITREP: &str = "  newly requested in this sitrep:";
@@ -5074,10 +5065,6 @@ impl fmt::Display for ProblemRendezvousStatusDisplay<'_> {
         const DELETED: &str = "  deleted, but still in the sitrep:";
         const PUBLISHED: &str = "  known to have been published:";
         const ENSURE_ERRORS: &str = "  failed to ensure:";
-        const REVISIONS: &str = "revisions created:";
-        const MADE_CURRENT: &str = "revisions made current:";
-        const ALERT_LINKS: &str = "alert links created:";
-        const BUNDLE_LINKS: &str = "support bundle links created:";
         const ERRORS: &str = "errors:";
         const WIDTH: usize = const_max_len(&[
             REQUESTED,
@@ -5086,10 +5073,6 @@ impl fmt::Display for ProblemRendezvousStatusDisplay<'_> {
             ALREADY_CREATED,
             DELETED,
             PUBLISHED,
-            REVISIONS,
-            MADE_CURRENT,
-            ALERT_LINKS,
-            BUNDLE_LINKS,
             ERRORS,
             ENSURE_ERRORS,
         ]) + 1;
@@ -5117,23 +5100,6 @@ impl fmt::Display for ProblemRendezvousStatusDisplay<'_> {
             f,
             "{}   {ENSURE_ERRORS:<WIDTH$}{problems_failed:>NUM_WIDTH$}",
             warn_if_nonzero(problems_failed),
-        )?;
-        writeln!(
-            f,
-            "      {REVISIONS:<WIDTH$}{revisions_created:>NUM_WIDTH$}"
-        )?;
-        writeln!(
-            f,
-            "      {MADE_CURRENT:<WIDTH$}{revisions_made_current:>NUM_WIDTH$}"
-        )?;
-        writeln!(
-            f,
-            "      {ALERT_LINKS:<WIDTH$}{alert_links_created:>NUM_WIDTH$}"
-        )?;
-        writeln!(
-            f,
-            "      {BUNDLE_LINKS:<WIDTH$}{:>NUM_WIDTH$}",
-            support_bundle_links_created
         )?;
 
         // Errors ensuring a particular problem are recorded in the problem's
