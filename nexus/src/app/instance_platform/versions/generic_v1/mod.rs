@@ -41,8 +41,8 @@ use crate::app::instance_platform::versions::generic_v0::{
 /// which violated the NVMe spec. Flipping between these padding forms changes
 /// the NVMe device's serial number from the EDK2/guest OS perspective, and
 /// (among other things) can break boot settings if guests don't have explicit
-/// boot settings. For this, and other, reasons, flipping between "Initial" and
-/// "Generic" virtual platforms can be expected to be disruptive.
+/// boot settings. For this, and other, reasons, flipping between "GenericV0"
+/// and "GenericV1" virtual platforms can be expected to be disruptive.
 pub fn nvme_serial_from_str(s: &str) -> [u8; 20] {
     let mut sn = [b' '; 20];
 

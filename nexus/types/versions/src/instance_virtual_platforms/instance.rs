@@ -157,7 +157,7 @@ impl TryFrom<Instance> for v2026_12_10_01::instance::Instance {
     fn try_from(value: Instance) -> Result<Self, Self::Error> {
         if value.virtual_platform != InstanceVirtualPlatform::GenericV0Latest {
             return Err(Unrepresentable {
-                what: "a virtual platform other than \"initial_latest\"",
+                what: "a virtual platform other than \"generic_v0_latest\"",
             });
         }
         Ok(v2026_12_10_01::instance::Instance {
