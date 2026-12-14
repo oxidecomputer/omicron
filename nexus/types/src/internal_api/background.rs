@@ -1857,6 +1857,15 @@ pub mod fm_rendezvous {
         /// The current state of the problem record, as determined by the
         /// activation's attempt to create or look it up.
         pub record: ProblemRecord,
+        /// If `Some`, an error was encountered while ensuring that this problem
+        /// is up to date with the sitrep.
+        ///
+        /// If this is `None`, the problem was updated successfully to its
+        /// latest requested revision. If this is `Some`, some work requested
+        /// for this problem may still have completed successfully before the
+        /// error was encountered. Other fields in this problem's status
+        /// indicate whether rendezvous succeeded partially.
+        pub ensure_error: Option<String>,
         /// The latest revision of the problem in the sitrep.
         pub latest_revision: ProblemRevNum,
         /// The number of revisions this activation created.
@@ -1867,11 +1876,9 @@ pub mod fm_rendezvous {
         pub alert_links_created: usize,
         /// The number of support bundle links this activation created.
         pub support_bundle_links_created: usize,
-        /// The number of alert and support bundle links in the sitrep that
-        /// are associated with revisions the sitrep doesn't contain.
-        /// Rendezvous doesn't create these links, and reports each of them in
-        /// the activation's errors.
-        pub records_for_missing_revisions: usize,
+        /// Any records requested for revisions of this problem that don't exist
+        /// in the sitrep. This implies a bug in the FM analysis task.
+        pub records_for_missing_revisions: Vec<String>,
     }
 
     impl ProblemStatus {
@@ -1884,7 +1891,8 @@ pub mod fm_rendezvous {
                 revisions_made_current: 0,
                 alert_links_created: 0,
                 support_bundle_links_created: 0,
-                records_for_missing_revisions: 0,
+                records_for_missing_revisions: Vec::new(),
+                ensure_error: None,
             }
         }
     }

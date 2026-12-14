@@ -954,11 +954,11 @@ task: "fm_rendezvous"
         already created:               0
         deleted:                       0
         published:                     0
+        failed to ensure:              0
       revisions created:               0
       revisions made current:          0
       alert links created:             0
       support bundle links created:    0
-      errors:                          0
     creating requested alerts:
       started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
       alerts requested:                      0
@@ -1722,11 +1722,11 @@ task: "fm_rendezvous"
         already created:               0
         deleted:                       0
         published:                     0
+        failed to ensure:              0
       revisions created:               0
       revisions made current:          0
       alert links created:             0
       support bundle links created:    0
-      errors:                          0
     creating requested alerts:
       started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
       alerts requested:                      0

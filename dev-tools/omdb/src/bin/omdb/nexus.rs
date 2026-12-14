@@ -5045,7 +5045,9 @@ impl fmt::Display for ProblemRendezvousStatusDisplay<'_> {
         let mut revisions_created = 0;
         let mut alert_links_created = 0;
         let mut support_bundle_links_created = 0;
+        let mut problems_failed = 0;
         for problem in problems {
+            problems_failed += usize::from(problem.ensure_error.is_some());
             match problem.record {
                 fm_rendezvous::ProblemRecord::Created { .. } => {
                     problems_created += 1
@@ -5071,6 +5073,7 @@ impl fmt::Display for ProblemRendezvousStatusDisplay<'_> {
         const ALREADY_CREATED: &str = "  already created:";
         const DELETED: &str = "  deleted:";
         const PUBLISHED: &str = "  published:";
+        const ENSURE_ERRORS: &str = "  failed to ensure:";
         const REVISIONS: &str = "revisions created:";
         const MADE_CURRENT: &str = "revisions made current:";
         const ALERT_LINKS: &str = "alert links created:";
@@ -5088,6 +5091,7 @@ impl fmt::Display for ProblemRendezvousStatusDisplay<'_> {
             ALERT_LINKS,
             BUNDLE_LINKS,
             ERRORS,
+            ENSURE_ERRORS,
         ]) + 1;
         const NUM_WIDTH: usize = 4;
         writeln!(
@@ -5111,6 +5115,11 @@ impl fmt::Display for ProblemRendezvousStatusDisplay<'_> {
         )?;
         writeln!(
             f,
+            "{}   {ENSURE_ERRORS:<WIDTH$}{problems_failed:>NUM_WIDTH$}",
+            warn_if_nonzero(problems_failed),
+        )?;
+        writeln!(
+            f,
             "      {REVISIONS:<WIDTH$}{revisions_created:>NUM_WIDTH$}"
         )?;
         writeln!(
@@ -5126,15 +5135,25 @@ impl fmt::Display for ProblemRendezvousStatusDisplay<'_> {
             "      {BUNDLE_LINKS:<WIDTH$}{:>NUM_WIDTH$}",
             support_bundle_links_created
         )?;
-        writeln!(
-            f,
-            "{}   {ERRORS:<WIDTH$}{:>NUM_WIDTH$}",
-            warn_if_nonzero(errors.len()),
-            errors.len()
-        )?;
-        for error in *errors {
-            writeln!(f, "        > {error}")?;
+
+        // Errors ensuring a particular problem are recorded in the problem's
+        // status, rather than in the top-level list of errors for this
+        // rendezvous operation. So this list *should* generally be empty (and
+        // we may want to think about not requiring that all ops have a global
+        // error list?). But, for now, we are probably better off printing any
+        // errors found in here.
+        let n_op_errors = errors.len();
+        if n_op_errors > 0 {
+            writeln!(
+                f,
+                "{}   {ERRORS:<WIDTH$}{n_op_errors:>NUM_WIDTH$}",
+                warn_if_nonzero(n_op_errors),
+            )?;
+            for error in *errors {
+                writeln!(f, "        > {error}")?;
+            }
         }
+
         for problem in problems {
             write_problem_rendezvous_status(f, problem)?;
         }
@@ -5157,6 +5176,7 @@ fn write_problem_rendezvous_status(
         alert_links_created,
         support_bundle_links_created,
         records_for_missing_revisions,
+        ensure_error,
     } = status;
     const CURRENT: &str = "current revision:";
     const LATEST: &str = "latest requested revision:";
@@ -5179,14 +5199,21 @@ fn write_problem_rendezvous_status(
         ProblemRecord::Created { .. } => "created",
         ProblemRecord::AlreadyCreated { .. } => "already created",
         ProblemRecord::Deleted => "deleted",
-        ProblemRecord::Unknown => "unknown (see errors)",
+        ProblemRecord::Unknown => "unknown (see error)",
     };
     writeln!(f, "      problem {problem_id}: {record_state}")?;
+    if let Some(error) = ensure_error {
+        writeln!(f, "{ERRICON}     error: {error}")?;
+    }
 
     if *record == ProblemRecord::Unknown {
-        writeln!(f, "{ERRICON}     may not have been published!")?;
+        writeln!(
+            f,
+            "        note: unable to determine if this problem has been \
+             published"
+        )?;
     } else if !record.has_been_published() {
-        writeln!(f, "{ERRICON}     has not been published yet!")?;
+        writeln!(f, "        note: this problem has not been published yet!")?;
     }
 
     // The current revision isn't known if the problem has been deleted, or if
@@ -5216,12 +5243,16 @@ fn write_problem_rendezvous_status(
     write_count(f, ALERT_LINKS, *alert_links_created)?;
     write_count(f, BUNDLE_LINKS, *support_bundle_links_created)?;
 
-    if *records_for_missing_revisions > 0 {
+    let n_records_for_missing_revisions = records_for_missing_revisions.len();
+    if n_records_for_missing_revisions > 0 {
         writeln!(
             f,
             "{ERRICON}     {MISSING_REVISIONS:<WIDTH$}\
-            {records_for_missing_revisions}"
+            {n_records_for_missing_revisions}"
         )?;
+        for r in records_for_missing_revisions {
+            writeln!(f, "        > {r}")?;
+        }
     }
     Ok(())
 }
@@ -7577,6 +7608,11 @@ mod tests {
                 latest_revision: ProblemRevNum::from_u32(4),
                 revisions_created: 2,
                 revisions_made_current: 1,
+                ensure_error: Some(
+                    "making revision 3 current: Internal Error: unexpected \
+                     database error: connection reset"
+                        .to_string(),
+                ),
                 ..ProblemStatus::new(ProblemUuid::from_u128(4))
             },
             // Created, but its first revision could not be made current, so it
@@ -7586,6 +7622,11 @@ mod tests {
                     current_revision: ProblemRevNum::ZERO,
                 },
                 latest_revision: ProblemRevNum::from_u32(1),
+                ensure_error: Some(
+                    "the sitrep contains revision 0, which is not a valid \
+                     revision number"
+                        .to_string(),
+                ),
                 ..ProblemStatus::new(ProblemUuid::from_u128(5))
             },
             // Deleted by an operator after it was resolved.
@@ -7606,6 +7647,11 @@ mod tests {
             ProblemStatus {
                 record: ProblemRecord::Unknown,
                 latest_revision: ProblemRevNum::from_u32(1),
+                ensure_error: Some(
+                    "failed to create problem: Internal Error: unexpected \
+                     database error: connection reset"
+                        .to_string(),
+                ),
                 ..ProblemStatus::new(ProblemUuid::from_u128(7))
             },
             // Published, but the sitrep links an alert and a support bundle
@@ -7617,40 +7663,24 @@ mod tests {
                 latest_revision: ProblemRevNum::from_u32(2),
                 revisions_created: 1,
                 revisions_made_current: 1,
-                records_for_missing_revisions: 2,
+                records_for_missing_revisions: vec![
+                    format!(
+                        "alert {} is attached to this problem at revision 3, \
+                         but no such revision is requested in the sitrep",
+                        AlertUuid::from_u128(81),
+                    ),
+                    format!(
+                        "support bundle {} is attached to this problem at \
+                         revision 4, but no such revision is requested in the \
+                         sitrep",
+                        SupportBundleUuid::from_u128(82),
+                    ),
+                ],
                 ..ProblemStatus::new(ProblemUuid::from_u128(8))
             },
         ];
-        let errors = [
-            format!(
-                "problem {}: making revision 3 current: Internal Error: \
-                 unexpected database error: connection reset",
-                ProblemUuid::from_u128(4),
-            ),
-            format!(
-                "problem {}: the sitrep contains revision 0, which is not a \
-                 valid revision number",
-                ProblemUuid::from_u128(5),
-            ),
-            format!(
-                "problem {}: failed to create problem: Internal Error: \
-                 unexpected database error: connection reset",
-                ProblemUuid::from_u128(7),
-            ),
-            format!(
-                "problem {}: alert {} is attached to this problem at \
-                 revision 3, but no such revision is requested in the sitrep",
-                ProblemUuid::from_u128(8),
-                AlertUuid::from_u128(81),
-            ),
-            format!(
-                "problem {}: support bundle {} is attached to this problem \
-                 at revision 4, but no such revision is requested in the \
-                 sitrep",
-                ProblemUuid::from_u128(8),
-                SupportBundleUuid::from_u128(82),
-            ),
-        ];
+        // Problem rendezvous records its errors in each problem's status.
+        let errors: [String; 0] = [];
         let status = fm_rendezvous::ProblemRendezvousStatus {
             total_problems_requested: problems.len(),
             // The two problems created in this activation.
