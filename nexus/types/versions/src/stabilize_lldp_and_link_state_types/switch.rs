@@ -133,10 +133,9 @@ pub enum ReceiverPower {
     /// Peak to peak "Optical Modulation Amplitude" measurement in milliwatts.
     ///
     /// A value of zero may actually mean there is no measurement.
-    /// The SFF-8636 spec uses the same flag for both cases:
-    ///
-    /// > "If the bit is set, the average power is monitored. If not, received
-    ///   power measurement is not supported, or OMA is monitored."
+    /// The SFF-8636 spec uses the same flag for both cases: "If the bit is
+    /// set, the average power is monitored. If not, received power
+    /// measurement is not supported, or OMA is monitored."
     PeakToPeak(f32),
 }
 
@@ -147,20 +146,13 @@ impl From<SwitchLinkState> for crate::v2025_11_20_00::switch::SwitchLinkState {
             LinkState::Down => json!("down"),
             LinkState::Unknown => json!("unknown"),
             LinkState::ConfigError(e) => json!({ "config_error": e }),
-            LinkState::Faulted(LinkFault::Flap(e)) => {
-                json!({ "faulted": {
-                    "LinkFlap": e
-                }})
-            }
-            LinkState::Faulted(LinkFault::Autoneg(e)) => {
-                json!({ "faulted": {
-                    "Autoneg": e
-                }})
-            }
-            LinkState::Faulted(LinkFault::Injected(e)) => {
-                json!({ "faulted": {
-                    "Injected": e
-                }})
+            LinkState::Faulted(e) => {
+                let (key, e) = match e {
+                    LinkFault::Flap(e) => ("LinkFlap", e),
+                    LinkFault::Autoneg(e) => ("Autoneg", e),
+                    LinkFault::Injected(e) => ("Injected", e),
+                };
+                json!({ "faulted": { key: e } })
             }
         };
 

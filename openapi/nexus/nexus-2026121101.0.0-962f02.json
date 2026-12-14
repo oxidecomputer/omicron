@@ -28950,7 +28950,7 @@
             ]
           },
           {
-            "description": "Peak to peak \"Optical Modulation Amplitude\" measurement in milliwatts.\n\nA value of zero may actually mean there is no measurement. The SFF-8636 spec uses the same flag for both cases:\n\n> \"If the bit is set, the average power is monitored. If not, received power measurement is not supported, or OMA is monitored.\"",
+            "description": "Peak to peak \"Optical Modulation Amplitude\" measurement in milliwatts.\n\nA value of zero may actually mean there is no measurement. The SFF-8636 spec uses the same flag for both cases: \"If the bit is set, the average power is monitored. If not, received power measurement is not supported, or OMA is monitored.\"",
             "type": "object",
             "properties": {
               "type": {
