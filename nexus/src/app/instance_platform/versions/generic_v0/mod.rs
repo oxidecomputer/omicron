@@ -1,8 +1,6 @@
 // This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
-//
-// TODO: GO MAKE SURE THE ORDER HERE MATCHES THE ORDER THESE CAME FROM IN THE DIFF
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -14,18 +12,14 @@ use crate::cidata::InstanceCiData;
 use crate::app::LOCAL_STORAGE_WORKERS;
 use crate::db::datastore::Disk;
 use nexus_db_queries::db;
-use nexus_types::identity::Resource;
 use omicron_common::api::external::Error;
 use sled_agent_client::types::VirtioSocket;
 use sled_agent_client::types::{
     BlobStorageBackend, Board, BootOrderEntry, BootSettings, Chipset,
     Component, CrucibleStorageBackend, FileStorageBackend, I440Fx,
-    InstanceSpec, NvmeDisk, QemuPvpanic, SerialPort, SerialPortNumber,
-    SmbiosType1Input, SpecKey, VirtioDisk, VirtioNetworkBackend, VirtioNic,
-    VmmSpec,
+    InstanceSpec, NvmeDisk, PciPath, QemuPvpanic, SerialPort, SerialPortNumber,
+    SpecKey, VirtioDisk, VirtioNetworkBackend, VirtioNic, VmmSpec,
 };
-// TODO: this is gross, and a lie, but this is how sled-agent-client re-exports the propolis-client
-// type
 use sled_agent_client::CpuTopology;
 use sled_agent_types::inventory::NetworkInterface;
 use uuid::Uuid;
@@ -33,26 +27,267 @@ use uuid::Uuid;
 /// Default `guest_cid` for a propolis guest.
 const VSOCK_GUEST_CID: u64 = 16;
 
-use crate::app::instance_platform::versions::initial::{
-    DiskComponents, DisksById, PciDeviceKind, component_names, slot_to_pci_bdf,
-};
+/// Constants and functions used to assign names to assorted VM components.
+pub(crate) mod component_names {
+    pub(crate) const COM1: &'static str = "com1";
+    pub(crate) const COM2: &'static str = "com2";
+    pub(crate) const COM3: &'static str = "com3";
+    pub(crate) const COM4: &'static str = "com4";
+    pub(crate) const PVPANIC: &'static str = "pvpanic";
+    pub(crate) const BOOT_SETTINGS: &'static str = "boot-settings";
+    pub(crate) const CLOUD_INIT_DEVICE: &'static str = "cloud-init-dev";
+    pub(crate) const CLOUD_INIT_BACKEND: &'static str = "cloud-init-backend";
+    pub(crate) const VSOCK: &'static str = "vsock";
+
+    /// Given an object ID, derives a name for the "device" half of the
+    /// device/backend component pair that describes that object.
+    pub(crate) fn device_name_from_id(id: &uuid::Uuid) -> String {
+        format!("{id}:device")
+    }
+}
+
+pub(crate) enum PciDeviceKind {
+    Disk,
+    Nic,
+    CloudInitDisk,
+    Vsock,
+}
+
+impl std::fmt::Display for PciDeviceKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}",
+            match self {
+                Self::Disk => "disk",
+                Self::Nic => "network interface",
+                Self::CloudInitDisk => "cloud-init data disk",
+                Self::Vsock => "vsock",
+            }
+        )
+    }
+}
+
+/// Computes the PCI attachment point for a device of the given `kind` which
+/// carries the supplied `logical_slot` in its database record.
+///
+/// WARNING: Guests may write their virtual devices' PCI addresses to persistent
+/// storage and expect that those devices will always appear in the same places
+/// when the system is stopped and restarted. Changing these mappings for
+/// existing instances may break them!
+pub(crate) fn slot_to_pci_bdf(
+    logical_slot: u8,
+    kind: PciDeviceKind,
+) -> Result<PciPath, Error> {
+    // Use the mappings Propolis used when it was responsible for converting
+    // slot numbers to device numbers: NICs get device numbers 8 through 15,
+    // disks get 16 through 23, cloud-init disk is device 24, and the vsock
+    // device is 25:
+    //
+    // 0               1
+    // 0123456789ABCDEF0123456789ABCDEF
+    //         NNNNNNNNDDDDDDDDCVDDDD
+    //                           ^^^^
+    //
+    // The additional disks at the end (marked with ^) were added to support up
+    // to 12 disks.  Adding to the end of the range won't break existing
+    // instances: if disks were added to the beginning of the range, then guests
+    // (like Linux) would number the devices in a different order.
+    let device = match kind {
+        PciDeviceKind::Nic if logical_slot < 8 => logical_slot + 0x8,
+        PciDeviceKind::Disk if logical_slot < 8 => logical_slot + 0x10,
+        PciDeviceKind::CloudInitDisk if logical_slot == 0 => 0x18,
+        PciDeviceKind::Disk if (8..12).contains(&logical_slot) => {
+            (logical_slot - 8) + 0x1A
+        }
+        // NB: This will eventually become our first multi function device, but
+        // for now it will be the only device at this device num
+        PciDeviceKind::Vsock if logical_slot == 0 => 0x19,
+        _ => {
+            return Err(Error::invalid_value(
+                format!("{kind} with slot {logical_slot}"),
+                "slot number out of range for device",
+            ));
+        }
+    };
+
+    Ok(PciPath { bus: 0, device, function: 0 })
+}
 
 /// Generates a 20-byte NVMe device serial number from the bytes in a string
-/// slice and pads the remaining bytes with ASCII space. If the supplied slice
-/// is more than 20 bytes, it is truncated.
+/// slice and pads the remaining bytes with zeroes. If the supplied slice is
+/// more than 20 bytes, it is truncated.
 ///
-/// Note that this is different from the initial NVMe-to-serial-number approach,
-/// which violated the NVMe spec. Flipping between these padding forms changes
-/// the NVMe device's serial number from the EDK2/guest OS perspective, and
-/// (among other things) can break boot settings if guests don't have explicit
-/// boot settings. For this, and other, reasons, flipping between "Initial" and
-/// "Generic" virtual platforms can be expected to be disruptive.
-pub fn nvme_serial_from_str(s: &str) -> [u8; 20] {
-    let mut sn = [b' '; 20];
+/// NOTE: Zero-padding serial numbers is non-compliant behavior per version 1.2
+/// of the NVMe spec (June 5, 2016), section 1.5. It is provided here for
+/// compatibility with prior versions of Propolis that produced zero-padded
+/// serial numbers from control plane-supplied disk names. Preserving
+/// compatibility here is important because some guests may read an NVMe disk's
+/// serial number to produce a logical "disk ID" that those guests (and their
+/// users) may assume will remain stable for the lifetime of the disk.
+pub fn zero_padded_nvme_serial_from_str(s: &str) -> [u8; 20] {
+    let mut sn = [0u8; 20];
 
     let bytes_from_slice = sn.len().min(s.len());
     sn[..bytes_from_slice].copy_from_slice(&s.as_bytes()[..bytes_from_slice]);
     sn
+}
+
+/// Describes a Crucible-backed or file-backed disk that should be added to an
+/// instance specification.
+pub struct DiskComponents {
+    pub(crate) device_name: String,
+    pub(crate) device: Component,
+    pub(crate) backend: Component,
+}
+
+impl DiskComponents {
+    pub(crate) fn device_name(&self) -> &str {
+        &self.device_name
+    }
+}
+
+/// Stores a mapping from Nexus disk IDs to disk component descriptors. This
+/// allows the platform construction process to quickly determine the *device
+/// name* for a disk with a given ID so that that name can be inserted into the
+/// instance spec's boot settings.
+pub(crate) struct DisksById(pub(crate) BTreeMap<Uuid, DiskComponents>);
+
+struct DisksByIdBuilder {
+    map: BTreeMap<Uuid, DiskComponents>,
+    slot_usage: BTreeSet<u8>,
+}
+
+impl DisksByIdBuilder {
+    fn new() -> Self {
+        Self { map: BTreeMap::new(), slot_usage: BTreeSet::new() }
+    }
+
+    fn add_nvme_disk(
+        &mut self,
+        disk: &Disk,
+        backend: Component,
+    ) -> Result<(), Error> {
+        let slot = disk.slot().ok_or(Error::internal_error(&format!(
+            "disk {} is attached but has no PCI slot assignment",
+            disk.id()
+        )))?;
+
+        if self.slot_usage.contains(&slot) {
+            return Err(Error::internal_error(&format!(
+                "disk PCI slot {slot} used more than once, cannot attach {}",
+                disk.id(),
+            )));
+        }
+
+        self.slot_usage.insert(slot);
+
+        let pci_path = slot_to_pci_bdf(slot, PciDeviceKind::Disk)?;
+
+        // Generally we report that storage devices have volatile write cache
+        // semantics. This is a conservative default that matches most system
+        // behaviors. Crucible fast-acks writes and requires flushes to persist
+        // writes to non-volatile storage, and - theoretically - file-backed
+        // disks could be *any file* which may include normal POSIX "you must
+        // fdatasync() for writes to not be lost" semantics.
+        //
+        // This being anything other than "true" must be carefully considered;
+        // incorrectly claiming there is no write cache while the backing
+        // storage has volatile write cache semantics risks guest data loss in
+        // the event of power loss or crashes.
+        //
+        // On the other hand, when we can avoid claiming volatile write cache
+        // semantics, guest OSes know to not send spurious flushes. This can
+        // have important performance consequences from avoided VM exits,
+        // Propolis syscalls, interrupts, etc.
+        let volatile_write_cache = match &backend {
+            // We match on all fields so that if FileStorageBackend changes,
+            // those changes must consider if volatile-write-cache semantics are
+            // correctly captured here.
+            Component::FileStorageBackend(FileStorageBackend {
+                path,
+                readonly: _,
+                block_size: _,
+                workers: _,
+            }) => {
+                // In the product, for the forseeable future, local storage raw
+                // zvols are on enterprise U.2s which do not report volatile
+                // write caches. "/rdsk/" here refers to the character device
+                // for that raw volume with unbuffered semantics (versus
+                // `/dsk/`, the block device, which can buffer writes when not
+                // opened O_DIRECT - see spec_write(), vpm_data_copy(), and
+                // vpm_sync_pages()).
+                //
+                // XXX: In development and non-product environments where
+                // storage may be commodity M.2s or worse, this can claim "no
+                // VWC semantics" when the underlying storage actually does.
+                // This could be improved. See Omicron#10933.
+                let vwc_semantics = !path.starts_with("/dev/zvol/rdsk/");
+
+                vwc_semantics
+            }
+            _ => true,
+        };
+
+        let device = Component::NvmeDisk(NvmeDisk {
+            backend_id: SpecKey::Uuid(disk.id()),
+            pci_path,
+            serial_number: zero_padded_nvme_serial_from_str(
+                disk.name().as_str(),
+            ),
+            has_write_cache: volatile_write_cache,
+        });
+
+        let device_name = component_names::device_name_from_id(&disk.id());
+
+        let components = DiskComponents { device, device_name, backend };
+
+        if self.map.insert(disk.id(), components).is_some() {
+            return Err(Error::internal_error(&format!(
+                "instance has multiple attached disks with ID {}",
+                disk.id()
+            )));
+        }
+
+        Ok(())
+    }
+
+    fn add_crucible_disk(
+        &mut self,
+        disk: &Disk,
+        volume: &db::model::Volume,
+    ) -> Result<(), Error> {
+        let backend =
+            Component::CrucibleStorageBackend(CrucibleStorageBackend {
+                readonly: disk.is_read_only(),
+                request_json: volume.data().to_owned(),
+            });
+
+        self.add_nvme_disk(disk, backend)
+    }
+
+    fn add_local_disk(
+        &mut self,
+        disk: &Disk,
+        path: String,
+    ) -> Result<(), Error> {
+        let backend = Component::FileStorageBackend(FileStorageBackend {
+            path,
+            // Presently, this will always be false for local storage disks, but
+            // we may as well ask the disk rather than hard-coding it...
+            readonly: disk.is_read_only(),
+            block_size: disk.block_size().to_bytes(),
+            workers: Some(LOCAL_STORAGE_WORKERS),
+        });
+
+        self.add_nvme_disk(disk, backend)
+    }
+}
+
+impl From<DisksByIdBuilder> for DisksById {
+    fn from(v: DisksByIdBuilder) -> DisksById {
+        DisksById(v.map)
+    }
 }
 
 /// A list of named components to add to an instance's spec.
@@ -60,6 +295,57 @@ pub fn nvme_serial_from_str(s: &str) -> [u8; 20] {
 // This is a HashMap so that it can be moved directly into a sled-agent instance
 // spec (Progenitor generates HashMaps when it needs a map type).
 struct Components(HashMap<String, Component>);
+
+impl Components {
+    /// Adds the default set of VM components that are expected to exist for all
+    /// Oxide VMs (serial ports attached to COM1-COM4 and a paravirtualized
+    /// panic device).
+    fn default_initial() -> Self {
+        let map = [
+            (
+                component_names::COM1,
+                Component::SerialPort(SerialPort {
+                    num: SerialPortNumber::Com1,
+                }),
+            ),
+            (
+                component_names::COM2,
+                Component::SerialPort(SerialPort {
+                    num: SerialPortNumber::Com2,
+                }),
+            ),
+            (
+                component_names::COM3,
+                Component::SerialPort(SerialPort {
+                    num: SerialPortNumber::Com3,
+                }),
+            ),
+            (
+                component_names::COM4,
+                Component::SerialPort(SerialPort {
+                    num: SerialPortNumber::Com4,
+                }),
+            ),
+            (
+                component_names::PVPANIC,
+                Component::QemuPvpanic(QemuPvpanic { enable_isa: true }),
+            ),
+            (
+                component_names::VSOCK,
+                Component::VirtioSocket(VirtioSocket {
+                    guest_cid: VSOCK_GUEST_CID,
+                    pci_path: slot_to_pci_bdf(0, PciDeviceKind::Vsock)
+                        .expect("vsock bdf (0, 25, 0)"),
+                }),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
+
+        Self(map)
+    }
+}
 
 impl Components {
     /// Adds a named component to this component list. Returns a 500 error if
@@ -166,192 +452,6 @@ impl Components {
     }
 }
 
-struct DisksByIdBuilder {
-    map: BTreeMap<Uuid, DiskComponents>,
-    slot_usage: BTreeSet<u8>,
-}
-
-impl From<DisksByIdBuilder> for DisksById {
-    fn from(v: DisksByIdBuilder) -> DisksById {
-        DisksById(v.map)
-    }
-}
-
-impl DisksByIdBuilder {
-    fn new() -> Self {
-        Self { map: BTreeMap::new(), slot_usage: BTreeSet::new() }
-    }
-
-    fn add_nvme_disk(
-        &mut self,
-        disk: &Disk,
-        backend: Component,
-    ) -> Result<(), Error> {
-        let slot = disk.slot().ok_or(Error::internal_error(&format!(
-            "disk {} is attached but has no PCI slot assignment",
-            disk.id()
-        )))?;
-
-        if self.slot_usage.contains(&slot) {
-            return Err(Error::internal_error(&format!(
-                "disk PCI slot {slot} used more than once, cannot attach {}",
-                disk.id(),
-            )));
-        }
-
-        self.slot_usage.insert(slot);
-
-        let pci_path = slot_to_pci_bdf(slot, PciDeviceKind::Disk)?;
-
-        // Generally we report that storage devices have volatile write cache
-        // semantics. This is a conservative default that matches most system
-        // behaviors. Crucible fast-acks writes and requires flushes to persist
-        // writes to non-volatile storage, and - theoretically - file-backed
-        // disks could be *any file* which may include normal POSIX "you must
-        // fdatasync() for writes to not be lost" semantics.
-        //
-        // This being anything other than "true" must be carefully considered;
-        // incorrectly claiming there is no write cache while the backing
-        // storage has volatile write cache semantics risks guest data loss in
-        // the event of power loss or crashes.
-        //
-        // On the other hand, when we can avoid claiming volatile write cache
-        // semantics, guest OSes know to not send spurious flushes. This can
-        // have important performance consequences from avoided VM exits,
-        // Propolis syscalls, interrupts, etc.
-        let volatile_write_cache = match &backend {
-            // We match on all fields so that if FileStorageBackend changes,
-            // those changes must consider if volatile-write-cache semantics are
-            // correctly captured here.
-            Component::FileStorageBackend(FileStorageBackend {
-                path,
-                readonly: _,
-                block_size: _,
-                workers: _,
-            }) => {
-                // In the product, for the forseeable future, local storage raw
-                // zvols are on enterprise U.2s which do not report volatile
-                // write caches. "/rdsk/" here refers to the character device
-                // for that raw volume with unbuffered semantics (versus
-                // `/dsk/`, the block device, which can buffer writes when not
-                // opened O_DIRECT - see spec_write(), vpm_data_copy(), and
-                // vpm_sync_pages()).
-                //
-                // XXX: In development and non-product environments where
-                // storage may be commodity M.2s or worse, this can claim "no
-                // VWC semantics" when the underlying storage actually does.
-                // This could be improved. See Omicron#10933.
-                let vwc_semantics = !path.starts_with("/dev/zvol/rdsk/");
-
-                vwc_semantics
-            }
-            _ => true,
-        };
-
-        let device = Component::NvmeDisk(NvmeDisk {
-            backend_id: SpecKey::Uuid(disk.id()),
-            pci_path,
-            serial_number: nvme_serial_from_str(disk.name().as_str()),
-            has_write_cache: volatile_write_cache,
-        });
-
-        let device_name = component_names::device_name_from_id(&disk.id());
-
-        let components = DiskComponents { device, device_name, backend };
-
-        if self.map.insert(disk.id(), components).is_some() {
-            return Err(Error::internal_error(&format!(
-                "instance has multiple attached disks with ID {}",
-                disk.id()
-            )));
-        }
-
-        Ok(())
-    }
-
-    fn add_crucible_disk(
-        &mut self,
-        disk: &Disk,
-        volume: &db::model::Volume,
-    ) -> Result<(), Error> {
-        let backend =
-            Component::CrucibleStorageBackend(CrucibleStorageBackend {
-                readonly: disk.is_read_only(),
-                request_json: volume.data().to_owned(),
-            });
-
-        self.add_nvme_disk(disk, backend)
-    }
-
-    fn add_local_disk(
-        &mut self,
-        disk: &Disk,
-        path: String,
-    ) -> Result<(), Error> {
-        let backend = Component::FileStorageBackend(FileStorageBackend {
-            path,
-            // Presently, this will always be false for local storage disks, but
-            // we may as well ask the disk rather than hard-coding it...
-            readonly: disk.is_read_only(),
-            block_size: disk.block_size().to_bytes(),
-            workers: Some(LOCAL_STORAGE_WORKERS),
-        });
-
-        self.add_nvme_disk(disk, backend)
-    }
-}
-
-impl Components {
-    /// Adds the default set of VM components that are expected to exist for all
-    /// Oxide VMs (serial ports attached to COM1-COM4 and a paravirtualized
-    /// panic device).
-    fn default_initial() -> Self {
-        let map = [
-            (
-                component_names::COM1,
-                Component::SerialPort(SerialPort {
-                    num: SerialPortNumber::Com1,
-                }),
-            ),
-            (
-                component_names::COM2,
-                Component::SerialPort(SerialPort {
-                    num: SerialPortNumber::Com2,
-                }),
-            ),
-            (
-                component_names::COM3,
-                Component::SerialPort(SerialPort {
-                    num: SerialPortNumber::Com3,
-                }),
-            ),
-            (
-                component_names::COM4,
-                Component::SerialPort(SerialPort {
-                    num: SerialPortNumber::Com4,
-                }),
-            ),
-            (
-                component_names::PVPANIC,
-                Component::QemuPvpanic(QemuPvpanic { enable_isa: true }),
-            ),
-            (
-                component_names::VSOCK,
-                Component::VirtioSocket(VirtioSocket {
-                    guest_cid: VSOCK_GUEST_CID,
-                    pci_path: slot_to_pci_bdf(0, PciDeviceKind::Vsock)
-                        .expect("vsock bdf (0, 25, 0)"),
-                }),
-            ),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_owned(), v))
-        .collect();
-
-        Self(map)
-    }
-}
-
 pub(crate) async fn generate_vmm_spec(
     nexus: &crate::app::Nexus,
     reason: &InstanceRegisterReason,
@@ -447,13 +547,6 @@ pub(crate) async fn generate_vmm_spec(
         Error::invalid_value(e.to_string(), message)
     })?;
 
-    let smbios = SmbiosType1Input {
-        manufacturer: "Oxide".to_string(),
-        product_name: "Oxide Generic VM".to_string(),
-        serial_number: instance.id().to_string(),
-        version: 0,
-    };
-
     let spec = InstanceSpec {
         board: Board {
             chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
@@ -461,10 +554,10 @@ pub(crate) async fn generate_vmm_spec(
             cpus,
             guest_hv_interface: None,
             memory_mb: instance.memory.to_whole_mebibytes(),
-            cpu_topology: CpuTopology::single_socket_zen3_zen5(),
+            cpu_topology: CpuTopology::legacy_single_thread_sockets(cpus),
         },
         components: components.0,
-        smbios: Some(smbios),
+        smbios: None,
     };
 
     Ok(VmmSpec(spec))

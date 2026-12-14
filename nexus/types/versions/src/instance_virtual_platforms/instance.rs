@@ -202,7 +202,6 @@ pub struct InstanceCreate {
     /// specific virtual platforms, or be incompatible with other virtual
     /// platforms.  See the documentation of `InstanceVirtualPlatform` for
     /// more details.
-    ///
     #[serde(default = "virt_platform_default")]
     pub virtual_platform: InstanceVirtualPlatform,
     /// The number of vCPUs to be allocated to the instance.

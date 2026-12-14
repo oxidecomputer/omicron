@@ -1162,7 +1162,7 @@ impl DataStore {
                         .await?;
 
                     // Set vCPUs and memory size.
-                    self.instance_set_cpu_and_mem_on_conn(
+                    self.instance_set_vm_params_on_conn(
                         &conn,
                         &err,
                         &authz_instance,
@@ -1336,8 +1336,8 @@ impl DataStore {
         }
     }
 
-    /// Set an instance's CPU/memory configuration to the provided values,
-    /// within an existing transaction.
+    /// Set an instance's CPU, memory, and platform configuration to the
+    /// provided values, within an existing transaction.
     ///
     /// The instance must be in an updatable state for this update to succeed.
     /// If the instance is not updatable, return `Error::Conflict`.
@@ -1347,7 +1347,7 @@ impl DataStore {
     /// running, its real allocation and platform are aligned with the
     /// instance's database record.
     #[allow(clippy::too_many_arguments)]
-    async fn instance_set_cpu_and_mem_on_conn(
+    async fn instance_set_vm_params_on_conn(
         &self,
         conn: &async_bb8_diesel::Connection<DbConnection>,
         err: &OptionalError<Error>,
@@ -1420,7 +1420,7 @@ impl DataStore {
                 // There should be no other reason the update fails on an
                 // existing instance.
                 warn!(
-                    self.log, "failed to instance_set_cpu_and_mem_on_conn on an \
+                    self.log, "failed to instance_set_vm_params_on_conn on an \
                     instance that should have been updatable";
                     "instance_id" => %r.found.id(),
                     "new ncpus" => ?ncpus,

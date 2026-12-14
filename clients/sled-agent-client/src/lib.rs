@@ -12,6 +12,14 @@ use serde::Serialize;
 use std::convert::TryFrom;
 use uuid::Uuid;
 
+// CpuTopology here is kind of unfortunate: for all other types from Propolis,
+// sled-agent reproduces them here via propolis-server's OpenAPI document. For
+// CpuTopology, like the Crucible types via Propolis, we call associated
+// functions for default topologies.
+//
+// So we replace the OpenAPI document type, but that means users of sled-agent
+// use `sled_agent_client::CpuTopology`, instead of something in `types` like
+// everything else.
 pub use propolis_client::{
     CrucibleOpts, VolumeConstructionRequest, instance_spec::CpuTopology,
 };

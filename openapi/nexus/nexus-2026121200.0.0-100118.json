@@ -24683,6 +24683,7 @@
           },
           "virtual_platform": {
             "description": "An instance's virtual platform specifies guest software's perception of emulated hardware's identifiers, features, and in some cases, behavior.\n\nSome combinations of vCPU count, CPU platform, and memory may require specific virtual platforms, or be incompatible with other virtual platforms.  See the documentation of `InstanceVirtualPlatform` for more details.",
+            "default": "generic_v0_latest",
             "allOf": [
               {
                 "$ref": "#/components/schemas/InstanceVirtualPlatform"
@@ -24695,8 +24696,7 @@
           "hostname",
           "memory",
           "name",
-          "ncpus",
-          "virtual_platform"
+          "ncpus"
         ]
       },
       "InstanceDiskAttachment": {

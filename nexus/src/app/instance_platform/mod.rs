@@ -13,8 +13,9 @@
 //! sled-agent can use to initialize a Propolis VM that exposes the necessary
 //! components.
 //!
-//! For more background on virtual platforms, see [RFD
-//! 505](https://505.rfd.oxide.computer/).
+//! For more background on virtual platforms, see RFDs
+//! [505](https://505.rfd.oxide.computer/) and
+//! [561](https://561.rfd.oxide.computer/).
 //!
 //! # Component identification
 //!
@@ -43,7 +44,7 @@
 //!     instance spec), this module uses the object ID as its name.
 //! - "Default" components that don't correspond to control plane objects, such
 //!   as a VM's serial ports, are named using the constants in the
-//!   [`component_names`] module.
+//!   `component_names` module of each of the virtual platform versions.
 //!
 //! Using component IDs as backend names makes it easy for other parts of Nexus
 //! to know what ID to use to refer to a particular Propolis component: changes
@@ -61,11 +62,11 @@
 //! sled to another. To facilitate this, Propolis's migration-request API allows
 //! the caller to pass a list of "replacement" components that the target should
 //! substitute into the specification it receives from the source. Substitutions
-//! are done by component name, so this module must make sure to use a
-//! consistent naming scheme for any components that might be replaced during a
-//! migration. Since (at this writing) the only substitutable components are
-//! backends, this is easily done by using component IDs as backend names, as
-//! described above.
+//! are done by component name, so the platforms defined under this module must
+//! make sure to use a consistent naming scheme for any components that might be
+//! replaced during a migration. Since (at this writing) the only substitutable
+//! components are backends, this is easily done by using component IDs as
+//! backend names, as described above.
 
 // CPU platforms are broken out because they're wordy, and more importantly a
 // semi-independent configuration from virtual platforms.
@@ -109,18 +110,30 @@ impl PlatformDefinition {
         Self { user_virtual_platform, virtual_platform, cpu_platform }
     }
 
-    /// Does this platform definition describe vCPUs as being SMT siblings?
-    //
-    // This is distinct from if a particular CPU platform happens to, as a bug,
-    // report some SMT-like characteristics to guest software.
-    fn has_smt(&self) -> bool {
-        match self.virtual_platform {
+    /// Does this platform definition's presence of SMT comport with the number
+    /// of vCPUs for this instance?
+    fn check_smt(&self, num_cpus: u16) -> Result<(), Error> {
+        let has_smt = match self.virtual_platform {
             // `CpuPlatform::AmdMilan` in the initial platform happens to report
             // L1 and L2 caches as being shared as if there was SMT, but the
             // rest of the CPU topology does not indicate SMT.
             VmmVirtualPlatform::GenericV0P0 => false,
             VmmVirtualPlatform::GenericV1P0 => true,
+        };
+
+        if has_smt {
+            if !num_cpus.is_multiple_of(2) {
+                return Err(Error::invalid_value(
+                    "ncpus",
+                    format!(
+                        "virtual platform {} does not support odd vCPU counts",
+                        self.virtual_platform_desc()
+                    ),
+                ));
+            }
         }
+
+        Ok(())
     }
 
     fn virtual_platform_desc(&self) -> String {
@@ -138,18 +151,8 @@ impl PlatformDefinition {
     /// Return the upper limit of vCPUs that can be requested by an instance
     /// using this virtual platform and, if available, CPU platform.
     pub fn check_cpus(&self, num_cpus: u16) -> Result<(), Error> {
-        // TODO: make has_smt a Result too?
-        if self.has_smt() {
-            if !num_cpus.is_multiple_of(2) {
-                return Err(Error::invalid_value(
-                    "ncpus",
-                    format!(
-                        "virtual platform {} does not support odd vCPU counts",
-                        self.virtual_platform_desc()
-                    ),
-                ));
-            }
-        }
+        self.check_smt(num_cpus)?;
+
         match self.virtual_platform {
             // The `Initial` virtual platform has a somehat bogus CPU topology
             // of "one thread per socket". Some guests don't even tolerate 64
@@ -163,7 +166,8 @@ impl PlatformDefinition {
                     return Err(Error::invalid_value(
                         "ncpus",
                         format!(
-                            "virtual platform {} does not support vCPU counts above {}",
+                            "virtual platform {} does not support \
+                            vCPU counts above {}",
                             self.virtual_platform_desc(),
                             MAX_CPUS_NO_X2APIC,
                         ),
@@ -183,7 +187,8 @@ impl PlatformDefinition {
                         return Err(Error::invalid_value(
                             "ncpus",
                             format!(
-                                "virtual platform {} does not support vCPU counts above {}",
+                                "virtual platform {} does not support \
+                                vCPU counts above {}",
                                 self.virtual_platform_desc(),
                                 MAX_CPUS_X2APIC,
                             ),
@@ -225,13 +230,13 @@ impl super::Nexus {
     ) -> Result<VmmSpec, Error> {
         match vmm.virtual_platform {
             db::model::VmmVirtualPlatform::GenericV0P0 => {
-                versions::initial::generate_vmm_spec(
+                versions::generic_v0::generate_vmm_spec(
                     self, reason, instance, vmm, disks, nics, ssh_keys,
                 )
                 .await
             }
             db::model::VmmVirtualPlatform::GenericV1P0 => {
-                versions::generic::generate_vmm_spec(
+                versions::generic_v1::generate_vmm_spec(
                     self, reason, instance, vmm, disks, nics, ssh_keys,
                 )
                 .await
