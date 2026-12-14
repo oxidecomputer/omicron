@@ -5067,12 +5067,12 @@ impl fmt::Display for ProblemRendezvousStatusDisplay<'_> {
             support_bundle_links_created +=
                 problem.support_bundle_links_created;
         }
-        const REQUESTED: &str = "problems requested:";
-        const REQUESTED_THIS_SITREP: &str = "  requested in this sitrep:";
-        const CREATED: &str = "  created in this activation:";
+        const REQUESTED: &str = "total problems requested in this sitrep:";
+        const REQUESTED_THIS_SITREP: &str = "  newly requested in this sitrep:";
+        const CREATED: &str = "  created by this activation:";
         const ALREADY_CREATED: &str = "  already created:";
-        const DELETED: &str = "  deleted:";
-        const PUBLISHED: &str = "  published:";
+        const DELETED: &str = "  deleted, but still in the sitrep:";
+        const PUBLISHED: &str = "  known to have been published:";
         const ENSURE_ERRORS: &str = "  failed to ensure:";
         const REVISIONS: &str = "revisions created:";
         const MADE_CURRENT: &str = "revisions made current:";
@@ -5212,6 +5212,13 @@ fn write_problem_rendezvous_status(
             "        note: unable to determine if this problem has been \
              published"
         )?;
+    } else if *record == ProblemRecord::Deleted {
+        writeln!(
+            f,
+            "        note: this problem is still requested in the current \
+            sitrep, but the\n              external API problem has been \
+            manually deleted"
+        )?;
     } else if !record.has_been_published() {
         writeln!(f, "        note: this problem has not been published yet!")?;
     }
@@ -5222,9 +5229,9 @@ fn write_problem_rendezvous_status(
         // If the problem's current revision is behind the latest revision in
         // the sitrep, we weren't able to create all its revisions successfully.
         let icon = if current < *latest_revision { ERRICON } else { "   " };
-        writeln!(f, "{icon}     {CURRENT:<WIDTH$}{current}")?;
+        writeln!(f, "        {CURRENT:<WIDTH$}{current}")?;
         if current != *latest_revision {
-            writeln!(f, "        {LATEST:<WIDTH$}{latest_revision}")?;
+            writeln!(f, "{icon}     {LATEST:<WIDTH$}{latest_revision}")?;
         }
     }
 
