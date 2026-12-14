@@ -1,14 +1,14 @@
-      problems requested:              9
-        requested in this sitrep:      2
-        created in this activation:    2
-        already created:               4
-        deleted:                       2
-        published:                     7
-/!\     failed to ensure:              3
-      revisions created:               8
-      revisions made current:          6
-      alert links created:             3
-      support bundle links created:    1
+      total problems requested in this sitrep:    9
+        newly requested in this sitrep:           2
+        created by this activation:               2
+        already created:                          4
+        deleted, but still in the sitrep:         2
+        known to have been published:             7
+/!\     failed to ensure:                         3
+      revisions created:                          8
+      revisions made current:                     6
+      alert links created:                        3
+      support bundle links created:               1
       problem 00000000-0000-0000-0000-000000000001: created
         current revision:              1
         revisions created:             1
@@ -24,16 +24,18 @@
         alert links created:           1
       problem 00000000-0000-0000-0000-000000000004: already created
 /!\     error: making revision 3 current: Internal Error: unexpected database error: connection reset
-/!\     current revision:              2
-        latest requested revision:     4
+        current revision:              2
+/!\     latest requested revision:     4
         revisions created:             2
         revisions made current:        1
       problem 00000000-0000-0000-0000-000000000005: created
 /!\     error: the sitrep contains revision 0, which is not a valid revision number
         note: this problem has not been published yet!
-/!\     current revision:              0
-        latest requested revision:     1
+        current revision:              0
+/!\     latest requested revision:     1
       problem 00000000-0000-0000-0000-000000000006: deleted
+        note: this problem is still requested in the current sitrep, but the
+              external API problem has been manually deleted
       problem 00000000-0000-0000-0000-000000000007: unknown (see error)
 /!\     error: failed to create problem: Internal Error: unexpected database error: connection reset
         note: unable to determine if this problem has been published
@@ -45,4 +47,6 @@
         > alert 00000000-0000-0000-0000-000000000051 is attached to this problem at revision 3, but no such revision is requested in the sitrep
         > support bundle 00000000-0000-0000-0000-000000000052 is attached to this problem at revision 4, but no such revision is requested in the sitrep
       problem 00000000-0000-0000-0000-000000000009: deleted
+        note: this problem is still requested in the current sitrep, but the
+              external API problem has been manually deleted
         revisions created:             1
