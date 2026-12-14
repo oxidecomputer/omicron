@@ -182,15 +182,12 @@ pub(super) fn analyze(builder: &mut SitrepBuilder<'_>) -> anyhow::Result<()> {
                     case.id,
                     format!("cannot interpret case: {reason}"),
                     Resolution {
-                        time_resolved: inv.time_done,
-                        // We don't know which service this case concerns. If
-                        // its service is still in maintenance, there is no
-                        // case for it in `cases`, so the loop that opens new
-                        // cases below will open one, with a new problem.
-                        message: "The system can no longer determine which \
-                                  service this problem describes. If the \
-                                  service is still in maintenance, a new \
-                                  active problem will be created for it."
+                        time_resolved: input.reference_time(),
+                        message: "The system can no longer interpret this \
+                            active problem's internal state. It may be \
+                            corrupted or may have been diagnosed in error. If \
+                            the impacted service is still unavailable, a new \
+                            active problem will be created."
                             .to_string(),
                     },
                 );
@@ -209,8 +206,8 @@ pub(super) fn analyze(builder: &mut SitrepBuilder<'_>) -> anyhow::Result<()> {
                 reason,
                 Resolution {
                     time_resolved: inv.time_done,
-                    message: "Another active problem describes the same \
-                              service."
+                    message: "The system has determined this problem to be a \
+                        duplicate of another active problem."
                         .to_string(),
                 },
             );
@@ -230,11 +227,16 @@ pub(super) fn analyze(builder: &mut SitrepBuilder<'_>) -> anyhow::Result<()> {
                 parsed.case_id,
                 reason,
                 Resolution {
-                    // Inventory has no observation of the service that says
-                    // when it left maintenance, so use the time this
-                    // collection finished.
+                    // Record the time of the most recent inventory, since this
+                    // is the closest to when we first determined that the sled
+                    // is out of service.
+                    // TODO(eliza): it would be nice if there was a way of
+                    // tracking when a sled was expunged.
                     time_resolved: inv.time_done,
-                    message: "The sled is no longer in service.".to_string(),
+                    message: "The impacted sled is no longer in service.\n\
+                        Services previously running on this sled will be \
+                        restarted elsewhere."
+                        .to_string(),
                 },
             );
             continue;
@@ -366,7 +368,7 @@ fn request_problem(
         summary: format!("Service {fmri} on sled {sled_id} is in maintenance"),
         description: format!(
             "The control plane service {fmri} in zone {zone_name} on sled \
-             {sled} has failed and will not be automatically restarted. \
+             {sled} has failed and will not be automatically restarted.\n\
              Depending on the service, running instances, distributed disks, \
              networking, or control plane functionality may be degraded or \
              unavailable. If the service is redundant, there may be no \
@@ -384,25 +386,29 @@ fn request_problem(
 }
 
 /// Closes the open case with ID `case_id`, and resolves any active problems
-/// linked to it with `resolution`. Resolving a problem also sets its action
-/// required to "None.".
+/// linked to it with `resolution`.
 fn close_case(
     builder: &mut SitrepBuilder<'_>,
     case_id: CaseUuid,
     reason: String,
     resolution: Resolution,
 ) {
+    // TODO(eliza): eventually we may want to have a shared API for "close case
+    // and resolve all active problems associated with it". We probably *don't*
+    // want to do this automatically every time we close a case, though, because
+    // a problem may eventually be linked to multiple cases for bookkeeping
+    // reasons, and may not be considered "owned" by those cases.
     let mut case = builder
         .cases
         .case_mut(&case_id)
         .expect("case_id came from builder's open cases");
     for link in case.problems.iter() {
+        let problem = builder
+            .active_problems
+            .revise(DiagnosisEngineKind::SmfService, &link.problem_id);
         // `revise` returns `None` if the problem was already resolved in the
         // parent sitrep, or is no longer carried forward at all.
-        let Some(mut problem) = builder
-            .active_problems
-            .revise(DiagnosisEngineKind::SmfService, &link.problem_id)
-        else {
+        let Some(mut problem) = problem else {
             continue;
         };
         if !problem.is_resolved() {
@@ -1056,7 +1062,10 @@ mod tests {
             Resolution {
                 // The problem is resolved as of the inventory collection.
                 time_resolved: time_done,
-                message: "The sled is no longer in service.".to_string(),
+                message: "The impacted sled is no longer in service.\n\
+                    Services previously running on this sled will be \
+                    restarted elsewhere."
+                    .to_string(),
             },
         );
         logctx.cleanup_successful();
@@ -1142,7 +1151,8 @@ mod tests {
             linked_problem(&second, closed),
             Resolution {
                 time_resolved: time_done,
-                message: "Another active problem describes the same service."
+                message: "The system has determined this problem to be a \
+                    duplicate of another active problem."
                     .to_string(),
             },
         );
