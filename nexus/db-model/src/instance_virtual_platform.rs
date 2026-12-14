@@ -71,10 +71,11 @@ impl From<InstanceVirtualPlatform> for instance_api::InstanceVirtualPlatform {
 /// looser request for whichever revision of a platform is compatible with the
 /// request.
 ///
-/// Concretely, an InstanceVirtualPlatform's `Generic` means "any version of
-/// Generic will do" and lets us pick the latest `Generic`, including
-/// potentially across instance reboots! That "pick a version of this platform
-/// that will do" behavior happens.. here.
+/// Concretely, an InstanceVirtualPlatform's `GenericV0Latest` means "some
+/// GenerivV0P<X>", whatever is the most recent. It's even possible that "most
+/// recent" changes across an instance's stop/start, such as if rack software
+/// has been updated! That "pick a version of this platform that will do"
+/// behavior happens.. here.
 impl InstanceVirtualPlatform {
     pub fn select_vmm_platform(&self) -> VmmVirtualPlatform {
         match self {

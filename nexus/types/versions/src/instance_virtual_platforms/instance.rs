@@ -40,32 +40,21 @@ fn virt_platform_default() -> InstanceVirtualPlatform {
 /// platforms are versioned, and a virtual platform of a specific version will
 /// not change across rack software updates.
 ///
-/// Virtual platform names have two parts: their "kind" (`Initial`, `Generic`,
-/// etc), and a "version". Different kinds of virtual platform reflect
-/// substantially different virtual platforms, which may require guest software
-/// changes to understand.
+/// Virtual platforms are named with three parts: their "kind" (`Generic`), a
+/// "major version", and a "minor version". Different kinds of virtual platform
+/// reflect substantially different machine configurations, such as configurations that more directly represent hardware layout and capabilities.
 ///
-/// An example of changes across "kinds" of virtual is the change between the
-/// `Initial` and `Generic` virtual platforms' CPU topologies. Under the
-/// `Initial` virtual platform, guest CPUs are presented as a collection of
-/// single-thread sockets, where `Generic` presents a CPU topology of one socket
-/// with SMT siblings. In many cases guest software will probably seamlessly
-/// tolerate this change, but it should be an informed decision if and when
-/// changes are made.
+/// Major versions indicate changes to a virtual platform which may which may
+/// require guest software changes to understand, but are generally consistent
+/// with the intended use cases for the kind of instance; `Generic` is intended
+/// for general-purpose x86 virtual machines, but moving from version 0 to
+/// version 1 changes the apparent CPU topology and NVMe controller identity
+/// fields, which guest software may not anticipate.
 ///
-/// Virtual platform "versions" follow a "major.minor" strategy. The major
-/// version of a virtual platform kind is similar in scope to the virtual
-/// platform's kind - when changing major versions of a virtual platform, it may
-/// be necessary to consider guest software compatibility. Where a "kind" may
-/// imply different use cases or intentions for an instance, a major version
-/// simply indicates change(s) which may need further cosideration beyond
-/// autonomously updating.
-///
-/// A virtual platform's minor version is used to describe changes which are
-/// expected to be guest-compatible, where guest incompatibilities are either a
-/// guest software bug or Oxide software issue. For example, a new minor version
-/// of a virtual platform may include advertising a new VirtIO feature which
-/// requires guest driver participation to activate.
+/// Minor versions indicate changes to a virtual platform which are expected to
+/// be compatible with guest software. As an example, support for NVMe
+/// Asynchronous Event Requests is widespread, and will be an eventual minor
+/// version addition to a virtual platform.
 ///
 /// In addition to "kind" and "major.minor" aspects of a virtual platform name,
 /// the "minor version" can also be "latest". An instance specifying a platform
@@ -76,9 +65,6 @@ fn virt_platform_default() -> InstanceVirtualPlatform {
 /// When an instance is started with a virtual platform of the "Latest" version,
 /// the virtual machine continues to have that specific kind, major, and minor
 /// version of virtual platform until it is stopped.
-///
-/// TODO: probably want kinds of virtual platforms (and advice in moving between
-/// them) in oxidecomputer/docs instead of here?
 #[derive(Copy, Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InstanceVirtualPlatform {

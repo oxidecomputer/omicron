@@ -1413,7 +1413,8 @@ impl DataStore {
                     .contains(&r.found.runtime().nexus_state)
                 {
                     return Err(err.bail(Error::conflict(
-                        "instance must be stopped to change CPU or memory",
+                        "instance must be stopped to change \
+                        instance machine parameters",
                     )));
                 }
 
@@ -1429,7 +1430,7 @@ impl DataStore {
                     "new virtual platform" => ?virtual_platform,
                 );
                 return Err(err.bail(Error::internal_error(
-                    "unable to change instance CPU or memory",
+                    "unable to change instance machine parameters",
                 )));
             }
             UpdateStatus::Updated => Ok(()),

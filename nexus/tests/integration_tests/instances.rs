@@ -7477,7 +7477,7 @@ async fn test_can_start_instance_with_virtual_platform(
         instance_wait_for_state(client, instance_id, InstanceState::Running)
             .await;
 
-        // Stop the instance so there are resources "available" on the tes sled
+        // Stop the instance so there are resources "available" on the test sled
         // for later instances.
         expect_instance_stop_ok(client, instance.identity.name.as_str(), true)
             .await;
@@ -7494,7 +7494,7 @@ async fn test_instance_virtual_platform_shape_constraints(
     let client = &cptestctx.external_client;
     create_project_and_pool(client).await;
 
-    // The "generic" virtual platform does not permit even vCPU counts. Creating
+    // The "generic" virtual platform does not permit odd vCPU counts. Creating
     // this should fail.
     let instance_params = InstanceCreateBuilder::new("test")
         .with_ncpus(InstanceCpuCount(3))
@@ -7562,7 +7562,7 @@ async fn test_instance_virtual_platform_shape_constraints(
         (currently: generic_v1p0) does not support odd vCPU counts"
     );
 
-    // As should going got a high vCPU count,
+    // As should going to a high vCPU count,
     let error = expect_instance_reconfigure_err(
         &client,
         &instance.identity.id,
@@ -7578,7 +7578,28 @@ async fn test_instance_virtual_platform_shape_constraints(
         support vCPU counts above 254"
     );
 
-    // But a high vCPU count is allowed if the virtual platform supports it.
+    // Higher CPU counts depend on both virtual and CPU platforms. Changing to a
+    // CPU platform that supports it, alone, is insufficient:
+    let error = expect_instance_reconfigure_err(
+        &client,
+        &instance.identity.id,
+        instance_compute_update(&instance, |update| {
+            update.ncpus = InstanceCpuCount::try_from(300).unwrap();
+            update.cpu_platform =
+                Nullable(Some(InstanceCpuPlatform::AmdTurinV3));
+            update.virtual_platform = InstanceVirtualPlatform::GenericV0Latest;
+        }),
+        http::StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_eq!(
+        error.message,
+        "unsupported value for \"ncpus\": virtual platform generic_v0_latest \
+        (currently: generic_v0p0) does not support vCPU counts above 254"
+    );
+
+    // But setting both the virtual and CPU platforms appropriately allows
+    // higher vCPU counts.
     let instance = expect_instance_reconfigure_ok(
         &client,
         &instance.identity.id,

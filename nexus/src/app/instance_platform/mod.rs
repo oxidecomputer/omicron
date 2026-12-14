@@ -114,9 +114,9 @@ impl PlatformDefinition {
     /// of vCPUs for this instance?
     fn check_smt(&self, num_cpus: u16) -> Result<(), Error> {
         let has_smt = match self.virtual_platform {
-            // `CpuPlatform::AmdMilan` in the initial platform happens to report
-            // L1 and L2 caches as being shared as if there was SMT, but the
-            // rest of the CPU topology does not indicate SMT.
+            // `CpuPlatform::AmdMilan` under GenericV0 happens to report L1 and
+            // L2 caches as being shared as if there was SMT, but the rest of
+            // the CPU topology does not indicate SMT.
             VmmVirtualPlatform::GenericV0P0 => false,
             VmmVirtualPlatform::GenericV1P0 => true,
         };
@@ -154,12 +154,12 @@ impl PlatformDefinition {
         self.check_smt(num_cpus)?;
 
         match self.virtual_platform {
-            // The `Initial` virtual platform has a somehat bogus CPU topology
-            // of "one thread per socket". Some guests don't even tolerate 64
-            // sockets well (see Propolis#1147). It's possible that guest CPU
-            // platforms with x2APIC could support these higher vCPU (and
-            // socket) counts, but we don't (and probably won't) test such
-            // configurations. Lets just avoid the problem entirely until
+            // The `GenericV0` virtual platform has a somewhat bogus CPU
+            // topology of "one thread per socket". Some guests don't even
+            // tolerate 64 sockets well (see Propolis#1147). It's possible that
+            // guest CPU platforms with x2APIC could support these higher vCPU
+            // (and socket) counts, but we don't (and probably won't) test such
+            // configurations. Let's just avoid the problem entirely until
             // someone asks:
             VmmVirtualPlatform::GenericV0P0 => {
                 if num_cpus > MAX_CPUS_NO_X2APIC {
