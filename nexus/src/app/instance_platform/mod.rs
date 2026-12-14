@@ -96,23 +96,84 @@ const MAX_CPUS_X2APIC: u16 = crate::app::MAX_VCPU_PER_INSTANCE;
 
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct PlatformDefinition {
-    user_virtual_platform: InstanceVirtualPlatform,
     virtual_platform: VmmVirtualPlatform,
     cpu_platform: Option<VmmCpuPlatform>,
 }
 
+/// A description of some inability to instantiate a virtual platform due to
+/// some aspect of an instance's configuration.
+///
+/// See `InstantiationError::into_api_error` as the most likely way this error
+/// is consumed (that is, turned into something suitable for an API response.
+#[derive(Debug, Clone)]
+pub enum InstantiationError {
+    VirtualPlatform {
+        platform: VmmVirtualPlatform,
+        field: &'static str,
+        what: String,
+    },
+    CpuPlatform {
+        platform: Option<VmmCpuPlatform>,
+        field: &'static str,
+        what: String,
+    },
+}
+
+impl InstantiationError {
+    pub fn into_api_error(
+        self,
+        user_virtual_platform: InstanceVirtualPlatform,
+    ) -> Error {
+        match self {
+            InstantiationError::VirtualPlatform { platform, field, what } => {
+                // If the user platform specifies exactly what the VMM platform
+                // must be, the error condition is a little simpler.
+                let user_vmm_platforms_match =
+                    InstanceVirtualPlatform::from(platform)
+                        == user_virtual_platform;
+                let virtual_platform_desc = if user_vmm_platforms_match {
+                    platform.name().to_string()
+                } else {
+                    format!(
+                        "{} (currently: {})",
+                        user_virtual_platform.name(),
+                        platform.name()
+                    )
+                };
+
+                Error::invalid_value(
+                    field,
+                    format!(
+                        "virtual platform {} does not support {}",
+                        virtual_platform_desc, what,
+                    ),
+                )
+            }
+            InstantiationError::CpuPlatform { platform, field, what } => {
+                Error::invalid_value(
+                    field,
+                    format!(
+                        "CPU platform \"{}\" does not support {}",
+                        platform.map(|p| p.name()).unwrap_or("default"),
+                        what
+                    ),
+                )
+            }
+        }
+    }
+}
+
 impl PlatformDefinition {
     pub fn definition_for(
-        user_virtual_platform: InstanceVirtualPlatform,
         virtual_platform: VmmVirtualPlatform,
         cpu_platform: Option<VmmCpuPlatform>,
     ) -> Self {
-        Self { user_virtual_platform, virtual_platform, cpu_platform }
+        Self { virtual_platform, cpu_platform }
     }
 
     /// Does this platform definition's presence of SMT comport with the number
     /// of vCPUs for this instance?
-    fn check_smt(&self, num_cpus: u16) -> Result<(), Error> {
+    fn check_smt(&self, num_cpus: u16) -> Result<(), InstantiationError> {
         let has_smt = match self.virtual_platform {
             // `CpuPlatform::AmdMilan` under GenericV0 happens to report L1 and
             // L2 caches as being shared as if there was SMT, but the rest of
@@ -123,34 +184,19 @@ impl PlatformDefinition {
 
         if has_smt {
             if !num_cpus.is_multiple_of(2) {
-                return Err(Error::invalid_value(
-                    "ncpus",
-                    format!(
-                        "virtual platform {} does not support odd vCPU counts",
-                        self.virtual_platform_desc()
-                    ),
-                ));
+                return Err(InstantiationError::VirtualPlatform {
+                    platform: self.virtual_platform,
+                    field: "ncpus",
+                    what: "odd vCPU counts".to_string(),
+                });
             }
         }
 
         Ok(())
     }
 
-    fn virtual_platform_desc(&self) -> String {
-        if self.user_virtual_platform == self.virtual_platform.into() {
-            self.user_virtual_platform.name().to_string()
-        } else {
-            format!(
-                "{} (currently: {})",
-                self.user_virtual_platform.name(),
-                self.virtual_platform.name()
-            )
-        }
-    }
-
-    /// Return the upper limit of vCPUs that can be requested by an instance
-    /// using this virtual platform and, if available, CPU platform.
-    pub fn check_cpus(&self, num_cpus: u16) -> Result<(), Error> {
+    /// Check that this platform definition can support `num_cpus`.
+    pub fn check_cpus(&self, num_cpus: u16) -> Result<(), InstantiationError> {
         self.check_smt(num_cpus)?;
 
         match self.virtual_platform {
@@ -163,15 +209,14 @@ impl PlatformDefinition {
             // someone asks:
             VmmVirtualPlatform::GenericV0P0 => {
                 if num_cpus > MAX_CPUS_NO_X2APIC {
-                    return Err(Error::invalid_value(
-                        "ncpus",
-                        format!(
-                            "virtual platform {} does not support \
-                            vCPU counts above {}",
-                            self.virtual_platform_desc(),
-                            MAX_CPUS_NO_X2APIC,
+                    return Err(InstantiationError::VirtualPlatform {
+                        platform: self.virtual_platform,
+                        field: "ncpus",
+                        what: format!(
+                            "vCPU counts above {}",
+                            MAX_CPUS_NO_X2APIC
                         ),
-                    ));
+                    });
                 }
             }
             VmmVirtualPlatform::GenericV1P0 => {
@@ -184,29 +229,25 @@ impl PlatformDefinition {
                     .unwrap_or(false);
                 if supports_x2apic {
                     if num_cpus > MAX_CPUS_X2APIC {
-                        return Err(Error::invalid_value(
-                            "ncpus",
-                            format!(
-                                "virtual platform {} does not support \
-                                vCPU counts above {}",
-                                self.virtual_platform_desc(),
-                                MAX_CPUS_X2APIC,
+                        return Err(InstantiationError::VirtualPlatform {
+                            platform: self.virtual_platform,
+                            field: "ncpus",
+                            what: format!(
+                                "vCPU counts above {}",
+                                MAX_CPUS_X2APIC
                             ),
-                        ));
+                        });
                     }
                 } else {
                     if num_cpus > MAX_CPUS_NO_X2APIC {
-                        return Err(Error::invalid_value(
-                            "ncpus",
-                            format!(
-                                "CPU platform \"{}\" does not support vCPU \
-                                counts above {}",
-                                self.cpu_platform
-                                    .map(|p| p.name())
-                                    .unwrap_or_else(|| { "default" }),
-                                MAX_CPUS_NO_X2APIC,
+                        return Err(InstantiationError::CpuPlatform {
+                            platform: self.cpu_platform,
+                            field: "ncpus",
+                            what: format!(
+                                "vCPU counts above {}",
+                                MAX_CPUS_NO_X2APIC
                             ),
-                        ));
+                        });
                     }
                 }
             }

@@ -3380,12 +3380,13 @@ fn check_instance_settings(
     let effective_platform = db_platform.select_vmm_platform();
     let platform_definition =
         crate::app::instance_platform::PlatformDefinition::definition_for(
-            db_platform,
             effective_platform,
             db_cpu_platform.map(Into::into),
         );
 
-    platform_definition.check_cpus(ncpus.0)?;
+    platform_definition
+        .check_cpus(ncpus.0)
+        .map_err(|e| e.into_api_error(db_platform))?;
 
     Ok(())
 }
