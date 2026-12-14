@@ -3,11 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use super::*;
+use dpd_client::PortFec as DpdPortFec;
+use dpd_client::PortSpeed as DpdPortSpeed;
 use dpd_client::types::LinkCreate as DpdLinkCreate;
 use dpd_client::types::LinkId as DpdLinkId;
 use dpd_client::types::LinkSettings as DpdLinkSettings;
-use dpd_client::types::PortFec as DpdPortFec;
-use dpd_client::types::PortSpeed as DpdPortSpeed;
 use gateway_messages::SpPort;
 use omicron_test_utils::dev;
 use proptest::prelude::proptest as proptest_macro;
@@ -126,7 +126,7 @@ fn plan_all_unchanged() {
         qsfp0.clone(),
         dpd_port_settings(
             DpdPortSpeed::Speed100G,
-            Some(DpdPortFec::Rs),
+            Some(DpdPortFec::RS),
             true,
             vec![addr],
             false, // This is an uplink
@@ -218,7 +218,7 @@ fn plan_clear_all() {
             qsfp0.clone(),
             dpd_port_settings(
                 DpdPortSpeed::Speed100G,
-                Some(DpdPortFec::Rs),
+                Some(DpdPortFec::RS),
                 true,
                 vec!["10.0.0.1".parse().unwrap()],
                 false,
@@ -302,7 +302,7 @@ fn plan_mix() {
             qsfp0.clone(),
             dpd_port_settings(
                 DpdPortSpeed::Speed100G,
-                Some(DpdPortFec::Rs),
+                Some(DpdPortFec::RS),
                 true,
                 vec![ip0],
                 false,
@@ -545,7 +545,7 @@ fn plan_created_settings_round_trip_correctly() {
     assert_eq!(created.links.len(), 1);
     let link = created.links.values().next().unwrap();
     assert_eq!(link.params.speed, DpdPortSpeed::Speed100G);
-    assert_eq!(link.params.fec, Some(DpdPortFec::Rs));
+    assert_eq!(link.params.fec, Some(DpdPortFec::RS));
     assert!(link.params.autoneg);
     assert_eq!(
         link.addrs.iter().copied().collect::<BTreeSet<_>>(),

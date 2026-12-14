@@ -27,6 +27,7 @@ PACKAGES=(
 
 CRATES=(
   "dpd-client"
+  "dpd-types"
 )
 
 REPO="oxidecomputer/dendrite"
