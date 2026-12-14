@@ -3612,6 +3612,7 @@ table! {
         summary -> Text,
         description -> Text,
         action_required -> Text,
+        resolution -> Nullable<Text>,
     }
 }
 
@@ -3740,6 +3741,7 @@ table! {
         summary -> Text,
         description -> Text,
         action_required -> Text,
+        resolution -> Nullable<Text>,
     }
 }
 

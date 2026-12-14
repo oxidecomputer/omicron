@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 /// Opaque object representing link state. The contents of this object are not
 /// yet stable.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SwitchLinkState {
     pub(crate) link: serde_json::Value,
     pub(crate) monitors: Option<serde_json::Value>,

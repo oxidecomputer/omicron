@@ -77,3 +77,48 @@ impl SimpleIdentity for latest::networking::LldpNeighbor {
         self.id
     }
 }
+
+impl From<lldpd_types::system_info::ManagementAddress>
+    for latest::networking::LldpManagementAddress
+{
+    fn from(value: lldpd_types::system_info::ManagementAddress) -> Self {
+        Self {
+            addr: value.addr.into(),
+            interface_num: value.interface_num.into(),
+            oid: value.oid.unwrap_or_default(),
+        }
+    }
+}
+
+impl From<lldpd_types::system_info::NetworkAddress>
+    for latest::networking::LldpNetworkAddress
+{
+    fn from(value: lldpd_types::system_info::NetworkAddress) -> Self {
+        match value {
+            lldpd_types::system_info::NetworkAddress::IpAddr(ip) => {
+                Self::IpAddr(ip)
+            }
+            lldpd_types::system_info::NetworkAddress::Ieee802(other) => {
+                Self::Ieee802(other)
+            }
+        }
+    }
+}
+
+impl From<lldp_protocol::types::InterfaceNum>
+    for latest::networking::LldpInterfaceNum
+{
+    fn from(value: lldp_protocol::types::InterfaceNum) -> Self {
+        match value {
+            lldp_protocol::types::InterfaceNum::Unknown(unk) => {
+                Self::Unknown(unk)
+            }
+            lldp_protocol::types::InterfaceNum::PortNumber(port) => {
+                Self::PortNumber(port)
+            }
+            lldp_protocol::types::InterfaceNum::IfIndex(idx) => {
+                Self::IfIndex(idx)
+            }
+        }
+    }
+}

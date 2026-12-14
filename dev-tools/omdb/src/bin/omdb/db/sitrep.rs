@@ -565,7 +565,7 @@ async fn cmd_db_sitrep_show(
 
     if !problems.is_empty() {
         let num_resolved =
-            problems.by_id().iter().filter(|p| p.is_resolved()).count();
+            problems.by_id().iter().filter(|p| p.state().is_resolved()).count();
         let num_active = problems.len() - num_resolved;
 
         println!("\n{:=<80}", "== PROBLEMS ");

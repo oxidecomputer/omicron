@@ -27,14 +27,15 @@ use uuid::Uuid;
 impl super::Nexus {
     /// Fetch a certificate in the current user's silo
     ///
-    /// `Certificate` is `visible_outside_silo` so that fleet admins can reach
-    /// other silos' certificates by ID through `/v1/system/certificates`. That
-    /// turns off the check that lookups of silo-scoped resources normally do
-    /// against the caller's silo, so a lookup by ID can find a certificate in
-    /// any silo the caller is authorized to see. The `/v1/certificates`
-    /// endpoints are scoped to the caller's silo, so they still need that
-    /// check: without it, a fleet admin could view or delete another silo's
-    /// certificate by ID through them. This does the check here instead.
+    /// `Certificate` is `visible_outside_silo` so that fleet viewers and admins
+    /// can reach other silos' certificates by ID through
+    /// `/v1/system/certificates`. That turns off the check that lookups of
+    /// silo-scoped resources normally do against the caller's silo, so a lookup
+    /// by ID can find a certificate in any silo the caller is authorized to
+    /// see. The `/v1/certificates` endpoints are scoped to the caller's silo,
+    /// so they still need that check: without it, a fleet viewer or admin could
+    /// view or delete another silo's certificate by ID through them. This does
+    /// the check here instead.
     pub(crate) async fn current_silo_certificate_fetch_for(
         &self,
         opctx: &OpContext,
