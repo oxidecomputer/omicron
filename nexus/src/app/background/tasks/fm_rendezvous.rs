@@ -833,7 +833,6 @@ impl FmRendezvous {
     ) -> OpOutput<Arc<ProblemRendezvousStatus>> {
         let (_, ref sitrep) = *sitrep;
         let mut status = ProblemRendezvousStatus::default();
-        let mut errors = Vec::new();
         let expected_problem_generation = sitrep.metadata.problem_generation;
 
         // Count the request set up front, so the totals describe the sitrep
@@ -850,6 +849,7 @@ impl FmRendezvous {
         let mut n_created = 0;
         let mut n_published = 0;
         let mut n_revs_made_current = 0;
+        let mut n_errors = 0;
 
         for problem in problems {
             let problem_id = problem.id;
@@ -905,7 +905,7 @@ impl FmRendezvous {
                             problem_status.record.has_been_published(),
                         &error,
                     );
-                    errors.push(format!("problem {problem_id}: {error}"));
+                    problem_status.ensure_error = Some(error.to_string());
                 }
             }
 
@@ -913,7 +913,6 @@ impl FmRendezvous {
                 &opctx,
                 problem,
                 &mut problem_status,
-                &mut errors,
             );
 
             n_created += usize::from(matches!(
@@ -923,13 +922,13 @@ impl FmRendezvous {
             n_published +=
                 usize::from(problem_status.record.has_been_published());
             n_revs_made_current += problem_status.revisions_made_current;
+            n_errors += usize::from(problem_status.ensure_error.is_some());
             status
                 .problems
                 .insert_unique(problem_status)
                 .expect("problem IDs in the sitrep are unique");
         }
 
-        let n_errors = errors.len();
         if result == OpResult::StaleSitrep {
             slog::info!(
                 opctx.log,
@@ -965,7 +964,14 @@ impl FmRendezvous {
             );
         }
 
-        OpOutput { details: Arc::new(status), errors, result }
+        OpOutput {
+            details: Arc::new(status),
+            // Any errors encountered while ensuring problems are reported in
+            // the `ProblemStatus` for that problem, so we don't really use the
+            // operation-level error list here.
+            errors: Vec::new(),
+            result,
+        }
     }
 
     /// Ensures that a problem requested by the current sitrep exists, and
@@ -1243,7 +1249,6 @@ impl FmRendezvous {
         opctx: &OpContext,
         problem: &SitrepProblem,
         status: &mut ProblemStatus,
-        errors: &mut Vec<String>,
     ) {
         let problem_id = problem.id;
         let alerts = problem.alerts.iter().map(|link| {
@@ -1268,12 +1273,10 @@ impl FmRendezvous {
                 "linked_id" => %id,
                 "revision" => %revision,
             );
-            errors.push(format!(
-                "problem {problem_id}: {kind} {id} is attached to this problem \
-                 at revision {revision}, but no such revision is requested in \
-                 the sitrep"
+            status.records_for_missing_revisions.push(format!(
+                "{kind} {id} is attached to this problem at revision \
+                 {revision}, but no such revision is requested in the sitrep"
             ));
-            status.records_for_missing_revisions += 1;
         }
     }
 
@@ -3379,7 +3382,8 @@ mod tests {
                     revisions_made_current: 1,
                     alert_links_created: 1,
                     support_bundle_links_created: 1,
-                    records_for_missing_revisions: 0,
+                    records_for_missing_revisions: Vec::new(),
+                    ensure_error: None,
                 }]
                 .into_iter()
                 .collect(),
@@ -3435,7 +3439,8 @@ mod tests {
                     revisions_made_current: 1,
                     alert_links_created: 0,
                     support_bundle_links_created: 0,
-                    records_for_missing_revisions: 0,
+                    records_for_missing_revisions: Vec::new(),
+                    ensure_error: None,
                 }]
                 .into_iter()
                 .collect(),
@@ -3659,9 +3664,22 @@ mod tests {
 
         let problems = executed(&status.problems);
         assert_matches!(problems.result, OpResult::Completed);
-        assert_eq!(problems.errors.len(), 1, "{:?}", problems.errors);
+
+        // Errors are recorded in the individual problem's status.
+        let mut details = (*problems.details).clone();
+        let ensure_error = details
+            .problems
+            .get_mut(&problem_id)
+            .expect("there should be a status for the problem")
+            .ensure_error
+            .take();
+        assert!(
+            ensure_error.as_deref().is_some_and(|e| e.contains("revision 0")),
+            "the problem's status should record the error creating revision \
+             0, got {ensure_error:?}"
+        );
         assert_eq!(
-            *problems.details,
+            details,
             ProblemRendezvousStatus {
                 total_problems_requested: 1,
                 current_sitrep_problems_requested: 1,
@@ -3675,7 +3693,8 @@ mod tests {
                     revisions_made_current: 0,
                     alert_links_created: 0,
                     support_bundle_links_created: 0,
-                    records_for_missing_revisions: 0,
+                    records_for_missing_revisions: Vec::new(),
+                    ensure_error: None,
                 }]
                 .into_iter()
                 .collect(),
@@ -3808,7 +3827,8 @@ mod tests {
                     revisions_made_current: 0,
                     alert_links_created: 0,
                     support_bundle_links_created: 0,
-                    records_for_missing_revisions: 0,
+                    records_for_missing_revisions: Vec::new(),
+                    ensure_error: None,
                 }]
                 .into_iter()
                 .collect(),
@@ -3917,7 +3937,8 @@ mod tests {
                 revisions_made_current: 3,
                 alert_links_created: 2,
                 support_bundle_links_created: 1,
-                records_for_missing_revisions: 0,
+                records_for_missing_revisions: Vec::new(),
+                ensure_error: None,
             }),
         );
         assert_eq!(
@@ -4085,10 +4106,33 @@ mod tests {
                 .await;
         let problems = executed(&status.problems);
         assert_matches!(problems.result, OpResult::Completed);
-        assert_eq!(problems.errors.len(), 2, "{:?}", problems.errors);
+
+        // Errors are recorded in the individual problem's status object.
+        let mut problem_status = problems
+            .details
+            .problems
+            .get(&problem_id)
+            .expect("there should be a status for the problem")
+            .clone();
+        // One for the alert past the latest revision, and one for the support
+        // bundle in the gap between revisions.
+        let missing =
+            std::mem::take(&mut problem_status.records_for_missing_revisions);
+        assert_eq!(missing.len(), 2, "{missing:?}");
+        assert!(
+            missing.iter().any(|r| r.starts_with("alert ")
+                && r.contains("at revision 4")),
+            "{missing:?}"
+        );
+        assert!(
+            missing.iter().any(|r| r.starts_with("support bundle ")
+                && r.contains("at revision 2")),
+            "{missing:?}"
+        );
+
         assert_eq!(
-            problems.details.problems.get(&problem_id),
-            Some(&ProblemStatus {
+            problem_status,
+            ProblemStatus {
                 problem_id,
                 record: ProblemRecord::Created {
                     current_revision: ProblemRevNum::from_u32(3)
@@ -4098,8 +4142,9 @@ mod tests {
                 revisions_made_current: 2,
                 alert_links_created: 1,
                 support_bundle_links_created: 0,
-                records_for_missing_revisions: 2,
-            }),
+                records_for_missing_revisions: Vec::new(),
+                ensure_error: None,
+            },
         );
         assert_eq!(
             helpers::count_alert_attachments(&datastore, problem_id).await,
