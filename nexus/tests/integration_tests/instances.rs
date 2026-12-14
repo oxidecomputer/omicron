@@ -5964,7 +5964,10 @@ async fn test_size_can_be_changed(cptestctx: &ControlPlaneTestContext) {
     )
     .await;
 
-    assert_eq!(err.message, "instance must be stopped to change CPU or memory");
+    assert_eq!(
+        err.message,
+        "instance must be stopped to change instance machine parameters"
+    );
 
     instance_post(&client, instance_name, InstanceOp::Stop).await;
     let nexus = &cptestctx.server.server_context().nexus;
