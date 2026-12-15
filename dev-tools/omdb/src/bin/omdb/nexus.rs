@@ -4844,7 +4844,7 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
              current_sitrep_alerts_requested,
              alerts_created,
              alerts_already_existed,
-             waiting_for_unpublished_problems,
+             waiting_for_unpublished_revisions,
              waiting_for_unknown_problems,
          },
          errors| {
@@ -4853,7 +4853,7 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
             const CREATED: &str = "  created in this activation:";
             const ALREADY_EXISTED: &str = "  already created:";
             const WAITING_UNPUBLISHED: &str =
-                "  waiting for unpublished problems:";
+                "  waiting for unpublished revisions:";
             const WAITING_UNKNOWN: &str = "  waiting for unknown problems:";
             const ERRORS: &str = "  errors:";
             const WIDTH: usize = const_max_len(&[
@@ -4879,8 +4879,8 @@ fn print_task_fm_rendezvous(details: &serde_json::Value) {
             );
             println!(
                 "{}   {WAITING_UNPUBLISHED:<WIDTH$}{:>NUM_WIDTH$}",
-                warn_if_nonzero(*waiting_for_unpublished_problems),
-                waiting_for_unpublished_problems
+                warn_if_nonzero(*waiting_for_unpublished_revisions),
+                waiting_for_unpublished_revisions
             );
             println!(
                 "{}   {WAITING_UNKNOWN:<WIDTH$}{:>NUM_WIDTH$}",

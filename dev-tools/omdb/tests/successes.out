@@ -957,13 +957,13 @@ task: "fm_rendezvous"
         failed to ensure:                         0
     creating requested alerts:
       started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
-      alerts requested:                      0
-        requested in this sitrep:            0
-        created in this activation:          0
-        already created:                     0
-        waiting for unpublished problems:    0
-        waiting for unknown problems:        0
-        errors:                              0
+      alerts requested:                       0
+        requested in this sitrep:             0
+        created in this activation:           0
+        already created:                      0
+        waiting for unpublished revisions:    0
+        waiting for unknown problems:         0
+        errors:                               0
     creating requested support bundles:
       started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
       support bundles requested:       0
@@ -1721,13 +1721,13 @@ task: "fm_rendezvous"
         failed to ensure:                         0
     creating requested alerts:
       started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
-      alerts requested:                      0
-        requested in this sitrep:            0
-        created in this activation:          0
-        already created:                     0
-        waiting for unpublished problems:    0
-        waiting for unknown problems:        0
-        errors:                              0
+      alerts requested:                       0
+        requested in this sitrep:             0
+        created in this activation:           0
+        already created:                      0
+        waiting for unpublished revisions:    0
+        waiting for unknown problems:         0
+        errors:                               0
     creating requested support bundles:
       started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
       support bundles requested:       0
