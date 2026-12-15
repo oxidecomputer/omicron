@@ -6931,8 +6931,8 @@ CREATE TYPE IF NOT EXISTS omicron.public.vmm_cpu_platform AS ENUM (
 
 CREATE TYPE IF NOT EXISTS omicron.public.vmm_virtual_platform AS ENUM (
   'generic_v0_p0',
-  'generic_v1_p0'
-  'generic_v1_p1',
+  'generic_v1_p0',
+  'generic_v1_p1'
 );
 
 /* Describes why a VMM record is in the 'failed' `vmm_state`. */
