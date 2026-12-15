@@ -7524,7 +7524,7 @@ async fn test_instance_virtual_platform_shape_constraints(
     assert_eq!(
         error.message,
         "unsupported value for \"ncpus\": virtual platform generic_v1_latest \
-        (currently: generic_v1p0) does not support odd vCPU counts"
+        (currently: generic_v1_p0) does not support odd vCPU counts"
     );
 
     // Creating an instance with a workable CPU count will work though:
@@ -7562,7 +7562,7 @@ async fn test_instance_virtual_platform_shape_constraints(
     assert_eq!(
         error.message,
         "unsupported value for \"ncpus\": virtual platform generic_v1_latest \
-        (currently: generic_v1p0) does not support odd vCPU counts"
+        (currently: generic_v1_p0) does not support odd vCPU counts"
     );
 
     // As should going to a high vCPU count,
@@ -7598,7 +7598,7 @@ async fn test_instance_virtual_platform_shape_constraints(
     assert_eq!(
         error.message,
         "unsupported value for \"ncpus\": virtual platform generic_v0_latest \
-        (currently: generic_v0p0) does not support vCPU counts above 254"
+        (currently: generic_v0_p0) does not support vCPU counts above 254"
     );
 
     // But setting both the virtual and CPU platforms appropriately allows

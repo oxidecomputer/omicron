@@ -24,18 +24,18 @@ impl_enum_type!(
     )]
     pub enum InstanceVirtualPlatform;
 
-    GenericV0P0 => b"generic_v0p0"
+    GenericV0P0 => b"generic_v0_p0"
     GenericV0Latest => b"generic_v0_latest"
-    GenericV1P0 => b"generic_v1p0"
+    GenericV1P0 => b"generic_v1_p0"
     GenericV1Latest => b"generic_v1_latest"
 );
 
 impl InstanceVirtualPlatform {
     pub fn name(&self) -> &'static str {
         match self {
-            InstanceVirtualPlatform::GenericV0P0 => "generic_v0p0",
+            InstanceVirtualPlatform::GenericV0P0 => "generic_v0_p0",
             InstanceVirtualPlatform::GenericV0Latest => "generic_v0_latest",
-            InstanceVirtualPlatform::GenericV1P0 => "generic_v1p0",
+            InstanceVirtualPlatform::GenericV1P0 => "generic_v1_p0",
             InstanceVirtualPlatform::GenericV1Latest => "generic_v1_latest",
         }
     }

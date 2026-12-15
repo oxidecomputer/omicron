@@ -28,8 +28,8 @@ impl_enum_type!(
     )]
     pub enum VmmVirtualPlatform;
 
-    GenericV0P0 => b"generic_v0p0"
-    GenericV1P0 => b"generic_v1p0"
+    GenericV0P0 => b"generic_v0_p0"
+    GenericV1P0 => b"generic_v1_p0"
 );
 
 // The explicit virtual platforms described by `VmmVirtualPlatform` are a subset
@@ -47,8 +47,8 @@ impl From<VmmVirtualPlatform> for DbInstanceVirtualPlatform {
 impl VmmVirtualPlatform {
     pub fn name(&self) -> &'static str {
         match self {
-            VmmVirtualPlatform::GenericV0P0 => "generic_v0p0",
-            VmmVirtualPlatform::GenericV1P0 => "generic_v1p0",
+            VmmVirtualPlatform::GenericV0P0 => "generic_v0_p0",
+            VmmVirtualPlatform::GenericV1P0 => "generic_v1_p0",
         }
     }
 }
