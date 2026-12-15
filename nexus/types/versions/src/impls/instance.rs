@@ -5,9 +5,10 @@
 //! Functional code for instance-related types.
 
 use crate::latest::instance::{
-    InstanceCpuCount, InstanceDiskAttach, InstanceDiskAttachment,
-    InstanceState, IpAssignment, Ipv4Assignment, Ipv6Assignment,
-    PrivateIpStackCreate, PrivateIpv4StackCreate, PrivateIpv6StackCreate,
+    InstanceCpuCount, InstanceCpuPlatform, InstanceDiskAttach,
+    InstanceDiskAttachment, InstanceState, InstanceVirtualPlatform,
+    IpAssignment, Ipv4Assignment, Ipv6Assignment, PrivateIpStackCreate,
+    PrivateIpv4StackCreate, PrivateIpv6StackCreate,
 };
 use anyhow::Context;
 use omicron_common::api::external::Name;
@@ -199,5 +200,39 @@ impl TryFrom<i64> for InstanceCpuCount {
 impl From<&InstanceCpuCount> for i64 {
     fn from(c: &InstanceCpuCount) -> Self {
         i64::from(c.0)
+    }
+}
+
+impl InstanceCpuPlatform {
+    pub fn name(&self) -> &'static str {
+        match self {
+            InstanceCpuPlatform::AmdMilan => "amd_milan",
+            InstanceCpuPlatform::AmdTurin => "amd_turin",
+            InstanceCpuPlatform::AmdTurinV2 => "amd_turin_v2",
+            InstanceCpuPlatform::AmdTurinV3 => "amd_turin_v3",
+        }
+    }
+}
+
+impl Display for InstanceCpuPlatform {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        write!(f, "{}", self.name())
+    }
+}
+
+impl InstanceVirtualPlatform {
+    pub fn name(&self) -> &'static str {
+        match self {
+            InstanceVirtualPlatform::GenericV0P0 => "generic_v0_p0",
+            InstanceVirtualPlatform::GenericV0Latest => "generic_v0_latest",
+            InstanceVirtualPlatform::GenericV1P0 => "generic_v1_p0",
+            InstanceVirtualPlatform::GenericV1Latest => "generic_v1_latest",
+        }
+    }
+}
+
+impl Display for InstanceVirtualPlatform {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        write!(f, "{}", self.name())
     }
 }

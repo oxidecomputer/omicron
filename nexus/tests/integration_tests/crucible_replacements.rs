@@ -1499,6 +1499,48 @@ mod region_snapshot_replacement {
                 .expect("failed to delete snapshot");
         }
 
+        pub async fn delete_the_snapshot_volume(&self) {
+            let opctx = self.opctx();
+
+            let region_snapshot_replacement = self
+                .datastore
+                .get_region_snapshot_replacement_request_by_id(
+                    &opctx,
+                    self.replacement_request_id,
+                )
+                .await
+                .unwrap();
+
+            let ReadOnlyTargetReplacement::RegionSnapshot {
+                dataset_id,
+                region_id,
+                snapshot_id,
+            } = region_snapshot_replacement.replacement_type()
+            else {
+                panic!("incorrect read-only target replacement type");
+            };
+
+            let (.., db_snapshot) = LookupPath::new(&opctx, &self.datastore)
+                .snapshot_id(snapshot_id)
+                .fetch()
+                .await
+                .unwrap();
+
+            self.datastore
+                .soft_delete_volume(db_snapshot.volume_id())
+                .await
+                .unwrap();
+
+            let region_snapshot = self
+                .datastore
+                .region_snapshot_get(dataset_id.into(), region_id, snapshot_id)
+                .await
+                .unwrap()
+                .unwrap();
+
+            assert!(region_snapshot.deleting);
+        }
+
         pub async fn delete_the_disk_from_snapshot(&self) {
             let disk_url = get_disk_url("disk-from-snapshot");
             NexusRequest::object_delete(&self.client, &disk_url)
@@ -1538,7 +1580,8 @@ mod region_snapshot_replacement {
                 RegionSnapshotReplacementState::Complete,
             );
 
-            // Assert no volumes are referencing the snapshot address
+            // Assert no non-deleted volumes are referencing the snapshot
+            // address
 
             let mut counter = 1;
             loop {
@@ -1550,6 +1593,12 @@ mod region_snapshot_replacement {
                     )
                     .await
                     .unwrap();
+
+                // Filter out soft-deleted volumes
+                let volumes: Vec<_> = volumes
+                    .into_iter()
+                    .filter(|v| v.time_deleted.is_none())
+                    .collect();
 
                 if !volumes.is_empty() {
                     eprintln!(
@@ -1816,6 +1865,36 @@ async fn test_delete_volume_region_snapshot_replacement_state_requested(
 
     test_harness.delete_the_disk().await;
     test_harness.delete_the_disk_from_snapshot().await;
+
+    // Assert there are no more Crucible resources
+
+    test_harness.assert_no_crucible_resources_leaked().await;
+}
+
+/// Assert that a region snapshot replacement request in state "Requested" can
+/// have its region snapshot soft-deleted and still transition to Complete
+/// (aka omicron#12116).
+#[nexus_test(extra_sled_agents = 3)]
+async fn test_delete_volume_region_snapshot_replacement_state_requested_12116(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    let test_harness =
+        region_snapshot_replacement::DeletedVolumeTest::new(cptestctx).await;
+
+    // The request leaves the above `new` function in state Requested: delete
+    // the disk created from the snapshot, then the snapshot volume, then finish
+    // the test. This should result in the region snapshots for that snapshot
+    // all becoming `deleted` but the records still remain.
+
+    test_harness.delete_the_disk_from_snapshot().await;
+    test_harness.delete_the_snapshot_volume().await;
+
+    test_harness.finish_test().await;
+
+    // Delete all the non-deleted resources
+
+    test_harness.delete_the_disk().await;
+    test_harness.delete_the_snapshot().await;
 
     // Assert there are no more Crucible resources
 
@@ -2985,4 +3064,73 @@ pub(crate) async fn expunged_resource_counts_checked(
     }
 
     counts
+}
+
+/// Assert that the problem experienced in issue 12116 is fixed: a requested
+/// region snapshot replacement fast tracks to Completed if the target being
+/// replaced is soft-deleted.
+#[nexus_test(extra_sled_agents = 3)]
+async fn test_issue_12116(cptestctx: &ControlPlaneTestContext) {
+    let nexus = &cptestctx.server.server_context().nexus;
+    let datastore = nexus.datastore();
+    let opctx =
+        OpContext::for_tests(cptestctx.logctx.log.new(o!()), datastore.clone());
+    let lockstep_client = &cptestctx.lockstep_client;
+
+    // Create one zpool per sled, each with one dataset. This is required for
+    // region and region snapshot replacement to have somewhere to move the
+    // data.
+    DiskTestBuilder::new(&cptestctx)
+        .on_all_sleds()
+        .with_zpool_count(1)
+        .build()
+        .await;
+
+    // Create a disk and a snapshot
+    let client = &cptestctx.external_client;
+    let _project_id = create_project_and_pool(client).await;
+
+    let disk = create_disk(&client, PROJECT_NAME, "disk").await;
+    let snapshot = create_snapshot(&client, PROJECT_NAME, "disk", "snap").await;
+
+    // Request that one of the region snapshots be replaced.
+
+    let Disk::Crucible(db_disk) =
+        datastore.disk_get(&opctx, disk.identity.id).await.unwrap()
+    else {
+        unreachable!()
+    };
+
+    assert_eq!(db_disk.id(), disk.identity.id);
+    let disk_allocated_regions =
+        datastore.get_allocated_regions(db_disk.volume_id()).await.unwrap();
+
+    let (_, region) = &disk_allocated_regions[0];
+
+    let region_snapshot = datastore
+        .region_snapshot_get(
+            region.dataset_id(),
+            region.id(),
+            snapshot.identity.id,
+        )
+        .await
+        .expect("found region snapshot")
+        .unwrap();
+
+    datastore
+        .create_region_snapshot_replacement_request(&opctx, &region_snapshot)
+        .await
+        .unwrap();
+
+    // Soft-delete the snapshot's volume
+    let db_snapshot = datastore
+        .snapshot_get(&opctx, snapshot.identity.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    datastore.soft_delete_volume(db_snapshot.volume_id()).await.unwrap();
+
+    // The replacement should fast-track to completed
+    wait_for_all_replacements(&datastore, &lockstep_client).await;
 }

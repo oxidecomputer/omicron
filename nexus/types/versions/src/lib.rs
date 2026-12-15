@@ -149,5 +149,7 @@ pub mod v2026_12_11_01;
 pub mod v2026_12_14_00;
 #[path = "multicast_member_parent_kind/mod.rs"]
 pub mod v2026_12_14_01;
-#[path = "wicket_ssh_auth_rsa_keysize/mod.rs"]
+#[path = "instance_virtual_platforms/mod.rs"]
 pub mod v2026_12_15_00;
+#[path = "wicket_ssh_auth_rsa_keysize/mod.rs"]
+pub mod v2026_12_15_01;
