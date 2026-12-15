@@ -381,11 +381,22 @@ impl FmRendezvous {
         // might reference.
         let mut alert_problems: HashMap<AlertUuid, Vec<_>> = HashMap::new();
         for problem in sitrep.problems.by_id() {
+            let latest_requested_revision = problem.current_revision().number;
             for link in &problem.alerts {
+                // Alert links should never reference a revision number for a
+                // revision that doesn't exist yet, and the sitrep builder
+                // should prevent this from happening. However, it is
+                // technically representable, and if we encounter such a link,
+                // it would prevent the alert from ever being published, so we
+                // will clamp the required revision to the latest one requested
+                // by the sitrep. We don't need to log a warning here since the
+                // ensure_problems operation already does.
+                let want_revision =
+                    link.revision.min(latest_requested_revision);
                 alert_problems
                     .entry(link.alert_id)
                     .or_default()
-                    .push((problem.id, link.revision));
+                    .push((problem.id, want_revision));
             }
         }
 
