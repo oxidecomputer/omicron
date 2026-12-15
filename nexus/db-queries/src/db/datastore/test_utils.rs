@@ -441,7 +441,18 @@ pub(super) mod problem {
                  problem is definitely real and exists."
             ),
             action_required: format!("fix the problem (rev {revision})"),
+            resolution: None,
         }
+    }
+
+    /// Marks `revision` as resolving its problem at the revision's
+    /// `time_created`.
+    pub(in crate::db::datastore) fn resolve_revision(
+        revision: &mut ProblemRevision,
+    ) {
+        revision.time_resolved = Some(revision.time_created);
+        revision.resolution =
+            Some("My Cool Problem was not a problem after all".to_string());
     }
 
     /// Creates a problem and inserts `revisions` new revisions of it (starting

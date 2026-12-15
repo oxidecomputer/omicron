@@ -303,7 +303,6 @@ pub mod networking {
     pub use crate::v2025_11_20_00::networking::LinkConfigCreate;
     pub use crate::v2025_11_20_00::networking::LldpLinkConfig;
     pub use crate::v2025_11_20_00::networking::LldpLinkConfigCreate;
-    pub use crate::v2025_11_20_00::networking::LldpNeighbor;
     pub use crate::v2025_11_20_00::networking::Route;
     pub use crate::v2025_11_20_00::networking::RouteConfig;
     pub use crate::v2025_11_20_00::networking::SwitchBgpHistory;
@@ -355,6 +354,11 @@ pub mod networking {
     pub use crate::v2026_08_14_01::networking::SwitchPortSettingsCreate;
 
     pub use crate::v2026_06_10_00::networking::BgpConfigUpdate;
+
+    pub use crate::v2026_12_11_01::networking::LldpInterfaceNum;
+    pub use crate::v2026_12_11_01::networking::LldpManagementAddress;
+    pub use crate::v2026_12_11_01::networking::LldpNeighbor;
+    pub use crate::v2026_12_11_01::networking::LldpNetworkAddress;
 }
 
 pub mod oxql {
@@ -387,12 +391,14 @@ pub mod problem {
     pub use crate::v2026_11_05_00::problem::ImpactListParams;
     pub use crate::v2026_11_05_00::problem::ImpactState;
     pub use crate::v2026_11_05_00::problem::ImpactedResource;
-    pub use crate::v2026_11_05_00::problem::Problem;
     pub use crate::v2026_11_05_00::problem::ProblemImpact;
     pub use crate::v2026_11_05_00::problem::ProblemListParams;
     pub use crate::v2026_11_05_00::problem::ProblemSelector;
     pub use crate::v2026_11_05_00::problem::ProblemState;
     pub use crate::v2026_11_05_00::problem::RelatedProblem;
+
+    pub use crate::v2026_12_14_00::problem::Problem;
+    pub use crate::v2026_12_14_00::problem::ProblemStatus;
 }
 
 pub mod project {
@@ -463,7 +469,16 @@ pub mod support_bundle {
 
 pub mod switch {
     pub use crate::v2025_11_20_00::switch::Switch;
-    pub use crate::v2025_11_20_00::switch::SwitchLinkState;
+
+    pub use crate::v2026_12_11_01::switch::LinkFault;
+    pub use crate::v2026_12_11_01::switch::LinkFec;
+    pub use crate::v2026_12_11_01::switch::LinkSpeed;
+    pub use crate::v2026_12_11_01::switch::LinkState;
+    pub use crate::v2026_12_11_01::switch::LinkView;
+    pub use crate::v2026_12_11_01::switch::PortMedia;
+    pub use crate::v2026_12_11_01::switch::ReceiverPower;
+    pub use crate::v2026_12_11_01::switch::SwitchLinkState;
+    pub use crate::v2026_12_11_01::switch::XcvrMonitors;
 }
 
 pub mod system {

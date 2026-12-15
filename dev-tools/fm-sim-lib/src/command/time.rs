@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use clap::Subcommand;
-use nexus_fm_simulation::{Error, SimState, SimStateBuilder, time};
+use nexus_fm_simulation::{SimState, SimStateBuilder, time};
 
 use super::{Mutate, Query};
+use crate::SimError;
 
 /// `time` verbs that read state.
 #[derive(Debug, PartialEq, Subcommand)]
@@ -31,7 +32,7 @@ pub(crate) enum TimeMutate {
 }
 
 impl Query for TimeQuery {
-    fn run(&self, state: &SimState) -> Result<String, Error> {
+    fn run(&self, state: &SimState) -> Result<String, SimError> {
         match self {
             TimeQuery::Show => Ok(render_show(state.now())),
         }
@@ -39,7 +40,7 @@ impl Query for TimeQuery {
 }
 
 impl Mutate for TimeMutate {
-    fn apply(&self, builder: &mut SimStateBuilder) -> Result<String, Error> {
+    fn apply(&self, builder: &mut SimStateBuilder) -> Result<String, SimError> {
         match self {
             TimeMutate::Advance { duration } => {
                 let now = time::advance(builder, Duration::from(*duration))?;

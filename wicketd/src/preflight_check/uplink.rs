@@ -5,14 +5,12 @@
 use display_error_chain::DisplayErrorChain;
 use dpd_client::Client as DpdClient;
 use dpd_client::ClientState as DpdClientState;
+use dpd_client::LinkState;
 use dpd_client::types::LinkCreate;
 use dpd_client::types::LinkId;
 use dpd_client::types::LinkSettings;
-use dpd_client::types::LinkState;
-use dpd_client::types::PortFec as DpdPortFec;
 use dpd_client::types::PortId;
 use dpd_client::types::PortSettings;
-use dpd_client::types::PortSpeed as DpdPortSpeed;
 use either::Either;
 use hickory_resolver::TokioResolver;
 use hickory_resolver::config::NameServerConfigGroup;
@@ -26,8 +24,6 @@ use omicron_common::OMICRON_DPD_TAG;
 use omicron_common::address::DENDRITE_PORT;
 use omicron_common::http_client::internal_http_client;
 use oxnet::IpNet;
-use sled_agent_types::early_networking::LinkFec;
-use sled_agent_types::early_networking::LinkSpeed;
 use sled_agent_types::early_networking::SwitchSlot;
 use sled_agent_types::early_networking::UplinkAddress;
 use sled_agent_types::early_networking::UplinkAddressConfig;
@@ -830,24 +826,6 @@ fn build_port_settings(
     uplink: &UplinkPortConfig,
     link_id: &LinkId,
 ) -> PortSettings {
-    // Map from omicron_common types to dpd_client types
-    let fec = uplink.uplink_port_fec.map(|fec| match fec {
-        LinkFec::Firecode => DpdPortFec::Firecode,
-        LinkFec::None => DpdPortFec::None,
-        LinkFec::Rs => DpdPortFec::Rs,
-    });
-    let speed = match uplink.uplink_port_speed {
-        LinkSpeed::Speed0G => DpdPortSpeed::Speed0G,
-        LinkSpeed::Speed1G => DpdPortSpeed::Speed1G,
-        LinkSpeed::Speed10G => DpdPortSpeed::Speed10G,
-        LinkSpeed::Speed25G => DpdPortSpeed::Speed25G,
-        LinkSpeed::Speed40G => DpdPortSpeed::Speed40G,
-        LinkSpeed::Speed50G => DpdPortSpeed::Speed50G,
-        LinkSpeed::Speed100G => DpdPortSpeed::Speed100G,
-        LinkSpeed::Speed200G => DpdPortSpeed::Speed200G,
-        LinkSpeed::Speed400G => DpdPortSpeed::Speed400G,
-    };
-
     let mut port_settings = PortSettings { links: HashMap::new() };
 
     let addrs = uplink
@@ -869,8 +847,8 @@ fn build_port_settings(
             params: LinkCreate {
                 autoneg: uplink.autoneg,
                 kr: false, //NOTE: kr does not apply to user configurable links
-                fec,
-                speed,
+                fec: uplink.uplink_port_fec.map(Into::into),
+                speed: uplink.uplink_port_speed.into(),
                 lane: Some(LinkId(0)),
                 tx_eq: None,
                 allow_ddm_traffic,

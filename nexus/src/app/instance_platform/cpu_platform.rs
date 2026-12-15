@@ -6,10 +6,10 @@ use raw_cpuid::{
     ApmInfo, CpuId, CpuIdDump, CpuIdResult, CpuIdWriter,
     ExtendedFeatureIdentification2, ExtendedFeatures,
     ExtendedProcessorFeatureIdentifiers, ExtendedState, ExtendedStateInfo,
-    FeatureInfo, L1CacheTlbInfo, L2And3CacheTlbInfo, MonitorMwaitInfo,
-    PerformanceOptimizationInfo, ProcessorCapacityAndFeatureInfo,
-    ProcessorTopologyInfo, SvmFeatures, ThermalPowerInfo, Tlb1gbPageInfo,
-    Vendor, VendorInfo,
+    ExtendedTopologyLevel, FeatureInfo, L1CacheTlbInfo, L2And3CacheTlbInfo,
+    MonitorMwaitInfo, PerformanceOptimizationInfo,
+    ProcessorCapacityAndFeatureInfo, ProcessorTopologyInfo, SvmFeatures,
+    ThermalPowerInfo, Tlb1gbPageInfo, Vendor, VendorInfo,
 };
 use sled_agent_client::types::CpuidEntry;
 use thiserror::Error;
@@ -403,7 +403,7 @@ fn milan_ideal() -> CpuIdDump {
     cpuid.set_extended_feature_info(Some(leaf)).expect("can set leaf 7");
 
     // Hide extended topology info (leaf Bh)
-    cpuid.set_extended_topology_info(None).expect("can set leaf 8");
+    cpuid.set_extended_topology_info(None).expect("can set leaf B");
 
     // TODO: kind of gross to have to pass an empty `CpuIdDump` here...
     let mut state = ExtendedStateInfo::empty(CpuIdDump::new());
@@ -1055,6 +1055,14 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
     let mut feature_info = cpuid.get_feature_info().expect("can get leaf 1");
     feature_info.set_x2apic(true);
     cpuid.set_feature_info(Some(feature_info)).expect("can set leaf 1");
+
+    // Send an all-zero leaf B. Propolis fills in all bits of these leaves based
+    // on the CPU topology and instance spec, but we send a zeroed leaf to opt
+    // into specialization.
+    let thread_desc = ExtendedTopologyLevel::empty();
+    let core_desc = ExtendedTopologyLevel::empty();
+    let levels = &[thread_desc, core_desc];
+    cpuid.set_extended_topology_info(Some(levels)).expect("can set leaf B");
 
     let mut l2_l3_info = cpuid
         .get_l2_l3_cache_and_tlb_info()
@@ -1721,7 +1729,7 @@ mod test {
 
     // Turin V3, like Turin V2 before it, is a function of VM shape. Leaves
     // generally match, except for additional cache information in 0x8000_001D.
-    const TURIN_V3_CPUID: [CpuidEntry; 32] = [
+    const TURIN_V3_CPUID: [CpuidEntry; 34] = [
         cpuid_leaf!(0x0, 0x0000000D, 0x68747541, 0x444D4163, 0x69746E65),
         cpuid_leaf!(0x1, 0x00B00F21, 0x00000800, 0xF6F83203, 0x078BFBFF),
         cpuid_leaf!(0x5, 0x00000000, 0x00000000, 0x00000000, 0x00000000),
@@ -1731,6 +1739,12 @@ mod test {
         ),
         cpuid_subleaf!(
             0x7, 0x1, 0x00000030, 0x00000000, 0x00000000, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0xB, 0x0, 0x00000000, 0x00000000, 0x00000000, 0x00000000
+        ),
+        cpuid_subleaf!(
+            0xB, 0x1, 0x00000000, 0x00000000, 0x00000000, 0x00000000
         ),
         cpuid_subleaf!(
             0xD, 0x0, 0x000000E7, 0x00000980, 0x00000980, 0x00000000

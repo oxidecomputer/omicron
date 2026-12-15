@@ -16,7 +16,7 @@ use std::{collections::BTreeMap, sync::LazyLock};
 ///
 /// This must be updated when you change the database schema.  Refer to
 /// schema/crdb/README.adoc in the root of this repository for details.
-pub const SCHEMA_VERSION: Version = Version::new(337, 0, 0);
+pub const SCHEMA_VERSION: Version = Version::new(338, 0, 0);
 
 /// List of all past database schema versions, in *reverse* order
 ///
@@ -28,6 +28,7 @@ pub static KNOWN_VERSIONS: LazyLock<Vec<KnownVersion>> = LazyLock::new(|| {
         // |  leaving the first copy as an example for the next person.
         // v
         // KnownVersion::new(next_int, "unique-dirname-with-the-sql-files"),
+        KnownVersion::new(338, "problem-resolutions"),
         KnownVersion::new(337, "multicast-group-by-pool-ip"),
         KnownVersion::new(336, "instance-cpu-type-turin-v3"),
         KnownVersion::new(335, "add-silo-login-agreement-text"),

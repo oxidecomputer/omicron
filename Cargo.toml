@@ -475,7 +475,7 @@ assert_cmd = "2.0.17"
 async-bb8-diesel = "0.4.0"
 async-recursion = "1.1.1"
 async-trait = "0.1.89"
-attest-mock = { git = "https://github.com/oxidecomputer/dice-util", rev = "994c3fcdb7e3897283f5082a892b67db397c0738" }
+attest-mock = { git = "https://github.com/oxidecomputer/dice-util", rev = "6cc078d2d084dccba3c71f299ec170df07885347" }
 atomicwrites = "0.4.4"
 authz-macros = { path = "nexus/authz-macros" }
 backoff = { version = "0.4.0", features = [ "tokio" ] }
@@ -542,7 +542,7 @@ debug-ignore = "1.0.5"
 derive_more = "0.99.20"
 derive-where = "1.5.0"
 dev-tools-common = { path = "dev-tools/common" }
-dice-verifier = { git = "https://github.com/oxidecomputer/dice-util", rev = "994c3fcdb7e3897283f5082a892b67db397c0738", default-features = false }
+dice-verifier = { git = "https://github.com/oxidecomputer/dice-util", rev = "6cc078d2d084dccba3c71f299ec170df07885347", default-features = false }
 # Having the i-implement-... feature here makes diesel go away from the workspace-hack
 diesel = { version = "2.4.0", features = ["64-column-tables", "i-implement-a-third-party-backend-and-opt-into-breaking-changes", "postgres", "r2d2", "chrono", "serde_json", "network-address", "uuid"] }
 diesel-dtrace = "0.5.0"
@@ -550,7 +550,8 @@ digest = "0.10.7"
 dns-server = { path = "dns-server" }
 dns-server-api = { path = "dns-server-api" }
 dns-service-client = { path = "clients/dns-service-client" }
-dpd-client = { git = "https://github.com/oxidecomputer/dendrite", rev = "ec3d83e5c6b59a8938efc0835be51e88fb6cc406" }
+dpd-client = { git = "https://github.com/oxidecomputer/dendrite", rev = "84867e9596d0d95f044c46da80ef3217cfca3b2c" }
+dpd-types = { git = "https://github.com/oxidecomputer/dendrite", rev = "84867e9596d0d95f044c46da80ef3217cfca3b2c" }
 dropshot = { version = "0.18.0", features = [ "usdt-probes" ] }
 dropshot-api-manager = "0.9.1"
 dropshot-api-manager-types = "0.9.1"
@@ -599,6 +600,7 @@ glob = "0.3.2"
 guppy = "0.17.20"
 headers = "0.4.1"
 heck = "0.5"
+helios-rot = { git = "https://github.com/oxidecomputer/helios-rot", rev = "ceb9fa57ae71abdf93bb2da87dd3d67dbe5fa7f8" }
 hex = "0.4.3"
 hex-literal = "0.4.1"
 hickory-client = "0.25.2"
@@ -654,8 +656,9 @@ libnvme = { git = "https://github.com/oxidecomputer/libnvme", rev = "dd5bb221d32
 libtopo = "0.2.1"
 linear-map = "1.2.0"
 live-tests-macros = { path = "live-tests/macros" }
-lldpd_client = { git = "https://github.com/oxidecomputer/lldp", rev = "10f5fc8ba985bd23f7698d09222eb2923bb40863", package = "lldpd-client" }
-lldp_protocol = { git = "https://github.com/oxidecomputer/lldp", rev = "10f5fc8ba985bd23f7698d09222eb2923bb40863", package = "protocol" }
+lldpd_client = { git = "https://github.com/oxidecomputer/lldp", rev = "6d053359bc91135b234b96e5af1f6840730424b1", package = "lldpd-client" }
+lldp_protocol = { git = "https://github.com/oxidecomputer/lldp", rev = "6d053359bc91135b234b96e5af1f6840730424b1", package = "protocol" }
+lldpd-types = { git = "https://github.com/oxidecomputer/lldp", rev = "6d053359bc91135b234b96e5af1f6840730424b1", package = "lldpd-types" }
 lpc55_areas = { git = "https://github.com/oxidecomputer/lpc55_support" }
 omicron-deployment-graph = { path = "dev-tools/omicron-deployment-graph" }
 macaddr = { version = "1.0.1", features = ["serde_std"] }
@@ -745,7 +748,7 @@ omicron-workspace-hack = "0.1.0"
 omicron-zone-package = "0.12.3"
 oxide-client = { path = "clients/oxide-client" }
 oxide-tokio-rt = "0.1.4"
-oxide-rot = { git = "https://github.com/oxidecomputer/dice-util", rev = "994c3fcdb7e3897283f5082a892b67db397c0738", default-features = false }
+oxide-rot = { git = "https://github.com/oxidecomputer/dice-util", rev = "6cc078d2d084dccba3c71f299ec170df07885347", default-features = false }
 oxide-update-engine = "0.1.2"
 oxide-update-engine-types = { version = "0.1.2", features = ["schemars08"] }
 oxide-update-engine-display = "0.1.2"

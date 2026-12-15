@@ -50,6 +50,7 @@ use nexus_db_schema::schema::{
 use nexus_types::external_api::problem as api;
 use nexus_types::fm::problem::AlertLink;
 use nexus_types::fm::problem::ProblemCode;
+use nexus_types::fm::problem::ProblemState;
 use nexus_types::fm::problem::SupportBundleLink;
 use nexus_types::identity::Asset;
 use omicron_common::api::external::Error;
@@ -109,6 +110,12 @@ pub struct ProblemRevision {
     pub summary: String,
     pub description: String,
     pub action_required: String,
+    /// An operator-facing explanation of why the problem was resolved, if it
+    /// is resolved as of this revision.
+    ///
+    /// This is `Some` if *and only* if `time_resolved` is `Some`, which is
+    /// enforced in the database by a `CHECK` constraint.
+    pub resolution: Option<String>,
 }
 
 /// An alert attached to a problem.
@@ -208,7 +215,7 @@ impl ProblemSupportBundle {
 pub struct ProblemView {
     pub identity: ProblemIdentity,
     pub time_deleted: Option<DateTime<Utc>>,
-    pub time_resolved: Option<DateTime<Utc>>,
+    pub state: ProblemState,
     pub revision: ProblemRevNum,
     pub code: ProblemCode,
     pub summary: String,
@@ -232,6 +239,7 @@ impl TryFrom<(Problem, ProblemRevision)> for ProblemView {
             summary,
             description,
             action_required,
+            resolution,
         } = rev;
         let id = identity.id;
 
@@ -259,10 +267,18 @@ impl TryFrom<(Problem, ProblemRevision)> for ProblemView {
             });
         }
 
+        let state = ProblemState::from_columns(time_resolved, resolution)
+            .map_err(|e| {
+                e.internal_context(format!(
+                    "revision {} of problem {id}",
+                    revision.0
+                ))
+            })?;
+
         Ok(Self {
             identity,
             revision: revision.into(),
-            time_resolved,
+            state,
             time_deleted,
             code,
             summary,
@@ -294,7 +310,7 @@ impl From<ProblemView> for api::Problem {
         let ProblemView {
             identity: _identity,
             revision,
-            time_resolved,
+            state,
             // We shouldn't be attempting to convert a deleted problem
             // into an API response, since any queries should exclude deleted
             // records...,
@@ -304,17 +320,10 @@ impl From<ProblemView> for api::Problem {
             description,
             action_required,
         } = view;
-        let (state, time_state_changed) = match time_resolved {
-            Some(time_resolved) => (api::ProblemState::Resolved, time_resolved),
-            // A problem becomes active when it is created, so the time at which
-            // an active problem entered its state is the time it was created.
-            None => (api::ProblemState::Active, identity.time_created),
-        };
         Self {
             identity,
             revision: revision.as_u64(),
-            state,
-            time_state_changed,
+            status: state.into(),
             code: code.into(),
             class: code.description().class.to_string(),
             summary,
