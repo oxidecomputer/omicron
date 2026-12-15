@@ -38,6 +38,7 @@ use nexus_types::deployment::ExpectedVersion;
 use nexus_types::deployment::OmicronZoneNic;
 use nexus_types::deployment::OperatorNexusConfig;
 use nexus_types::deployment::PlanningInput;
+use nexus_types::deployment::PlanningInputNexusState;
 use nexus_types::deployment::ReflectsCollection;
 use nexus_types::deployment::SledFilter;
 use nexus_types::deployment::TargetReleaseDescription;
@@ -1062,7 +1063,12 @@ impl ExampleSystemBuilder {
                 }
             })
             .collect();
-        input_builder.set_active_nexus_zones(active_nexus_zone_ids.clone());
+        input_builder.set_nexus_zone_states(
+            active_nexus_zone_ids
+                .iter()
+                .map(|&zone_id| (zone_id, PlanningInputNexusState::Active))
+                .collect(),
+        );
         system.set_active_nexus_zones(active_nexus_zone_ids);
 
         for sled_cfg in blueprint.sleds.values() {

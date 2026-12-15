@@ -31,6 +31,7 @@ use nexus_types::deployment::OximeterReadPolicy;
 use nexus_types::deployment::PlannerConfig;
 use nexus_types::deployment::PlanningInput;
 use nexus_types::deployment::PlanningInputBuilder;
+use nexus_types::deployment::PlanningInputNexusState;
 use nexus_types::deployment::Policy;
 use nexus_types::deployment::SledDetails;
 use nexus_types::deployment::SledDisk;
@@ -96,8 +97,7 @@ pub struct PlanningInputFromDb<'a> {
     pub old_repo: TufRepoPolicy,
     pub wicket_ssh_auth: WicketSshAuth,
     pub planner_config: PlannerConfig,
-    pub active_nexus_zones: BTreeSet<OmicronZoneUuid>,
-    pub not_yet_nexus_zones: BTreeSet<OmicronZoneUuid>,
+    pub nexus_zone_states: BTreeMap<OmicronZoneUuid, PlanningInputNexusState>,
     pub log: &'a Logger,
 }
 
@@ -257,21 +257,32 @@ impl PlanningInputFromDb<'_> {
             .await
             .internal_context("fetching oximeter read policy")?;
 
-        let (active_nexus_zones, not_yet_nexus_zones): (Vec<_>, Vec<_>) =
-            datastore
-                .get_db_metadata_nexus_in_state(
-                    opctx,
-                    vec![
-                        DbMetadataNexusState::Active,
-                        DbMetadataNexusState::NotYet,
-                    ],
-                )
-                .await
-                .internal_context("fetching db_metadata_nexus records")?
-                .into_iter()
-                .partition(|nexus| {
-                    nexus.state() == DbMetadataNexusState::Active
-                });
+        let nexus_zone_states = datastore
+            .get_db_metadata_nexus_in_state(
+                opctx,
+                vec![
+                    DbMetadataNexusState::Active,
+                    DbMetadataNexusState::NotYet,
+                ],
+            )
+            .await
+            .internal_context("fetching db_metadata_nexus records")?
+            .into_iter()
+            .map(|nexus| {
+                let state = match nexus.state() {
+                    DbMetadataNexusState::Active => {
+                        PlanningInputNexusState::Active
+                    }
+                    DbMetadataNexusState::NotYet => {
+                        PlanningInputNexusState::NotYet
+                    }
+                    DbMetadataNexusState::Quiesced => {
+                        unreachable!("only queried for active and not-yet")
+                    }
+                };
+                (nexus.nexus_id(), state)
+            })
+            .collect();
 
         let wicket_ssh_auth = datastore
             .wicket_ssh_auth_read(
@@ -280,11 +291,6 @@ impl PlanningInputFromDb<'_> {
             )
             .await
             .internal_context("fetching latest wicket SSH auth setting")?;
-
-        let active_nexus_zones =
-            active_nexus_zones.into_iter().map(|n| n.nexus_id()).collect();
-        let not_yet_nexus_zones =
-            not_yet_nexus_zones.into_iter().map(|n| n.nexus_id()).collect();
 
         let planning_input = PlanningInputFromDb {
             parent_blueprint,
@@ -312,8 +318,7 @@ impl PlanningInputFromDb<'_> {
             old_repo,
             wicket_ssh_auth: wicket_ssh_auth.into(),
             planner_config,
-            active_nexus_zones,
-            not_yet_nexus_zones,
+            nexus_zone_states,
         }
         .build()
         .internal_context("assembling planning_input")?;
@@ -394,12 +399,7 @@ impl PlanningInputFromDb<'_> {
             self.external_dns_version.into(),
             self.cockroachdb_settings.clone(),
         );
-        builder.set_active_nexus_zones(
-            self.active_nexus_zones.clone().into_iter().collect(),
-        );
-        builder.set_not_yet_nexus_zones(
-            self.not_yet_nexus_zones.clone().into_iter().collect(),
-        );
+        builder.set_nexus_zone_states(self.nexus_zone_states.clone());
 
         let mut zpools_by_sled_id = {
             // Iterate over all Zpools, identifying their disks and datasets
