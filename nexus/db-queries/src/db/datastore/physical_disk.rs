@@ -529,8 +529,7 @@ impl DataStore {
                 // The transaction setup/teardown itself encountered a diesel error.
                 None => public_error_from_diesel(e, ErrorHandler::Server),
             }
-        })?;
-        Ok(())
+        })
     }
 
     /// Returns all physical disks in inventory that are inserted in
