@@ -1685,7 +1685,7 @@ async fn test_multicast_group_member_list_mixed_parents(
         MulticastGroupMemberValues,
     };
     use nexus_db_schema::schema::multicast_group_member::dsl;
-    use nexus_types_versions::v2026_01_08_00;
+    use nexus_types_versions::{v2026_01_08_00, v2026_12_14_01};
 
     let client = &cptestctx.external_client;
     let project_name = "mixed-parents-project";
@@ -1747,6 +1747,29 @@ async fn test_multicast_group_member_list_mixed_parents(
             assert_eq!(member.probe_id, probe_id);
         }
         items => panic!("expected one 'Probe' member, Received {items:?}"),
+    }
+
+    let parent_kind_version =
+        nexus_external_api::VERSION_MULTICAST_MEMBER_PARENT_KIND.to_string();
+    let parent_kind: ResultsPage<
+        v2026_12_14_01::multicast::MulticastGroupMember,
+    > = NexusRequest::new(
+        RequestBuilder::new(client, Method::GET, &page_url)
+            .header(
+                omicron_common::api::VERSION_HEADER,
+                parent_kind_version.as_str(),
+            )
+            .expect_status(Some(StatusCode::OK)),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute_and_parse_unwrap()
+    .await;
+    match parent_kind.items.as_slice() {
+        [v2026_12_14_01::multicast::MulticastGroupMember::Probe(member)] => {
+            assert_eq!(member.identity.id, probe_member_id);
+            assert_eq!(member.probe_id, probe_id);
+        }
+        items => panic!("expected a 'Probe' member, Received {items:?}"),
     }
 
     let prior_version =
