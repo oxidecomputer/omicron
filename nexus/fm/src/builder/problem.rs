@@ -4,7 +4,6 @@
 
 use super::rng::ProblemBuilderRng;
 use crate::problem::ProblemCode;
-use chrono::{DateTime, Utc};
 use iddqd::{IdOrdMap, id_ord_map};
 use nexus_types::fm::AllProblems;
 use nexus_types::fm::DiagnosisEngineKind;
@@ -12,7 +11,9 @@ use nexus_types::fm::SitrepProblem;
 use nexus_types::fm::analysis_reports::{
     ActiveProblemReport, DebugLog, LogEntryBuilder,
 };
-use nexus_types::fm::problem::{AlertLink, SitrepRevision, SupportBundleLink};
+use nexus_types::fm::problem::{
+    AlertLink, ProblemState, Resolution, SitrepRevision, SupportBundleLink,
+};
 use omicron_generation_kinds::ProblemRevNum;
 use omicron_uuid_kinds::AlertUuid;
 use omicron_uuid_kinds::ProblemUuid;
@@ -91,15 +92,15 @@ pub struct PendingRevision {
     summary: Option<String>,
     description: Option<String>,
     action_required: Option<String>,
-    /// The time at which the problem was resolved, if this revision will mark
-    /// it as resolved.
+    /// The problem's state as of this revision.
     ///
     /// Unlike the other fields, this does not overlay a value from the previous
     /// revision. This is because [`ProblemSetBuilder::revise`] will never allow
     /// a diagnosis engine to revise a problem that was already resolved in the
-    /// parent sitrep, so the previous revision's `time_resolved` is always
-    /// `None`.
-    time_resolved: Option<DateTime<Utc>>,
+    /// parent sitrep, so the previous revision's state is always
+    /// [`ProblemState::Active`]. Thus, this field has changed from the previous
+    /// revision if and only if it is [`ProblemState::Resolved`].
+    state: ProblemState,
     // Alert links added in this revision.
     new_alerts: IdOrdMap<AlertLink>,
     // Support bundle links added in this revision.
@@ -160,19 +161,19 @@ impl PendingRevision {
             .expect(PARENT_OR_ALL_FIELDS_SET)
     }
 
-    /// Returns the time at which this revision resolves the problem, or
-    /// `None` if the problem remains active as of this revision.
+    /// Returns the problem's state as of this revision.
     ///
     /// [`ProblemSetBuilder::revise`] will never revise a problem that was
-    /// already resolved in the parent sitrep, so this is only `Some` if the
-    /// problem was resolved in the sitrep being built.
-    pub fn time_resolved(&self) -> Option<DateTime<Utc>> {
-        self.time_resolved
+    /// already resolved in the parent sitrep, so this is only
+    /// [`ProblemState::Resolved`] if the problem was resolved in the sitrep
+    /// being built.
+    pub fn state(&self) -> &ProblemState {
+        &self.state
     }
 
     /// Returns `true` if this revision resolves the problem.
     pub fn is_resolved(&self) -> bool {
-        self.time_resolved.is_some()
+        self.state.is_resolved()
     }
 
     /// Returns an iterator over all alerts attached to this problem, including
@@ -246,13 +247,17 @@ impl PendingRevision {
             action_required,
             new_alerts,
             new_support_bundles,
-            time_resolved,
+            state,
         } = self;
         code.is_some()
             || summary.is_some()
             || description.is_some()
             || action_required.is_some()
-            || time_resolved.is_some()
+            // Note that a problem's `state` can only transition from `Active`
+            // to `Resolved`, and once a problem has been `Resolved`, we will
+            // never change it again. Thus, the state has changed if and only if
+            // it is resolved.
+            || state.is_resolved()
             || !new_alerts.is_empty()
             || !new_support_bundles.is_empty()
     }
@@ -331,7 +336,6 @@ impl PendingRevision {
         let new_rev = SitrepRevision {
             number: self.num,
             requested_sitrep_id: sitrep_id,
-            time_resolved: self.time_resolved,
             code: self.code(),
             summary: self
                 .summary
@@ -345,6 +349,7 @@ impl PendingRevision {
                 .action_required
                 .or_else(|| previous_rev.map(|p| p.action_required.clone()))
                 .expect(PARENT_OR_ALL_FIELDS_SET),
+            state: self.state,
         };
         // If the problem already existed in a prior sitrep, use the parent
         // record's requested sitrep ID. Otherwise, it is being requested in
@@ -470,7 +475,7 @@ impl<'parent> ProblemSetBuilder<'parent> {
             debug_log,
             problem_comment: Some(problem_comment),
             code: Some(code),
-            time_resolved: None,
+            state: ProblemState::Active,
             summary: Some(summary),
             description: Some(description),
             action_required: Some(action_required),
@@ -513,7 +518,7 @@ impl<'parent> ProblemSetBuilder<'parent> {
                 // create a pending revision for it, provided that the previous
                 // revision did not resolve it.
                 let parent_problem = self.parent_problems?.by_id().get(id)?;
-                if parent_problem.is_resolved() {
+                if parent_problem.state().is_resolved() {
                     return None;
                 }
                 let id = parent_problem.id;
@@ -528,7 +533,7 @@ impl<'parent> ProblemSetBuilder<'parent> {
                     num,
                     debug_log: DebugLog::default(),
                     problem_comment: None,
-                    time_resolved: None,
+                    state: ProblemState::Active,
                     code: None,
                     summary: None,
                     description: None,
@@ -580,7 +585,7 @@ impl<'parent> ProblemSetBuilder<'parent> {
         }
         self.parent_problems
             .and_then(|p| p.by_id().get(id))
-            .is_some_and(|p| !p.is_resolved())
+            .is_some_and(|p| !p.state().is_resolved())
     }
 
     /// Builds the set of problems for the new sitrep, along with a report for
@@ -725,41 +730,51 @@ impl RevisionBuilder<'_> {
         self
     }
 
-    /// Marks the problem as resolved at `time_resolved`.
+    /// Marks the problem as resolved, as described by `resolution`.
     ///
-    /// The timestamp should reflect the diagnosis engine's closest estimate of
-    /// when the failure condition this active problem represents has cleared
-    /// (e.g. the time of the ereport or inventory collection that indicated the
-    /// condition was resolved). This will set the `time_resolved` timestamp of
-    /// the generated revision. Once the revision is created by rendezvous, its
-    /// `time_created` timestamp, and the problem record's `time_modified`
-    /// timestamp, will reflect the time at which the externally-visible
-    /// revision was actually created.
+    /// The [`Resolution::time_resolved`] timestamp should reflect the diagnosis
+    /// engine's closest estimate of when the failure condition this active
+    /// problem represents has cleared (e.g. the time of the ereport or
+    /// inventory collection that indicated the condition was resolved). Once
+    /// the revision is created by rendezvous, its `time_created` timestamp,
+    /// and the problem record's `time_modified` timestamp, will reflect the
+    /// time at which the externally-visible revision was actually created.
+    ///
+    /// The [`Resolution::message`] is shown to operators as the reason the
+    /// problem was resolved. The `comment`, like the comments passed to other
+    /// sitrep builder methods, is an internal diagnostic message that's
+    /// recorded only in the sitrep's debug log.
     ///
     /// Once an active problem has been resolved, it cannot be un-resolved. If
     /// this sitrep is committed, [`ProblemSetBuilder::revise`] will no longer
     /// permit revising the problem when building sitreps with this one as its
     /// parent. If the problem has already been resolved in the current sitrep,
-    /// the existing resolution time is kept and a warning is recorded in the
-    /// debug log.
+    /// the existing resolution is kept and a warning is recorded in the debug
+    /// log.
     pub fn resolve(
         &mut self,
-        time_resolved: DateTime<Utc>,
+        resolution: Resolution,
         comment: impl ToString,
     ) -> &mut Self {
-        if let Some(existing) = self.revision.time_resolved {
+        let Resolution { time_resolved, message } = &resolution;
+        if let ProblemState::Resolved(existing) = &self.revision.state {
+            let (existing_time, existing_message) =
+                (existing.time_resolved, existing.message.clone());
             self.log_warning("attempted to resolve a problem twice")
-                .kv("time_resolved", existing)
+                .kv("time_resolved", existing_time)
+                .kv("resolution", existing_message)
                 .kv("attempted_time_resolved", time_resolved)
+                .kv("attempted_resolution", message)
                 .comment(comment)
                 .finish();
             return self;
         }
-        self.revision.time_resolved = Some(time_resolved);
         self.log_event("resolved problem")
             .kv("time_resolved", time_resolved)
+            .kv("resolution", message)
             .comment(comment)
             .finish();
+        self.revision.state = resolution.into();
         self
     }
 
@@ -883,7 +898,8 @@ const PARENT_OR_ALL_FIELDS_SET: &str = "a pending revision without a parent \
 mod tests {
     use super::*;
     use crate::builder::SitrepBuilderRng;
-    use nexus_types::fm::analysis_reports::ProblemState;
+    use chrono::{DateTime, Utc};
+    use nexus_types::fm::analysis_reports::ProblemState as ReportState;
     use omicron_test_utils::dev;
 
     const DE: DiagnosisEngineKind = DiagnosisEngineKind::PhysicalDisk;
@@ -906,7 +922,7 @@ mod tests {
             .insert_unique(SitrepRevision {
                 number: num,
                 requested_sitrep_id: sitrep_id,
-                time_resolved: None,
+                state: ProblemState::Active,
                 code: ProblemCode::UnhealthyZpool,
                 summary: "parent summary".to_string(),
                 description: "parent description".to_string(),
@@ -1072,7 +1088,7 @@ mod tests {
         assert_eq!(rev.number, ProblemRevNum::new());
         assert_eq!(rev.requested_sitrep_id, sitrep_id);
         assert_eq!(rev.summary, "new summary");
-        assert_eq!(rev.time_resolved, None);
+        assert_eq!(rev.state, ProblemState::Active);
         let link = problem.alerts.get(&alert_id).expect("alert is linked");
         assert_eq!(link.revision, rev.number);
         assert_eq!(link.linked_sitrep_id, sitrep_id);
@@ -1080,7 +1096,7 @@ mod tests {
         let report = reports.get(&id).expect("new problem has a report");
         assert_eq!(report.requested_sitrep_id, sitrep_id);
         assert_eq!(report.revised_sitrep_id, sitrep_id);
-        assert_eq!(report.state, ProblemState::Active);
+        assert_eq!(report.state, ReportState::Active);
         assert_eq!(report.revision, rev.number);
         assert_eq!((report.new_alerts, report.total_alerts), (1, 1));
         assert_eq!(
@@ -1183,14 +1199,14 @@ mod tests {
         let report = reports.get(&warned_id).expect("warning is activity");
         assert_eq!(report.revision, ProblemRevNum::new());
         assert_eq!(report.revised_sitrep_id, warned_revised_in);
-        assert_eq!(report.state, ProblemState::Active);
+        assert_eq!(report.state, ReportState::Active);
         assert_eq!((report.new_alerts, report.new_support_bundles), (0, 0));
         assert_eq!(debug_log_len(&report.log), 1);
         assert_eq!(reports.len(), 1);
         logctx.cleanup_successful();
     }
 
-    /// Resolving a problem records the caller's timestamp in the new
+    /// Resolving a problem records the caller's resolution in the new
     /// revision and the report, and a sitrep built on top of that one can no
     /// longer revise the problem.
     #[test]
@@ -1204,24 +1220,34 @@ mod tests {
         let sitrep_id = problems.sitrep_id;
         let time_resolved: DateTime<Utc> =
             "2026-01-01T00:00:00Z".parse().unwrap();
+        let resolution = Resolution {
+            time_resolved,
+            message: "the disk is healthy again".to_string(),
+        };
         {
             let mut rev = problems.revise(DE, &id).expect("unresolved");
-            rev.resolve(time_resolved, "it got better");
+            rev.resolve(resolution.clone(), "it got better");
             // A second resolution must not overwrite the first.
-            rev.resolve(Utc::now(), "it got even better");
-            assert_eq!(rev.time_resolved(), Some(time_resolved));
+            rev.resolve(
+                Resolution {
+                    time_resolved: Utc::now(),
+                    message: "the disk is even healthier".to_string(),
+                },
+                "it got even better",
+            );
+            assert_eq!(
+                rev.state(),
+                &ProblemState::Resolved(resolution.clone())
+            );
+            assert_eq!(debug_log_len(&rev.revision.debug_log), 2);
         }
 
         let (built, reports) = problems.build();
         let problem = built.by_id().get(&id).expect("problem was built");
-        assert!(problem.is_resolved());
-        assert_eq!(
-            problem.current_revision().time_resolved,
-            Some(time_resolved)
-        );
+        assert_eq!(problem.state(), &ProblemState::Resolved(resolution));
         assert_eq!(
             reports.get(&id).expect("resolved problem has a report").state,
-            ProblemState::Resolved { sitrep_id, time_resolved },
+            ReportState::Resolved { sitrep_id, time_resolved },
         );
 
         let mut next = builder(&logctx.log, Some(&built));
@@ -1258,14 +1284,20 @@ mod tests {
         assert!(problems.contains_active_problem(&new_id));
         assert!(!problems.contains_active_problem(&ProblemUuid::new_v4()));
 
-        problems
-            .revise(DE, &parent_id)
-            .expect("unresolved")
-            .resolve(Utc::now(), "it got better");
-        problems
-            .revise(DE, &new_id)
-            .expect("unresolved")
-            .resolve(Utc::now(), "it got better");
+        problems.revise(DE, &parent_id).expect("unresolved").resolve(
+            Resolution {
+                time_resolved: Utc::now(),
+                message: "it's fine now".to_string(),
+            },
+            "it got better",
+        );
+        problems.revise(DE, &new_id).expect("unresolved").resolve(
+            Resolution {
+                time_resolved: Utc::now(),
+                message: "it's fine now".to_string(),
+            },
+            "it got better",
+        );
         assert!(!problems.contains_active_problem(&parent_id));
         assert!(!problems.contains_active_problem(&new_id));
 

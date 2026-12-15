@@ -703,6 +703,7 @@ mod test {
     use crate::db::datastore::test_utils::problem::hard_delete;
     use crate::db::datastore::test_utils::problem::insert_current_sitrep;
     use crate::db::datastore::test_utils::problem::make_revision;
+    use crate::db::datastore::test_utils::problem::resolve_revision;
     use crate::db::datastore::test_utils::problem::rev;
     use crate::db::datastore::test_utils::problem::soft_delete;
     use crate::db::pub_test_utils::TestDatabase;
@@ -1361,7 +1362,7 @@ mod test {
         let mut revision =
             make_revision(id, 1, time_created, ProblemCode::UnhealthyZpool);
         if resolved {
-            revision.time_resolved = Some(revision.time_created);
+            resolve_revision(&mut revision);
         }
         datastore
             .problem_revision_insert(opctx, revision)
@@ -1436,8 +1437,7 @@ mod test {
             now,
             ProblemCode::UnhealthyZpool,
         );
-        resolving_revision.time_resolved =
-            Some(resolving_revision.time_created);
+        resolve_revision(&mut resolving_revision);
         datastore
             .problem_revision_insert(opctx, resolving_revision)
             .await
@@ -1492,7 +1492,7 @@ mod test {
             .find(|problem| problem.id() == pending_resolution.id())
             .expect("the problem pending resolution should be listed");
         assert_eq!(listed_pending.revision, rev(1));
-        assert_eq!(listed_pending.time_resolved, None);
+        assert!(!listed_pending.state.is_resolved());
         assert_eq!(
             sorted_ids(all),
             sorted(vec![active.id(), resolved.id(), pending_resolution.id()]),
@@ -1505,7 +1505,7 @@ mod test {
 
         let listed_resolved = list(Some(api::ProblemState::Resolved)).await;
         assert_eq!(ids(&listed_resolved), vec![resolved.id()]);
-        assert!(listed_resolved[0].time_resolved.is_some());
+        assert!(listed_resolved[0].state.is_resolved());
 
         db.terminate().await;
         logctx.cleanup_successful();

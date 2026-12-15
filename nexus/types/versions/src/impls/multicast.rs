@@ -6,13 +6,39 @@
 
 use std::str::FromStr;
 
-use crate::latest::multicast::MulticastGroupIdentifier;
+use uuid::Uuid;
+
+use crate::latest::multicast::{
+    InstanceMulticastMember, MulticastGroupIdentifier, MulticastGroupMember,
+    ProbeMulticastMember,
+};
 
 impl FromStr for MulticastGroupIdentifier {
     type Err = String;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         MulticastGroupIdentifier::try_from(String::from(value))
+    }
+}
+
+impl MulticastGroupMember {
+    /// Return the member's ID for either parent kind.
+    pub fn id(&self) -> Uuid {
+        match self {
+            Self::Instance(member) => member.identity.id,
+            Self::Probe(member) => member.identity.id,
+        }
+    }
+}
+
+impl TryFrom<MulticastGroupMember> for InstanceMulticastMember {
+    type Error = ProbeMulticastMember;
+
+    fn try_from(member: MulticastGroupMember) -> Result<Self, Self::Error> {
+        match member {
+            MulticastGroupMember::Instance(member) => Ok(member),
+            MulticastGroupMember::Probe(member) => Err(member),
+        }
     }
 }
 

@@ -81,6 +81,7 @@ use nexus_types::sled_expunge::SledExpungeRequestCreateError;
 use nexus_types_versions::v2025_11_20_00;
 use nexus_types_versions::v2026_01_01_00;
 use nexus_types_versions::v2026_01_08_00;
+use nexus_types_versions::v2026_12_14_01;
 use omicron_common::address::IpRange;
 use omicron_common::api::external::DataPageParams;
 use omicron_common::api::external::Disk;
@@ -2625,14 +2626,12 @@ impl NexusExternalApi for NexusExternalApiImpl {
                 .await?;
             let results = members
                 .into_iter()
-                .map(multicast::MulticastGroupMember::try_from)
-                .collect::<Result<Vec<_>, _>>()?;
+                .map(multicast::MulticastGroupMember::from)
+                .collect::<Vec<_>>();
             Ok(HttpResponseOk(ScanById::results_page(
                 &query,
                 results,
-                &|_, member: &multicast::MulticastGroupMember| {
-                    member.identity.id
-                },
+                &|_, member: &multicast::MulticastGroupMember| member.id(),
             )?))
         };
         apictx
@@ -5456,7 +5455,7 @@ impl NexusExternalApi for NexusExternalApiImpl {
         query_params: Query<PaginatedById<project::OptionalProjectSelector>>,
         path_params: Path<path_params::InstancePath>,
     ) -> Result<
-        HttpResponseOk<ResultsPage<multicast::MulticastGroupMember>>,
+        HttpResponseOk<ResultsPage<multicast::InstanceMulticastMember>>,
         HttpError,
     > {
         let apictx = rqctx.context();
@@ -5487,14 +5486,10 @@ impl NexusExternalApi for NexusExternalApiImpl {
                     &pag_params,
                 )
                 .await?;
-            let results = members
-                .into_iter()
-                .map(multicast::MulticastGroupMember::try_from)
-                .collect::<Result<Vec<_>, _>>()?;
             Ok(HttpResponseOk(ScanById::results_page(
                 &query,
-                results,
-                &|_, member: &multicast::MulticastGroupMember| {
+                members,
+                &|_, member: &multicast::InstanceMulticastMember| {
                     member.identity.id
                 },
             )?))
@@ -5511,8 +5506,10 @@ impl NexusExternalApi for NexusExternalApiImpl {
         path_params: Path<multicast::InstanceMulticastGroupPath>,
         query_params: Query<project::OptionalProjectSelector>,
         body_params: TypedBody<multicast::InstanceMulticastGroupJoin>,
-    ) -> Result<HttpResponseCreated<multicast::MulticastGroupMember>, HttpError>
-    {
+    ) -> Result<
+        HttpResponseCreated<multicast::InstanceMulticastMember>,
+        HttpError,
+    > {
         audit_and_time(&rqctx, |opctx, nexus| async move {
             let path = path_params.into_inner();
             let query = query_params.into_inner();
@@ -5535,9 +5532,7 @@ impl NexusExternalApi for NexusExternalApiImpl {
                     body.ip_version,
                 )
                 .await?;
-            Ok(HttpResponseCreated(multicast::MulticastGroupMember::try_from(
-                result,
-            )?))
+            Ok(HttpResponseCreated(result))
         })
         .await
     }
@@ -5621,7 +5616,10 @@ impl NexusExternalApi for NexusExternalApiImpl {
                     None, // Old API version doesn't support ip_version
                 )
                 .await?;
-            let member = multicast::MulticastGroupMember::try_from(result)?;
+            let member =
+                v2026_12_14_01::multicast::InstanceMulticastMember::from(
+                    result,
+                );
             let member =
                 v2026_01_08_00::multicast::MulticastGroupMember::from(member);
             Ok(HttpResponseCreated(member.into()))

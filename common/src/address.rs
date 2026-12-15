@@ -61,14 +61,6 @@ pub const IPV6_MULTICAST_RANGE: Ipv6Net = Ipv6Net::new_unchecked(
 /// [RFC 4291 §2.7]: https://www.rfc-editor.org/rfc/rfc4291#section-2.7
 pub const IPV6_MULTICAST_PREFIX: u16 = 0xff00;
 
-// TODO: Remove this when LLDP no longer pulls in Dendrite 0f581e3.
-// At that rev, `dpd-types-versions` imports this constant from
-// `omicron-common`. https://github.com/oxidecomputer/lldp/pull/64 moves
-// LLDP off this rev.
-#[doc(hidden)]
-pub const UNDERLAY_MULTICAST_SUBNET: Ipv6Net =
-    Ipv6Net::new_unchecked(Ipv6Addr::new(0xff04, 0, 0, 0, 0, 0, 0, 0), 64);
-
 /// maximum possible value for a tcp or udp port
 pub const MAX_PORT: u16 = u16::MAX;
 

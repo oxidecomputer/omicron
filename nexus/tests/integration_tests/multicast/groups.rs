@@ -45,7 +45,7 @@ use nexus_types::external_api::ip_pool::{
     IpVersion, Ipv4Range, Ipv6Range,
 };
 use nexus_types::external_api::multicast::{
-    InstanceMulticastGroupJoin, MulticastGroup, MulticastGroupMember,
+    InstanceMulticastGroupJoin, InstanceMulticastMember, MulticastGroup,
 };
 use omicron_common::api::external::IdentityMetadataCreateParams;
 use omicron_uuid_kinds::InstanceUuid;
@@ -320,7 +320,7 @@ async fn test_multicast_admin_local_pool_allocation(
         "/v1/instances/{}/multicast-groups/{first}?project={project_name}",
         instance.identity.id,
     );
-    let member: MulticastGroupMember = put_upsert(
+    let member: InstanceMulticastMember = put_upsert(
         client,
         &join_url,
         &InstanceMulticastGroupJoin {
@@ -392,7 +392,7 @@ async fn test_multicast_group_member_operations(
     );
     let join_params =
         InstanceMulticastGroupJoin { source_ips: None, ip_version: None };
-    let added_member: MulticastGroupMember =
+    let added_member: InstanceMulticastMember =
         put_upsert(client, &join_url, &join_params).await;
 
     assert_eq!(
@@ -537,7 +537,7 @@ async fn test_instance_multicast_endpoints(
     let instance_groups_url = format!(
         "/v1/instances/{instance_name}/multicast-groups?project={project_name}"
     );
-    let instance_memberships: ResultsPage<MulticastGroupMember> =
+    let instance_memberships: ResultsPage<InstanceMulticastMember> =
         object_get(client, &instance_groups_url).await;
     assert_eq!(
         instance_memberships.items.len(),
@@ -552,7 +552,7 @@ async fn test_instance_multicast_endpoints(
     let join_params =
         InstanceMulticastGroupJoin { source_ips: None, ip_version: None };
     // Use PUT method and expect 201 Created (implicitly creating group1)
-    let member1: MulticastGroupMember =
+    let member1: InstanceMulticastMember =
         put_upsert(client, &instance_join_group1_url, &join_params).await;
     assert_eq!(member1.instance_id, instance.identity.id);
 
@@ -576,7 +576,7 @@ async fn test_instance_multicast_endpoints(
     assert_eq!(group1_members[0].instance_id, instance.identity.id);
 
     // Check instance-centric view (test the list endpoint thoroughly)
-    let instance_memberships: ResultsPage<MulticastGroupMember> =
+    let instance_memberships: ResultsPage<InstanceMulticastMember> =
         object_get(client, &instance_groups_url).await;
     assert_eq!(
         instance_memberships.items.len(),
@@ -596,7 +596,7 @@ async fn test_instance_multicast_endpoints(
     );
     let join_params2 =
         InstanceMulticastGroupJoin { source_ips: None, ip_version: None };
-    let member2: MulticastGroupMember =
+    let member2: InstanceMulticastMember =
         put_upsert(client, &join_group2_url, &join_params2).await;
     assert_eq!(member2.instance_id, instance.identity.id);
 
@@ -613,7 +613,7 @@ async fn test_instance_multicast_endpoints(
     .await;
 
     // Verify instance now belongs to both groups (comprehensive list test)
-    let instance_memberships: ResultsPage<MulticastGroupMember> =
+    let instance_memberships: ResultsPage<InstanceMulticastMember> =
         object_get(client, &instance_groups_url).await;
     assert_eq!(
         instance_memberships.items.len(),
@@ -663,7 +663,7 @@ async fn test_instance_multicast_endpoints(
 
     // Verify membership removed from both views
     // Check instance-centric view - should only show active memberships (group2)
-    let instance_memberships: ResultsPage<MulticastGroupMember> =
+    let instance_memberships: ResultsPage<InstanceMulticastMember> =
         object_get(client, &instance_groups_url).await;
     assert_eq!(
         instance_memberships.items.len(),
@@ -703,7 +703,7 @@ async fn test_instance_multicast_endpoints(
     wait_for_multicast_reconciler(&cptestctx.lockstep_client).await;
 
     // Verify all memberships are gone
-    let instance_memberships: ResultsPage<MulticastGroupMember> =
+    let instance_memberships: ResultsPage<InstanceMulticastMember> =
         object_get(client, &instance_groups_url).await;
     assert_eq!(
         instance_memberships.items.len(),
@@ -872,7 +872,7 @@ async fn test_member_response_includes_multicast_ip(
         InstanceMulticastGroupJoin { source_ips: None, ip_version: None };
 
     // Add member and verify multicast_ip field is present in response
-    let added_member: MulticastGroupMember =
+    let added_member: InstanceMulticastMember =
         put_upsert(client, &join_url, &join_params).await;
 
     // Wait for group to become active
@@ -904,8 +904,10 @@ async fn test_member_response_includes_multicast_ip(
         object_get(client, &members_list_url).await;
 
     assert_eq!(members.items.len(), 1, "Should have exactly one member");
+    let member =
+        expect_instance_member(members.items.into_iter().next().unwrap());
     assert_eq!(
-        members.items[0].multicast_ip, group.multicast_ip,
+        member.multicast_ip, group.multicast_ip,
         "Listed member should also include multicast_ip field"
     );
 
@@ -925,7 +927,7 @@ async fn test_member_response_includes_multicast_ip(
     wait_for_group_deleted(cptestctx, group_name).await;
 
     // Re-create group by adding member again
-    let readded_member: MulticastGroupMember =
+    let readded_member: InstanceMulticastMember =
         put_upsert(client, &join_url, &join_params).await;
 
     wait_for_group_active(client, group_name).await;
@@ -1130,7 +1132,7 @@ async fn test_ssm_source_ip_behavior(cptestctx: &ControlPlaneTestContext) {
         source_ips: Some(vec![source1]),
         ip_version: None,
     };
-    put_upsert::<_, MulticastGroupMember>(client, &join_url1, &join_body1)
+    put_upsert::<_, InstanceMulticastMember>(client, &join_url1, &join_body1)
         .await;
 
     // Verify group source_ips shows source1
@@ -1148,7 +1150,7 @@ async fn test_ssm_source_ip_behavior(cptestctx: &ControlPlaneTestContext) {
         source_ips: Some(vec![source1, source2]),
         ip_version: None,
     };
-    put_upsert::<_, MulticastGroupMember>(client, &join_url2, &join_body2)
+    put_upsert::<_, InstanceMulticastMember>(client, &join_url2, &join_body2)
         .await;
 
     // Verify group source_ips is union of member sources (sorted for comparison)
@@ -1173,7 +1175,7 @@ async fn test_ssm_source_ip_behavior(cptestctx: &ControlPlaneTestContext) {
         source_ips: Some(vec![source3]),
         ip_version: None,
     };
-    put_upsert::<_, MulticastGroupMember>(client, &join_url3, &join_body3)
+    put_upsert::<_, InstanceMulticastMember>(client, &join_url3, &join_body3)
         .await;
 
     // Verify group source_ips is union of all three members' sources
@@ -1331,8 +1333,12 @@ async fn test_ssm_source_ip_behavior(cptestctx: &ControlPlaneTestContext) {
             source_ips: Some(vec![source_ip.parse().unwrap()]),
             ip_version: None,
         };
-        put_upsert::<_, MulticastGroupMember>(client, &join_url, &join_params)
-            .await;
+        put_upsert::<_, InstanceMulticastMember>(
+            client,
+            &join_url,
+            &join_params,
+        )
+        .await;
 
         // Wait for group to become active
         wait_for_group_active(client, group_name).await;
@@ -1622,7 +1628,7 @@ async fn test_multicast_group_ip_version_conflict(
     let join_url = format!(
         "/v1/instances/{instance_name}/multicast-groups/conflict-test-group?project={project_name}"
     );
-    put_upsert::<_, MulticastGroupMember>(
+    put_upsert::<_, InstanceMulticastMember>(
         client,
         &join_url,
         &InstanceMulticastGroupJoin { source_ips: None, ip_version: None },
@@ -1634,7 +1640,7 @@ async fn test_multicast_group_ip_version_conflict(
     let explicit_ip_join_url = format!(
         "/v1/instances/{instance_name}/multicast-groups/{explicit_ip}?project={project_name}"
     );
-    put_upsert::<_, MulticastGroupMember>(
+    put_upsert::<_, InstanceMulticastMember>(
         client,
         &explicit_ip_join_url,
         &InstanceMulticastGroupJoin { source_ips: None, ip_version: None },
@@ -1664,4 +1670,120 @@ async fn test_multicast_group_ip_version_conflict(
     // Wait for both groups to be deleted (test creates two groups)
     wait_for_group_deleted(cptestctx, "conflict-test-group").await;
     wait_for_group_deleted(cptestctx, &ip_based_group_name).await;
+}
+
+/// A group with a probe member pages differently per API version: the
+/// current version lists the probe, and the prior version drops it from its
+/// page but still pages on to the instance.
+#[nexus_test]
+async fn test_multicast_group_member_list_mixed_parents(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    use async_bb8_diesel::AsyncRunQueryDsl;
+    use nexus_db_model::{
+        MulticastGroupMemberParentKind, MulticastGroupMemberState,
+        MulticastGroupMemberValues,
+    };
+    use nexus_db_schema::schema::multicast_group_member::dsl;
+    use nexus_types_versions::v2026_01_08_00;
+
+    let client = &cptestctx.external_client;
+    let project_name = "mixed-parents-project";
+    let group_name = "mixed-parents-group";
+    let instance_name = "mixed-parents-instance";
+
+    ops::join3(
+        create_project(&client, project_name),
+        create_default_ip_pools(&client),
+        create_multicast_ip_pool_with_range(
+            &client,
+            "mixed-parents-pool",
+            (224, 31, 0, 1),
+            (224, 31, 0, 10),
+        ),
+    )
+    .await;
+
+    let instance = create_instance(client, project_name, instance_name).await;
+    let join_url = format!(
+        "/v1/instances/{instance_name}/multicast-groups/{group_name}?project={project_name}"
+    );
+    let join_params =
+        InstanceMulticastGroupJoin { source_ips: None, ip_version: None };
+    let instance_member: InstanceMulticastMember =
+        put_upsert(client, &join_url, &join_params).await;
+
+    // The nil UUID sorts ahead of the instance member. The probe member is
+    // the first item on a `limit=1` page in the current version.
+    let probe_member_id = uuid::Uuid::nil();
+    let probe_id = uuid::Uuid::new_v4();
+    let datastore = cptestctx.server.server_context().nexus.datastore();
+    let now = chrono::Utc::now();
+    diesel::insert_into(dsl::multicast_group_member)
+        .values(MulticastGroupMemberValues {
+            id: probe_member_id,
+            time_created: now,
+            time_modified: now,
+            time_deleted: None,
+            external_group_id: instance_member.multicast_group_id,
+            parent_id: probe_id,
+            sled_id: None,
+            state: MulticastGroupMemberState::Joining,
+            multicast_ip: instance_member.multicast_ip.into(),
+            source_ips: vec![],
+            parent_kind: MulticastGroupMemberParentKind::Probe,
+        })
+        .execute_async(&*datastore.pool_connection_for_tests().await.unwrap())
+        .await
+        .expect("Should seed a probe member");
+
+    let page_url = format!("{}?limit=1", mcast_group_members_url(group_name));
+
+    let current: ResultsPage<MulticastGroupMember> =
+        object_get(client, &page_url).await;
+    match current.items.as_slice() {
+        [MulticastGroupMember::Probe(member)] => {
+            assert_eq!(member.identity.id, probe_member_id);
+            assert_eq!(member.probe_id, probe_id);
+        }
+        items => panic!("expected one 'Probe' member, Received {items:?}"),
+    }
+
+    let prior_version =
+        nexus_external_api::VERSION_EXPUNGE_PRECHECK_CONTROL_PLANE.to_string();
+    let get_prior = |url: String| {
+        let prior_version = prior_version.clone();
+        async move {
+            NexusRequest::new(
+                RequestBuilder::new(client, Method::GET, &url)
+                    .header(
+                        omicron_common::api::VERSION_HEADER,
+                        prior_version.as_str(),
+                    )
+                    .expect_status(Some(StatusCode::OK)),
+            )
+            .authn_as(AuthnMode::PrivilegedUser)
+            .execute_and_parse_unwrap::<
+                ResultsPage<v2026_01_08_00::multicast::MulticastGroupMember>,
+            >()
+            .await
+        }
+    };
+
+    let first = get_prior(page_url.clone()).await;
+    assert!(first.items.is_empty(), "Received {:?}", first.items);
+    let token = first
+        .next_page
+        .expect("prior-version page without the probe should still page on");
+
+    let second = get_prior(format!(
+        "{}?limit=1&page_token={token}",
+        mcast_group_members_url(group_name)
+    ))
+    .await;
+    assert_eq!(second.items.len(), 1, "Received {:?}", second.items);
+    assert_eq!(second.items[0].identity.id, instance_member.identity.id);
+    assert_eq!(second.items[0].instance_id, instance.identity.id);
+
+    cleanup_instances(cptestctx, client, project_name, &[instance_name]).await;
 }

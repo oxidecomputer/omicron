@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "2026121201.0.0"
+    "version": "2026121501.0.0"
   },
   "paths": {
     "/device/auth": {
@@ -4452,7 +4452,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MulticastGroupMemberResultsPage"
+                  "$ref": "#/components/schemas/InstanceMulticastMemberResultsPage"
                 }
               }
             }
@@ -4475,7 +4475,7 @@
           "experimental"
         ],
         "summary": "Join multicast group by name, IP address, or UUID",
-        "description": "Groups can be referenced by name, IP address, or UUID. If the group doesn't exist, it's implicitly created with an auto-allocated IP from a multicast pool linked to the caller's silo. When referencing by UUID, the group must already exist.\n\nSource IPs are optional for ASM addresses but required for SSM addresses (232.0.0.0/8 for IPv4, ff3x::/32 for IPv6). Duplicate IPs in the request are automatically deduplicated, with a maximum of 64 source IPs allowed.",
+        "description": "Groups can be referenced by name, IP address, or UUID:\n\n- **Name**: a missing group is created with an IP allocated from a multicast pool linked to the caller's silo. - **IP address**: a missing group is created at that address if a linked pool contains it. - **UUID**: must refer to an existing group.\n\nSource IPs are optional for ASM addresses but required for SSM addresses (IPv4 `232.0.0.0/8`, IPv6 `ff3x` or `ffbx` with a zero prefix-length octet). Duplicate IPs in the request are automatically deduplicated.",
         "operationId": "instance_multicast_group_join",
         "parameters": [
           {
@@ -4521,7 +4521,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MulticastGroupMember"
+                  "$ref": "#/components/schemas/InstanceMulticastMember"
                 }
               }
             }
@@ -24615,7 +24615,7 @@
             ]
           },
           "multicast_groups": {
-            "description": "Multicast groups this instance should join at creation.\n\nGroups can be specified by name, UUID, or IP address. Non-existent groups are created automatically.",
+            "description": "Multicast groups this instance should join at creation.\n\nNexus can create a group when you join by name or IP address. If you specify a UUID, the group must already exist.",
             "default": [],
             "type": "array",
             "items": {
@@ -24757,7 +24757,7 @@
         "properties": {
           "ip_version": {
             "nullable": true,
-            "description": "IP version for pool selection when creating a group by name. Required if both IPv4 and IPv6 default multicast pools are linked.",
+            "description": "IP version for pool selection when creating a group by name. If omitted, Nexus infers the IP version from the source IPs when all are of the same family. Without sources, specify `ip_version` if both IPv4 and IPv6 ASM pools are linked to the silo.",
             "default": null,
             "allOf": [
               {
@@ -24767,7 +24767,7 @@
           },
           "source_ips": {
             "nullable": true,
-            "description": "Source IPs for source-filtered multicast (SSM). Optional for ASM groups, required for SSM groups (232.0.0.0/8, ff3x::/32).",
+            "description": "To join an SSM group (IPv4 `232.0.0.0/8`, IPv6 `ff3x` or `ffbx` with a zero prefix-length octet), specify at least one source IP. Source IPs are optional for ASM groups.",
             "default": null,
             "type": "array",
             "items": {
@@ -24776,6 +24776,99 @@
             }
           }
         }
+      },
+      "InstanceMulticastMember": {
+        "description": "View of an instance's membership in a multicast group.",
+        "type": "object",
+        "properties": {
+          "description": {
+            "description": "Human-readable free-form text about a resource",
+            "type": "string"
+          },
+          "id": {
+            "description": "Unique, immutable, system-controlled identifier for each resource",
+            "type": "string",
+            "format": "uuid"
+          },
+          "instance_id": {
+            "description": "The ID of the instance that is a member of this group.",
+            "type": "string",
+            "format": "uuid"
+          },
+          "multicast_group_id": {
+            "description": "The ID of the multicast group this member belongs to.",
+            "type": "string",
+            "format": "uuid"
+          },
+          "multicast_ip": {
+            "description": "The multicast IP address of the group this member belongs to.",
+            "type": "string",
+            "format": "ip"
+          },
+          "name": {
+            "description": "Unique, mutable, user-controlled identifier for each resource",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              }
+            ]
+          },
+          "source_ips": {
+            "description": "Source IP addresses for this member's multicast subscription.\n\n- **ASM**: Sources are optional. Empty array means any source is allowed. Non-empty array enables source filtering (IGMPv3/MLDv2). - **SSM**: Sources are required for SSM addresses (IPv4 `232.0.0.0/8`, IPv6 `ff3x` or `ffbx` with a zero prefix-length octet).",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "ip"
+            }
+          },
+          "state": {
+            "description": "Current state of the multicast group membership.",
+            "type": "string"
+          },
+          "time_created": {
+            "description": "Timestamp when this resource was created",
+            "type": "string",
+            "format": "date-time"
+          },
+          "time_modified": {
+            "description": "Timestamp when this resource was last modified",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "description",
+          "id",
+          "instance_id",
+          "multicast_group_id",
+          "multicast_ip",
+          "name",
+          "source_ips",
+          "state",
+          "time_created",
+          "time_modified"
+        ]
+      },
+      "InstanceMulticastMemberResultsPage": {
+        "description": "A single page of results",
+        "type": "object",
+        "properties": {
+          "items": {
+            "description": "list of items on this page of results",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstanceMulticastMember"
+            }
+          },
+          "next_page": {
+            "nullable": true,
+            "description": "token used to fetch the next page of results (if any)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
       },
       "InstanceNetworkInterface": {
         "description": "An `InstanceNetworkInterface` represents a virtual network interface device attached to an instance.",
@@ -25222,7 +25315,7 @@
           },
           "multicast_groups": {
             "nullable": true,
-            "description": "Multicast groups this instance should join.\n\nWhen specified, this replaces the instance's current multicast group membership with the new set of groups. The instance will leave any groups not listed here and join any new groups that are specified.\n\nEach entry can specify the group by name, UUID, or IP address, along with optional source IP filtering for SSM (Source-Specific Multicast). When a group doesn't exist, it will be implicitly created using the default multicast pool (or you can specify `ip_version` to disambiguate if needed).\n\nIf not provided, the instance's multicast group membership will not be changed.",
+            "description": "Multicast groups this instance should join.\n\nWhen specified, this replaces the instance's current multicast group membership with the new set of groups. The instance will leave any groups not listed here and join any new groups that are specified. Existing memberships retain their source IPs.\n\nNexus can create a group when you join by name or IP address. If you specify a UUID, the group must already exist.\n\nIf not provided, the instance's multicast group membership will not be changed.",
             "default": null,
             "type": "array",
             "items": {
@@ -25254,52 +25347,6 @@
           "memory",
           "ncpus",
           "stop_timeout_seconds"
-        ]
-      },
-      "InterfaceNum": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "unknown": {
-                "type": "integer",
-                "format": "uint32",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "unknown"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "if_index": {
-                "type": "integer",
-                "format": "uint32",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "if_index"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "port_number": {
-                "type": "integer",
-                "format": "uint32",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "port_number"
-            ],
-            "additionalProperties": false
-          }
         ]
       },
       "InternetGateway": {
@@ -26177,6 +26224,68 @@
           "speed"
         ]
       },
+      "LinkFault": {
+        "description": "Contextualizes a link's failure mode.",
+        "oneOf": [
+          {
+            "description": "The link is excessively toggling between \"Up\" and \"Down\" states. This may indicate marginal hardware or an unstable peer.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "flap"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "description": "The link's auto-negotiation / link training state machine is frequently restarting. Try inspecting the cable, transceiver, and peer configuration.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "autoneg"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "description": "The failure was artificially injected, likely for testing purposes.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "injected"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          }
+        ]
+      },
       "LinkFec": {
         "description": "The forward error correction mode of a link.",
         "oneOf": [
@@ -26267,6 +26376,237 @@
             "type": "string",
             "enum": [
               "speed400_g"
+            ]
+          }
+        ]
+      },
+      "LinkState": {
+        "description": "The state of a data link with a peer.",
+        "oneOf": [
+          {
+            "description": "An error was encountered while trying to configure the link in the switch hardware.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "config_error"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "description": "The link is up.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "up"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "description": "The link is down.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "down"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "description": "The link is offline due to a fault.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "faulted"
+                ]
+              },
+              "value": {
+                "$ref": "#/components/schemas/LinkFault"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "description": "The link's state is not known.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "unknown"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          }
+        ]
+      },
+      "LinkView": {
+        "description": "Summarizes properties of an ethernet-capable link within a switch port.",
+        "type": "object",
+        "properties": {
+          "autoneg": {
+            "description": "True if this link is configured to autonegotiate with its peer.",
+            "type": "boolean"
+          },
+          "enabled": {
+            "description": "True if this link is enabled.",
+            "type": "boolean"
+          },
+          "fec": {
+            "nullable": true,
+            "description": "The error-correction scheme for this link.\n\nAbsent if a default scheme was requested, but that default has not yet been determined for the link.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LinkFec"
+              }
+            ]
+          },
+          "fsm_state": {
+            "description": "Current state in the autonegotiation/link-training finite state machine.",
+            "type": "string"
+          },
+          "kr": {
+            "description": "True if this link is in KR mode, i.e., is on a cabled backplane.",
+            "type": "boolean"
+          },
+          "link_state": {
+            "description": "The link's current operational status.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LinkState"
+              }
+            ]
+          },
+          "mac": {
+            "description": "The link's MAC address.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MacAddr"
+              }
+            ]
+          },
+          "media": {
+            "description": "The physical media underlying this link.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PortMedia"
+              }
+            ]
+          },
+          "presence": {
+            "description": "True if the transceiver module has detected a media presence.",
+            "type": "boolean"
+          },
+          "speed": {
+            "description": "The speed of the link.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LinkSpeed"
+              }
+            ]
+          }
+        },
+        "required": [
+          "autoneg",
+          "enabled",
+          "fsm_state",
+          "kr",
+          "link_state",
+          "mac",
+          "media",
+          "presence",
+          "speed"
+        ]
+      },
+      "LldpInterfaceNum": {
+        "description": "The port or interface through which an LLDP neighbor's address may be reached.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "unknown"
+                ]
+              },
+              "value": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "if_index"
+                ]
+              },
+              "value": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "port_number"
+                ]
+              },
+              "value": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "type",
+              "value"
             ]
           }
         ]
@@ -26365,8 +26705,33 @@
           "enabled"
         ]
       },
+      "LldpManagementAddress": {
+        "description": "Identifies the address and port/interface by which an LLDP peer may be reached.",
+        "type": "object",
+        "properties": {
+          "addr": {
+            "$ref": "#/components/schemas/LldpNetworkAddress"
+          },
+          "interface_num": {
+            "$ref": "#/components/schemas/LldpInterfaceNum"
+          },
+          "oid": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0
+            }
+          }
+        },
+        "required": [
+          "addr",
+          "interface_num",
+          "oid"
+        ]
+      },
       "LldpNeighbor": {
-        "description": "Information about LLDP advertisements from other network entities directly connected to a switch port.  This structure contains both metadata about when and where the neighbor was seen, as well as the specific information the neighbor was advertising.",
+        "description": "Information about LLDP advertisements from other network entities directly connected to a switch port. This structure contains both metadata about when and where the neighbor was seen, as well as the specific information the neighbor was advertising.",
         "type": "object",
         "properties": {
           "chassis_id": {
@@ -26396,11 +26761,11 @@
             "description": "The port on which the neighbor was seen",
             "type": "string"
           },
-          "management_ip": {
-            "description": "The LLDP management IP(s) advertised by the neighbor",
+          "management_addrs": {
+            "description": "The LLDP management address(es) advertised by the neighbor",
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ManagementAddress"
+              "$ref": "#/components/schemas/LldpManagementAddress"
             }
           },
           "system_description": {
@@ -26420,7 +26785,7 @@
           "last_seen",
           "link_name",
           "local_port",
-          "management_ip"
+          "management_addrs"
         ]
       },
       "LldpNeighborResultsPage": {
@@ -26442,6 +26807,54 @@
         },
         "required": [
           "items"
+        ]
+      },
+      "LldpNetworkAddress": {
+        "description": "The address by which an LLDP neighbor may be reached.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ip_addr"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "format": "ip"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "description": "Includes all 802 media plus Ethernet \"canonical format\".",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ieee802"
+                ]
+              },
+              "value": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "minimum": 0
+                }
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          }
         ]
       },
       "LoopbackAddress": {
@@ -26568,30 +26981,6 @@
         "minLength": 5,
         "maxLength": 17
       },
-      "ManagementAddress": {
-        "type": "object",
-        "properties": {
-          "addr": {
-            "$ref": "#/components/schemas/NetworkAddress"
-          },
-          "interface_num": {
-            "$ref": "#/components/schemas/InterfaceNum"
-          },
-          "oid": {
-            "nullable": true,
-            "type": "array",
-            "items": {
-              "type": "integer",
-              "format": "uint8",
-              "minimum": 0
-            }
-          }
-        },
-        "required": [
-          "addr",
-          "interface_num"
-        ]
-      },
       "MaxPathConfig": {
         "type": "integer",
         "format": "uint8",
@@ -26714,7 +27103,7 @@
             ]
           },
           "source_ips": {
-            "description": "Deduplicated union of source IPs specified by members.\n\nContains only sources from members that joined with explicit `source_ips`. Members using any-source multicast (empty `source_ips`) do not contribute, so a non-empty value does not imply all members use source filtering. For SSM addresses (232/8, ff3x::/32), this is always non-empty.",
+            "description": "Deduplicated union of source IPs specified by members.\n\nContains only sources from members that joined with explicit `source_ips`. Members using any-source multicast (empty `source_ips`) do not contribute, so a non-empty value does not imply all members use source filtering. For SSM addresses (IPv4 `232.0.0.0/8`, IPv6 `ff3x` or `ffbx` with a zero prefix-length octet), each member specifies at least one source.",
             "type": "array",
             "items": {
               "type": "string",
@@ -26768,7 +27157,7 @@
           },
           "ip_version": {
             "nullable": true,
-            "description": "IP version for pool selection when creating a group by name. Required if both IPv4 and IPv6 default multicast pools are linked.",
+            "description": "IP version for pool selection when creating a group by name. If omitted, Nexus infers the IP version from the source IPs when all are of the same family. Without sources, specify `ip_version` if both IPv4 and IPv6 ASM pools are linked to the silo.",
             "default": null,
             "allOf": [
               {
@@ -26778,7 +27167,7 @@
           },
           "source_ips": {
             "nullable": true,
-            "description": "Source IPs for source-filtered multicast (SSM). Optional for ASM groups, required for SSM groups (232.0.0.0/8, ff3x::/32).",
+            "description": "To join an SSM group (IPv4 `232.0.0.0/8`, IPv6 `ff3x` or `ffbx` with a zero prefix-length octet), specify at least one source IP. Source IPs are optional for ASM groups.",
             "default": null,
             "type": "array",
             "items": {
@@ -26792,75 +27181,166 @@
         ]
       },
       "MulticastGroupMember": {
-        "description": "View of a Multicast Group Member (instance belonging to a multicast group)",
-        "type": "object",
-        "properties": {
-          "description": {
-            "description": "Human-readable free-form text about a resource",
-            "type": "string"
-          },
-          "id": {
-            "description": "Unique, immutable, system-controlled identifier for each resource",
-            "type": "string",
-            "format": "uuid"
-          },
-          "instance_id": {
-            "description": "The ID of the instance that is a member of this group.",
-            "type": "string",
-            "format": "uuid"
-          },
-          "multicast_group_id": {
-            "description": "The ID of the multicast group this member belongs to.",
-            "type": "string",
-            "format": "uuid"
-          },
-          "multicast_ip": {
-            "description": "The multicast IP address of the group this member belongs to.",
-            "type": "string",
-            "format": "ip"
-          },
-          "name": {
-            "description": "Unique, mutable, user-controlled identifier for each resource",
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Name"
+        "description": "View of a multicast group member.\n\nA member is either an instance or an instrumentation probe. The `kind` field is `instance` or `probe` and determines whether the member has an `instance_id` or a `probe_id`.",
+        "oneOf": [
+          {
+            "description": "Instance member.",
+            "type": "object",
+            "properties": {
+              "description": {
+                "description": "Human-readable free-form text about a resource",
+                "type": "string"
+              },
+              "id": {
+                "description": "Unique, immutable, system-controlled identifier for each resource",
+                "type": "string",
+                "format": "uuid"
+              },
+              "instance_id": {
+                "description": "The ID of the instance that is a member of this group.",
+                "type": "string",
+                "format": "uuid"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "instance"
+                ]
+              },
+              "multicast_group_id": {
+                "description": "The ID of the multicast group this member belongs to.",
+                "type": "string",
+                "format": "uuid"
+              },
+              "multicast_ip": {
+                "description": "The multicast IP address of the group this member belongs to.",
+                "type": "string",
+                "format": "ip"
+              },
+              "name": {
+                "description": "Unique, mutable, user-controlled identifier for each resource",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/Name"
+                  }
+                ]
+              },
+              "source_ips": {
+                "description": "Source IP addresses for this member's multicast subscription.\n\n- **ASM**: Sources are optional. Empty array means any source is allowed. Non-empty array enables source filtering (IGMPv3/MLDv2). - **SSM**: Sources are required for SSM addresses (IPv4 `232.0.0.0/8`, IPv6 `ff3x` or `ffbx` with a zero prefix-length octet).",
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "ip"
+                }
+              },
+              "state": {
+                "description": "Current state of the multicast group membership.",
+                "type": "string"
+              },
+              "time_created": {
+                "description": "Timestamp when this resource was created",
+                "type": "string",
+                "format": "date-time"
+              },
+              "time_modified": {
+                "description": "Timestamp when this resource was last modified",
+                "type": "string",
+                "format": "date-time"
               }
+            },
+            "required": [
+              "description",
+              "id",
+              "instance_id",
+              "kind",
+              "multicast_group_id",
+              "multicast_ip",
+              "name",
+              "source_ips",
+              "state",
+              "time_created",
+              "time_modified"
             ]
           },
-          "source_ips": {
-            "description": "Source IP addresses for this member's multicast subscription.\n\n- **ASM**: Sources are optional. Empty array means any source is allowed. Non-empty array enables source filtering (IGMPv3/MLDv2). - **SSM**: Sources are required for SSM addresses (232/8, ff3x::/32).",
-            "type": "array",
-            "items": {
-              "type": "string",
-              "format": "ip"
-            }
-          },
-          "state": {
-            "description": "Current state of the multicast group membership.",
-            "type": "string"
-          },
-          "time_created": {
-            "description": "Timestamp when this resource was created",
-            "type": "string",
-            "format": "date-time"
-          },
-          "time_modified": {
-            "description": "Timestamp when this resource was last modified",
-            "type": "string",
-            "format": "date-time"
+          {
+            "description": "Instrumentation probe member.",
+            "type": "object",
+            "properties": {
+              "description": {
+                "description": "Human-readable free-form text about a resource",
+                "type": "string"
+              },
+              "id": {
+                "description": "Unique, immutable, system-controlled identifier for each resource",
+                "type": "string",
+                "format": "uuid"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "probe"
+                ]
+              },
+              "multicast_group_id": {
+                "description": "The ID of the multicast group this member belongs to.",
+                "type": "string",
+                "format": "uuid"
+              },
+              "multicast_ip": {
+                "description": "The multicast IP address of the group this member belongs to.",
+                "type": "string",
+                "format": "ip"
+              },
+              "name": {
+                "description": "Unique, mutable, user-controlled identifier for each resource",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/Name"
+                  }
+                ]
+              },
+              "probe_id": {
+                "description": "The ID of the instrumentation probe that is a member of this group.",
+                "type": "string",
+                "format": "uuid"
+              },
+              "source_ips": {
+                "description": "Source IP addresses for this member's multicast subscription.\n\n- **ASM**: Sources are optional. Empty array means any source is allowed. Non-empty array enables source filtering (IGMPv3/MLDv2). - **SSM**: Sources are required for SSM addresses (IPv4 `232.0.0.0/8`, IPv6 `ff3x` or `ffbx` with a zero prefix-length octet).",
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "ip"
+                }
+              },
+              "state": {
+                "description": "Current state of the multicast group membership.",
+                "type": "string"
+              },
+              "time_created": {
+                "description": "Timestamp when this resource was created",
+                "type": "string",
+                "format": "date-time"
+              },
+              "time_modified": {
+                "description": "Timestamp when this resource was last modified",
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "description",
+              "id",
+              "kind",
+              "multicast_group_id",
+              "multicast_ip",
+              "name",
+              "probe_id",
+              "source_ips",
+              "state",
+              "time_created",
+              "time_modified"
+            ]
           }
-        },
-        "required": [
-          "description",
-          "id",
-          "instance_id",
-          "multicast_group_id",
-          "multicast_ip",
-          "name",
-          "source_ips",
-          "state",
-          "time_created",
-          "time_modified"
         ]
       },
       "MulticastGroupMemberResultsPage": {
@@ -26931,40 +27411,6 @@
                 "$ref": "#/components/schemas/Name"
               }
             ]
-          }
-        ]
-      },
-      "NetworkAddress": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "ip_addr": {
-                "type": "string",
-                "format": "ip"
-              }
-            },
-            "required": [
-              "ip_addr"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "i_e_e_e802": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "minimum": 0
-                }
-              }
-            },
-            "required": [
-              "i_e_e_e802"
-            ],
-            "additionalProperties": false
           }
         ]
       },
@@ -27517,6 +27963,17 @@
               "type"
             ]
           }
+        ]
+      },
+      "PortMedia": {
+        "description": "Physical medium for the link.",
+        "type": "string",
+        "enum": [
+          "copper",
+          "optical",
+          "cpu",
+          "none",
+          "unknown"
         ]
       },
       "PrivateIpConfig": {
@@ -28075,7 +28532,7 @@
         ]
       },
       "Problem": {
-        "description": "An active or resolved problem detected by the fault management subsystem.\n\nProblems describe conditions in which some aspect of the system's operation is degraded. A problem is either *active*, if the condition is still ongoing, or *resolved*, once the fault management system has determined that the system is no longer impacted. The `state` field indicates whether a given problem is active or has been resolved. Resolved problems remain accessible for historical purposes.\n\nA problem's *impacts* refers to the resources which are affected by an active problem at a given time. Both hardware resources (e.g. sleds, physical disks, switches, et cetera) and user-created virtual resources (e.g. instances, virtual disks, and so on) may be impacted by a problem. The list of impacted resources may change over time, as the system detects additional impacted resources, or as resources recover due to automated or operator response to the problem. To view the list of resources currently impacted by a problem, use the `problem_impact_list` API endpoint.\n\nProblems may cause, and may be caused by, other problems. A problem may have multiple causes, and may result in any number of other problems. The resolution of a problem that causes other problems may, or may not, result in the resolution of the caused problems, depending on the nature of the problem. Conversely, problems caused by another problem may be resolved without resolving the causing problem, again depending on the nature of the particular issue. Use the `problem_cause_list` and `problem_consequences_list` API endpoints to list any problems causing or caused by a given problem, respectively.\n\nAlerts provide notifications regarding events that occurred over the course of an active problem. To view the list of alerts generated by a problem, use the `problem_alert_list` API endpoint. This list may be sorted by the alert's timestamp to provide a chronological view of the problem.\n\nSupport bundles may be attached to a problem to provide additional diagnostic data for operators and Oxide support. Use the `problem_support_bundle_list` API endpoint to list the support bundles attached to a problem.",
+        "description": "An active or resolved problem detected by the fault management subsystem.\n\nProblems describe conditions in which some aspect of the system's operation is degraded. A problem is either *active*, if the condition is still ongoing, or *resolved*, once the fault management system has determined that the system is no longer impacted. The `status` field indicates whether a given problem is active or has been resolved. Resolved problems remain accessible for historical purposes.\n\nA problem's *impacts* refers to the resources which are affected by an active problem at a given time. Both hardware resources (e.g. sleds, physical disks, switches, et cetera) and user-created virtual resources (e.g. instances, virtual disks, and so on) may be impacted by a problem. The list of impacted resources may change over time, as the system detects additional impacted resources, or as resources recover due to automated or operator response to the problem. To view the list of resources currently impacted by a problem, use the `problem_impact_list` API endpoint.\n\nProblems may cause, and may be caused by, other problems. A problem may have multiple causes, and may result in any number of other problems. The resolution of a problem that causes other problems may, or may not, result in the resolution of the caused problems, depending on the nature of the problem. Conversely, problems caused by another problem may be resolved without resolving the causing problem, again depending on the nature of the particular issue. Use the `problem_cause_list` and `problem_consequences_list` API endpoints to list any problems causing or caused by a given problem, respectively.\n\nAlerts provide notifications regarding events that occurred over the course of an active problem. To view the list of alerts generated by a problem, use the `problem_alert_list` API endpoint. This list may be sorted by the alert's timestamp to provide a chronological view of the problem.\n\nSupport bundles may be attached to a problem to provide additional diagnostic data for operators and Oxide support. Use the `problem_support_bundle_list` API endpoint to list the support bundles attached to a problem.",
         "type": "object",
         "properties": {
           "action_required": {
@@ -28107,11 +28564,11 @@
             "format": "uint64",
             "minimum": 0
           },
-          "state": {
+          "status": {
             "description": "The current state of this problem.",
             "allOf": [
               {
-                "$ref": "#/components/schemas/ProblemState"
+                "$ref": "#/components/schemas/ProblemStatus"
               }
             ]
           },
@@ -28128,11 +28585,6 @@
             "description": "Timestamp when this resource was last modified",
             "type": "string",
             "format": "date-time"
-          },
-          "time_state_changed": {
-            "description": "The time at which this problem entered its current `state`.\n\nFor an active problem, this is the time at which the problem was first detected. For a resolved problem, this is the time at which the problem was determined to be resolved.",
-            "type": "string",
-            "format": "date-time"
           }
         },
         "required": [
@@ -28142,11 +28594,10 @@
           "description",
           "id",
           "revision",
-          "state",
+          "status",
           "summary",
           "time_created",
-          "time_modified",
-          "time_state_changed"
+          "time_modified"
         ]
       },
       "ProblemImpact": {
@@ -28262,6 +28713,52 @@
             "type": "string",
             "enum": [
               "resolved"
+            ]
+          }
+        ]
+      },
+      "ProblemStatus": {
+        "description": "The state of a problem, and any details specific to that state.",
+        "oneOf": [
+          {
+            "description": "The condition represented by the problem is still ongoing.",
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "active"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          {
+            "description": "The system has determined that the problem no longer exists.\n\nA resolved problem never becomes active again. If a similar condition is detected again, a new problem with a new ID is created.\n\nResolved problems are retained for historical purposes.",
+            "type": "object",
+            "properties": {
+              "resolution": {
+                "description": "A human-readable description of why the system determined that this problem has been resolved.",
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "resolved"
+                ]
+              },
+              "time_resolved": {
+                "description": "The system's best estimate of the time at which the condition represented by this problem ended.\n\nThis may be earlier than the problem's `time_modified`, which is the time at which the system *recorded* that the problem was resolved.",
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "resolution",
+              "state",
+              "time_resolved"
             ]
           }
         ]
@@ -28652,6 +29149,51 @@
         },
         "type": "string",
         "format": "uuid"
+      },
+      "ReceiverPower": {
+        "description": "A transceiver power measurement.",
+        "oneOf": [
+          {
+            "description": "Average optical power in milliwatts.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "average"
+                ]
+              },
+              "value": {
+                "type": "number",
+                "format": "float"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "description": "Peak to peak \"Optical Modulation Amplitude\" measurement in milliwatts.\n\nA value of zero may actually mean there is no measurement. The SFF-8636 spec uses the same flag for both cases: \"If the bit is set, the average power is monitored. If not, received power measurement is not supported, or OMA is monitored.\"",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "peak_to_peak"
+                ]
+              },
+              "value": {
+                "type": "number",
+                "format": "float"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          }
+        ]
       },
       "RelatedProblem": {
         "description": "A problem that is a cause or consequence of another problem",
@@ -31803,7 +32345,32 @@
           }
         ]
       },
-      "SwitchLinkState": {},
+      "SwitchLinkState": {
+        "description": "Summarizes the current configuration and state of a switch data link.",
+        "type": "object",
+        "properties": {
+          "link": {
+            "description": "Link summary info.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LinkView"
+              }
+            ]
+          },
+          "monitors": {
+            "nullable": true,
+            "description": "Transceiver summary info.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/XcvrMonitors"
+              }
+            ]
+          }
+        },
+        "required": [
+          "link"
+        ]
+      },
       "SwitchPort": {
         "description": "A switch port represents a physical external port on a rack switch.",
         "type": "object",
@@ -35064,6 +35631,38 @@
           "description",
           "public_key"
         ]
+      },
+      "XcvrMonitors": {
+        "description": "Transceiver monitor information.\n\nA field may be omitted if the module doesn't implement it.",
+        "type": "object",
+        "properties": {
+          "receiver_power": {
+            "nullable": true,
+            "description": "The measured input optical power in milliwatts.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReceiverPower"
+            }
+          },
+          "transmitter_bias_current": {
+            "nullable": true,
+            "description": "The output laser bias current in milliamps.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            }
+          },
+          "transmitter_power": {
+            "nullable": true,
+            "description": "The measured output optical power in milliwatts.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            }
+          }
+        }
       },
       "NameOrIdSortMode": {
         "description": "Supported set of sort modes for scanning by name or id",

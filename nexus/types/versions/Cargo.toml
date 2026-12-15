@@ -16,6 +16,7 @@ daft.workspace = true
 dpd-types.workspace = true
 http.workspace = true
 lldp_protocol.workspace = true
+lldpd-types.workspace = true
 mg-admin-client.workspace = true
 mg-api-types.workspace = true
 omicron-common.workspace = true

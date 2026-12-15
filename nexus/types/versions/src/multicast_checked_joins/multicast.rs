@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::v2026_01_08_00;
 use crate::v2026_03_14_00;
+use crate::v2026_12_14_01;
 
 /// Identifier for a multicast group: can be a Name, UUID, or IP address.
 ///
@@ -275,11 +276,25 @@ impl From<MulticastGroup> for v2026_03_14_00::multicast::MulticastGroup {
     }
 }
 
-/// View of a Multicast Group Member (instance belonging to a multicast group)
+/// View of a multicast group member.
+///
+/// A member is either an instance or an instrumentation probe. The `kind`
+/// field is `instance` or `probe` and determines whether the member has an
+/// `instance_id` or a `probe_id`.
+#[derive(Debug, PartialEq, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MulticastGroupMember {
+    /// Instance member.
+    Instance(InstanceMulticastMember),
+    /// Instrumentation probe member.
+    Probe(ProbeMulticastMember),
+}
+
+/// View of an instance's membership in a multicast group.
 #[derive(
     ObjectIdentity, Debug, PartialEq, Clone, Deserialize, Serialize, JsonSchema,
 )]
-pub struct MulticastGroupMember {
+pub struct InstanceMulticastMember {
     #[serde(flatten)]
     pub identity: IdentityMetadata,
     /// The ID of the multicast group this member belongs to.
@@ -299,15 +314,65 @@ pub struct MulticastGroupMember {
     pub state: String,
 }
 
+/// View of an instrumentation probe's membership in a multicast group.
+#[derive(
+    ObjectIdentity, Debug, PartialEq, Clone, Deserialize, Serialize, JsonSchema,
+)]
+pub struct ProbeMulticastMember {
+    #[serde(flatten)]
+    pub identity: IdentityMetadata,
+    /// The ID of the multicast group this member belongs to.
+    pub multicast_group_id: Uuid,
+    /// The multicast IP address of the group this member belongs to.
+    pub multicast_ip: IpAddr,
+    /// The ID of the instrumentation probe that is a member of this group.
+    pub probe_id: Uuid,
+    /// Source IP addresses for this member's multicast subscription.
+    ///
+    /// - **ASM**: Sources are optional. Empty array means any source is allowed.
+    ///   Non-empty array enables source filtering (IGMPv3/MLDv2).
+    /// - **SSM**: Sources are required for SSM addresses (IPv4 `232.0.0.0/8`,
+    ///   IPv6 `ff3x` or `ffbx` with a zero prefix-length octet).
+    pub source_ips: Vec<IpAddr>,
+    /// Current state of the multicast group membership.
+    pub state: String,
+}
+
 impl From<MulticastGroupMember>
-    for v2026_01_08_00::multicast::MulticastGroupMember
+    for v2026_12_14_01::multicast::MulticastGroupMember
 {
     fn from(new: MulticastGroupMember) -> Self {
+        match new {
+            MulticastGroupMember::Instance(m) => Self::Instance(m.into()),
+            MulticastGroupMember::Probe(m) => Self::Probe(m.into()),
+        }
+    }
+}
+
+impl From<InstanceMulticastMember>
+    for v2026_12_14_01::multicast::InstanceMulticastMember
+{
+    fn from(new: InstanceMulticastMember) -> Self {
         Self {
             identity: new.identity,
             multicast_group_id: new.multicast_group_id,
             multicast_ip: new.multicast_ip,
             instance_id: new.instance_id,
+            source_ips: new.source_ips,
+            state: new.state,
+        }
+    }
+}
+
+impl From<ProbeMulticastMember>
+    for v2026_12_14_01::multicast::ProbeMulticastMember
+{
+    fn from(new: ProbeMulticastMember) -> Self {
+        Self {
+            identity: new.identity,
+            multicast_group_id: new.multicast_group_id,
+            multicast_ip: new.multicast_ip,
+            probe_id: new.probe_id,
             source_ips: new.source_ips,
             state: new.state,
         }
