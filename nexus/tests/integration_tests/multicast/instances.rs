@@ -34,8 +34,8 @@ use nexus_types::external_api::instance::{
     InstanceCreate, InstanceNetworkInterfaceAttachment, InstanceUpdate,
 };
 use nexus_types::external_api::multicast::{
-    InstanceMulticastGroupJoin, MulticastGroup, MulticastGroupJoinSpec,
-    MulticastGroupMember,
+    InstanceMulticastGroupJoin, InstanceMulticastMember, MulticastGroup,
+    MulticastGroupJoinSpec, MulticastGroupMember,
 };
 use nexus_types::internal_api::params::InstanceMigrateDestination;
 use nexus_types::internal_api::params::InstanceMigrateRequest;
@@ -247,7 +247,8 @@ async fn test_multicast_lifecycle(cptestctx: &ControlPlaneTestContext) {
         1,
         "group-lifecycle-2 should have 1 member after detach"
     );
-    assert_eq!(members[0].instance_id, instances[2].identity.id);
+    let member = expect_instance_member(members.into_iter().next().unwrap());
+    assert_eq!(member.instance_id, instances[2].identity.id);
 
     // Verify groups are still active and functional
     for group_name in group_names.iter() {
@@ -453,7 +454,9 @@ async fn test_multicast_group_attach_limits(
             1,
             "Instance should be member of group {group_name}"
         );
-        assert_eq!(members[0].instance_id, instance.identity.id);
+        let member =
+            expect_instance_member(members.into_iter().next().unwrap());
+        assert_eq!(member.instance_id, instance.identity.id);
     }
 
     cleanup_instances(cptestctx, client, PROJECT_NAME, &["mcast-instance-1"])
@@ -1115,7 +1118,7 @@ async fn test_source_ips_preserved_on_instance_restart(
         ip_version: None,
     };
 
-    let member_before: MulticastGroupMember =
+    let member_before: InstanceMulticastMember =
         put_upsert(client, &join_url, &join_body).await;
 
     // Verify source_ips are set
@@ -1172,7 +1175,8 @@ async fn test_source_ips_preserved_on_instance_restart(
             .all_items;
 
     assert_eq!(members_after.len(), 1, "Should have 1 member after restart");
-    let member_after = &members_after[0];
+    let member_after =
+        expect_instance_member(members_after.into_iter().next().unwrap());
 
     assert_eq!(
         member_after.source_ips.len(),
@@ -1284,7 +1288,7 @@ async fn test_source_ips_preserved_on_instance_reconfigure(
         ip_version: None,
     };
 
-    let member_before: MulticastGroupMember =
+    let member_before: InstanceMulticastMember =
         put_upsert(client, &join_url, &join_body).await;
 
     // Verify source_ips are set
@@ -1348,7 +1352,8 @@ async fn test_source_ips_preserved_on_instance_reconfigure(
         .all_items;
 
     assert_eq!(ssm_members.len(), 1, "SSM group should have 1 member");
-    let ssm_member = &ssm_members[0];
+    let ssm_member =
+        expect_instance_member(ssm_members.into_iter().next().unwrap());
     assert_eq!(
         ssm_member.source_ips.len(),
         1,
@@ -1374,7 +1379,8 @@ async fn test_source_ips_preserved_on_instance_reconfigure(
         .all_items;
 
     assert_eq!(asm_members.len(), 1, "ASM group should have 1 member");
-    let asm_member = &asm_members[0];
+    let asm_member =
+        expect_instance_member(asm_members.into_iter().next().unwrap());
     assert!(
         asm_member.source_ips.is_empty(),
         "ASM member added via reconfigure should have empty source_ips"
@@ -1744,7 +1750,7 @@ async fn test_multicast_ipv6_lifecycle(cptestctx: &ControlPlaneTestContext) {
         "/v1/instances/{}/multicast-groups/{group_name}?project={project_name}",
         instance.identity.id
     );
-    let member: MulticastGroupMember = put_upsert(
+    let member: InstanceMulticastMember = put_upsert(
         client,
         &join_url,
         &nexus_types::external_api::multicast::InstanceMulticastGroupJoin {

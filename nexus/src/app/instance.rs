@@ -1964,7 +1964,7 @@ impl super::Nexus {
                     .db_datastore
                     .multicast_group_fetch(
                         opctx,
-                        omicron_uuid_kinds::MulticastGroupUuid::from_untyped_uuid(
+                        MulticastGroupUuid::from_untyped_uuid(
                             member.external_group_id,
                         ),
                     )

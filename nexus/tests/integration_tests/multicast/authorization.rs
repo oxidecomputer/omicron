@@ -739,8 +739,9 @@ async fn test_unprivileged_users_can_list_group_members(
         1,
         "Should see 1 member in the group (even though unprivileged user doesn't own it)"
     );
+    let member = expect_instance_member(members.into_iter().next().unwrap());
     assert_eq!(
-        members[0].multicast_group_id, group.identity.id,
+        member.multicast_group_id, group.identity.id,
         "Member should be associated with the correct group"
     );
 
@@ -756,7 +757,9 @@ async fn test_unprivileged_users_can_list_group_members(
 
     let privileged_members = privileged_response.items;
     assert_eq!(privileged_members.len(), 1);
-    assert_eq!(privileged_members[0].multicast_group_id, group.identity.id);
+    let privileged_member =
+        expect_instance_member(privileged_members.into_iter().next().unwrap());
+    assert_eq!(privileged_member.multicast_group_id, group.identity.id);
 
     // Unprivileged user should get 404 (not 403) when trying to add/remove
     // instances from inaccessible projects
@@ -816,7 +819,7 @@ async fn test_unprivileged_users_can_list_group_members(
     // when operating on someone else's instance
 
     // Use the instance ID from the member list
-    let instance_id = privileged_members[0].instance_id;
+    let instance_id = privileged_member.instance_id;
 
     // Attempt JOIN via instance-centric path (by ID) as unprivileged user
     let group_id = group.identity.id;
@@ -1230,7 +1233,11 @@ async fn test_cross_silo_multicast_isolation(
     assert_eq!(members.len(), 2, "Should have 2 members (one from each silo)");
 
     // Verify both instances are in the member list
-    let instance_ids: Vec<_> = members.iter().map(|m| m.instance_id).collect();
+    let instance_ids: Vec<_> = members
+        .into_iter()
+        .map(expect_instance_member)
+        .map(|member| member.instance_id)
+        .collect();
     assert!(
         instance_ids.contains(&instance_a.identity.id),
         "Instance from Silo A should be in member list"
@@ -1312,8 +1319,11 @@ async fn test_cross_silo_multicast_isolation(
         1,
         "Should have 1 member after Silo B's instance detached"
     );
+    let member = expect_instance_member(
+        members_after_detach.items.into_iter().next().unwrap(),
+    );
     assert_eq!(
-        members_after_detach.items[0].instance_id, instance_a.identity.id,
+        member.instance_id, instance_a.identity.id,
         "Remaining member should be Silo A's instance"
     );
 
