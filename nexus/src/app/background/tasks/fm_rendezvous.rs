@@ -85,29 +85,35 @@
 //! To reason about this, we introduce the term _published_ to refer to a
 //! problem that is visible in the external API. A problem is published if it
 //! has a non-zero current revision number and the revision record for that
-//! revision exists. If a problem has been deleted by an operator, this implies
-//! that it has been published, since problems cannot be deleted until they have
-//! been resolved, which requires creating a revision that resolves the problem.
-//! Note that if the problem has been deleted, any references to the problem's
-//! ID will also 404, but in this case, that behavior is expected since, well,
-//! the problem has been deleted.
+//! revision exists. A given revision of a problem is considered published once
+//! the revision's records have been created and the problem's current revision
+//! number is equal to or greater than that revision. Thus, making a revision
+//! current publishes it, along with all earlier revisions. Finally, if a
+//! problem has been deleted by an operator, this implies that it has been
+//! published, since problems cannot be deleted until they have been resolved,
+//! which requires creating a revision that resolves the problem. Note that if
+//! the problem has been deleted, any references to the problem's ID will also
+//! 404, but in this case, that behavior is expected since, well, the problem
+//! has been deleted.
 //!
 //! Thus, we shall describe the rendezvous operation for problems as *ensuring*
-//! that they have been published. either by creating them, loading them from
-//! the database to confirm their existence, or confirming that they were
-//! created and have since been deleted, as described above. If we have ensured
-//! that a problem has been published, we may also publish any alerts that
-//! depend on that problem. Otherwise, if a particular rendezvous activation
-//! cannot ensure that a given problem has been published, it cannot publish any
-//! alerts that depend on that problem, but unrelated alerts may still be
-//! published (provided that any problems *they* depend on have been ensured).
+//! that their requested revisions have been published, either by creating those
+//! revisions and making them current, by loading the problem from the database
+//! to determine which revisions are already published, or by confirming that
+//! the problem was created and has since been deleted, as described above. If
+//! we have ensured that a particular revision has been published, we may then
+//! publish any alerts that are linked to the problem at or before that
+//! revision. Otherwise, if a particular rendezvous activation cannot ensure
+//! that a given revision of problem has been published, it cannot publish any
+//! alerts that depend on that revision of the problem, but unrelated alerts may
+//! still be published (provided that any problems *they* depend on have been
+//! ensured).
 //!
 //! Relatedly, on the subject of error handling, we also choose to create each
 //! requested revision of a problem sequentially by revision number. This way,
 //! even if a later revision is invalid, or we fail to create something due to a
-//! transient database error, we may still be able toat least advance the
-//! externally-visible state to a *newer* revision, even if it is not the
-//! *newest* one.
+//! transient database error, we may still be able to at least publish a
+//! *newer* revision, even if it is not the *newest* one.
 //!
 //! [1]: nexus_db_queries::db::datastore::problem#problem-lifecycle
 //! [RFD 699]: https://rfd.shared.oxide.computer/rfd/0699
@@ -252,10 +258,10 @@ impl FmRendezvous {
             Self::gc_problem_markers,
         );
 
-        // We want to avoid sending alerts that might reference the ID of a
-        // problem when the problem referenced doesn't exist yet. Therefore, we
-        // must wait to create alerts until we have published any
-        // newly-requested problems.
+        // We want to avoid sending alerts that reference a problem before the
+        // revision the alert is linked to has been published. Therefore, we
+        // must wait to create alerts until the `ensure_problems` op has run,
+        // as it is what determines what revisions have been published.
         let problems = problems.await.expect(TASKS_SHOULDNT_FAIL);
         let ensured_problems = problems.details.clone();
 
@@ -339,19 +345,20 @@ impl FmRendezvous {
     ///
     /// This step runs after `ensure_problems`, and takes the
     /// [`ProblemRendezvousStatus`] as an input. If an alert is linked to any
-    /// problem which problem rendezvous could not ensure has been published, it
-    /// will not be created in this activation. This is necessary because an
-    /// alert payload generated for a newly-created problem may include the
-    /// problem's UUID, and clients may then attempt to look up that problem by
-    /// ID. We want to ensure the referenced problem is visible in the API
-    /// before creating any alerts that reference it.
+    /// problem at a revision which problem rendezvous could not ensure has been
+    /// published, it will not be created in this activation. This is necessary
+    /// because the alert's payload may reference the problem by UUID, and
+    /// clients may then attempt to look up that problem by ID. We want to
+    /// ensure the referenced problem is visible in the API, and that its state
+    /// reflects whatever state the alert wishes to report, before sending the
+    /// alert itself.
     ///
-    /// Depending on whether the problem is *definitely* known to not yet be
-    /// published (i.e. due to an error publishing it), or if its status is
-    /// unknown (i.e. because of an error determining if it exists, or if
-    /// problem rendezvous was aborted before getting to that problem), the
-    /// alert is counted either in
-    /// [`AlertCreationStatus::waiting_for_unpublished_problems`], or
+    /// Depending on whether the revision at whcih an alert is linked to a
+    /// problem is *definitely* known to not yet be published (i.e. due to an
+    /// error publishing it), or if its status is unknown (i.e. because of an
+    /// error determining if it exists, or if problem rendezvous was aborted
+    /// before getting to that problem), the alert is counted either in
+    /// [`AlertCreationStatus::waiting_for_unpublished_revisions`], or
     /// [`AlertCreationStatus::waiting_for_unknown_problems`] respectively.
     /// Either way, the alert will be retried in subsequent activations.
     async fn create_requested_alerts(
@@ -414,7 +421,7 @@ impl FmRendezvous {
             // have been published and have reached the revision at which
             // the alert is linked, prior to creating the alert.
             if let Some(problems) = alert_problems.get(&id) {
-                let mut any_problems_unpublished = false;
+                let mut any_revisions_unpublished = false;
                 let mut any_problems_unknown = false;
                 for (problem_id, want_revision) in problems {
                     let problem_record =
@@ -424,23 +431,18 @@ impl FmRendezvous {
                         // it has already reached any desired revision and
                         // therefore is fine.
                         Some(ProblemRecord::Deleted) => {}
-                        // If the problem record *does* exist, ensure that this
-                        // alert's revision has also been published.
-                        Some(
-                            ProblemRecord::Created { current_revision }
-                            | ProblemRecord::AlreadyCreated { current_revision },
-                        ) if &current_revision >= want_revision => {}
-                        // Whether or not this problem has been published is
-                        // unknown, either because the problem rendezvous
-                        // operation was unable to load it, or because it
-                        // aborted early before attempting to ensure this
+                        // We couldn't determine the problem's current revision,
+                        // either because the problem rendezvous operation
+                        // couldn't create or fetch it, or because it stopped
+                        // early on a stale sitrep before getting to this
                         // problem.
                         Some(ProblemRecord::Unknown) | None => {
                             any_problems_unknown = true;
                             slog::debug!(
                                 opctx.log,
-                                "alert {id} is linked to problem {problem_id}, \
-                                 which may not have been published yet";
+                                "alert {id} is linked to problem {problem_id} \
+                                 at revision {want_revision}, but we could not \
+                                 determine if that revision is published";
                                 "case_id" => %case_id,
                                 "alert_id" => %id,
                                 "alert_class" => %class,
@@ -448,17 +450,27 @@ impl FmRendezvous {
                                 "problem_record" => ?problem_record
                             );
                         }
-                        // The problem record exists, but is either not yet
-                        // published or not at the desired revision. This occurs
-                        // if we successfully created the problem record but
-                        // could not create its first revision.
-                        Some(_) => {
-                            any_problems_unpublished = true;
+                        // The problem record exists, and the current published
+                        // revision is at least the one this alert is linked to.
+                        // We can now create the alert!
+                        Some(
+                            ProblemRecord::Created { current_revision }
+                            | ProblemRecord::AlreadyCreated { current_revision },
+                        ) if &current_revision >= want_revision => {}
+                        // The problem exists, but the problem rendezvous
+                        // operation couldn't publish the linked revision. If
+                        // its current revision is zero, the problem hasn't been
+                        // published at all.
+                        Some(
+                            ProblemRecord::Created { current_revision }
+                            | ProblemRecord::AlreadyCreated { current_revision },
+                        ) => {
+                            any_revisions_unpublished = true;
                             slog::debug!(
                                 opctx.log,
                                 "alert {id} is linked to problem {problem_id} \
-                                 at revision {want_revision}, but the problem \
-                                 has not yet published that revision";
+                                 at revision {want_revision}, but its current \
+                                 revision is only {current_revision}";
                                 "case_id" => %case_id,
                                 "alert_id" => %id,
                                 "alert_class" => %class,
@@ -469,8 +481,8 @@ impl FmRendezvous {
                     }
                 }
 
-                if any_problems_unpublished {
-                    status.waiting_for_unpublished_problems += 1;
+                if any_revisions_unpublished {
+                    status.waiting_for_unpublished_revisions += 1;
                     continue;
                 }
                 if any_problems_unknown {
@@ -524,7 +536,7 @@ impl FmRendezvous {
         }
 
         let n_errors = errors.len();
-        let waiting_for_problems = status.waiting_for_unpublished_problems
+        let waiting_for_problems = status.waiting_for_unpublished_revisions
             + status.waiting_for_unknown_problems;
         if result == OpResult::StaleSitrep {
             slog::info!(
@@ -534,8 +546,8 @@ impl FmRendezvous {
                 "expected_alert_generation" => expected_alert_generation,
                 "alerts_created" => status.alerts_created,
                 "alerts_already_existed" => status.alerts_already_existed,
-                "waiting_for_unpublished_problems" =>
-                    status.waiting_for_unpublished_problems,
+                "waiting_for_unpublished_revisions" =>
+                    status.waiting_for_unpublished_revisions,
                 "waiting_for_unknown_problems" =>
                     status.waiting_for_unknown_problems,
                 "errors" => n_errors,
@@ -550,8 +562,8 @@ impl FmRendezvous {
                 "total_alerts_requested" => status.total_alerts_requested,
                 "alerts_created" => status.alerts_created,
                 "alerts_already_existed" => status.alerts_already_existed,
-                "waiting_for_unpublished_problems" =>
-                    status.waiting_for_unpublished_problems,
+                "waiting_for_unpublished_revisions" =>
+                    status.waiting_for_unpublished_revisions,
                 "waiting_for_unknown_problems" =>
                     status.waiting_for_unknown_problems,
                 "errors" => n_errors,
@@ -560,15 +572,16 @@ impl FmRendezvous {
             slog::info!(
                 opctx.log,
                 "created {} alerts requested by the current sitrep. \
-                {waiting_for_problems} alerts were not created, as they depend \
-                on problems that may not be published yet.",
+                {waiting_for_problems} alerts were not created, as they are \
+                linked to problem revisions that have not been published, or \
+                whose state is unknown.",
                 status.alerts_created;
                 "sitrep_id" => %sitrep.id(),
                 "total_alerts_requested" => status.total_alerts_requested,
                 "alerts_created" => status.alerts_created,
                 "alerts_already_existed" => status.alerts_already_existed,
-                "waiting_for_unpublished_problems" =>
-                    status.waiting_for_unpublished_problems,
+                "waiting_for_unpublished_revisions" =>
+                    status.waiting_for_unpublished_revisions,
                 "waiting_for_unknown_problems" =>
                     status.waiting_for_unknown_problems,
             );
@@ -1610,7 +1623,7 @@ mod tests {
                 current_sitrep_alerts_requested: 1,
                 alerts_created: 1,
                 alerts_already_existed: 0,
-                waiting_for_unpublished_problems: 0,
+                waiting_for_unpublished_revisions: 0,
                 waiting_for_unknown_problems: 0,
             }
         );
@@ -1731,7 +1744,7 @@ mod tests {
                 current_sitrep_alerts_requested: 2,
                 alerts_created: 2,
                 alerts_already_existed: 1,
-                waiting_for_unpublished_problems: 0,
+                waiting_for_unpublished_revisions: 0,
                 waiting_for_unknown_problems: 0,
             }
         );
@@ -1931,7 +1944,7 @@ mod tests {
                 current_sitrep_alerts_requested: 2,
                 alerts_created: 0,
                 alerts_already_existed: 0,
-                waiting_for_unpublished_problems: 0,
+                waiting_for_unpublished_revisions: 0,
                 waiting_for_unknown_problems: 0,
             }
         );
@@ -3431,7 +3444,7 @@ mod tests {
         // should have created the linked alert in this activation, too.
         let alerts = executed(&status.alerts);
         assert_eq!(alerts.details.alerts_created, 1);
-        assert_eq!(alerts.details.waiting_for_unpublished_problems, 0);
+        assert_eq!(alerts.details.waiting_for_unpublished_revisions, 0);
         assert_eq!(alerts.details.waiting_for_unknown_problems, 0);
         fetch_alert(&datastore, alert_id)
             .await
@@ -3587,7 +3600,7 @@ mod tests {
         assert_eq!(alerts.details.alerts_created, 1);
         // Problem rendezvous never got to the problem, so we don't know
         // whether it has been published.
-        assert_eq!(alerts.details.waiting_for_unpublished_problems, 0);
+        assert_eq!(alerts.details.waiting_for_unpublished_revisions, 0);
         assert_eq!(alerts.details.waiting_for_unknown_problems, 1);
         assert_matches!(
             fetch_alert(&datastore, linked_alert_id).await,
@@ -3745,7 +3758,7 @@ mod tests {
         assert_eq!(alerts.details.alerts_created, 1);
         // Problem rendezvous determined that the problem has no current
         // revision.
-        assert_eq!(alerts.details.waiting_for_unpublished_problems, 1);
+        assert_eq!(alerts.details.waiting_for_unpublished_revisions, 1);
         assert_eq!(alerts.details.waiting_for_unknown_problems, 0);
         assert_matches!(
             fetch_alert(&datastore, linked_alert_id).await,
@@ -3876,7 +3889,7 @@ mod tests {
         // the linked alert.
         let alerts = executed(&status.alerts);
         assert_eq!(alerts.details.alerts_created, 1);
-        assert_eq!(alerts.details.waiting_for_unpublished_problems, 0);
+        assert_eq!(alerts.details.waiting_for_unpublished_revisions, 0);
         assert_eq!(alerts.details.waiting_for_unknown_problems, 0);
 
         db.terminate().await;

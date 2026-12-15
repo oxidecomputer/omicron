@@ -1811,28 +1811,30 @@ pub mod fm_rendezvous {
         /// activation (the `SitrepGuardedInsert` short-circuited on the
         /// `rendezvous_alert_created` marker).
         pub alerts_already_existed: usize,
-        /// The number of requested alerts not created because one or more
-        /// active problems they are linked to have not yet been published.
+        /// The number of requested alerts not created because they are linked
+        /// to one or more active problems at revisions that have not yet been
+        /// published.
         ///
-        /// This implies that the problem record was created successfully, but
-        /// its first revision could not be created for some reason, and it is
-        /// therefore not yet externally visible. Subsequent activations will
-        /// try to publish the problem again, and if that succeeds, the alerts
-        /// will be retried as well.
-        pub waiting_for_unpublished_problems: usize,
+        /// This happens when the problem rendezvous operation created or
+        /// fetched the problem, but could not publish the linked revision. This
+        /// includes problems that have not been published at all (i.e. problems
+        /// where the current revision is zero). Subsequent activations will
+        /// retry revisions, and the alerts will be retried along with them.
+        pub waiting_for_unpublished_revisions: usize,
 
         /// The number of requested alerts not created because this activation
-        /// *could not determine* whether one or more active problems they are
-        /// linked to have been published.
+        /// *could not determine* whether the revision of one or more active
+        /// problems at which the alert was linked has been published.
         ///
         /// This happens when the problem rendezvous operation either failed to
         /// create or fetch the problem, or stopped early because its sitrep was
-        /// stale and did not ensure that the problem has been published. See
-        /// the problem rendezvous operation's errors for more details.
+        /// stale and did not ensure that the problem's revisions has been
+        /// published. See the problem rendezvous operation's errors for more
+        /// details.
         ///
-        /// Note that these problems may well have been published by an earlier
-        /// activation, and the alerts may also have already been created. This
-        /// activation, however, did not do anything with them.
+        /// Note that these revisions may well have been published by an
+        /// earlier activation, and the alerts may also have already been
+        /// created. This activation, however, did not do anything with them.
         pub waiting_for_unknown_problems: usize,
     }
 
@@ -1942,8 +1944,8 @@ pub mod fm_rendezvous {
             }
         }
 
-        /// Returns `true` if this activation was able to ensure that that the
-        /// problem has been *published*.
+        /// Returns `true` if this activation was able to ensure that the
+        /// problem record itself has been *published*.
         ///
         /// A problem is considered published if it has been visible in the
         /// external API at some point. This is the case if either the problem
@@ -1951,6 +1953,15 @@ pub mod fm_rendezvous {
         /// or if the problem record was previously published and has since been
         /// deleted. If a problem has been published, any other external API
         /// objects which depend on it may be created.
+        ///
+        /// A *revision* of a problem is published once the problem's current
+        /// revision number is at least that revision's number, and a problem is
+        /// published once any of its revisions is published. This is the case
+        /// if either the problem record exists and has a non-zero current
+        /// revision, or if the problem record was previously published and has
+        /// since been deleted. If this function returns `true`, it indicates
+        /// that the problem record itself is published, but a given later
+        /// revision may not have been published yet.
         ///
         /// If this returns `false`, either the problem record has been created
         /// but has not been published yet (its current revision is zero), or,
