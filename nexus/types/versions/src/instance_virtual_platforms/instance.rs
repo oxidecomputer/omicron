@@ -40,31 +40,36 @@ fn virt_platform_default() -> InstanceVirtualPlatform {
 /// platforms are versioned, and a virtual platform of a specific version will
 /// not change across rack software updates.
 ///
-/// Virtual platforms are named with three parts: their "kind" (`Generic`), a
-/// "major version", and a "minor version". Different kinds of virtual platform
-/// reflect substantially different machine configurations, such as configurations that more directly represent hardware layout and capabilities.
+/// Virtual platforms are named with three parts, a "kind", and a version number
+/// with "major" and "minor" components. For example, `generic_v1_p0` has a
+/// "kind" (`generic`), with the version `v1_p0` being read like `v1.0` meaning
+/// a "major version" of `1` and a "minor version" of `0`.
 ///
-/// Major versions indicate changes to a virtual platform which may which may
-/// require guest software changes to understand, but are generally consistent
-/// with the intended use cases for the kind of instance; `Generic` is intended
-/// for general-purpose x86 virtual machines, but moving from version 0 to
-/// version 1 changes the apparent CPU topology and NVMe controller identity
-/// fields, which guest software may not anticipate.
+/// The kind of a virtual platform reflects the broad category or unique
+/// capabilities of that platform that will not change between versions. The
+/// only virtual platform kind is currently `generic`, the platforms suitable
+/// for general-purpose x86 virtual machines.
+///
+/// Major versions indicate changes to a virtual platform which may require
+/// guest software changes to understand, but are generally consistent with the
+/// intended use cases for the kind of instance. For example, all versions of
+/// `the `generic` kind are general-purpose x86 virtual platforms, but changing
+/// the major version from `generic_v0` to `generic_v1` changes the apparent CPU
+/// topology and NVMe controller identity fields, which guest software may not
+/// anticipate.
 ///
 /// Minor versions indicate changes to a virtual platform which are expected to
 /// be compatible with guest software. As an example, support for NVMe
 /// Asynchronous Event Requests is widespread, and will be an eventual minor
 /// version addition to a virtual platform.
 ///
-/// In addition to "kind" and "major.minor" aspects of a virtual platform name,
-/// the "minor version" can also be "latest". An instance specifying a platform
-/// like "GenericV1Latest" declares it must be instantiated with whatever the
-/// most recent `generic_v1` virtual platform is, expecting that minor version
-/// changes of that virtual platform will not introduce incompatibilities.
-///
-/// When an instance is started with a virtual platform of the "Latest" version,
-/// the virtual machine continues to have that specific kind, major, and minor
-/// version of virtual platform until it is stopped.
+/// Instead of a concrete minor version, an instance can be configured with the
+/// symbolic minor version `latest`. An instance specifying a virtual platform
+/// like `generic_v1_latest` will be instantiated with the most recent
+/// `generic_v1_p*` as of its start time, expecting that minor version changes
+/// of that virtual platform will not introduce incompatibilities. Once such an
+/// instance has started, its virtual platform will remain that specific kind,
+/// major, and minor version until it is stopped.
 #[derive(Copy, Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InstanceVirtualPlatform {
@@ -276,8 +281,8 @@ pub struct InstanceCreate {
     pub anti_affinity_groups: Vec<NameOrId>,
     /// The CPU platform to be used for this instance. If this is `null`, the
     /// instance requires no particular CPU platform; when it is started the
-    /// instance will have the most general CPU platform supported by the sled
-    /// it is placed on when started.
+    /// instance will have the most broadly-compatible CPU platform supported by
+    /// the sled it is placed on when started.
     #[serde(default)]
     pub cpu_platform: Option<InstanceCpuPlatform>,
     /// Enable jumbo frames (8500 byte MTU) on the instance's primary network
