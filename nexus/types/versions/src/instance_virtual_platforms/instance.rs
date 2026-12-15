@@ -53,7 +53,7 @@ fn virt_platform_default() -> InstanceVirtualPlatform {
 /// Major versions indicate changes to a virtual platform which may require
 /// guest software changes to understand, but are generally consistent with the
 /// intended use cases for the kind of instance. For example, all versions of
-/// `the `generic` kind are general-purpose x86 virtual platforms, but changing
+/// the `generic` kind are general-purpose x86 virtual platforms, but changing
 /// the major version from `generic_v0` to `generic_v1` changes the apparent CPU
 /// topology and NVMe controller identity fields, which guest software may not
 /// anticipate.

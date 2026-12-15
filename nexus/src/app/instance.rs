@@ -3369,10 +3369,10 @@ fn check_instance_settings(
     // The virtual platform for this instance may be pickier than the global
     // checks we've done above.
     //
-    // Pick a specific virtual platform to do platform-specific checks against.
-    // This is mostly a choice to treat `*_latest` platforms as the latest as of
-    // right now - if a future Nexus would have a newer virtual platform that
-    // allows a config we reject here... try again then?
+    // For a symbolic version like `*_latest`, we'll pick a specific version now
+    // on the assumption that later versions won't be more restrictive. If we
+    // would disallow previously-allowed instance shapes, that ought to be a
+    // major version change on a virtual platform at the least.
     let db_platform =
         crate::db::model::InstanceVirtualPlatform::from(virtual_platform);
     let db_cpu_platform =
@@ -3385,7 +3385,7 @@ fn check_instance_settings(
         );
 
     platform_definition
-        .check_cpus(ncpus.0)
+        .check_instance_settings(ncpus.0)
         .map_err(|e| e.into_api_error(db_platform))?;
 
     Ok(())

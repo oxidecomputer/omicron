@@ -195,8 +195,14 @@ impl PlatformDefinition {
         Ok(())
     }
 
-    /// Check that this platform definition can support `num_cpus`.
-    pub fn check_cpus(&self, num_cpus: u16) -> Result<(), InstantiationError> {
+    /// Check that this platform definition permits the desired value of other
+    /// settings on the instance. The list of "other settings" is grown
+    /// as needed, since generally most values are allowed - virtual platforms
+    /// don't really relate to auto-restart status, for example!
+    pub fn check_instance_settings(
+        &self,
+        num_cpus: u16,
+    ) -> Result<(), InstantiationError> {
         self.check_smt(num_cpus)?;
 
         match self.virtual_platform {
