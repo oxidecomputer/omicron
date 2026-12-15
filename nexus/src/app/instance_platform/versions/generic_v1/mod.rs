@@ -17,11 +17,11 @@ use omicron_common::api::external::Error;
 use sled_agent_client::CpuTopology;
 use sled_agent_client::types::VirtioSocket;
 use sled_agent_client::types::{
-    BlobStorageBackend, Board, BootOrderEntry, BootSettings, Chipset,
-    Component, CrucibleStorageBackend, FileStorageBackend, I440Fx,
-    InstanceSpec, NvmeDisk, QemuPvpanic, SerialPort, SerialPortNumber,
-    SmbiosType1Input, SpecKey, VirtioDisk, VirtioNetworkBackend, VirtioNic,
-    VmmSpec,
+    BhyveFeatureFlag, BlobStorageBackend, Board, BootOrderEntry, BootSettings,
+    Chipset, Component, CrucibleStorageBackend, FileStorageBackend,
+    GuestHypervisorInterface, I440Fx, InstanceSpec, NvmeDisk, QemuPvpanic,
+    SerialPort, SerialPortNumber, SmbiosType1Input, SpecKey, VirtioDisk,
+    VirtioNetworkBackend, VirtioNic, VmmSpec,
 };
 use sled_agent_types::inventory::NetworkInterface;
 use uuid::Uuid;
@@ -464,4 +464,33 @@ pub(crate) async fn generate_vmm_spec(
     };
 
     Ok(VmmSpec(spec))
+}
+
+pub(crate) async fn generate_vmm_spec_v1p1(
+    nexus: &crate::app::Nexus,
+    reason: &InstanceRegisterReason,
+    instance: &db::model::Instance,
+    vmm: &db::model::Vmm,
+    disks: &[db::datastore::Disk],
+    nics: &[NetworkInterface],
+    ssh_keys: &[db::model::SshKey],
+) -> Result<VmmSpec, Error> {
+    let mut new_platform =
+        generate_vmm_spec(nexus, reason, instance, vmm, disks, nics, ssh_keys)
+            .await?;
+
+    // Any system with a Propolis new enough to support ExtMsiDestId also has a
+    // Helios with ExtMsiDestId. The feature bit is just advice on how we
+    // interpret reserved bits, so unconditionally offer it to guests on this
+    // virtual platform which is only understood by systems new enough to
+    // support the advice.
+    //
+    // This advice is useless to guests with fewer than 256 vCPUs, as the
+    // existing bits are plenty to address all of their logical processors!
+    new_platform.0.board.guest_hv_interface =
+        Some(GuestHypervisorInterface::Bhyve {
+            features: [BhyveFeatureFlag::ExtMsiDestId].into(),
+        });
+
+    Ok(new_platform)
 }

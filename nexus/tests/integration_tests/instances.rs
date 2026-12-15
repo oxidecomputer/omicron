@@ -7601,6 +7601,26 @@ async fn test_instance_virtual_platform_shape_constraints(
         (currently: generic_v0_p0) does not support vCPU counts above 254"
     );
 
+    // The V1 generic platform, alone, is not quite enough for >254 vCPUs: you
+    // also need Extended Destination IDs, in V1.1 and on.
+    let error = expect_instance_reconfigure_err(
+        &client,
+        &instance.identity.id,
+        instance_compute_update(&instance, |update| {
+            update.ncpus = InstanceCpuCount::try_from(300).unwrap();
+            update.cpu_platform =
+                Nullable(Some(InstanceCpuPlatform::AmdTurinV3));
+            update.virtual_platform = InstanceVirtualPlatform::GenericV1P0;
+        }),
+        http::StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_eq!(
+        error.message,
+        "unsupported value for \"ncpus\": virtual platform generic_v1_p0 \
+        does not support vCPU counts above 254"
+    );
+
     // But setting both the virtual and CPU platforms appropriately allows
     // higher vCPU counts.
     let instance = expect_instance_reconfigure_ok(

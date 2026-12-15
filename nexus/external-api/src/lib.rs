@@ -50,6 +50,7 @@ use nexus_types_versions::v2026_11_30_00;
 use nexus_types_versions::v2026_12_08_00;
 use nexus_types_versions::v2026_12_10_01;
 use nexus_types_versions::v2026_12_14_01;
+use nexus_types_versions::v2026_12_15_00;
 
 use omicron_common::address::IpRange;
 use omicron_common::api::external::{
@@ -111,6 +112,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_15_01, INSTANCE_EXT_DEST_ID),
     (2026_12_15_00, INSTANCE_VIRTUAL_PLATFORMS),
     (2026_12_14_01, MULTICAST_MEMBER_PARENT_KIND),
     (2026_12_14_00, ADD_PROBLEM_RESOLUTIONS),
@@ -3997,7 +3999,7 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/instances",
         tags = ["instances"],
-        versions = VERSION_INSTANCE_VIRTUAL_PLATFORMS..,
+        versions = VERSION_INSTANCE_EXT_DEST_ID..,
     }]
     async fn instance_list(
         rqctx: RequestContext<Self::Context>,
@@ -4008,6 +4010,36 @@ pub trait NexusExternalApi {
         HttpResponseOk<ResultsPage<latest::instance::Instance>>,
         HttpError,
     >;
+
+    /// List instances
+    #[endpoint {
+        operation_id = "instance_list",
+        method = GET,
+        path = "/v1/instances",
+        tags = ["instances"],
+        versions = VERSION_INSTANCE_VIRTUAL_PLATFORMS..VERSION_INSTANCE_EXT_DEST_ID,
+    }]
+    async fn instance_list_v2026_12_15_00(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<
+            PaginatedByNameOrId<latest::project::ProjectSelector>,
+        >,
+    ) -> Result<
+        HttpResponseOk<ResultsPage<v2026_12_15_00::instance::Instance>>,
+        HttpError,
+    > {
+        let requested = requested_version(&rqctx);
+        let resp = Self::instance_list(rqctx, query_params).await?;
+        let inner = resp.0;
+        Ok(HttpResponseOk(ResultsPage {
+            items: inner
+                .items
+                .into_iter()
+                .map(|item| to_older(&requested, item))
+                .collect::<Result<Vec<_>, _>>()?,
+            next_page: inner.next_page,
+        }))
+    }
 
     /// List instances
     #[endpoint {
@@ -4027,7 +4059,8 @@ pub trait NexusExternalApi {
         HttpError,
     > {
         let requested = requested_version(&rqctx);
-        let resp = Self::instance_list(rqctx, query_params).await?;
+        let resp =
+            Self::instance_list_v2026_12_15_00(rqctx, query_params).await?;
         let inner = resp.0;
         Ok(HttpResponseOk(ResultsPage {
             items: inner
@@ -4185,13 +4218,38 @@ pub trait NexusExternalApi {
         method = POST,
         path = "/v1/instances",
         tags = ["instances"],
-        versions = VERSION_INSTANCE_VIRTUAL_PLATFORMS..,
+        versions = VERSION_INSTANCE_EXT_DEST_ID..,
     }]
     async fn instance_create(
         rqctx: RequestContext<Self::Context>,
         query_params: Query<latest::project::ProjectSelector>,
         new_instance: TypedBody<latest::instance::InstanceCreate>,
     ) -> Result<HttpResponseCreated<latest::instance::Instance>, HttpError>;
+
+    #[endpoint {
+        operation_id = "instance_create",
+        method = POST,
+        path = "/v1/instances",
+        tags = ["instances"],
+        versions = VERSION_INSTANCE_VIRTUAL_PLATFORMS..VERSION_INSTANCE_EXT_DEST_ID,
+    }]
+    async fn instance_create_v2026_12_15_00(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<latest::project::ProjectSelector>,
+        new_instance: TypedBody<v2026_12_15_00::instance::InstanceCreate>,
+    ) -> Result<
+        HttpResponseCreated<v2026_12_15_00::instance::Instance>,
+        HttpError,
+    > {
+        let requested = requested_version(&rqctx);
+        let resp = Self::instance_create(
+            rqctx,
+            query_params,
+            new_instance.map(Into::into),
+        )
+        .await?;
+        Ok(HttpResponseCreated(to_older(&requested, resp.0)?))
+    }
 
     #[endpoint {
         operation_id = "instance_create",
@@ -4209,7 +4267,7 @@ pub trait NexusExternalApi {
         HttpError,
     > {
         let requested = requested_version(&rqctx);
-        let resp = Self::instance_create(
+        let resp = Self::instance_create_v2026_12_15_00(
             rqctx,
             query_params,
             new_instance.map(Into::into),
@@ -4508,13 +4566,32 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/instances/{instance}",
         tags = ["instances"],
-        versions = VERSION_INSTANCE_VIRTUAL_PLATFORMS..,
+        versions = VERSION_INSTANCE_EXT_DEST_ID..,
     }]
     async fn instance_view(
         rqctx: RequestContext<Self::Context>,
         query_params: Query<latest::project::OptionalProjectSelector>,
         path_params: Path<latest::path_params::InstancePath>,
     ) -> Result<HttpResponseOk<latest::instance::Instance>, HttpError>;
+
+    #[endpoint {
+        operation_id = "instance_view",
+        method = GET,
+        path = "/v1/instances/{instance}",
+        tags = ["instances"],
+        versions = VERSION_INSTANCE_VIRTUAL_PLATFORMS..VERSION_INSTANCE_EXT_DEST_ID,
+    }]
+    async fn instance_view_v2026_12_15_00(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<latest::project::OptionalProjectSelector>,
+        path_params: Path<latest::path_params::InstancePath>,
+    ) -> Result<HttpResponseOk<v2026_12_15_00::instance::Instance>, HttpError>
+    {
+        let requested = requested_version(&rqctx);
+        let resp =
+            Self::instance_view(rqctx, query_params, path_params).await?;
+        Ok(HttpResponseOk(to_older(&requested, resp.0)?))
+    }
 
     #[endpoint {
         operation_id = "instance_view",
@@ -4530,8 +4607,12 @@ pub trait NexusExternalApi {
     ) -> Result<HttpResponseOk<v2026_12_10_01::instance::Instance>, HttpError>
     {
         let requested = requested_version(&rqctx);
-        let resp =
-            Self::instance_view(rqctx, query_params, path_params).await?;
+        let resp = Self::instance_view_v2026_12_15_00(
+            rqctx,
+            query_params,
+            path_params,
+        )
+        .await?;
         Ok(HttpResponseOk(to_older(&requested, resp.0)?))
     }
 
@@ -4665,7 +4746,7 @@ pub trait NexusExternalApi {
         method = PUT,
         path = "/v1/instances/{instance}",
         tags = ["instances"],
-        versions = VERSION_INSTANCE_VIRTUAL_PLATFORMS..,
+        versions = VERSION_INSTANCE_EXT_DEST_ID..,
     }]
     async fn instance_update(
         rqctx: RequestContext<Self::Context>,
@@ -4673,6 +4754,31 @@ pub trait NexusExternalApi {
         path_params: Path<latest::path_params::InstancePath>,
         instance_config: TypedBody<latest::instance::InstanceUpdate>,
     ) -> Result<HttpResponseOk<latest::instance::Instance>, HttpError>;
+
+    #[endpoint {
+        operation_id = "instance_update",
+        method = PUT,
+        path = "/v1/instances/{instance}",
+        tags = ["instances"],
+        versions = VERSION_INSTANCE_VIRTUAL_PLATFORMS..VERSION_INSTANCE_EXT_DEST_ID,
+    }]
+    async fn instance_update_v2026_12_15_00(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<latest::project::OptionalProjectSelector>,
+        path_params: Path<latest::path_params::InstancePath>,
+        instance_config: TypedBody<v2026_12_15_00::instance::InstanceUpdate>,
+    ) -> Result<HttpResponseOk<v2026_12_15_00::instance::Instance>, HttpError>
+    {
+        let requested = requested_version(&rqctx);
+        let resp = Self::instance_update(
+            rqctx,
+            query_params,
+            path_params,
+            instance_config.map(Into::into),
+        )
+        .await?;
+        Ok(HttpResponseOk(to_older(&requested, resp.0)?))
+    }
 
     #[endpoint {
         operation_id = "instance_update",
@@ -4689,7 +4795,7 @@ pub trait NexusExternalApi {
     ) -> Result<HttpResponseOk<v2026_12_10_01::instance::Instance>, HttpError>
     {
         let requested = requested_version(&rqctx);
-        let resp = Self::instance_update(
+        let resp = Self::instance_update_v2026_12_15_00(
             rqctx,
             query_params,
             path_params,
@@ -4854,13 +4960,34 @@ pub trait NexusExternalApi {
         method = POST,
         path = "/v1/instances/{instance}/reboot",
         tags = ["instances"],
-        versions = VERSION_INSTANCE_VIRTUAL_PLATFORMS..,
+        versions = VERSION_INSTANCE_EXT_DEST_ID..,
     }]
     async fn instance_reboot(
         rqctx: RequestContext<Self::Context>,
         query_params: Query<latest::instance::InstanceStopOrRebootParams>,
         path_params: Path<latest::path_params::InstancePath>,
     ) -> Result<HttpResponseAccepted<latest::instance::Instance>, HttpError>;
+
+    #[endpoint {
+        operation_id = "instance_reboot",
+        method = POST,
+        path = "/v1/instances/{instance}/reboot",
+        tags = ["instances"],
+        versions = VERSION_INSTANCE_VIRTUAL_PLATFORMS..VERSION_INSTANCE_EXT_DEST_ID,
+    }]
+    async fn instance_reboot_v2026_12_15_00(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<latest::instance::InstanceStopOrRebootParams>,
+        path_params: Path<latest::path_params::InstancePath>,
+    ) -> Result<
+        HttpResponseAccepted<v2026_12_15_00::instance::Instance>,
+        HttpError,
+    > {
+        let requested = requested_version(&rqctx);
+        let resp =
+            Self::instance_reboot(rqctx, query_params, path_params).await?;
+        Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
+    }
 
     #[endpoint {
         operation_id = "instance_reboot",
@@ -4878,8 +5005,12 @@ pub trait NexusExternalApi {
         HttpError,
     > {
         let requested = requested_version(&rqctx);
-        let resp =
-            Self::instance_reboot(rqctx, query_params, path_params).await?;
+        let resp = Self::instance_reboot_v2026_12_15_00(
+            rqctx,
+            query_params,
+            path_params,
+        )
+        .await?;
         Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 
@@ -5015,13 +5146,34 @@ pub trait NexusExternalApi {
         method = POST,
         path = "/v1/instances/{instance}/start",
         tags = ["instances"],
-        versions = VERSION_INSTANCE_VIRTUAL_PLATFORMS..,
+        versions = VERSION_INSTANCE_EXT_DEST_ID..,
     }]
     async fn instance_start(
         rqctx: RequestContext<Self::Context>,
         query_params: Query<latest::project::OptionalProjectSelector>,
         path_params: Path<latest::path_params::InstancePath>,
     ) -> Result<HttpResponseAccepted<latest::instance::Instance>, HttpError>;
+
+    #[endpoint {
+        operation_id = "instance_start",
+        method = POST,
+        path = "/v1/instances/{instance}/start",
+        tags = ["instances"],
+        versions = VERSION_INSTANCE_VIRTUAL_PLATFORMS..VERSION_INSTANCE_EXT_DEST_ID,
+    }]
+    async fn instance_start_v2026_12_15_00(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<latest::project::OptionalProjectSelector>,
+        path_params: Path<latest::path_params::InstancePath>,
+    ) -> Result<
+        HttpResponseAccepted<v2026_12_15_00::instance::Instance>,
+        HttpError,
+    > {
+        let requested = requested_version(&rqctx);
+        let resp =
+            Self::instance_start(rqctx, query_params, path_params).await?;
+        Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
+    }
 
     #[endpoint {
         operation_id = "instance_start",
@@ -5039,8 +5191,12 @@ pub trait NexusExternalApi {
         HttpError,
     > {
         let requested = requested_version(&rqctx);
-        let resp =
-            Self::instance_start(rqctx, query_params, path_params).await?;
+        let resp = Self::instance_start_v2026_12_15_00(
+            rqctx,
+            query_params,
+            path_params,
+        )
+        .await?;
         Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 
@@ -5172,13 +5328,34 @@ pub trait NexusExternalApi {
         method = POST,
         path = "/v1/instances/{instance}/stop",
         tags = ["instances"],
-        versions = VERSION_INSTANCE_VIRTUAL_PLATFORMS..,
+        versions = VERSION_INSTANCE_EXT_DEST_ID..,
     }]
     async fn instance_stop(
         rqctx: RequestContext<Self::Context>,
         query_params: Query<latest::instance::InstanceStopOrRebootParams>,
         path_params: Path<latest::path_params::InstancePath>,
     ) -> Result<HttpResponseAccepted<latest::instance::Instance>, HttpError>;
+
+    #[endpoint {
+        operation_id = "instance_stop",
+        method = POST,
+        path = "/v1/instances/{instance}/stop",
+        tags = ["instances"],
+        versions = VERSION_INSTANCE_VIRTUAL_PLATFORMS..VERSION_INSTANCE_EXT_DEST_ID,
+    }]
+    async fn instance_stop_v2026_12_15_00(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<latest::instance::InstanceStopOrRebootParams>,
+        path_params: Path<latest::path_params::InstancePath>,
+    ) -> Result<
+        HttpResponseAccepted<v2026_12_15_00::instance::Instance>,
+        HttpError,
+    > {
+        let requested = requested_version(&rqctx);
+        let resp =
+            Self::instance_stop(rqctx, query_params, path_params).await?;
+        Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
+    }
 
     #[endpoint {
         operation_id = "instance_stop",
@@ -5196,8 +5373,12 @@ pub trait NexusExternalApi {
         HttpError,
     > {
         let requested = requested_version(&rqctx);
-        let resp =
-            Self::instance_stop(rqctx, query_params, path_params).await?;
+        let resp = Self::instance_stop_v2026_12_15_00(
+            rqctx,
+            query_params,
+            path_params,
+        )
+        .await?;
         Ok(HttpResponseAccepted(to_older(&requested, resp.0)?))
     }
 

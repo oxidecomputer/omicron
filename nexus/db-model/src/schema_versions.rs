@@ -28,6 +28,7 @@ pub static KNOWN_VERSIONS: LazyLock<Vec<KnownVersion>> = LazyLock::new(|| {
         // |  leaving the first copy as an example for the next person.
         // v
         // KnownVersion::new(next_int, "unique-dirname-with-the-sql-files"),
+        KnownVersion::new(341, "instance-ext-dest-id"),
         KnownVersion::new(340, "virtual-platforms"),
         KnownVersion::new(339, "multicast-member-parent-kind"),
         KnownVersion::new(338, "problem-resolutions"),

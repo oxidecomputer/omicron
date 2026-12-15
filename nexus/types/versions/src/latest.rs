@@ -204,10 +204,10 @@ pub mod instance {
 
     pub use crate::v2026_12_10_01::instance::InstanceCpuPlatform;
 
-    pub use crate::v2026_12_15_00::instance::Instance;
-    pub use crate::v2026_12_15_00::instance::InstanceCreate;
-    pub use crate::v2026_12_15_00::instance::InstanceUpdate;
-    pub use crate::v2026_12_15_00::instance::InstanceVirtualPlatform;
+    pub use crate::v2026_12_15_01::instance::Instance;
+    pub use crate::v2026_12_15_01::instance::InstanceCreate;
+    pub use crate::v2026_12_15_01::instance::InstanceUpdate;
+    pub use crate::v2026_12_15_01::instance::InstanceVirtualPlatform;
 }
 
 pub mod internet_gateway {
