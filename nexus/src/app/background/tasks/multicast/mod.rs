@@ -156,14 +156,6 @@ use crate::app::saga::StartSaga;
 pub(crate) mod groups;
 pub(crate) mod members;
 
-const _: () = {
-    let common = omicron_common::address::UNDERLAY_MULTICAST_SUBNET;
-    assert!(
-        common.addr().to_bits() == UNDERLAY_MULTICAST_SUBNET.addr().to_bits()
-            && common.width() == UNDERLAY_MULTICAST_SUBNET.width()
-    );
-};
-
 /// Type alias for the sled mapping cache.
 type SledMappingCache =
     Arc<RwLock<(Instant, HashMap<SledUuid, Vec<SwitchBackplanePort>>)>>;
