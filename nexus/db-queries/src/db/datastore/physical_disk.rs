@@ -627,6 +627,7 @@ impl DataStore {
     /// - Appear on in-service sleds
     /// - Appear in inventory
     /// - Have adoption requests
+    /// - Belong to an initialized rack
     ///
     /// If "inventory_collection_id" is not associated with a collection, this
     /// function returns an empty list, rather than failing.
@@ -639,12 +640,23 @@ impl DataStore {
 
         use nexus_db_schema::schema::inv_physical_disk::dsl as inv_physical_disk_dsl;
         use nexus_db_schema::schema::physical_disk_adoption_request::dsl as adoption_request_dsl;
+        use nexus_db_schema::schema::rack::dsl as rack_dsl;
         use nexus_db_schema::schema::sled::dsl as sled_dsl;
 
         sled_dsl::sled
             // If the sled is not in-service, drop the list immediately.
             .filter(sled_dsl::time_deleted.is_null())
             .sled_filter(SledFilter::InService)
+            // This join should not be necessary, as there shouldn't be a way to
+            // insert a disk adoption request for a rack where `initialized` is
+            // `false`, but if this somehow happened then we could race with RSS
+            // handoff and cause the handoff transaction to fail, so we check
+            // this anyway just to be extra safe:
+            .inner_join(
+                rack_dsl::rack.on(rack_dsl::id
+                    .eq(sled_dsl::rack_id)
+                    .and(rack_dsl::initialized.eq(true))),
+            )
             // Look up all inventory physical disks that could match this sled
             .inner_join(
                 inv_physical_disk_dsl::inv_physical_disk.on(
