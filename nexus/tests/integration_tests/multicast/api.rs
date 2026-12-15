@@ -37,8 +37,8 @@ use nexus_types::external_api::instance::{
     InstanceCreate, InstanceNetworkInterfaceAttachment,
 };
 use nexus_types::external_api::multicast::{
-    InstanceMulticastGroupJoin, MulticastGroup, MulticastGroupIdentifier,
-    MulticastGroupJoinSpec, MulticastGroupMember,
+    InstanceMulticastGroupJoin, InstanceMulticastMember, MulticastGroup,
+    MulticastGroupIdentifier, MulticastGroupJoinSpec, MulticastGroupMember,
 };
 use nexus_types_versions::latest::instance::Instance;
 use omicron_common::address::is_ssm_address;
@@ -162,7 +162,7 @@ async fn test_multicast_api_behavior(cptestctx: &ControlPlaneTestContext) {
         InstanceMulticastGroupJoin { source_ips: None, ip_version: None };
 
     // This should succeed idempotently
-    put_upsert::<_, MulticastGroupMember>(
+    put_upsert::<_, InstanceMulticastMember>(
         client,
         &duplicate_join_url,
         &duplicate_join_params,
@@ -215,7 +215,7 @@ async fn test_multicast_api_behavior(cptestctx: &ControlPlaneTestContext) {
     // Join using UUIDs (no project parameter)
     let join_url_uuid =
         format!("/v1/instances/{instance_uuid}/multicast-groups/{group_uuid}");
-    let member_uuid: MulticastGroupMember = put_upsert(
+    let member_uuid: InstanceMulticastMember = put_upsert(
         client,
         &join_url_uuid,
         &InstanceMulticastGroupJoin::default(),
@@ -235,7 +235,7 @@ async fn test_multicast_api_behavior(cptestctx: &ControlPlaneTestContext) {
     // Verify membership via UUID-based instance group list (no project parameter)
     let instance_groups_url =
         format!("/v1/instances/{instance_uuid}/multicast-groups");
-    let uuid_memberships: Vec<MulticastGroupMember> =
+    let uuid_memberships: Vec<InstanceMulticastMember> =
         NexusRequest::iter_collection_authn(
             client,
             &instance_groups_url,
@@ -405,7 +405,7 @@ async fn test_join_by_ip_asm(cptestctx: &ControlPlaneTestContext) {
             "/v1/instances/{}/multicast-groups/{asm_ip}?project={project_name}",
             inst_asm.identity.name
         );
-        let member: MulticastGroupMember = put_upsert(
+        let member: InstanceMulticastMember = put_upsert(
             client,
             &join_url,
             &InstanceMulticastGroupJoin::default(),
@@ -437,7 +437,7 @@ async fn test_join_by_ip_asm(cptestctx: &ControlPlaneTestContext) {
             source_ips: Some(vec![source_ip]),
             ip_version: None,
         };
-        let member: MulticastGroupMember =
+        let member: InstanceMulticastMember =
             put_upsert(client, &join_url, &join_body).await;
 
         assert_eq!(member.multicast_ip.to_string(), ssm_ip);
@@ -500,7 +500,7 @@ async fn test_join_by_ip_ssm_with_sources(cptestctx: &ControlPlaneTestContext) {
         "/v1/instances/{}/multicast-groups/{ssm_ip}?project={project_name}",
         inst1.identity.name
     );
-    put_upsert::<_, MulticastGroupMember>(
+    put_upsert::<_, InstanceMulticastMember>(
         client,
         &join_url1,
         &InstanceMulticastGroupJoin {
@@ -516,7 +516,7 @@ async fn test_join_by_ip_ssm_with_sources(cptestctx: &ControlPlaneTestContext) {
         "/v1/instances/{}/multicast-groups/{ssm_ip}?project={project_name}",
         inst2.identity.name
     );
-    put_upsert::<_, MulticastGroupMember>(
+    put_upsert::<_, InstanceMulticastMember>(
         client,
         &join_url2,
         &InstanceMulticastGroupJoin {
@@ -618,7 +618,7 @@ async fn test_ssm_source_validation(cptestctx: &ControlPlaneTestContext) {
         source_ips: Some(vec![source_ip]),
         ip_version: None,
     };
-    let member_creator: MulticastGroupMember =
+    let member_creator: InstanceMulticastMember =
         put_upsert(client, &join_url_creator, &join_body_with_sources).await;
 
     let group_id = member_creator.multicast_group_id;
@@ -823,7 +823,7 @@ async fn test_join_by_ip_existing_group(cptestctx: &ControlPlaneTestContext) {
     let join_url_1 = format!(
         "/v1/instances/existing-inst-1/multicast-groups/{explicit_ip}?project={project_name}"
     );
-    let member1: MulticastGroupMember =
+    let member1: InstanceMulticastMember =
         put_upsert(client, &join_url_1, &InstanceMulticastGroupJoin::default())
             .await;
 
@@ -833,7 +833,7 @@ async fn test_join_by_ip_existing_group(cptestctx: &ControlPlaneTestContext) {
     let join_url_2 = format!(
         "/v1/instances/existing-inst-2/multicast-groups/{explicit_ip}?project={project_name}"
     );
-    let member2: MulticastGroupMember =
+    let member2: InstanceMulticastMember =
         put_upsert(client, &join_url_2, &InstanceMulticastGroupJoin::default())
             .await;
 
@@ -906,7 +906,7 @@ async fn test_join_by_ip_asm_with_sources_succeeds(
         source_ips: Some(vec![source1, source2]),
         ip_version: None,
     };
-    put_upsert::<_, MulticastGroupMember>(client, &join_url1, &join_body1)
+    put_upsert::<_, InstanceMulticastMember>(client, &join_url1, &join_body1)
         .await;
 
     let group = wait_for_group_active(client, &expected_group_name).await;
@@ -927,7 +927,7 @@ async fn test_join_by_ip_asm_with_sources_succeeds(
         "/v1/instances/{}/multicast-groups/{explicit_ip}?project={project_name}",
         instance2.identity.name
     );
-    put_upsert::<_, MulticastGroupMember>(
+    put_upsert::<_, InstanceMulticastMember>(
         client,
         &join_url2,
         &InstanceMulticastGroupJoin::default(),
@@ -1031,7 +1031,7 @@ async fn test_explicit_ip_bypasses_ssm_asm_selection(
         ip_version: None,
     };
 
-    let member: MulticastGroupMember =
+    let member: InstanceMulticastMember =
         put_upsert(client, &join_url, &join_body).await;
 
     // Verify member has the source IP

@@ -309,8 +309,12 @@ impl super::Nexus {
     ///
     /// - **IP/name joins**: Creates the group implicitly if it doesn't exist
     /// - **ID joins**: The group must already exist (returns error otherwise)
-    /// - **Source IPs**: Optional for ASM, required for SSM addresses (232/8, ff3x::/32)
-    /// - **IP version**: Required when joining by name if multiple default pools exist
+    /// - **Source IPs**: Optional for ASM, required for SSM addresses
+    ///   (232/8, ff3x::/32)
+    /// - **IP version**: Required when joining by name if multiple default
+    ///   pools exist
+    /// - **Probe parent**: Returns an internal error if the attachment query
+    ///   yields a probe member.
     pub(crate) async fn instance_join_multicast_group(
         self: &Arc<Self>,
         opctx: &OpContext,
@@ -318,7 +322,7 @@ impl super::Nexus {
         instance_lookup: &lookup::Instance<'_>,
         source_ips: Option<&[IpAddr]>,
         ip_version: Option<external::IpVersion>,
-    ) -> CreateResult<db::model::MulticastGroupMember> {
+    ) -> CreateResult<multicast::InstanceMulticastMember> {
         // Check if multicast is enabled
         if !self.multicast_enabled() {
             return Err(external::Error::invalid_request(
@@ -385,7 +389,7 @@ impl super::Nexus {
 
         // Activate reconciler to process the new member
         self.background_tasks.task_multicast_reconciler.activate();
-        Ok(member)
+        instance_multicast_member(member)
     }
 
     /// Resolve group by IP, either by finding an existing group or creating a
@@ -758,12 +762,13 @@ impl super::Nexus {
         Ok(())
     }
 
-    /// List members of a multicast group.
+    /// List members of a multicast group, both instances and instrumentation
+    /// probes.
     ///
     /// # Authorization
     ///
-    /// Requires `Read` on the multicast group (fleet-scoped). Does not check
-    /// permissions on individual member instances.
+    /// Requires `ListChildren` on the multicast group (fleet-scoped). Does not
+    /// check permissions on the instance or probe behind each member.
     ///
     /// This asymmetry is intentional:
     /// - **Listing members**: Allows discovery of group membership across projects
@@ -801,7 +806,7 @@ impl super::Nexus {
         opctx: &OpContext,
         instance_lookup: &lookup::Instance<'_>,
         pagparams: &DataPageParams<'_, uuid::Uuid>,
-    ) -> ListResultVec<db::model::MulticastGroupMember> {
+    ) -> ListResultVec<multicast::InstanceMulticastMember> {
         let (.., authz_instance) =
             instance_lookup.lookup_for(authz::Action::Read).await?;
         self.db_datastore
@@ -810,8 +815,27 @@ impl super::Nexus {
                 InstanceUuid::from_untyped_uuid(authz_instance.id()),
                 pagparams,
             )
-            .await
+            .await?
+            .into_iter()
+            .map(instance_multicast_member)
+            .collect()
     }
+}
+
+fn instance_multicast_member(
+    member: db::model::MulticastGroupMember,
+) -> Result<multicast::InstanceMulticastMember, external::Error> {
+    let member = multicast::MulticastGroupMember::from(member);
+    // Callers pass in members from an instance-only query or from the
+    // instance attachment. A probe member existing here means a broken query
+    // filter or problematic data.
+    multicast::InstanceMulticastMember::try_from(member).map_err(|probe| {
+        external::Error::internal_error(&format!(
+            "multicast group member {} of group {} has probe parent {}, \
+             expected an instance",
+            probe.identity.id, probe.multicast_group_id, probe.probe_id
+        ))
+    })
 }
 
 /// Validate that source IPs match the multicast group's address family.
@@ -872,6 +896,8 @@ mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
+    use omicron_uuid_kinds::ProbeUuid;
+
     #[test]
     fn test_is_ssm_address() {
         // IPv4 SSM range: 232/8
@@ -895,5 +921,37 @@ mod tests {
         assert!(!is_ssm_address(IpAddr::V6(Ipv6Addr::new(
             0xff1e, 0, 0, 0, 0, 0, 0, 1
         ))));
+    }
+
+    fn member_row(
+        parent: db::model::MemberParentRef,
+    ) -> db::model::MulticastGroupMember {
+        db::model::MulticastGroupMember::new(
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            ipnetwork::IpNetwork::from(IpAddr::from([224, 1, 1, 1])),
+            parent,
+            None,
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn test_instance_multicast_member_rejects_probe_parent() {
+        let instance_id = InstanceUuid::new_v4();
+        let member = instance_multicast_member(member_row(
+            db::model::MemberParentRef::Instance(instance_id),
+        ))
+        .expect("instance parent should convert");
+        assert_eq!(member.instance_id, instance_id.into_untyped_uuid());
+
+        let err = instance_multicast_member(member_row(
+            db::model::MemberParentRef::Probe(ProbeUuid::new_v4()),
+        ))
+        .expect_err("probe parent should be rejected");
+        assert!(
+            matches!(err, external::Error::InternalError { .. }),
+            "Received: {err:?}"
+        );
     }
 }

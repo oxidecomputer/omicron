@@ -147,3 +147,5 @@ pub mod v2026_12_11_00;
 pub mod v2026_12_11_01;
 #[path = "add_problem_resolutions/mod.rs"]
 pub mod v2026_12_14_00;
+#[path = "multicast_member_parent_kind/mod.rs"]
+pub mod v2026_12_14_01;
