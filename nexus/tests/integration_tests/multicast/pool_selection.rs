@@ -13,7 +13,7 @@ use nexus_test_utils::http_testing::{AuthnMode, NexusRequest, RequestBuilder};
 use nexus_test_utils_macros::nexus_test;
 use nexus_types::external_api::ip_pool::IpVersion;
 use nexus_types::external_api::multicast::{
-    InstanceMulticastGroupJoin, MulticastGroupMember,
+    InstanceMulticastGroupJoin, InstanceMulticastMember,
 };
 use std::net::IpAddr;
 
@@ -70,7 +70,7 @@ async fn test_pool_selection_ssm_asm(cptestctx: &ControlPlaneTestContext) {
         instance.identity.id
     );
 
-    let member1: MulticastGroupMember = put_upsert(
+    let member1: InstanceMulticastMember = put_upsert(
         client,
         &join_url1,
         &InstanceMulticastGroupJoin {
@@ -129,7 +129,7 @@ async fn test_pool_selection_ssm_asm(cptestctx: &ControlPlaneTestContext) {
         instance.identity.id
     );
 
-    put_upsert::<_, MulticastGroupMember>(
+    put_upsert::<_, InstanceMulticastMember>(
         client,
         &join_url2,
         &InstanceMulticastGroupJoin {
@@ -172,7 +172,7 @@ async fn test_pool_selection_ssm_asm(cptestctx: &ControlPlaneTestContext) {
         instance.identity.id
     );
 
-    put_upsert::<_, MulticastGroupMember>(
+    put_upsert::<_, InstanceMulticastMember>(
         client,
         &join_url3,
         &InstanceMulticastGroupJoin { source_ips: None, ip_version: None },
@@ -269,7 +269,7 @@ async fn test_ip_version_disambiguation(cptestctx: &ControlPlaneTestContext) {
         instance.identity.id
     );
 
-    let v4_member: MulticastGroupMember = put_upsert(
+    let v4_member: InstanceMulticastMember = put_upsert(
         client,
         &v4_join_url,
         &InstanceMulticastGroupJoin {
@@ -306,7 +306,7 @@ async fn test_ip_version_disambiguation(cptestctx: &ControlPlaneTestContext) {
         instance.identity.id
     );
 
-    let v6_member: MulticastGroupMember = put_upsert(
+    let v6_member: InstanceMulticastMember = put_upsert(
         client,
         &v6_join_url,
         &InstanceMulticastGroupJoin {
