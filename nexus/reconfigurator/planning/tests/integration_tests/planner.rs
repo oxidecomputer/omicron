@@ -3387,22 +3387,10 @@ fn sim_update_collection_from_blueprint(
     )
     .expect("deployed configs");
 
-    let active_nexus_zones =
-        get_nexus_ids_at_generation(&blueprint, blueprint.nexus_generation);
-    let not_yet_nexus_zones = get_nexus_ids_at_generation(
-        &blueprint,
-        blueprint.nexus_generation.next(),
-    );
-    sim.change_state("update active Nexus zones", |state| {
-        // TODO-cleanup `sim.change_description()` also has
-        // `set_{active,not_yet}_nexus_zones()` methods, but those don't take
-        // effect. Why not?
-        state
-            .config_mut()
-            .set_explicit_active_nexus_zones(Some(active_nexus_zones));
-        state
-            .config_mut()
-            .set_explicit_not_yet_nexus_zones(Some(not_yet_nexus_zones));
+    // Blueprint execution also creates the Nexus zones' database records.
+    // Handoff is immediate here: the blueprint's generation is the active one.
+    sim.change_description("update active Nexus zones", |description| {
+        description.set_nexus_zones_from_blueprint(blueprint);
         Ok(())
     })
     .unwrap();

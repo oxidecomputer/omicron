@@ -1043,6 +1043,39 @@ impl SystemDescription {
         self
     }
 
+    /// Returns the Nexus zones whose database access records are active.
+    pub fn active_nexus_zones(&self) -> &BTreeSet<OmicronZoneUuid> {
+        &self.active_nexus_zones
+    }
+
+    /// Returns the Nexus zones whose database access records are not-yet.
+    pub fn not_yet_nexus_zones(&self) -> &BTreeSet<OmicronZoneUuid> {
+        &self.not_yet_nexus_zones
+    }
+
+    /// Sets the active and not-yet Nexus zones to match `blueprint`.
+    ///
+    /// This emulates what a real system's database holds after the blueprint
+    /// is executed, including the handoff if the blueprint's Nexus generation
+    /// has been bumped. The blueprint's in-service Nexus zones of its own
+    /// Nexus generation are made active, and its in-service Nexus zones of any
+    /// later generation are made not-yet.
+    pub fn set_nexus_zones_from_blueprint(
+        &mut self,
+        blueprint: &Blueprint,
+    ) -> &mut Self {
+        self.active_nexus_zones.clear();
+        self.not_yet_nexus_zones.clear();
+        for (_, zone, nexus) in blueprint.in_service_nexus_zones() {
+            if nexus.nexus_generation == blueprint.nexus_generation {
+                self.active_nexus_zones.insert(zone.id);
+            } else if nexus.nexus_generation > blueprint.nexus_generation {
+                self.not_yet_nexus_zones.insert(zone.id);
+            }
+        }
+        self
+    }
+
     pub fn target_release(&self) -> &TufRepoPolicy {
         &self.tuf_repo
     }
