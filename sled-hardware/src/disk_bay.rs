@@ -33,6 +33,7 @@ use iddqd::{IdOrdItem, IdOrdMap, id_upcast};
 use serde::{Deserialize, Serialize};
 use sled_agent_types::disk::DiskIdentity;
 use sled_agent_types::disk::DiskVariant;
+use sled_agent_types::disk::M2Slot;
 use slog::{Logger, warn};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -309,22 +310,17 @@ impl ObservedNvmeBay<'_> {
         self.instance
     }
 
-    /// The PCIe physical slot number of the bridge behind the bay.
-    pub(crate) fn pcie_slot(&self) -> i64 {
-        self.pcie_slot
-    }
-
     /// Combines the controller with what libnvme said about it.
     ///
     /// Returns the bay and, if the controller has exactly one usable
     /// namespace, the disk in it. A controller with any other number of
     /// namespaces is a [`DiskBayOccupant::UnusableDevice`] with no disk.
     ///
-    /// `is_boot_disk` is the caller's answer for this bay's PCIe slot.
+    /// `boot_storage_unit` is the M.2 the host booted from.
     pub(crate) fn combine_with_nvme_facts(
         self,
         nvme_facts: &NvmeFacts,
-        is_boot_disk: bool,
+        boot_storage_unit: M2Slot,
     ) -> Result<(DiskBay, Option<UnparsedDisk>), DescribeError> {
         let ObservedNvmeBay {
             bay,
@@ -384,6 +380,10 @@ impl ObservedNvmeBay<'_> {
             serial: namespace.serial.clone(),
             model: disk_model(&namespace.manufacturer, &namespace.model),
         };
+
+        let is_boot_disk = bay.kind == DiskVariant::M2
+            && M2Slot::from_chassis_location(bay.location.as_str())
+                == Some(boot_storage_unit);
 
         let disk = UnparsedDisk::new(
             devfs_path,
@@ -669,11 +669,11 @@ mod tests {
     fn describe_nvme(
         observed: &ObservedBay,
         facts: NvmeFacts,
-        is_boot_disk: bool,
+        boot_storage_unit: M2Slot,
     ) -> Result<(DiskBay, Option<UnparsedDisk>), DescribeError> {
         match BayDescription::from_topology(observed).unwrap() {
             BayDescription::NeedsNvmeFacts(nvme) => {
-                nvme.combine_with_nvme_facts(&facts, is_boot_disk)
+                nvme.combine_with_nvme_facts(&facts, boot_storage_unit)
             }
             BayDescription::Complete(bay) => {
                 panic!("expected an NVMe controller, got {bay:?}")
@@ -738,10 +738,9 @@ mod tests {
             panic!("expected an NVMe controller");
         };
         assert_eq!(nvme.instance(), instance());
-        assert_eq!(nvme.pcie_slot(), 18);
 
         let (described, disk) =
-            nvme.combine_with_nvme_facts(&facts(1), true).unwrap();
+            nvme.combine_with_nvme_facts(&facts(1), M2Slot::B).unwrap();
         let disk = disk.expect("an NVMe disk with a namespace is a disk");
 
         let identity = DiskIdentity {
@@ -770,12 +769,32 @@ mod tests {
     }
 
     #[test]
+    fn boot_disk_is_the_m2_labelled_for_the_boot_storage_unit() {
+        let is_boot_disk = |location: &str, kind, boot_storage_unit| {
+            let mut observed = nvme_bay(vec![namespace()]);
+            observed.location = loc(location);
+            observed.kind = kind;
+            let (_, disk) =
+                describe_nvme(&observed, facts(1), boot_storage_unit).unwrap();
+            disk.unwrap().is_boot_disk()
+        };
+
+        assert!(is_boot_disk("M.2 East", DiskVariant::M2, M2Slot::A));
+        assert!(!is_boot_disk("M.2 East", DiskVariant::M2, M2Slot::B));
+        assert!(is_boot_disk("M.2 West", DiskVariant::M2, M2Slot::B));
+        assert!(!is_boot_disk("M.2 West", DiskVariant::M2, M2Slot::A));
+        assert!(!is_boot_disk("N0", DiskVariant::U2, M2Slot::A));
+        // Only an M.2 socket can hold the boot disk, whatever its label.
+        assert!(!is_boot_disk("M.2 East", DiskVariant::U2, M2Slot::A));
+    }
+
+    #[test]
     fn model_keeps_a_real_vendor_string() {
         let mut ns = namespace();
         ns.manufacturer = "Samsung".to_string();
         ns.model = "MZWLR3T8HBLS-00007".to_string();
         let (_, disk) =
-            describe_nvme(&nvme_bay(vec![ns]), facts(1), false).unwrap();
+            describe_nvme(&nvme_bay(vec![ns]), facts(1), M2Slot::A).unwrap();
         assert_eq!(
             disk.unwrap().identity().model,
             "Samsung MZWLR3T8HBLS-00007"
@@ -788,7 +807,7 @@ mod tests {
     #[test]
     fn controller_without_namespace_is_unusable() {
         let (described, disk) =
-            describe_nvme(&nvme_bay(vec![]), facts(0), false).unwrap();
+            describe_nvme(&nvme_bay(vec![]), facts(0), M2Slot::A).unwrap();
         assert_eq!(
             described.occupant,
             DiskBayOccupant::UnusableDevice {
@@ -804,7 +823,7 @@ mod tests {
     #[test]
     fn namespace_missing_from_topology_is_an_error() {
         let err =
-            describe_nvme(&nvme_bay(vec![]), facts(1), false).unwrap_err();
+            describe_nvme(&nvme_bay(vec![]), facts(1), M2Slot::A).unwrap_err();
         assert!(
             matches!(
                 err,
@@ -819,7 +838,7 @@ mod tests {
         let (described, disk) = describe_nvme(
             &nvme_bay(vec![namespace(), namespace()]),
             facts(2),
-            false,
+            M2Slot::A,
         )
         .unwrap();
         assert_eq!(
@@ -838,8 +857,8 @@ mod tests {
     fn relative_devfs_path_is_rejected() {
         let mut ns = namespace();
         ns.devfs_path = "pci@0,0/oops".to_string();
-        let err =
-            describe_nvme(&nvme_bay(vec![ns]), facts(1), false).unwrap_err();
+        let err = describe_nvme(&nvme_bay(vec![ns]), facts(1), M2Slot::A)
+            .unwrap_err();
         assert!(
             matches!(err, DescribeError::RelativeDevfsPath { .. }),
             "{err}"
@@ -851,7 +870,7 @@ mod tests {
         let mut ns = namespace();
         ns.logical_disk = None;
         let (_, disk) =
-            describe_nvme(&nvme_bay(vec![ns]), facts(1), false).unwrap();
+            describe_nvme(&nvme_bay(vec![ns]), facts(1), M2Slot::A).unwrap();
         assert_eq!(disk.unwrap().paths().dev_path, None);
     }
 
@@ -899,7 +918,7 @@ mod tests {
             BayDescription::Complete(bay) => (bay, None),
             BayDescription::NeedsNvmeFacts(nvme) => {
                 let facts = facts.expect("an NVMe bay needs libnvme facts");
-                nvme.combine_with_nvme_facts(facts, false).unwrap()
+                nvme.combine_with_nvme_facts(facts, M2Slot::A).unwrap()
             }
         };
         PolledBay::Described { bay, disk: disk.map(Box::new) }

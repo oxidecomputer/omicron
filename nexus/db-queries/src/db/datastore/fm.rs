@@ -3140,8 +3140,8 @@ mod tests {
         );
 
         // Problems contain no timestamps other than revisions'
-        // `time_resolved`, which callers must construct at database precision,
-        // so the whole map can be compared directly.
+        // `Resolution::time_resolved`, which callers must construct at database
+        // precision, so the whole map can be compared directly.
         assert_eq!(this.problems, that.problems);
 
         // Verify all the expected cases exist in both sitreps
@@ -3335,7 +3335,14 @@ mod tests {
             fm::problem::SitrepRevision {
                 number: ProblemRevNum::from_u32(number),
                 requested_sitrep_id: sitrep_id,
-                time_resolved,
+                state: match time_resolved {
+                    Some(time_resolved) => fm::problem::Resolution {
+                        time_resolved,
+                        message: format!("no longer true: {summary}"),
+                    }
+                    .into(),
+                    None => fm::problem::ProblemState::Active,
+                },
                 code: fm::problem::ProblemCode::UnhealthyZpool,
                 summary: summary.to_string(),
                 description: format!("a longer description: {summary}"),

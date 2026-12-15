@@ -43,6 +43,7 @@ mod inv_service_processor_rack_id;
 mod inventory_zone_multiple_external_ips;
 mod multicast_member_parent_kind;
 mod normalize_service_external_ips;
+mod problem_resolutions;
 mod prune_service_nat_entries;
 mod reconfigurator_config_enable_sled_evacuation;
 mod remove_cross_project_affinity_memberships;
@@ -109,6 +110,7 @@ pub(crate) fn get_migration_checks() -> BTreeMap<Version, DataMigrationFns> {
     register!(bootstore_per_rack);
     register!(bootstore_initial_generation);
     register!(sled_expunge_request_rework);
+    register!(problem_resolutions);
     register!(multicast_member_parent_kind);
 
     map
