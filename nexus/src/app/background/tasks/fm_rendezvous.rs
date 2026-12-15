@@ -398,6 +398,10 @@ impl FmRendezvous {
         // would require changes to `SitrepGuardedInsert`.
         for (case_id, req) in sitrep.alerts_requested() {
             let &AlertRequest { id, class, .. } = req;
+
+            // If any problems are linked to this alert, ensure that they
+            // have been published and have reached the revision at which
+            // the alert is linked, prior to creating the alert.
             if let Some(problems) = alert_problems.get(&id) {
                 let mut any_problems_unpublished = false;
                 let mut any_problems_unknown = false;
