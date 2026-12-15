@@ -140,7 +140,6 @@ use omicron_generation_kinds::SitrepProblemGeneration;
 use omicron_uuid_kinds::AlertUuid;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::OmicronZoneUuid;
-use omicron_uuid_kinds::ProblemUuid;
 use serde_json::json;
 use slog_error_chain::InlineErrorChain;
 use std::collections::HashMap;
@@ -375,14 +374,18 @@ impl FmRendezvous {
             .filter(|(_, req)| req.requested_sitrep_id == sitrep.id())
             .count();
 
-        let mut alert_problems: HashMap<AlertUuid, Vec<ProblemUuid>> =
-            HashMap::new();
+        // Build an index of the problems linked to each alert by alert ID,
+        // storing the problem ID and the revision at which that alert was
+        // linked to it. We'll use this to determine whether or not an alert
+        // needs to wait for any problems to reach the revision that the alert
+        // might reference.
+        let mut alert_problems: HashMap<AlertUuid, Vec<_>> = HashMap::new();
         for problem in sitrep.problems.by_id() {
             for link in &problem.alerts {
                 alert_problems
                     .entry(link.alert_id)
                     .or_default()
-                    .push(problem.id);
+                    .push((problem.id, link.revision));
             }
         }
 
@@ -398,9 +401,20 @@ impl FmRendezvous {
             if let Some(problems) = alert_problems.get(&id) {
                 let mut any_problems_unpublished = false;
                 let mut any_problems_unknown = false;
-                for problem in problems {
-                    match ensured_problems.get(problem).map(|s| &s.record) {
-                        Some(record) if record.has_been_published() => {}
+                for (problem_id, want_revision) in problems {
+                    let problem_record =
+                        ensured_problems.get(problem_id).map(|p| p.record);
+                    match problem_record {
+                        // If the problem record has been deleted, that implies
+                        // it has already reached any desired revision and
+                        // therefore is fine.
+                        Some(ProblemRecord::Deleted) => {}
+                        // If the problem record *does* exist, ensure that this
+                        // alert's revision has also been published.
+                        Some(
+                            ProblemRecord::Created { current_revision }
+                            | ProblemRecord::AlreadyCreated { current_revision },
+                        ) if &current_revision >= want_revision => {}
                         // Whether or not this problem has been published is
                         // unknown, either because the problem rendezvous
                         // operation was unable to load it, or because it
@@ -410,29 +424,31 @@ impl FmRendezvous {
                             any_problems_unknown = true;
                             slog::debug!(
                                 opctx.log,
-                                "alert {id} is linked to problem {problem}, \
+                                "alert {id} is linked to problem {problem_id}, \
                                  which may not have been published yet";
                                 "case_id" => %case_id,
                                 "alert_id" => %id,
                                 "alert_class" => %class,
-                                "problem_id" => %problem,
+                                "problem_id" => %problem_id,
+                                "problem_record" => ?problem_record
                             );
                         }
-                        // The problem record exists, but is not considered
-                        // published. This occurs if we successfully created the
-                        // problem record but could not create its first
-                        // revision.
+                        // The problem record exists, but is either not yet
+                        // published or not at the desired revision. This occurs
+                        // if we successfully created the problem record but
+                        // could not create its first revision.
                         Some(_) => {
                             any_problems_unpublished = true;
                             slog::debug!(
                                 opctx.log,
-                                "alert {id} is linked to problem {problem}, \
-                                 which has not been published yet (its initial \
-                                 revision could not be created)";
+                                "alert {id} is linked to problem {problem_id} \
+                                 at revision {want_revision}, but the problem \
+                                 has not yet published that revision";
                                 "case_id" => %case_id,
                                 "alert_id" => %id,
                                 "alert_class" => %class,
-                                "problem_id" => %problem,
+                                "problem_id" => %problem_id,
+                                "problem_record" => ?problem_record
                             );
                         }
                     }
@@ -1420,6 +1436,7 @@ mod tests {
     use omicron_uuid_kinds::EreporterRestartUuid;
     use omicron_uuid_kinds::GenericUuid;
     use omicron_uuid_kinds::OmicronZoneUuid;
+    use omicron_uuid_kinds::ProblemUuid;
     use omicron_uuid_kinds::RackUuid;
     use omicron_uuid_kinds::SitrepUuid;
     use omicron_uuid_kinds::SupportBundleUuid;
