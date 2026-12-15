@@ -3066,7 +3066,9 @@ pub(crate) async fn expunged_resource_counts_checked(
     counts
 }
 
-/// Assert that the problem experienced in issue 12116 is fixed
+/// Assert that the problem experienced in issue 12116 is fixed: a requested
+/// region snapshot replacement fast tracks to Completed if the target being
+/// replaced is soft-deleted.
 #[nexus_test(extra_sled_agents = 3)]
 async fn test_issue_12116(cptestctx: &ControlPlaneTestContext) {
     let nexus = &cptestctx.server.server_context().nexus;
