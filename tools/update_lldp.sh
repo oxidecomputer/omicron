@@ -26,6 +26,7 @@ PACKAGES=(
 CRATES=(
   "lldpd_client"
   "lldp_protocol"
+  "lldpd-types"
 )
 
 REPO="oxidecomputer/lldp"

@@ -17,7 +17,8 @@ use nexus_db_schema::schema::fm_problem_request;
 use nexus_db_schema::schema::fm_problem_revision_request;
 use nexus_db_schema::schema::fm_problem_support_bundle;
 use nexus_types::fm::problem::{
-    AlertLink, ProblemCode, SitrepProblem, SitrepRevision, SupportBundleLink,
+    AlertLink, ProblemCode, ProblemState, Resolution, SitrepProblem,
+    SitrepRevision, SupportBundleLink,
 };
 use omicron_common::api::external::Error;
 use omicron_generation_kinds::ProblemRevKind;
@@ -65,9 +66,9 @@ pub struct FmProblemRequest {
 /// *and* the externally visible revision record has been created.
 ///
 /// Diagnosis engines may not request a revision that un-resolves a resolved
-/// problem. Once the `time_resolved` field has been set in the most recent
-/// revision, the sitrep builder will reject requests to create additional
-/// revisions of the problem.
+/// problem. Once the `time_resolved` and `resolution` fields have been set in
+/// the most recent revision, the sitrep builder will reject requests to create
+/// additional revisions of the problem.
 ///
 /// This corresponds to a record in the `fm_problem_revision_request` table.
 #[derive(Queryable, Insertable, Clone, Debug, Selectable)]
@@ -109,6 +110,12 @@ pub struct FmProblemRevisionRequest {
     /// A human-readable description (one or more paragraphs) of any operator
     /// actions required to address the problem.
     pub action_required: String,
+    /// An operator-facing explanation of why the problem was resolved, if it
+    /// is resolved as of this revision.
+    ///
+    /// This is `Some` if *and only if* `time_resolved` is `Some`, which is
+    /// enforced in a database `CHECK` constraint.
+    pub resolution: Option<String>,
 }
 
 /// A request in a fault management sitrep that an alert be linked to a problem.
@@ -239,12 +246,18 @@ impl FmProblemRevisionRequest {
         let SitrepRevision {
             number,
             requested_sitrep_id,
-            time_resolved,
+            state,
             code,
             summary,
             description,
             action_required,
         } = revision;
+        let (time_resolved, resolution) = match state {
+            ProblemState::Resolved(Resolution { time_resolved, message }) => {
+                (Some(time_resolved), Some(message))
+            }
+            ProblemState::Active => (None, None),
+        };
         Self {
             problem_id: problem_id.into(),
             revision: number.into(),
@@ -255,6 +268,7 @@ impl FmProblemRevisionRequest {
             summary,
             description,
             action_required,
+            resolution,
         }
     }
 }
@@ -265,10 +279,11 @@ impl TryFrom<FmProblemRevisionRequest> for SitrepRevision {
     /// # Errors
     ///
     /// Returns an internal error if the revision's problem code is not known
-    /// to this version of the system software.
+    /// to this version of the system software, or if exactly one of its
+    /// `time_resolved` and `resolution` columns is set.
     fn try_from(revision: FmProblemRevisionRequest) -> Result<Self, Error> {
         let FmProblemRevisionRequest {
-            problem_id: _,
+            problem_id,
             revision: number,
             sitrep_id: _,
             requested_sitrep_id,
@@ -277,11 +292,19 @@ impl TryFrom<FmProblemRevisionRequest> for SitrepRevision {
             summary,
             description,
             action_required,
+            resolution,
         } = revision;
+        let state = ProblemState::from_columns(time_resolved, resolution)
+            .map_err(|e| {
+                e.internal_context(format!(
+                    "revision {} of problem {problem_id}",
+                    number.0
+                ))
+            })?;
         Ok(Self {
             number: number.into(),
             requested_sitrep_id: requested_sitrep_id.into(),
-            time_resolved,
+            state,
             code: ProblemCode::try_from(u32::from(code))?,
             summary,
             description,

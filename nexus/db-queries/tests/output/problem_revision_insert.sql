@@ -31,10 +31,11 @@ WITH
             code,
             summary,
             description,
-            action_required
+            action_required,
+            resolution
           )
       VALUES
-        ($2, $3, $4, DEFAULT, $5, $6, $7, $8)
+        ($2, $3, $4, DEFAULT, $5, $6, $7, $8, DEFAULT)
       ON CONFLICT
         (problem_id, revision)
       DO

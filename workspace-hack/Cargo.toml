@@ -63,7 +63,7 @@ derive_more = { version = "2.1.1", features = ["as_ref", "is_variant"] }
 dice-verifier = { git = "https://github.com/oxidecomputer/dice-util", rev = "4a39ef08d81e5177edee0bddb1146032aa21074d", default-features = false, features = ["ipcc", "mock"] }
 digest-93f6ce9d446188ac = { package = "digest", version = "0.10.7", features = ["mac", "oid", "std"] }
 digest-a6292c17cd707f01 = { package = "digest", version = "0.11.3", features = ["alloc", "mac", "oid", "rand_core", "zeroize"] }
-dpd-types-versions = { git = "https://github.com/oxidecomputer/dendrite", rev = "ec3d83e5c6b59a8938efc0835be51e88fb6cc406", default-features = false, features = ["testing"] }
+dpd-types-versions = { git = "https://github.com/oxidecomputer/dendrite", rev = "84867e9596d0d95f044c46da80ef3217cfca3b2c", default-features = false, features = ["testing"] }
 ecdsa-9067fe90e8c1f593 = { package = "ecdsa", version = "0.17.0", features = ["algorithm", "getrandom", "pem", "std"] }
 ecdsa-986da7b5efc2b80e = { package = "ecdsa", version = "0.16.9", features = ["pem", "signing", "std", "verifying"] }
 ed25519-7b89eefb6aaa9bf3 = { package = "ed25519", version = "3.0.0", default-features = false, features = ["alloc", "pkcs8"] }
@@ -113,7 +113,7 @@ itertools-594e8ee84c453af0 = { package = "itertools", version = "0.13.0" }
 jiff = { version = "0.2.34", features = ["serde"] }
 lalrpop-util = { version = "0.19.12" }
 lazy_static = { version = "1.5.0", default-features = false, features = ["spin_no_std"] }
-libc = { version = "0.2.185", features = ["extra_traits"] }
+libc = { version = "0.2.191", features = ["extra_traits"] }
 litemap = { version = "0.8.1", default-features = false, features = ["alloc"] }
 log = { version = "0.4.33", default-features = false, features = ["std"] }
 managed = { version = "0.8.0", default-features = false, features = ["alloc", "map"] }
@@ -273,7 +273,7 @@ derive_more-impl = { version = "2.1.1", features = ["as_ref", "is_variant"] }
 dice-verifier = { git = "https://github.com/oxidecomputer/dice-util", rev = "4a39ef08d81e5177edee0bddb1146032aa21074d", default-features = false, features = ["ipcc", "mock"] }
 digest-93f6ce9d446188ac = { package = "digest", version = "0.10.7", features = ["mac", "oid", "std"] }
 digest-a6292c17cd707f01 = { package = "digest", version = "0.11.3", features = ["alloc", "mac", "oid", "rand_core", "zeroize"] }
-dpd-types-versions = { git = "https://github.com/oxidecomputer/dendrite", rev = "ec3d83e5c6b59a8938efc0835be51e88fb6cc406", default-features = false, features = ["testing"] }
+dpd-types-versions = { git = "https://github.com/oxidecomputer/dendrite", rev = "84867e9596d0d95f044c46da80ef3217cfca3b2c", default-features = false, features = ["testing"] }
 ecdsa-9067fe90e8c1f593 = { package = "ecdsa", version = "0.17.0", features = ["algorithm", "getrandom", "pem", "std"] }
 ecdsa-986da7b5efc2b80e = { package = "ecdsa", version = "0.16.9", features = ["pem", "signing", "std", "verifying"] }
 ed25519-7b89eefb6aaa9bf3 = { package = "ed25519", version = "3.0.0", default-features = false, features = ["alloc", "pkcs8"] }
@@ -324,7 +324,7 @@ itertools-594e8ee84c453af0 = { package = "itertools", version = "0.13.0" }
 jiff = { version = "0.2.34", features = ["serde"] }
 lalrpop-util = { version = "0.19.12" }
 lazy_static = { version = "1.5.0", default-features = false, features = ["spin_no_std"] }
-libc = { version = "0.2.185", features = ["extra_traits"] }
+libc = { version = "0.2.191", features = ["extra_traits"] }
 litemap = { version = "0.8.1", default-features = false, features = ["alloc"] }
 log = { version = "0.4.33", default-features = false, features = ["std"] }
 managed = { version = "0.8.0", default-features = false, features = ["alloc", "map"] }
