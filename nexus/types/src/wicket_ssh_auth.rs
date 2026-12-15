@@ -12,6 +12,7 @@ use anyhow::anyhow;
 use anyhow::bail;
 use omicron_common::api::external::Error;
 use ssh_key::AuthorizedKeys;
+use ssh_key::public::KeyData;
 use std::collections::BTreeSet;
 
 // We don't expect operators to supply very many `wicket` SSH keys, and other
@@ -27,6 +28,18 @@ use std::collections::BTreeSet;
 // `WicketSshAuthKind::PublicKeys::authorized_keys` (which is required to be a
 // literal); a test confirms they match.
 const MAX_OPERATOR_KEYS: usize = 32;
+
+// Minimum RSA key size. Our sshd config at the time of this writing (R24) does
+// not define a minimum, which means we get the default behavior.
+//
+// From `man sshd_config`:
+//
+// > RequiredRSASize
+// >   Specifies the minimum RSA key size (in bits) that sshd(8) will
+// >   accept.  User and host-based authentication keys smaller than
+// >   this limit will be refused.  The default is 1024 bits.  Note that
+// >   this limit may only be raised from the default.
+const MIN_RSA_KEY_SIZE_BITS: u32 = 1024;
 
 // A test ensures this list matches the doc comment on
 // `WicketSshKey::public_key`. If you're updating this list in a new API
@@ -73,9 +86,14 @@ impl TryFrom<WicketSshAuthCreate> for ValidatedWicketSshAuth {
     /// Checks the operator-supplied keys and normalizes each one to its
     /// OpenSSH public key encoding.
     ///
-    /// Rejects more than `MAX_OPERATOR_KEYS` keys, duplicate keys (after
-    /// normalization), and any key that is not a single `authorized_keys` line
-    /// with no options and an allowed algorithm.
+    /// Requirements:
+    ///
+    /// * At most `MAX_OPERATOR_KEYS`
+    /// * No duplicate keys (after normalization)
+    /// * Each key is a single `authorized_keys` line
+    /// * No `authorized_keys` options
+    /// * Only allowed algorithms (`ALLOWED_KEY_ALGS`)
+    /// * RSA keys are sufficiently large (`MIN_RSA_KEY_SIZE_BITS`)
     fn try_from(params: WicketSshAuthCreate) -> Result<Self, Error> {
         const LABEL: &str = "authorized_keys";
 
@@ -129,8 +147,11 @@ impl TryFrom<WicketSshAuthCreate> for ValidatedWicketSshAuth {
     }
 }
 
-/// Parses `key` as a single `authorized_keys` line with no options and an
-/// allowed algorithm, and returns it re-serialized in OpenSSH format.
+/// Parses `key` as a single `authorized_keys` line returns it re-serialized in
+/// OpenSSH format, performing additional validation along the way:
+///
+/// * only allowed algorithms
+/// * if RSA, key size is not too small
 fn normalize_key(key: &str) -> anyhow::Result<String> {
     let mut parsed_keys = AuthorizedKeys::new(key);
     let parsed_key = parsed_keys
@@ -154,6 +175,18 @@ fn normalize_key(key: &str) -> anyhow::Result<String> {
                 .collect::<Vec<_>>()
                 .join(",")
         );
+    }
+
+    // If this is an RSA key, enforce the minimum key size to avoid accepting
+    // keys that sshd itself won't allow.
+    if let KeyData::Rsa(rsa) = parsed_key.public_key().key_data() {
+        if rsa.key_size() < MIN_RSA_KEY_SIZE_BITS {
+            bail!(
+                "RSA key is only {} bits \
+                 (must be at least {MIN_RSA_KEY_SIZE_BITS}): {key:?}",
+                rsa.key_size(),
+            );
+        }
     }
 
     // Re-serializing strips anything the parser discarded (e.g., leading `#`
@@ -438,5 +471,21 @@ mod tests {
             let err = validate_err(create_keys(keys));
             assert!(err.contains("duplicate key"), "unexpected error: {err}");
         }
+    }
+
+    #[test]
+    fn test_validate_rejects_small_rsa_keys() {
+        // manually generated throwaway 512-bit RSA key, via
+        // `openssl genrsa -out tmp_rsa_512 512` and then munging into
+        // authorized_keys format.
+        let rsa_512 = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAQQD0u3eVktLZFCXQsPXvtJBhym6BZ/DZNI3bvlbV4zyXTzEgC8AP+2H3qh7CLQyIsDWAvSEstfnpt3fnYkI91LG3";
+        let err = validate_err(create_keys([rsa_512]));
+        assert!(
+            err.contains(&format!(
+                "RSA key is only 512 bits \
+                 (must be at least {MIN_RSA_KEY_SIZE_BITS})"
+            )),
+            "unexpected error: {err}"
+        );
     }
 }
