@@ -156,7 +156,11 @@ pub(crate) const MAX_EXTERNAL_IPS_PER_INSTANCE: usize =
 pub(crate) const MAX_EPHEMERAL_IPS_PER_INSTANCE: usize = 2;
 pub(crate) const MAX_MULTICAST_GROUPS_PER_INSTANCE: usize = 32;
 
-pub const MAX_VCPU_PER_INSTANCE: u16 = 254;
+// Somewhat arbitrary choice: technically we don't have a reason to expect
+// issues with vCPU counts below bhyve's vCPU limit, and even that is somewhat
+// arbitrary. This number just reflects the values that could be used in the
+// product and have been tested.
+pub const MAX_VCPU_PER_INSTANCE: u16 = 384;
 
 pub const MIN_MEMORY_BYTES_PER_INSTANCE: u32 = 1 << 30; // 1 GiB
 // This is larger than total memory (let alone reservoir) on some sleds; it is
