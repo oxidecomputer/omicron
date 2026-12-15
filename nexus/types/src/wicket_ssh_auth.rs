@@ -29,17 +29,12 @@ use std::collections::BTreeSet;
 // literal); a test confirms they match.
 const MAX_OPERATOR_KEYS: usize = 32;
 
-// Minimum RSA key size. Our sshd config at the time of this writing (R24) does
-// not define a minimum, which means we get the default behavior.
+// Minimum RSA key size.
 //
-// From `man sshd_config`:
-//
-// > RequiredRSASize
-// >   Specifies the minimum RSA key size (in bits) that sshd(8) will
-// >   accept.  User and host-based authentication keys smaller than
-// >   this limit will be refused.  The default is 1024 bits.  Note that
-// >   this limit may only be raised from the default.
-const MIN_RSA_KEY_SIZE_BITS: u32 = 1024;
+// This is consistent with NIST SP 800-78-5 ("Cryptographic Algorithms and Key
+// Sizes for Personal Identity Verification"), which recommends an RSA minimum
+// size of 2048 through the year 2030.
+const MIN_RSA_KEY_SIZE_BITS: u32 = 2048;
 
 // A test ensures this list matches the doc comment on
 // `WicketSshKey::public_key`. If you're updating this list in a new API
@@ -220,14 +215,17 @@ mod tests {
             .and_then(|m| m.description)
             .expect("`public_key` has a description");
 
-        // The list is a comma-separated run of backticked names ending the
-        // description, so the names are the odd-numbered pieces between
-        // backticks.
-        let (_, list) = description
+        // The list is a comma-separated run of backticked names contained in a
+        // sentence of the docs; find that sentence and extract the list. The
+        // names we want will be the odd-numbered items after splitting the list
+        // on backticks.
+        let (_, rest) = description
             .split_once("Supported key algorithms are: ")
             .expect("description has an algorithm list");
+        let (list, _) = rest
+            .split_once("`.")
+            .expect("algorithm list sentence ends with '`.'");
         assert!(list.starts_with('`'), "unexpected list contents: {list:?}");
-        assert!(list.ends_with("`."), "unexpected list contents: {list:?}");
         let doc_algorithms =
             list.split('`').skip(1).step_by(2).collect::<BTreeSet<_>>();
 
