@@ -113,7 +113,9 @@ impl RegionSnapshotReplacementFinishDetector {
 
                 match self.datastore.read_only_target_deleted(&request).await {
                     Ok(true) => {
-                        // gone!
+                        // the target of the request has been soft or hard
+                        // deleted - it's either gone, or on its way to being
+                        // gone, so complete this replacement request.
                     }
 
                     Ok(false) => {
