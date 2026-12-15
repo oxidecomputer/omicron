@@ -50,6 +50,7 @@ use nexus_db_lookup::LookupPath;
 use nexus_db_queries::authn::{Actor, Reason};
 use nexus_db_queries::authz;
 use nexus_db_queries::context::OpContext;
+use nexus_db_queries::db::datastore::DeviceAccessTokenFetchOutcome;
 use nexus_db_queries::db::model::{DeviceAccessToken, DeviceAuthRequest};
 use omicron_uuid_kinds::{GenericUuid, SiloUserUuid};
 
@@ -68,6 +69,7 @@ pub enum DeviceAccessTokenResponse {
     Granted(DeviceAccessToken),
     Pending,
     Expired,
+    InvalidGrant,
     #[allow(dead_code)]
     Denied,
 }
@@ -232,8 +234,23 @@ impl super::Nexus {
             .device_access_token_fetch(opctx, client_id, device_code)
             .await
         {
-            Ok(token) if token.device_code_expired(Utc::now()) => Ok(Expired),
-            Ok(token) => Ok(Granted(token)),
+            Ok(DeviceAccessTokenFetchOutcome::Granted(token))
+                if token.device_code_expired(Utc::now()) =>
+            {
+                Ok(Expired)
+            }
+            Ok(DeviceAccessTokenFetchOutcome::Granted(token)) => {
+                Ok(Granted(token))
+            }
+            Ok(DeviceAccessTokenFetchOutcome::AlreadyUsed(token))
+                if token.device_code_expired(Utc::now()) =>
+            {
+                Ok(Expired)
+            }
+            Ok(DeviceAccessTokenFetchOutcome::AlreadyUsed(_)) => {
+                Ok(InvalidGrant)
+            }
+            Ok(DeviceAccessTokenFetchOutcome::Pending) => Ok(Pending),
             Err(_) => Ok(Pending),
             // TODO: TokenResponse::Denied
         }
@@ -331,6 +348,12 @@ impl super::Nexus {
                     StatusCode::BAD_REQUEST,
                     &serde_json::json!({
                         "error": "expired_token"
+                    }),
+                ),
+                InvalidGrant => self.build_oauth_response(
+                    StatusCode::BAD_REQUEST,
+                    &serde_json::json!({
+                        "error": "invalid_grant"
                     }),
                 ),
                 Denied => self.build_oauth_response(

@@ -91,6 +91,7 @@ mod crucible_dataset;
 mod db_metadata;
 mod deployment;
 mod device_auth;
+pub use device_auth::DeviceAccessTokenFetchOutcome;
 mod disk;
 mod dns;
 mod ereport;

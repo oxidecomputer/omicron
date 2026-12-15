@@ -1539,6 +1539,7 @@ table! {
         time_requested -> Timestamptz,
         time_created -> Timestamptz,
         time_expires -> Nullable<Timestamptz>,
+        time_device_code_used -> Nullable<Timestamptz>,
     }
 }
 

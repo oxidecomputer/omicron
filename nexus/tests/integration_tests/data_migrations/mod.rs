@@ -32,6 +32,7 @@ mod blueprint_zone_multiple_external_ips;
 mod bootstore_initial_generation;
 mod bootstore_per_rack;
 mod delete_nexus_default_allow_firewall_rule;
+mod device_code_single_use;
 mod drop_multicast_deleted_state;
 mod drop_uninitialized_svc_enabled_not_online_state;
 mod ereport_everyone_gets_a_slot;
@@ -82,6 +83,7 @@ pub(crate) fn get_migration_checks() -> BTreeMap<Version, DataMigrationFns> {
     register!(ereport_everyone_gets_a_slot);
     register!(rename_default_igw_ip_pool);
     register!(delete_nexus_default_allow_firewall_rule);
+    register!(device_code_single_use);
     register!(drop_uninitialized_svc_enabled_not_online_state);
     register!(bgp_unnumbered_peer_cleanup);
     register!(ereport_trim_serial_trailing_nulls);

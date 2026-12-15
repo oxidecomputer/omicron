@@ -163,6 +163,20 @@ async fn test_device_auth_flow(cptestctx: &ControlPlaneTestContext) {
     .await
     .expect("failed to confirm");
 
+    // A different client cannot use this granted code. This must not consume
+    // the code or prevent the rightful client from redeeming it later.
+    let wrong_client_response = device_token_poll_response(
+        testctx,
+        token_params.device_code.clone(),
+        Uuid::new_v4(),
+    )
+    .await;
+    assert_eq!(wrong_client_response.status, StatusCode::BAD_REQUEST);
+    let wrong_client_error: OAuthError = wrong_client_response
+        .parsed_body()
+        .expect("failed to deserialize wrong-client OAuth error");
+    assert_eq!(wrong_client_error.error, "authorization_pending");
+
     // Token should be granted after confirmation.
     let token: DeviceAccessTokenGrant = NexusRequest::new(
         RequestBuilder::new(testctx, Method::POST, "/device/token")
@@ -180,6 +194,20 @@ async fn test_device_auth_flow(cptestctx: &ControlPlaneTestContext) {
     assert_eq!(token.token_type, DeviceAccessTokenType::Bearer);
     assert_eq!(token.access_token.len(), 52);
     assert!(token.access_token.starts_with("oxide-token-"));
+
+    // A successful redemption consumes the device code. Replaying it must not
+    // return the bearer token again.
+    let replay_response = device_token_poll_response(
+        testctx,
+        token_params.device_code.clone(),
+        client_id,
+    )
+    .await;
+    assert_eq!(replay_response.status, StatusCode::BAD_REQUEST);
+    let replay_error: OAuthError = replay_response
+        .parsed_body()
+        .expect("failed to deserialize replay OAuth error");
+    assert_eq!(replay_error.error, "invalid_grant");
 
     // Check token list endpoints after creating the device token
     assert_eq!(get_tokens_priv(testctx).await.len(), 0);
@@ -988,6 +1016,14 @@ async fn test_device_code_expires_with_request(
         .unwrap();
     assert_eq!(updated, 1);
 
+    assert_device_code_expired(
+        testctx,
+        client_id,
+        auth_response.device_code.clone(),
+    )
+    .await;
+    // The first expired poll marks the code used; the next should still
+    // report expired_token rather than invalid_grant.
     assert_device_code_expired(testctx, client_id, auth_response.device_code)
         .await;
 
@@ -1033,22 +1069,65 @@ async fn assert_device_code_expired(
     client_id: Uuid,
     device_code: String,
 ) {
+    let response =
+        device_token_poll_response(testctx, device_code, client_id).await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
     let error: OAuthError =
-        RequestBuilder::new(testctx, Method::POST, "/device/token")
-            .allow_non_dropshot_errors()
-            .body_urlencoded(Some(&DeviceAccessTokenRequest {
-                grant_type: "urn:ietf:params:oauth:grant-type:device_code"
-                    .to_string(),
-                device_code,
-                client_id,
-            }))
-            .expect_status(Some(StatusCode::BAD_REQUEST))
-            .execute()
-            .await
-            .expect("failed to poll for device token")
-            .parsed_body()
-            .expect("failed to parse OAuth error");
+        response.parsed_body().expect("failed to parse OAuth error");
     assert_eq!(error.error, "expired_token");
+}
+
+/// Two simultaneous polls for one confirmed code must have exactly one
+/// successful response; the other poll must be rejected as a replay.
+#[nexus_test]
+async fn test_device_code_concurrent_redemption_is_single_use(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    let testctx = &cptestctx.external_client;
+    let client_id = Uuid::new_v4();
+    let auth_response = device_auth_request(testctx, client_id, None).await;
+
+    NexusRequest::new(
+        RequestBuilder::new(testctx, Method::POST, "/device/confirm")
+            .body(Some(&DeviceAuthVerify {
+                user_code: auth_response.user_code,
+            }))
+            .expect_status(Some(StatusCode::NO_CONTENT)),
+    )
+    .authn_as(AuthnMode::UnprivilegedUser)
+    .execute()
+    .await
+    .expect("failed to confirm device auth");
+
+    let (response_a, response_b) = tokio::join!(
+        device_token_poll_response(
+            testctx,
+            auth_response.device_code.clone(),
+            client_id,
+        ),
+        device_token_poll_response(
+            testctx,
+            auth_response.device_code,
+            client_id,
+        ),
+    );
+
+    let successful_responses = [&response_a, &response_b]
+        .into_iter()
+        .filter(|response| response.status == StatusCode::OK)
+        .count();
+    assert_eq!(successful_responses, 1);
+
+    let rejected_response = if response_a.status == StatusCode::BAD_REQUEST {
+        &response_a
+    } else {
+        &response_b
+    };
+    assert_eq!(rejected_response.status, StatusCode::BAD_REQUEST);
+    let error: OAuthError = rejected_response
+        .parsed_body()
+        .expect("failed to deserialize concurrent replay error");
+    assert_eq!(error.error, "invalid_grant");
 }
 
 // Strictly speaking, this is not about device auth at all, but we need the
@@ -1220,6 +1299,24 @@ async fn fetch_device_token(
     )
     .execute_and_parse_unwrap::<DeviceAccessTokenGrant>()
     .await
+}
+
+async fn device_token_poll_response(
+    testctx: &ClientTestContext,
+    device_code: String,
+    client_id: Uuid,
+) -> TestResponse {
+    RequestBuilder::new(testctx, Method::POST, "/device/token")
+        .allow_non_dropshot_errors()
+        .body_urlencoded(Some(&DeviceAccessTokenRequest {
+            grant_type: "urn:ietf:params:oauth:grant-type:device_code"
+                .to_string(),
+            device_code,
+            client_id,
+        }))
+        .execute()
+        .await
+        .expect("failed to poll for device token")
 }
 
 async fn get_tokens_unpriv(

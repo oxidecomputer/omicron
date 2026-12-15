@@ -3674,7 +3674,8 @@ CREATE TABLE IF NOT EXISTS omicron.public.device_access_token (
     silo_user_id UUID NOT NULL,
     time_requested TIMESTAMPTZ NOT NULL,
     time_created TIMESTAMPTZ NOT NULL,
-    time_expires TIMESTAMPTZ
+    time_expires TIMESTAMPTZ,
+    time_device_code_used TIMESTAMPTZ
 );
 
 -- This UNIQUE constraint is critical for ensuring that at most
@@ -10707,7 +10708,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '338.0.0', NULL)
+    (TRUE, NOW(), NOW(), '339.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;

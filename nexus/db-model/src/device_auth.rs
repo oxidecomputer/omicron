@@ -141,6 +141,7 @@ pub struct DeviceAccessToken {
     pub time_requested: DateTime<Utc>,
     pub time_created: DateTime<Utc>,
     pub time_expires: Option<DateTime<Utc>>,
+    pub time_device_code_used: Option<DateTime<Utc>>,
 }
 
 impl DeviceAccessToken {
@@ -164,6 +165,7 @@ impl DeviceAccessToken {
             time_requested,
             time_created: now,
             time_expires,
+            time_device_code_used: None,
         }
     }
 

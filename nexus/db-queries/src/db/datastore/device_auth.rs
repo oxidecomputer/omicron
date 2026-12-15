@@ -14,6 +14,7 @@ use crate::db::pagination::paginated;
 use async_bb8_diesel::AsyncRunQueryDsl;
 use chrono::Utc;
 use diesel::prelude::*;
+use diesel::result::Error as DieselError;
 use nexus_db_errors::ErrorHandler;
 use nexus_db_errors::public_error_from_diesel;
 use nexus_db_schema::schema::device_access_token;
@@ -26,6 +27,17 @@ use omicron_common::api::external::LookupResult;
 use omicron_common::api::external::LookupType;
 use omicron_common::api::external::ResourceType;
 use uuid::Uuid;
+
+/// Result of polling for a device access token.
+#[derive(Debug)]
+pub enum DeviceAccessTokenFetchOutcome {
+    /// This poll atomically claimed the code and may receive the token.
+    Granted(DeviceAccessToken),
+    /// The code already granted a token to an earlier poll.
+    AlreadyUsed(DeviceAccessToken),
+    /// The user has not confirmed the request yet.
+    Pending,
+}
 
 impl DataStore {
     pub async fn device_token_lookup_by_token(
@@ -149,7 +161,7 @@ impl DataStore {
             })
     }
 
-    /// Look up a granted device access token.
+    /// Atomically claim a granted device access token for one poll.
     /// Note: since this lookup is not by a primary key or name,
     /// (though it does use a unique index), it does not fit the
     /// usual lookup machinery pattern. It therefore does include
@@ -161,25 +173,56 @@ impl DataStore {
         opctx: &OpContext,
         client_id: Uuid,
         device_code: String,
-    ) -> LookupResult<DeviceAccessToken> {
+    ) -> Result<DeviceAccessTokenFetchOutcome, Error> {
         use nexus_db_schema::schema::device_access_token::dsl;
-        dsl::device_access_token
-            .filter(dsl::client_id.eq(client_id))
-            .filter(dsl::device_code.eq(device_code))
-            .select(DeviceAccessToken::as_select())
-            .get_result_async(&*self.pool_connection_authorized(opctx).await?)
-            .await
-            .map_err(|e| {
-                public_error_from_diesel(
-                    e,
-                    ErrorHandler::NotFoundByLookup(
-                        ResourceType::DeviceAccessToken,
-                        LookupType::ByCompositeId(
-                            "client_id, device_code".to_string(),
-                        ),
-                    ),
-                )
+        let conn = self.pool_connection_authorized(opctx).await?;
+
+        self.transaction_retry_wrapper("device_access_token_fetch")
+            .transaction(&conn, move |conn| {
+                let device_code = device_code.clone();
+                async move {
+                    let now = Utc::now();
+                    let claim = diesel::update(dsl::device_access_token)
+                        .filter(dsl::client_id.eq(client_id))
+                        .filter(dsl::device_code.eq(device_code.clone()))
+                        .filter(dsl::time_device_code_used.is_null())
+                        .set(dsl::time_device_code_used.eq(now))
+                        .returning(DeviceAccessToken::as_returning())
+                        .get_result_async(&conn)
+                        .await;
+
+                    match claim {
+                        Ok(token) => {
+                            Ok(DeviceAccessTokenFetchOutcome::Granted(token))
+                        }
+                        Err(DieselError::NotFound) => {
+                            match dsl::device_access_token
+                                .filter(dsl::client_id.eq(client_id))
+                                .filter(dsl::device_code.eq(device_code))
+                                .select(DeviceAccessToken::as_select())
+                                .get_result_async(&conn)
+                                .await
+                            {
+                                Ok(token)
+                                    if token.time_device_code_used.is_some() =>
+                                {
+                                    Ok(DeviceAccessTokenFetchOutcome::AlreadyUsed(
+                                        token,
+                                    ))
+                                }
+                                Err(DieselError::NotFound) => {
+                                    Ok(DeviceAccessTokenFetchOutcome::Pending)
+                                }
+                                Ok(_) => Err(DieselError::RollbackTransaction),
+                                Err(error) => Err(error),
+                            }
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
             })
+            .await
+            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
     }
 
     // Similar to session hard delete and silo group list, we do not do a
