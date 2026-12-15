@@ -38,7 +38,7 @@ use nexus_test_utils::resource_helpers::{
 use nexus_test_utils_macros::nexus_test;
 use nexus_types::external_api::instance::InstanceState;
 use nexus_types::external_api::multicast::{
-    InstanceMulticastGroupJoin, MulticastGroup, MulticastGroupMember,
+    InstanceMulticastGroupJoin, InstanceMulticastMember, MulticastGroup,
 };
 use omicron_uuid_kinds::{InstanceUuid, MulticastGroupUuid};
 use sled_agent_types::early_networking::SwitchSlot;
@@ -328,26 +328,16 @@ async fn test_multicast_group_members_during_dpd_failure(
         object_get(client, &group_get_url).await;
 
     // Verify member is accessible
-    let members_url = format!("/v1/multicast-groups/{group_name}/members");
-    let initial_members =
-        nexus_test_utils::resource_helpers::objects_list_page_authz::<
-            MulticastGroupMember,
-        >(client, &members_url)
-        .await
-        .items;
-    assert_eq!(initial_members.len(), 1, "Should have exactly one member");
-    assert_eq!(initial_members[0].instance_id, instance.identity.id);
+    let init_members = list_multicast_group_members(client, group_name).await;
+    assert_eq!(init_members.len(), 1, "Should have exactly one member");
+    assert_eq!(init_members[0].instance_id, instance.identity.id);
 
     // Wait for reconciler - group should remain in "Creating" state
     wait_for_multicast_reconciler(&cptestctx.lockstep_client).await;
 
     // Verify members are still accessible despite DPD failure
     let members_during_failure =
-        nexus_test_utils::resource_helpers::objects_list_page_authz::<
-            MulticastGroupMember,
-        >(client, &members_url)
-        .await
-        .items;
+        list_multicast_group_members(client, group_name).await;
     assert_eq!(
         members_during_failure.len(),
         1,
@@ -617,7 +607,7 @@ async fn test_implicit_deletion_race_with_instance_join(
                     {
                         Some(
                             response
-                                .parsed_body::<nexus_types::external_api::multicast::MulticastGroupMember>()
+                                .parsed_body::<InstanceMulticastMember>()
                                 .unwrap(),
                         )
                     }
@@ -988,7 +978,7 @@ async fn test_left_member_waits_for_group_active(
     );
     let join_params =
         InstanceMulticastGroupJoin { source_ips: None, ip_version: None };
-    put_upsert::<_, MulticastGroupMember>(client, &join_url, &join_params)
+    put_upsert::<_, InstanceMulticastMember>(client, &join_url, &join_params)
         .await;
 
     // Verify group is stuck in "Creating" (DPD is down)

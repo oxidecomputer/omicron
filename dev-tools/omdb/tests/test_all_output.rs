@@ -1206,7 +1206,15 @@ async fn insert_example_sitrep(
         fm::problem::SitrepRevision {
             number: ProblemRevNum::from_u32(number),
             requested_sitrep_id,
-            time_resolved: resolved.then_some(now),
+            state: if resolved {
+                fm::problem::Resolution {
+                    time_resolved: now,
+                    message: "it's not a problem anymore".to_string(),
+                }
+                .into()
+            } else {
+                fm::problem::ProblemState::Active
+            },
             code,
             summary: summary.to_string(),
             description: format!("description of revision {number}"),

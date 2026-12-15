@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use nexus_fm_simulation::TimeError;
+
 use crate::{SimOpId, SimStateId};
 
 /// The ways in which a command can fail, one variant per layer it can fail in.
@@ -17,11 +19,20 @@ pub enum Error {
     /// The input line parsed as a command successfully but failed when run
     /// against the simulated environment.
     #[error(transparent)]
-    Sim(#[from] nexus_fm_simulation::Error),
+    Sim(#[from] SimError),
     /// The input line parsed as a command successfully but failed when run
     /// against the session's history.
     #[error(transparent)]
     Session(#[from] SessionError),
+}
+
+/// Why a command failed when run against the simulated environment, one
+/// variant per noun.
+#[derive(Debug, thiserror::Error)]
+pub enum SimError {
+    /// A `time` command failed.
+    #[error(transparent)]
+    Time(#[from] TimeError),
 }
 
 /// Why a session command failed.
