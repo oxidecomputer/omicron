@@ -10443,6 +10443,7 @@ dependencies = [
  "slog-async",
  "slog-dtrace",
  "slog-term",
+ "sush-api",
  "sush-common",
  "sush-proxy",
  "tokio",
@@ -10542,7 +10543,6 @@ dependencies = [
  "crossbeam-epoch",
  "crossbeam-utils",
  "crossterm 0.28.1",
- "crypto-bigint 0.5.5",
  "crypto-bigint 0.7.5",
  "crypto-common 0.1.7",
  "crypto-common 0.2.2",
@@ -16434,10 +16434,11 @@ checksum = "b7401a30af6cb5818bb64852270bb722533397edcfc7344954a38f420819ece2"
 [[package]]
 name = "sush-api"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/sush?rev=567f562765150baa12ba20b881123e9d6459e09a#567f562765150baa12ba20b881123e9d6459e09a"
+source = "git+https://github.com/oxidecomputer/sush?rev=d01889a6886653dd3b8f65f7b6e0402351c956be#d01889a6886653dd3b8f65f7b6e0402351c956be"
 dependencies = [
  "chrono",
  "dropshot",
+ "dropshot-api-manager-types",
  "http-range-header",
  "hyper",
  "schemars 0.8.22",
@@ -16451,17 +16452,18 @@ dependencies = [
 [[package]]
 name = "sush-common"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/sush?rev=567f562765150baa12ba20b881123e9d6459e09a#567f562765150baa12ba20b881123e9d6459e09a"
+source = "git+https://github.com/oxidecomputer/sush?rev=d01889a6886653dd3b8f65f7b6e0402351c956be#d01889a6886653dd3b8f65f7b6e0402351c956be"
 dependencies = [
  "bytes",
  "bytesize",
  "chrono",
- "crypto-bigint 0.5.5",
+ "crypto-bigint 0.7.5",
  "ed25519-dalek 2.2.0",
  "hex",
  "http",
  "http-range-header",
  "p256 0.13.2",
+ "p384 0.13.1",
  "pem-rfc7468 0.7.0",
  "rand 0.8.6",
  "rand_core 0.6.4",
@@ -16486,10 +16488,12 @@ dependencies = [
 [[package]]
 name = "sush-proxy"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/sush?rev=567f562765150baa12ba20b881123e9d6459e09a#567f562765150baa12ba20b881123e9d6459e09a"
+source = "git+https://github.com/oxidecomputer/sush?rev=d01889a6886653dd3b8f65f7b6e0402351c956be#d01889a6886653dd3b8f65f7b6e0402351c956be"
 dependencies = [
  "camino",
  "chrono",
+ "dropshot",
+ "form_urlencoded",
  "http",
  "http-body-util",
  "hyper",
@@ -16501,6 +16505,7 @@ dependencies = [
  "serde_json",
  "sled-hardware-types",
  "slog",
+ "sush-api",
  "sush-common",
  "thiserror 1.0.69",
  "tokio",
@@ -16511,7 +16516,7 @@ dependencies = [
 [[package]]
 name = "sush-server"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/sush?rev=567f562765150baa12ba20b881123e9d6459e09a#567f562765150baa12ba20b881123e9d6459e09a"
+source = "git+https://github.com/oxidecomputer/sush?rev=d01889a6886653dd3b8f65f7b6e0402351c956be#d01889a6886653dd3b8f65f7b6e0402351c956be"
 dependencies = [
  "async-trait",
  "atomicwrites",
@@ -16528,6 +16533,7 @@ dependencies = [
  "http-body-util",
  "http-range-header",
  "hyper",
+ "iddqd",
  "libc",
  "libcontract-sys",
  "lru 0.18.5",

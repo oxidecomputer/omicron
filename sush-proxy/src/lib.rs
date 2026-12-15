@@ -28,6 +28,7 @@ use omicron_ddm_admin_client::Client as DdmClient;
 use sled_hardware_types::BaseboardId;
 use sled_hardware_types::underlay::BootstrapInterface;
 use slog::{Logger, debug, warn};
+use sush_api::{VERSION_HEADER, oldest_version};
 use sush_common::targets::Cubbies;
 use sush_proxy::{ProxyServer, Sleds, Targets, platform_tls};
 use tokio::spawn;
@@ -132,7 +133,9 @@ async fn update_sleds(
 }
 
 /// Probe candidate addresses concurrently and return the sleds that
-/// answer. The `/target` endpoint just returns the sled's baseboard ID.
+/// answer. The `/target` endpoint just returns the sled's baseboard ID;
+/// using the oldest known API version should allow probes to work across
+/// updates.
 async fn probe_sleds(
     log: &Logger,
     probe: &reqwest::Client,
@@ -142,6 +145,7 @@ async fn probe_sleds(
         let probe_result = async {
             probe
                 .get(format!("http://{addr}/target"))
+                .header(VERSION_HEADER, oldest_version().to_string())
                 .send()
                 .await?
                 .error_for_status()?

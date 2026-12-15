@@ -27,6 +27,7 @@ slog.workspace = true
 slog-async.workspace = true
 slog-dtrace.workspace = true
 slog-term.workspace = true
+sush-api.workspace = true
 sush-common.workspace = true
 sush-proxy.workspace = true
 tokio.workspace = true

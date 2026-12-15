@@ -48,8 +48,7 @@ const-oid = { version = "0.9.6", default-features = false, features = ["db", "st
 crossbeam-epoch = { version = "0.9.18" }
 crossbeam-utils = { version = "0.8.21" }
 crossterm = { version = "0.28.1", features = ["event-stream", "serde"] }
-crypto-bigint-ca01ad9e24f5d932 = { package = "crypto-bigint", version = "0.7.5", features = ["alloc", "getrandom", "hybrid-array", "subtle", "zeroize"] }
-crypto-bigint-d8f496e17d97b5cb = { package = "crypto-bigint", version = "0.5.5", features = ["generic-array", "zeroize"] }
+crypto-bigint = { version = "0.7.5", features = ["alloc", "getrandom", "hybrid-array", "subtle", "zeroize"] }
 crypto-common-6f8ce4dd05d13bba = { package = "crypto-common", version = "0.2.2", default-features = false, features = ["getrandom"] }
 crypto-common-c65f7effa3be6d31 = { package = "crypto-common", version = "0.1.7", default-features = false, features = ["getrandom", "std"] }
 ctutils = { version = "0.4.2", default-features = false, features = ["subtle"] }
@@ -256,8 +255,7 @@ const-oid = { version = "0.9.6", default-features = false, features = ["db", "st
 crossbeam-epoch = { version = "0.9.18" }
 crossbeam-utils = { version = "0.8.21" }
 crossterm = { version = "0.28.1", features = ["event-stream", "serde"] }
-crypto-bigint-ca01ad9e24f5d932 = { package = "crypto-bigint", version = "0.7.5", features = ["alloc", "getrandom", "hybrid-array", "subtle", "zeroize"] }
-crypto-bigint-d8f496e17d97b5cb = { package = "crypto-bigint", version = "0.5.5", features = ["generic-array", "zeroize"] }
+crypto-bigint = { version = "0.7.5", features = ["alloc", "getrandom", "hybrid-array", "subtle", "zeroize"] }
 crypto-common-6f8ce4dd05d13bba = { package = "crypto-common", version = "0.2.2", default-features = false, features = ["getrandom"] }
 crypto-common-c65f7effa3be6d31 = { package = "crypto-common", version = "0.1.7", default-features = false, features = ["getrandom", "std"] }
 ctutils = { version = "0.4.2", default-features = false, features = ["subtle"] }
