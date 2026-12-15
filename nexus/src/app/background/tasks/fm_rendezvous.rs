@@ -141,6 +141,7 @@ use nexus_types::internal_api::background::FmRendezvousStatus as Status;
 use nexus_types::internal_api::background::fm_rendezvous::*;
 use omicron_common::api::external::Error;
 use omicron_common::api::external::LookupType;
+use omicron_common::api::external::ResourceType;
 use omicron_generation_kinds::ProblemRevNum;
 use omicron_generation_kinds::SitrepProblemGeneration;
 use omicron_uuid_kinds::AlertUuid;
@@ -1141,7 +1142,10 @@ impl FmRendezvous {
             // problem by publishing its final revision. Thus, if it's been
             // deleted, any records we would have needed to create for it have,
             // by construction, already been created.
-            Err(Error::ObjectNotFound { .. }) => {
+            Err(Error::ObjectNotFound {
+                type_name: ResourceType::Problem,
+                ..
+            }) => {
                 slog::debug!(
                     opctx.log,
                     "problem has been deleted";
