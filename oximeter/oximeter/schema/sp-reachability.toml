@@ -1,0 +1,62 @@
+format_version = 1
+
+[target]
+name = "sp_reachability"
+description = """
+Whether a Management Gateway Service process can communicate with a service \
+processor"""
+authz_scope = "fleet"
+versions = [
+    { version = 1, fields = [
+        "rack_id",
+        "gateway_id",
+        "switch_slot",
+        "target_kind",
+        "target_slot",
+    ]}
+]
+
+[fields.rack_id]
+type = "uuid"
+description = "ID of the rack the service processor is in"
+
+[fields.gateway_id]
+type = "uuid"
+description = """
+ID of the Management Gateway Service process which polled the service \
+processor"""
+
+[fields.switch_slot]
+type = "u16"
+description = """
+Slot of the switch whose Management Gateway Service polled the service \
+processor"""
+
+[fields.target_kind]
+type = "string"
+description = "Kind of device the service processor is on"
+
+[fields.target_slot]
+type = "u32"
+description = "Slot of the device the service processor is on"
+
+[[metrics]]
+name = "poll_count"
+description = "Number of times the service processor was polled"
+units = "count"
+datum_type = "cumulative_u64"
+versions = [
+    { added_in = 1, fields = [] }
+]
+
+[[metrics]]
+name = "poll_failure_count"
+description = """
+Number of polls that failed because the service processor could not be \
+reached, including polls skipped because no service processor has been \
+discovered for this slot"""
+units = "count"
+datum_type = "cumulative_u64"
+versions = [
+    { added_in = 1, fields = [] }
+]

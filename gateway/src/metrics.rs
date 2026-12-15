@@ -9,6 +9,7 @@ use crate::management_switch::SpType;
 use anyhow::Context;
 use gateway_messages::ComponentDetails;
 use gateway_messages::DeviceCapabilities;
+use gateway_messages::ignition::SystemPowerState;
 use gateway_messages::measurement::MeasurementError;
 use gateway_messages::measurement::MeasurementKind;
 use gateway_messages::monorail_port_status::LinkStatus;
@@ -45,6 +46,9 @@ use hardware_component as metric;
 
 oximeter::use_timeseries!("management-switch-link.toml");
 use management_switch_link as switch_metric;
+
+oximeter::use_timeseries!("sp-reachability.toml");
+oximeter::use_timeseries!("ignition-target.toml");
 
 /// Handle to the metrics tasks.
 pub struct Metrics {
@@ -98,6 +102,7 @@ struct SpPoller {
     known_state: Option<SpUnderstanding>,
     components: HashMap<SpComponent, ComponentMetrics>,
     switch_target: Option<switch_metric::ManagementSwitchLink>,
+    reachability: Reachability,
     log: slog::Logger,
     rack_id: RackUuid,
     mgs_id: Uuid,
@@ -111,6 +116,41 @@ struct ComponentMetrics {
     /// Counts of errors that occurred whilst polling the SP for measurements
     /// from this component.
     poll_errors: HashMap<&'static str, Cumulative<u64>>,
+}
+
+/// Counts of polls of an SP, and of polls that failed because the SP could not
+/// be reached.
+struct Reachability {
+    target: sp_reachability::SpReachability,
+    polls: sp_reachability::PollCount,
+    failures: sp_reachability::PollFailureCount,
+}
+
+impl Reachability {
+    fn new(target: sp_reachability::SpReachability) -> Self {
+        Self {
+            target,
+            polls: sp_reachability::PollCount { datum: Cumulative::new(0) },
+            failures: sp_reachability::PollFailureCount {
+                datum: Cumulative::new(0),
+            },
+        }
+    }
+
+    /// Record one poll, and return samples of the updated counts.
+    fn record(&mut self, reached: bool) -> Vec<Sample> {
+        self.polls.datum.increment();
+        if !reached {
+            self.failures.datum.increment();
+        }
+        [
+            Sample::new(&self.target, &self.polls),
+            Sample::new(&self.target, &self.failures),
+        ]
+        .into_iter()
+        .filter_map(Result::ok)
+        .collect()
+    }
 }
 
 #[derive(Eq, PartialEq, Hash)]
@@ -441,6 +481,20 @@ async fn start_pollers(
         "starting to poll SP sensor data every {SP_POLL_INTERVAL:?}"
     );
 
+    // Discovery has completed, so we know which switch we're on.
+    let local_switch = switch
+        .local_switch()
+        .context("discovery completed, so we should know our switch")?;
+
+    tokio::spawn(poll_ignition(
+        apictx.clone(),
+        rack_id,
+        mgs_id,
+        local_switch.slot,
+        sample_tx.clone(),
+        log.new(slog::o!("component" => "ignition-poller")),
+    ));
+
     for (spid, _) in sps {
         slog::info!(
             &log,
@@ -459,6 +513,13 @@ async fn start_pollers(
             )),
             components: HashMap::new(),
             switch_target: None,
+            reachability: Reachability::new(sp_reachability::SpReachability {
+                rack_id: rack_id.into_untyped_uuid(),
+                gateway_id: mgs_id,
+                switch_slot: local_switch.slot,
+                target_kind: spid.typ.as_str().into(),
+                target_slot: u32::from(spid.slot),
+            }),
             known_state: None,
             sample_tx: sample_tx.clone(),
         };
@@ -466,6 +527,76 @@ async fn start_pollers(
     }
 
     Ok(())
+}
+
+/// Polls the local switch's ignition controller for the presence and power
+/// state of every device it can see.
+async fn poll_ignition(
+    apictx: Arc<ServerContext>,
+    rack_id: RackUuid,
+    mgs_id: Uuid,
+    switch_slot: u16,
+    sample_tx: broadcast::Sender<Vec<Sample>>,
+    log: slog::Logger,
+) {
+    let mut interval = tokio::time::interval(OXIMETER_COLLECTION_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let states: Vec<_> =
+            match apictx.mgmt_switch.bulk_ignition_state().await {
+                Ok(states) => states.collect(),
+                Err(error) => {
+                    slog::warn!(
+                        &log,
+                        "failed to read ignition state, will try again later";
+                        "error" => %error,
+                    );
+                    continue;
+                }
+            };
+        let mut samples = Vec::with_capacity(states.len() * 2);
+        for (id, state) in states {
+            let target = ignition_target::IgnitionTarget {
+                rack_id: rack_id.into_untyped_uuid(),
+                gateway_id: mgs_id,
+                switch_slot,
+                target_kind: id.typ.as_str().into(),
+                target_slot: u32::from(id.slot),
+            };
+            let present =
+                ignition_target::Present { datum: state.target.is_some() };
+            samples.push(Sample::new(&target, &present));
+            if let Some(target_state) = state.target {
+                let powered = ignition_target::Powered {
+                    datum: target_state.power_state == SystemPowerState::On,
+                };
+                samples.push(Sample::new(&target, &powered));
+            }
+        }
+        let samples: Vec<_> = samples
+            .into_iter()
+            .filter_map(|sample| match sample {
+                Ok(sample) => Some(sample),
+                Err(error) => {
+                    slog::error!(
+                        &log,
+                        "failed to construct ignition sample";
+                        "error" => %error,
+                    );
+                    None
+                }
+            })
+            .collect();
+        if sample_tx.send(samples).is_err() {
+            slog::debug!(
+                &log,
+                "all sample receiver handles have been dropped! presumably we \
+                 are shutting down...";
+            );
+            return;
+        }
+    }
 }
 
 impl SpPoller {
@@ -516,27 +647,14 @@ impl SpPoller {
             slog::trace!(&self.log, "interval elapsed, polling SP...");
 
             match self.poll(sp).await {
-                // No sense cluttering the ringbuffer with empty vecs...
-                Ok(samples) if samples.is_empty() => {
-                    slog::trace!(
-                        &self.log,
-                        "polled SP, no samples returned";
-                        "num_samples" => 0usize
-                    );
-                }
-                Ok(samples) => {
+                Ok(mut samples) => {
                     slog::trace!(
                         &self.log,
                         "polled SP successfully";
                         "num_samples" => samples.len(),
                     );
-
-                    if let Err(_) = self.sample_tx.send(samples) {
-                        slog::debug!(
-                            &self.log,
-                            "all sample receiver handles have been dropped! \
-                             presumably we are shutting down...";
-                        );
+                    samples.extend(self.reachability.record(true));
+                    if !self.send(samples) {
                         return;
                     }
                 }
@@ -550,6 +668,10 @@ impl SpPoller {
                         "no SP is present for this slot. waiting for a \
                          little buddy to appear...";
                     );
+                    let samples = self.reachability.record(false);
+                    if !self.send(samples) {
+                        return;
+                    }
                     let mut watch = sp.sp_addr_watch().clone();
                     loop {
                         if let Some((addr, port)) = *watch.borrow_and_update() {
@@ -563,16 +685,40 @@ impl SpPoller {
                             break;
                         }
 
-                        // Wait for an address to be discovered.
+                        // Wait for an address to be discovered, counting a
+                        // failed poll for each interval that passes without
+                        // one.
                         slog::debug!(&self.log, "waiting for a SP to appear.");
-                        if watch.changed().await.is_err() {
-                            slog::debug!(
-                                &self.log,
-                                "SP address watch has been closed, presumably \
-                                 we are shutting down";
-                            );
-                            return;
+                        tokio::select! {
+                            changed = watch.changed() => {
+                                if changed.is_err() {
+                                    slog::debug!(
+                                        &self.log,
+                                        "SP address watch has been closed, \
+                                         presumably we are shutting down";
+                                    );
+                                    return;
+                                }
+                            }
+                            _ = interval.tick() => {
+                                let samples = self.reachability.record(false);
+                                if !self.send(samples) {
+                                    return;
+                                }
+                            }
                         }
+                    }
+                }
+                // The SP answered, albeit with an error, so it's reachable.
+                Err(error @ CommunicationError::SpError(_)) => {
+                    slog::warn!(
+                        &self.log,
+                        "SP returned an error, will try again momentarily...";
+                        "error" => %error,
+                    );
+                    let samples = self.reachability.record(true);
+                    if !self.send(samples) {
+                        return;
                     }
                 }
                 Err(error) => {
@@ -581,11 +727,30 @@ impl SpPoller {
                         "failed to poll SP, will try again momentarily...";
                         "error" => %error,
                     );
-                    // TODO(eliza): we should probably have a metric for failed
-                    // SP polls.
+                    let samples = self.reachability.record(false);
+                    if !self.send(samples) {
+                        return;
+                    }
                 }
             }
         }
+    }
+
+    /// Send samples to the producer, returning `false` if the producer has gone
+    /// away and we should stop polling.
+    fn send(&self, samples: Vec<Sample>) -> bool {
+        if samples.is_empty() {
+            return true;
+        }
+        if self.sample_tx.send(samples).is_err() {
+            slog::debug!(
+                &self.log,
+                "all sample receiver handles have been dropped! \
+                 presumably we are shutting down...";
+            );
+            return false;
+        }
+        true
     }
 
     async fn poll(
@@ -827,6 +992,18 @@ impl SpPoller {
                                             datum: link_error,
                                         },
                                     ));
+                                    if let Some(phy) = status.phy_status {
+                                        try_sample!(Sample::new(
+                                            switch_target,
+                                            &switch_metric::PhyMediaLinkUp {
+                                                port,
+                                                target_kind: target_kind.into(),
+                                                target_slot,
+                                                datum: phy.media_link_up
+                                                    == LinkStatus::Up,
+                                            },
+                                        ));
+                                    }
                                 }
                             }
                             Err(PortStatusError {

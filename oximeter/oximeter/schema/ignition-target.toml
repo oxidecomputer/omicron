@@ -1,0 +1,57 @@
+format_version = 1
+
+[target]
+name = "ignition_target"
+description = """
+A device as seen by a switch's ignition controller"""
+authz_scope = "fleet"
+versions = [
+    { version = 1, fields = [
+        "rack_id",
+        "gateway_id",
+        "switch_slot",
+        "target_kind",
+        "target_slot",
+    ]}
+]
+
+[fields.rack_id]
+type = "uuid"
+description = "ID of the rack the device is in"
+
+[fields.gateway_id]
+type = "uuid"
+description = """
+ID of the Management Gateway Service process which read the ignition state"""
+
+[fields.switch_slot]
+type = "u16"
+description = "Slot of the switch whose ignition controller was read"
+
+[fields.target_kind]
+type = "string"
+description = "Kind of device in the slot"
+
+[fields.target_slot]
+type = "u32"
+description = "Slot of the device"
+
+[[metrics]]
+name = "present"
+description = "Reports whether ignition detects a device in the slot"
+units = "none"
+datum_type = "bool"
+versions = [
+    { added_in = 1, fields = [] }
+]
+
+[[metrics]]
+name = "powered"
+description = """
+Reports whether ignition reports the device's power as on. Only reported for \
+devices that are present"""
+units = "none"
+datum_type = "bool"
+versions = [
+    { added_in = 1, fields = [] }
+]

@@ -76,3 +76,15 @@ datum_type = "bool"
 versions = [
     { added_in = 1, fields = [ "port", "target_kind", "target_slot" ] }
 ]
+
+[[metrics]]
+name = "phy_media_link_up"
+description = """
+Reports whether the external PHY between the switch and the link's cable \
+reports the cable side of the link as up. Only reported for ports connected \
+through an external PHY"""
+units = "none"
+datum_type = "bool"
+versions = [
+    { added_in = 1, fields = [ "port", "target_kind", "target_slot" ] }
+]
