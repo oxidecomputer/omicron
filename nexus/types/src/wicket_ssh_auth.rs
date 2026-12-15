@@ -485,5 +485,17 @@ mod tests {
             )),
             "unexpected error: {err}"
         );
+
+        // manually generated throwaway 1024-bit RSA key, via
+        // `ssh-keygen -f testkey -t rsa -b 1024`
+        let rsa_1024 = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQDoba2sxAp5rnrjwikHVMo0lVivSndWmDcqKDxsAOIt9Y9kxAXDslkp7bD+I7jCX9TdnllICkloAeD2ufnih1cKwKStnLmxJbHP8ZtiQW90JWrrTuTJIONVZm3H6+wyv0zFSRFuNAa1bVr+MPVZtJRxxoHsl+iLDbpHrCpt5UViRw==";
+        let err = validate_err(create_keys([rsa_1024]));
+        assert!(
+            err.contains(&format!(
+                "RSA key is only 1024 bits \
+                 (must be at least {MIN_RSA_KEY_SIZE_BITS})"
+            )),
+            "unexpected error: {err}"
+        );
     }
 }
