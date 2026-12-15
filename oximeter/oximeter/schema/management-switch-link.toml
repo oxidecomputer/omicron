@@ -1,0 +1,70 @@
+format_version = 1
+
+[target]
+name = "management_switch_link"
+description = "A link on a management network switch"
+authz_scope = "fleet"
+versions = [
+    { version = 1, fields = [
+        "rack_id",
+        "switch_slot",
+        "switch_model",
+        "switch_revision",
+        "switch_serial",
+        "hubris_archive_id",
+        "gateway_id",
+    ]}
+]
+
+[fields.rack_id]
+type = "uuid"
+description = "ID of the rack the link's switch is in"
+
+[fields.switch_slot]
+type = "u16"
+description = "Slot number of the switch the link is on"
+
+[fields.switch_model]
+type = "string"
+description = "Model number of the switch the link is on"
+
+[fields.switch_revision]
+type = "u32"
+description = "Revision number of the switch the link is on"
+
+[fields.switch_serial]
+type = "string"
+description = "Serial number of the switch the link is on"
+
+[fields.hubris_archive_id]
+type = "string"
+description = """
+Hubris firmware archive ID of the switch's service processor when the \
+measurement was recorded."""
+
+[fields.gateway_id]
+type = "uuid"
+description = """
+ID of the Management Gateway Service process which recorded the measurement."""
+
+[fields.port]
+type = "u32"
+description = "Number of the management network switch port the link is on"
+
+[[metrics]]
+name = "link_up"
+description = "Reports whether the link is up."
+units = "none"
+datum_type = "bool"
+versions = [
+    { added_in = 1, fields = [ "port" ] }
+]
+
+[[metrics]]
+name = "link_error"
+description = "Reports whether the link is in an error state."
+units = "none"
+datum_type = "bool"
+versions = [
+    { added_in = 1, fields = [ "port" ] }
+]

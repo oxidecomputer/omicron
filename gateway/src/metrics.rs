@@ -11,6 +11,9 @@ use gateway_messages::ComponentDetails;
 use gateway_messages::DeviceCapabilities;
 use gateway_messages::measurement::MeasurementError;
 use gateway_messages::measurement::MeasurementKind;
+use gateway_messages::monorail_port_status::LinkStatus;
+use gateway_messages::monorail_port_status::PortStatusError;
+use gateway_messages::monorail_port_status::PortStatusErrorCode;
 use gateway_sp_comms::SingleSp;
 use gateway_sp_comms::SpComponent;
 use gateway_sp_comms::VersionedSpState;
@@ -39,6 +42,9 @@ use uuid::Uuid;
 
 oximeter::use_timeseries!("hardware-component.toml");
 use hardware_component as metric;
+
+oximeter::use_timeseries!("management-switch-link.toml");
+use management_switch_link as switch_metric;
 
 /// Handle to the metrics tasks.
 pub struct Metrics {
@@ -91,6 +97,7 @@ struct SpPoller {
     spid: SpIdentifier,
     known_state: Option<SpUnderstanding>,
     components: HashMap<SpComponent, ComponentMetrics>,
+    switch_target: Option<switch_metric::ManagementSwitchLink>,
     log: slog::Logger,
     rack_id: RackUuid,
     mgs_id: Uuid,
@@ -451,6 +458,7 @@ async fn start_pollers(
                 "chassis_type" => format!("{:?}", spid.typ),
             )),
             components: HashMap::new(),
+            switch_target: None,
             known_state: None,
             sample_tx: sample_tx.clone(),
         };
@@ -623,6 +631,7 @@ impl SpPoller {
                 // for all the new ones.
                 self.components.clear();
                 self.components.reserve(inv_devices.len());
+                self.switch_target = None;
 
                 for dev in inv_devices {
                     // Skip devices which have nothing interesting for us.
@@ -668,6 +677,20 @@ impl SpPoller {
                         component_id,
                         description: Cow::Owned(dev.description),
                     };
+                    if dev.component == SpComponent::MONORAIL {
+                        self.switch_target =
+                            Some(switch_metric::ManagementSwitchLink {
+                                rack_id: target.rack_id,
+                                switch_slot: self.spid.slot,
+                                switch_model: target.chassis_model.clone(),
+                                switch_revision: target.chassis_revision,
+                                switch_serial: target.chassis_serial.clone(),
+                                hubris_archive_id: target
+                                    .hubris_archive_id
+                                    .clone(),
+                                gateway_id: target.gateway_id,
+                            });
+                    }
                     match self.components.entry(dev.component) {
                         // Found a new device!
                         hash_map::Entry::Vacant(entry) => {
@@ -773,9 +796,67 @@ impl SpPoller {
 
                 let ComponentMetrics { sensor_errors, target, .. } = metrics;
                 for d in details.entries {
+                    // For entries that are a `PortStatus`, emit
+                    // `management_switch_link` metrics.
+                    if let ComponentDetails::PortStatus(port_status) = d {
+                        match port_status {
+                            Ok(status) => {
+                                if let Some(switch_target) = &self.switch_target
+                                {
+                                    let port = status.port;
+                                    let link_up =
+                                        status.link_status == LinkStatus::Up;
+                                    let link_error =
+                                        status.link_status == LinkStatus::Error;
+                                    try_sample!(Sample::new(
+                                        switch_target,
+                                        &switch_metric::LinkUp {
+                                            port,
+                                            datum: link_up,
+                                        },
+                                    ));
+                                    try_sample!(Sample::new(
+                                        switch_target,
+                                        &switch_metric::LinkError {
+                                            port,
+                                            datum: link_error,
+                                        },
+                                    ));
+                                }
+                            }
+                            Err(PortStatusError {
+                                code: PortStatusErrorCode::Unconfigured,
+                                ..
+                            }) => {}
+                            Err(PortStatusError {
+                                port,
+                                code: PortStatusErrorCode::Other(_),
+                            }) => {
+                                if let Some(switch_target) = &self.switch_target
+                                {
+                                    try_sample!(Sample::new_missing(
+                                        switch_target,
+                                        &switch_metric::LinkUp {
+                                            port,
+                                            datum: false,
+                                        },
+                                    ));
+                                    try_sample!(Sample::new_missing(
+                                        switch_target,
+                                        &switch_metric::LinkError {
+                                            port,
+                                            datum: false,
+                                        },
+                                    ));
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     let ComponentDetails::Measurement(m) = d else {
-                        // If the component details are switch port details rather
-                        // than measurement channels, ignore it for now.
+                        // If the component details are neither measurement
+                        // channels nor switch port details, ignore them for
+                        // now.
                         continue;
                     };
                     let sensor: Cow<'static, str> = Cow::Owned(m.name);
@@ -787,7 +868,7 @@ impl SpPoller {
                     // measurement" in the sense that you probably imagined when
                     // you saw the words "temperature" and "measurement".
                     // Instead, it's a dimensionless value in the range from
-                    // 0-100 that's  calculated by the CPU's thermal control
+                    // 0-100 that's calculated by the CPU's thermal control
                     // loop.
                     //
                     // Therefore, we report it as a different metric from the
