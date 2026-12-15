@@ -51,20 +51,28 @@ ID of the Management Gateway Service process which recorded the measurement."""
 type = "u32"
 description = "Number of the management network switch port the link is on"
 
+[fields.target_kind]
+type = "string"
+description = "Device kind at the other end of the link"
+
+[fields.target_slot]
+type = "u32"
+description = "Device slot at the other end of the link"
+
 [[metrics]]
 name = "link_up"
-description = "Reports whether the link is up."
+description = "Reports whether the link is up"
 units = "none"
 datum_type = "bool"
 versions = [
-    { added_in = 1, fields = [ "port" ] }
+    { added_in = 1, fields = [ "port", "target_kind", "target_slot" ] }
 ]
 
 [[metrics]]
 name = "link_error"
-description = "Reports whether the link is in an error state."
+description = "Reports whether the link is in an error state"
 units = "none"
 datum_type = "bool"
 versions = [
-    { added_in = 1, fields = [ "port" ] }
+    { added_in = 1, fields = [ "port", "target_kind", "target_slot" ] }
 ]

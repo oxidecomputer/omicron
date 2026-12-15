@@ -119,6 +119,16 @@ pub enum SpType {
     Power,
 }
 
+impl SpType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SpType::Sled => "sled",
+            SpType::Switch => "switch",
+            SpType::Power => "power",
+        }
+    }
+}
+
 impl From<gateway_types::component::SpType> for SpType {
     fn from(typ: gateway_types::component::SpType) -> Self {
         match typ {

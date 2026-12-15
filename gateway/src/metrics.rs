@@ -604,11 +604,7 @@ impl SpPoller {
                 // The SP's state appears to have changed. Time to make sure our
                 // understanding of its devices and identity is up to date!
 
-                let chassis_kind = match self.spid.typ {
-                    SpType::Sled => "sled",
-                    SpType::Switch => "switch",
-                    SpType::Power => "power",
-                };
+                let chassis_kind = self.spid.typ.as_str();
                 let model = stringify_byte_string(&current_state.model[..]);
                 let serial =
                     stringify_byte_string(&current_state.serial_number[..]);
@@ -804,6 +800,11 @@ impl SpPoller {
                                 if let Some(switch_target) = &self.switch_target
                                 {
                                     let port = status.port;
+                                    let (target_kind, target_slot) =
+                                        monorail_port_target(
+                                            port,
+                                            switch_target.switch_slot,
+                                        );
                                     let link_up =
                                         status.link_status == LinkStatus::Up;
                                     let link_error =
@@ -812,6 +813,8 @@ impl SpPoller {
                                         switch_target,
                                         &switch_metric::LinkUp {
                                             port,
+                                            target_kind: target_kind.into(),
+                                            target_slot,
                                             datum: link_up,
                                         },
                                     ));
@@ -819,6 +822,8 @@ impl SpPoller {
                                         switch_target,
                                         &switch_metric::LinkError {
                                             port,
+                                            target_kind: target_kind.into(),
+                                            target_slot,
                                             datum: link_error,
                                         },
                                     ));
@@ -834,10 +839,17 @@ impl SpPoller {
                             }) => {
                                 if let Some(switch_target) = &self.switch_target
                                 {
+                                    let (target_kind, target_slot) =
+                                        monorail_port_target(
+                                            port,
+                                            switch_target.switch_slot,
+                                        );
                                     try_sample!(Sample::new_missing(
                                         switch_target,
                                         &switch_metric::LinkUp {
                                             port,
+                                            target_kind: target_kind.into(),
+                                            target_slot,
                                             datum: false,
                                         },
                                     ));
@@ -845,6 +857,8 @@ impl SpPoller {
                                         switch_target,
                                         &switch_metric::LinkError {
                                             port,
+                                            target_kind: target_kind.into(),
+                                            target_slot,
                                             datum: false,
                                         },
                                     ));
@@ -1319,6 +1333,62 @@ impl ComponentMetrics {
                 datum: *datum,
             },
         )
+    }
+}
+
+/// Given the port and slot of a management network switch, look up the kind
+/// and slot of the device on the other end. The mapping is taken from RFD 144
+/// (Switch Port Map).
+fn monorail_port_target(port: u32, switch_slot: u16) -> (&'static str, u32) {
+    let sled = SpType::Sled.as_str();
+    match port {
+        0 => (sled, 24),
+        1 => (sled, 26),
+        2 => (sled, 30),
+        3 => (sled, 28),
+        4 => (sled, 16),
+        5 => (sled, 18),
+        6 => (sled, 22),
+        7 => (sled, 20),
+        8 => (sled, 14),
+        9 => (sled, 12),
+        10 => (sled, 8),
+        11 => (sled, 10),
+        12 => (sled, 6),
+        13 => (sled, 4),
+        14 => (sled, 0),
+        15 => (sled, 2),
+        16 => (sled, 25),
+        17 => (sled, 27),
+        18 => (sled, 31),
+        19 => (sled, 29),
+        20 => (sled, 17),
+        21 => (sled, 19),
+        24 => (sled, 15),
+        25 => (sled, 13),
+        26 => (sled, 9),
+        27 => (sled, 11),
+        28 => (sled, 7),
+        29 => (sled, 5),
+        30 => (sled, 1),
+        31 => (sled, 3),
+        40 => (SpType::Power.as_str(), 0),
+        41 => (SpType::Power.as_str(), 1),
+        42 => {
+            let peer_slot = if switch_slot == 0 { 1 } else { 0 };
+            (SpType::Switch.as_str(), peer_slot)
+        }
+        // Note that the target slot of an unused switch port isn't really 0,
+        // but oximeter doesn't currently have the concept of null values, so
+        // it's the best we can do.
+        43 => ("unused", 0),
+        44 | 45 => ("technician", u32::from(switch_slot)),
+        48 => (SpType::Switch.as_str(), u32::from(switch_slot)),
+        49 => ("tofino", u32::from(switch_slot)),
+        51 => (sled, 23),
+        52 => (sled, 21),
+        // This should never happen, but we represent this state anyway.
+        _ => ("unknown", 0),
     }
 }
 
