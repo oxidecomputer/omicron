@@ -143,5 +143,7 @@ pub mod v68;
 pub mod v69;
 #[path = "multicast_support/mod.rs"]
 pub mod v7;
+#[path = "propolis_ext_dest_id/mod.rs"]
+pub mod v70;
 #[path = "delegate_zvol_to_propolis/mod.rs"]
 pub mod v9;

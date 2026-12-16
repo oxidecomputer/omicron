@@ -22,7 +22,7 @@ use nexus_test_utils::resource_helpers::{
 use nexus_test_utils_macros::nexus_test;
 use nexus_types::external_api::instance::InstanceCpuCount;
 use nexus_types::external_api::instance::{
-    InstanceCreate, InstanceNetworkInterfaceAttachment,
+    InstanceCreate, InstanceNetworkInterfaceAttachment, InstanceVirtualPlatform,
 };
 use nexus_types::external_api::multicast::{
     InstanceMulticastGroupJoin, MulticastGroup, MulticastGroupMember,
@@ -93,6 +93,7 @@ async fn create_group_via_instance_join(
         disks: vec![],
         boot_disk: None,
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         start: false,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
@@ -263,6 +264,7 @@ async fn test_silo_user_multicast_permissions(
         disks: vec![],
         boot_disk: None,
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         start: false,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
@@ -444,6 +446,7 @@ async fn test_silo_user_multicast_permissions(
         disks: vec![],
         boot_disk: None,
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         start: false,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
@@ -516,6 +519,7 @@ async fn test_silo_user_multicast_permissions(
         disks: vec![],
         boot_disk: None,
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         start: false,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
@@ -1127,6 +1131,7 @@ async fn test_cross_silo_multicast_isolation(
         disks: vec![],
         boot_disk: None,
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         start: false,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
@@ -1167,6 +1172,7 @@ async fn test_cross_silo_multicast_isolation(
         disks: vec![],
         boot_disk: None,
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         start: false,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
@@ -1377,6 +1383,7 @@ async fn test_cross_silo_multicast_isolation(
         disks: vec![],
         boot_disk: None,
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         start: false,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
@@ -1510,6 +1517,7 @@ async fn test_both_member_endpoints_have_same_permissions(
         disks: vec![],
         boot_disk: None,
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         start: false,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),

@@ -1557,6 +1557,7 @@ pub mod test {
                     ),
                 ),
                 cpu_platform: None,
+                virtual_platform: instance_types::InstanceVirtualPlatform::GenericV1Latest,
                 disks: Vec::new(),
                 start: false,
                 auto_restart_policy: Default::default(),

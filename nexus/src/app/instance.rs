@@ -589,12 +589,18 @@ impl super::Nexus {
             auto_restart_policy,
             boot_disk,
             cpu_platform,
+            virtual_platform,
             multicast_groups,
             enable_jumbo_frames,
             stop_timeout_seconds,
         } = params;
 
-        check_instance_cpu_memory_sizes(*ncpus, *memory)?;
+        check_instance_settings(
+            *virtual_platform,
+            *ncpus,
+            *memory,
+            **cpu_platform,
+        )?;
 
         let checked_multicast_groups = multicast_groups
             .as_ref()
@@ -660,6 +666,7 @@ impl super::Nexus {
             *ncpus,
             *memory,
             **cpu_platform,
+            *virtual_platform,
             *enable_jumbo_frames,
             (*stop_timeout_seconds).into(),
         );
@@ -701,7 +708,12 @@ impl super::Nexus {
         let (.., authz_project) =
             project_lookup.lookup_for(authz::Action::CreateChild).await?;
 
-        check_instance_cpu_memory_sizes(params.ncpus, params.memory)?;
+        check_instance_settings(
+            params.virtual_platform,
+            params.ncpus,
+            params.memory,
+            params.cpu_platform,
+        )?;
 
         let all_disks: Vec<&instance::InstanceDiskAttachment> =
             params.boot_disk.iter().chain(params.disks.iter()).collect();
@@ -3317,11 +3329,12 @@ pub(crate) async fn process_vmm_update(
     })
 }
 
-/// Determines whether the supplied instance sizes (CPU count and memory size)
-/// are acceptable.
-fn check_instance_cpu_memory_sizes(
+/// Determines whether the supplied instance settings are acceptable.
+fn check_instance_settings(
+    virtual_platform: instance::InstanceVirtualPlatform,
     ncpus: instance::InstanceCpuCount,
     memory: ByteCount,
+    cpu_platform: Option<instance::InstanceCpuPlatform>,
 ) -> Result<(), Error> {
     if ncpus.0 > MAX_VCPU_PER_INSTANCE {
         return Err(Error::invalid_request(&format!(
@@ -3367,6 +3380,28 @@ fn check_instance_cpu_memory_sizes(
             ),
         ));
     }
+
+    // The virtual platform for this instance may be pickier than the global
+    // checks we've done above.
+    //
+    // For a symbolic version like `*_latest`, we'll pick a specific version now
+    // on the assumption that later versions won't be more restrictive. If we
+    // would disallow previously-allowed instance shapes, that ought to be a
+    // major version change on a virtual platform at the least.
+    let db_platform =
+        crate::db::model::InstanceVirtualPlatform::from(virtual_platform);
+    let db_cpu_platform =
+        cpu_platform.map(crate::db::model::InstanceCpuPlatform::from);
+    let effective_platform = db_platform.select_vmm_platform();
+    let platform_definition =
+        crate::app::instance_platform::PlatformDefinition::definition_for(
+            effective_platform,
+            db_cpu_platform.map(Into::into),
+        );
+
+    platform_definition
+        .check_instance_settings(ncpus.0)
+        .map_err(|e| e.into_api_error(db_platform))?;
 
     Ok(())
 }
@@ -3480,9 +3515,10 @@ mod tests {
     use core::time::Duration;
     use futures::{SinkExt, StreamExt};
     use instance::InstanceNetworkInterfaceAttachment;
+    use instance::InstanceVirtualPlatform;
     use nexus_db_model::{
         Instance as DbInstance, InstanceState as DbInstanceState,
-        VmmCpuPlatform, VmmState as DbVmmState,
+        VmmCpuPlatform, VmmState as DbVmmState, VmmVirtualPlatform,
     };
     use nexus_types::external_api::instance;
     use omicron_common::api::external::{
@@ -3606,6 +3642,7 @@ mod tests {
             disks: vec![],
             boot_disk: None,
             cpu_platform: None,
+            virtual_platform: InstanceVirtualPlatform::GenericV0Latest,
             ssh_public_keys: None,
             start: false,
             auto_restart_policy: Default::default(),
@@ -3629,6 +3666,7 @@ mod tests {
                 .unwrap(),
             0,
             VmmCpuPlatform::SledDefault,
+            VmmVirtualPlatform::GenericV0P0,
         );
 
         (instance, vmm)
@@ -3966,6 +4004,7 @@ mod tests {
             disks: vec![],
             boot_disk: None,
             cpu_platform: None,
+            virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
             ssh_public_keys: None,
             start: false,
             auto_restart_policy: Default::default(),

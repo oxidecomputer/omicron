@@ -32,6 +32,7 @@ use nexus_test_utils::resource_helpers::{
 use nexus_test_utils_macros::nexus_test;
 use nexus_types::external_api::instance::{
     InstanceCreate, InstanceNetworkInterfaceAttachment, InstanceUpdate,
+    InstanceVirtualPlatform,
 };
 use nexus_types::external_api::multicast::{
     InstanceMulticastGroupJoin, InstanceMulticastMember, MulticastGroup,
@@ -681,6 +682,7 @@ async fn test_multicast_member_cleanup_instance_never_started(
         disks: vec![],
         boot_disk: None,
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         start: false, // Don't start the instance
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
@@ -1259,6 +1261,7 @@ async fn test_source_ips_preserved_on_instance_reconfigure(
             enable_jumbo_frames: false,
             stop_timeout_seconds: Default::default(),
             cpu_platform: None,
+            virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
             multicast_groups: Vec::new(),
         },
     )
@@ -1321,6 +1324,7 @@ async fn test_source_ips_preserved_on_instance_reconfigure(
         boot_disk: Nullable(None),
         auto_restart_policy: Nullable(None),
         cpu_platform: Nullable(None),
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         multicast_groups: Some(vec![
             // Existing group: source_ips=null to preserve existing sources
             MulticastGroupJoinSpec {
@@ -1457,6 +1461,7 @@ async fn test_instance_create_with_ssm_multicast_groups(
         enable_jumbo_frames: false,
         stop_timeout_seconds: Default::default(),
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         // Key part: SSM group with source_ips via MulticastGroupJoinSpec
         multicast_groups: vec![MulticastGroupJoinSpec {
             group: ssm_ip.to_string().parse().unwrap(),
@@ -1557,6 +1562,7 @@ async fn test_ssm_without_sources_fails_create_and_reconfigure(
         enable_jumbo_frames: false,
         stop_timeout_seconds: Default::default(),
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         multicast_groups: vec![MulticastGroupJoinSpec {
             group: ssm_ip.to_string().parse().unwrap(),
             source_ips: None, // Missing sources for SSM!
@@ -1678,6 +1684,7 @@ async fn test_ssm_without_sources_fails_create_and_reconfigure(
         enable_jumbo_frames: false,
         stop_timeout_seconds: Default::default(),
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         multicast_groups: vec![], // No multicast groups init
     };
 
@@ -1691,6 +1698,7 @@ async fn test_ssm_without_sources_fails_create_and_reconfigure(
         boot_disk: Nullable(None),
         auto_restart_policy: Nullable(None),
         cpu_platform: Nullable(None),
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         multicast_groups: Some(vec![MulticastGroupJoinSpec {
             group: ssm_ip.to_string().parse().unwrap(),
             source_ips: None, // Missing sources for new SSM group!

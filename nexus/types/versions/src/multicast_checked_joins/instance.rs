@@ -17,8 +17,11 @@ use crate::v2026_01_03_00::instance::InstanceNetworkInterfaceAttachment;
 use crate::v2026_01_05_00::instance::ExternalIpCreate;
 use crate::v2026_06_05_00::instance::InstanceDiskAttachment;
 use crate::v2026_11_30_00::instance::StopTimeoutSeconds;
-use crate::v2026_12_10_01;
 use crate::v2026_12_10_01::instance::InstanceCpuPlatform;
+use crate::v2026_12_15_02;
+use crate::v2026_12_15_02::instance::{
+    InstanceVirtualPlatform, virt_platform_default,
+};
 
 // The earlier request types' field docs are part of the blessed OpenAPI specs.
 
@@ -27,11 +30,20 @@ use crate::v2026_12_10_01::instance::InstanceCpuPlatform;
 pub struct InstanceCreate {
     #[serde(flatten)]
     pub identity: IdentityMetadataCreateParams,
-    /// The number of vCPUs to be allocated to the instance
+    /// An instance's virtual platform specifies guest software's perception of
+    /// emulated hardware's identifiers, features, and in some cases, behavior.
+    ///
+    /// Some combinations of vCPU count, CPU platform, and memory may require
+    /// specific virtual platforms, or be incompatible with other virtual
+    /// platforms.  See the documentation of `InstanceVirtualPlatform` for
+    /// more details.
+    #[serde(default = "virt_platform_default")]
+    pub virtual_platform: InstanceVirtualPlatform,
+    /// The number of vCPUs to be allocated to the instance.
     pub ncpus: InstanceCpuCount,
-    /// The amount of RAM (in bytes) to be allocated to the instance
+    /// The amount of RAM (in bytes) to be allocated to the instance.
     pub memory: ByteCount,
-    /// The hostname to be assigned to the instance
+    /// The hostname to be assigned to the instance.
     pub hostname: Hostname,
     /// User data for instance initialization systems (such as cloud-init).
     /// Must be a Base64-encoded string, as specified in RFC 4648 § 4 (+ and /
@@ -113,8 +125,8 @@ pub struct InstanceCreate {
     pub anti_affinity_groups: Vec<NameOrId>,
     /// The CPU platform to be used for this instance. If this is `null`, the
     /// instance requires no particular CPU platform; when it is started the
-    /// instance will have the most general CPU platform supported by the sled
-    /// it is initially placed on.
+    /// instance will have the most broadly-compatible CPU platform supported by
+    /// the sled it is placed on when started.
     #[serde(default)]
     pub cpu_platform: Option<InstanceCpuPlatform>,
     /// Enable jumbo frames (8500 byte MTU) on the instance's primary network
@@ -141,14 +153,15 @@ pub struct InstanceCreate {
     pub stop_timeout_seconds: StopTimeoutSeconds,
 }
 
-impl TryFrom<v2026_12_10_01::instance::InstanceCreate> for InstanceCreate {
+impl TryFrom<v2026_12_15_02::instance::InstanceCreate> for InstanceCreate {
     type Error = external::Error;
 
     fn try_from(
-        old: v2026_12_10_01::instance::InstanceCreate,
+        old: v2026_12_15_02::instance::InstanceCreate,
     ) -> Result<Self, Self::Error> {
         Ok(Self {
             identity: old.identity,
+            virtual_platform: old.virtual_platform,
             ncpus: old.ncpus,
             memory: old.memory,
             hostname: old.hostname,
@@ -176,10 +189,19 @@ impl TryFrom<v2026_12_10_01::instance::InstanceCreate> for InstanceCreate {
 /// Parameters of an `Instance` that can be reconfigured after creation.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct InstanceUpdate {
-    /// The number of vCPUs to be allocated to the instance
+    /// An instance's virtual platform specifies guest software's perception of
+    /// emulated hardware's identifiers, features, and in some cases, behavior.
+    ///
+    /// Some combinations of vCPU count, CPU platform, and memory may require
+    /// specific virtual platforms, or be incompatible with other virtual
+    /// platforms.  See the documentation of `InstanceVirtualPlatform` for
+    /// more details.
+    pub virtual_platform: InstanceVirtualPlatform,
+
+    /// The number of vCPUs to be allocated to the instance.
     pub ncpus: InstanceCpuCount,
 
-    /// The amount of RAM (in bytes) to be allocated to the instance
+    /// The amount of RAM (in bytes) to be allocated to the instance.
     pub memory: ByteCount,
 
     /// The disk the instance is configured to boot from.
@@ -257,13 +279,14 @@ pub struct InstanceUpdate {
     pub stop_timeout_seconds: StopTimeoutSeconds,
 }
 
-impl TryFrom<v2026_12_10_01::instance::InstanceUpdate> for InstanceUpdate {
+impl TryFrom<v2026_12_15_02::instance::InstanceUpdate> for InstanceUpdate {
     type Error = external::Error;
 
     fn try_from(
-        old: v2026_12_10_01::instance::InstanceUpdate,
+        old: v2026_12_15_02::instance::InstanceUpdate,
     ) -> Result<Self, Self::Error> {
         Ok(Self {
+            virtual_platform: old.virtual_platform,
             ncpus: old.ncpus,
             memory: old.memory,
             boot_disk: old.boot_disk,
