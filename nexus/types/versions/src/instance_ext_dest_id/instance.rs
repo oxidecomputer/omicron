@@ -77,18 +77,16 @@ pub enum InstanceVirtualPlatform {
     ///
     /// `generic_v0` is bug-compatible with instances that were created before
     /// the introduction of versioned virtual platforms. `generic_v0` is
-    /// suitable for most workloads, but some guest OSes and software may have
-    /// unexpected behaviors due to flaws that have been corrected in later
-    /// verseions.
+    /// suitable for most workloads, but some guest OSes and software may behave
+    /// unexpectedly due to flaws that have been corrected in later versions.
     ///
     /// Guests of `generic_v0` virtual machines see each vCPU as a separate
     /// socket, each containing one logical processor. As a result:
     ///
-    /// * Windows Server instances on this version of platform can only use up
-    ///   to 64 vCPUs (due to Windows Server's 64 socket limit)
-    /// * Some Linux distributions do not tolerate more than 64 sockets, with
-    ///   some kernel versions and configurations failing to boot in
-    ///   high-socket-count VMs.
+    /// * Windows Server instances on `generic_v0` can only use up to 64 vCPUs
+    ///   due to Windows Server's 64 socket limit.
+    /// * The Linux kernel configurations in some distributions do not tolerate
+    ///   more than 64 sockets, and will fail to boot in high-socket-count VMs.
     ///
     /// Additionally, `generic_v0` NVMe controller identity fields do not
     /// conform to the NVMe specification; they are padded with NUL (`\x00`)
