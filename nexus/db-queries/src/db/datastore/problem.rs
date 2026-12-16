@@ -617,9 +617,10 @@ impl DataStore {
         // This is written as `current_revision IN (<resolved revisions>)`,
         // rather than as an `EXISTS` subquery that refers to
         // `current_revision`, because Diesel can't type-check a subquery that
-        // refers to a column of the outer query's table. A problem with no
-        // current revision (revision 0) never matches, since every revision is
-        // numbered 1 or greater.
+        // refers to a column of the outer query's table. Note that while the
+        // SQL here could return any number of rows, in practice, this will only
+        // ever return one revision, since once a problem has been resolved, no
+        // subsequent revisions will be created.
         let resolved_revisions = rev_dsl::problem_revision
             .filter(rev_dsl::problem_id.eq(id))
             .filter(rev_dsl::time_resolved.is_not_null())
@@ -653,8 +654,7 @@ impl DataStore {
             Ok(())
         } else {
             // If we didn't update any rows, either the problem was already
-            // deleted, or it was not yet resolved. Check which is the case.`s
-
+            // deleted, or it was not yet resolved. Check which is the case.
             if problem.time_deleted.is_some() {
                 return Err(authz_problem.not_found());
             }
