@@ -2226,7 +2226,7 @@ dependencies = [
 [[package]]
 name = "crucible-agent-client"
 version = "0.0.1"
-source = "git+https://github.com/oxidecomputer/crucible?rev=290e462c098dd0d809753b3263a19dc10ee1c8a2#290e462c098dd0d809753b3263a19dc10ee1c8a2"
+source = "git+https://github.com/oxidecomputer/crucible?rev=a2ee3e71ac809a7ba4448fb4c4ee78faf5359b23#a2ee3e71ac809a7ba4448fb4c4ee78faf5359b23"
 dependencies = [
  "anyhow",
  "chrono",
