@@ -93,7 +93,7 @@ pub enum InstanceVirtualPlatform {
     /// Additionally, `generic_v0` NVMe controller identity fields do not
     /// conform to the NVMe specification; they are padded with NUL (`\x00`)
     /// rather than space (`\x20`). Guest software which expects
-    /// standard-compliant space padding may behave in unanticipated ways.
+    /// specification-compliant space padding may behave in unexpected ways.
     GenericV0P0,
     GenericV0Latest,
     /// The V1 form of `generic` instances.
