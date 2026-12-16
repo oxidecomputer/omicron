@@ -1420,11 +1420,15 @@ mod tests {
 
         // A deleted problem. Its existing attachment is left alone, and no
         // new attachment may be inserted.
+        let now = omicron_common::now_db_precision();
         let deleted = problem::create_published(
             opctx,
             datastore,
-            omicron_common::now_db_precision(),
-            true,
+            now,
+            nexus_types::fm::problem::Resolution {
+                time_resolved: now,
+                message: "the zpool is healthy again".to_string(),
+            },
         )
         .await;
         let attached = datastore
