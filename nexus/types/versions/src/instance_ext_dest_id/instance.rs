@@ -91,24 +91,23 @@ pub enum InstanceVirtualPlatform {
     /// Additionally, `generic_v0` NVMe controller identity fields do not
     /// conform to the NVMe specification; they are padded with NUL (`\x00`)
     /// rather than space (`\x20`). Guest software which expects
-    /// specification-compliant space padding may behave in unexpected ways.
+    /// specification-compliant padding may behave in unexpected ways.
     GenericV0P0,
     GenericV0Latest,
-    /// The V1 form of `generic` instances.
+    /// The `generic_v1_p0` virtual platform.
     ///
-    /// `generic_v1_p0` is the first revision of the generic V1 virtual
-    /// platforms, which present vCPUs as being all in a single socket and
-    /// correctly pad NVMe controller identity fields with space (`\x20`).
+    /// `generic_v1` platforms differs from `generic_v0` by presenting all vCPUs
+    /// within a single socket, and correctly padding NVMe controller identity
+    /// fields with space (`\x20`).
     ///
-    /// `v1` virtual platforms present more accurate CPU topologies including
-    /// presenting SMT as enabled to guests. All vCPUs have SMT siblings, so
-    /// instances on the V1 series of virtual platforms must have even vCPU
-    /// counts.
+    /// Guests of `generic_v1` platforms see more accurate CPU topologies,
+    /// including enablement of SMT. All `generic_v1` instances must have even
+    /// vCPU counts, as each vCPU must be paired with an SMT sibling.
     GenericV1P0,
     /// `generic_v1_p1` adds to `generic_v1_p0` by providing the bhyve Extended
     /// Destination ID hypervisor enlightenment.
     ///
-    /// The `generic_v1_p1` instance platform is necessary for instances have
+    /// The `generic_v1_p1` instance platform is necessary for instances with
     /// more than 254 vCPUs.
     GenericV1P1,
     GenericV1Latest,
