@@ -75,32 +75,43 @@ fn virt_platform_default() -> InstanceVirtualPlatform {
 pub enum InstanceVirtualPlatform {
     /// The initial virtual platform provided to instances.
     ///
-    /// The `v0` version of `generic` platforms is not ideal in several factors,
-    /// but is bug-compatible for instances that depend on it. NVMe controller
-    /// identity fields are, in violation of the NVMe specification, padded with
-    /// NULL (`\x00`) rather than space (`\x20`), and vCPUs are presented as
-    /// one thread per socket, with vCPU-many sockets.
+    /// `generic_v0` is bug-compatible with instances that were created before
+    /// the introduction of versioned virtual platforms. `generic_v0` is
+    /// suitable for most workloads, but some guest OSes and software may have
+    /// unexpected behaviors due to flaws that have been corrected in later
+    /// verseions.
     ///
-    /// For many purposes, the `generic_v0` platforms are acceptable, but the
-    /// above can lead to some guest software misbheaviors.
+    /// Guests of `generic_v0` virtual machines see each vCPU as a separate
+    /// socket, each containing one logical processor. As a result:
+    ///
+    /// * Windows Server instances on this version of platform can only use up
+    ///   to 64 vCPUs (due to Windows Server's 64 socket limit)
+    /// * Some Linux distributions do not tolerate more than 64 sockets, with
+    ///   some kernel versions and configurations failing to boot in
+    ///   high-socket-count VMs.
+    ///
+    /// Additionally, `generic_v0` NVMe controller identity fields do not
+    /// conform to the NVMe specification; they are padded with NUL (`\x00`)
+    /// rather than space (`\x20`). Guest software which expects
+    /// standard-compliant space padding may behave in unanticipated ways.
     GenericV0P0,
     GenericV0Latest,
     /// The V1 form of `generic` instances.
     ///
     /// `generic_v1_p0` is the first revision of the generic V1 virtual
-    /// platform, which present vCPUs as being all in a single socket and
+    /// platforms, which present vCPUs as being all in a single socket and
     /// correctly pad NVMe controller identity fields with space (`\x20`).
     ///
-    /// Because the V1 series of virtual platforms present CPU topologies
-    /// correctly, SMT is seen by guests as enabled. All vCPUs have SMT
-    /// siblings, so instances on the V1 series of virtual platforms must have
-    /// even vCPU counts.
+    /// `v1` virtual platforms present more accurate CPU topologies including
+    /// presenting SMT as enabled to guests. All vCPUs have SMT siblings, so
+    /// instances on the V1 series of virtual platforms must have even vCPU
+    /// counts.
     GenericV1P0,
     /// `generic_v1_p1` adds to `generic_v1_p0` by providing the bhyve Extended
     /// Destination ID hypervisor enlightenment.
     ///
-    /// The `generic_v1_p1` instance platform is necessary for instances which
-    /// are to have more than 254 vCPUs.
+    /// The `generic_v1_p1` instance platform is necessary for instances have
+    /// more than 254 vCPUs.
     GenericV1P1,
     GenericV1Latest,
 }
