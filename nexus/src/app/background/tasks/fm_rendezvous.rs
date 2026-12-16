@@ -3828,7 +3828,7 @@ mod tests {
 
         // The (resolved) problem is deleted.
         datastore
-            .problem_delete(
+            .problem_soft_delete(
                 opctx,
                 &authz::Problem::new(
                     authz::FLEET,
