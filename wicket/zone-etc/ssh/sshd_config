@@ -22,6 +22,14 @@ AllowAgentForwarding no
 AllowTcpForwarding no
 PrintMotd no
 
+# Bump the minimum RSA key size to 2048 bits. This is consistent with
+# NIST SP 800-78-5 ("Cryptographic Algorithms and Key Sizes for Personal
+# Identity Verification"), which recommends an RSA minimum size of 2048 through
+# the year 2030.
+#
+# Nexus enforces this for wicket RSA keys specified by the operator.
+RequiredRSASize 2048
+
 # Enable the SFTP sub-system. This allows clients such as scp(1) to use
 # SFTP rather than the legacy scp/rcp protocol, which is deprecated. SFTP has
 # been the default protocol for OpenSSH's scp(1) since April 2022.

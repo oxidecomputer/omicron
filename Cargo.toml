@@ -1163,6 +1163,13 @@ opt-level = 3
 [profile.dev.package.dropshot-api-manager]
 opt-level = 3
 
+# Try to reduce the stack size of building Nexus's API description. This
+# doesn't help a lot, because the trait is generic and instantiated in
+# Nexus proper, but it gets us past
+# https://github.com/oxidecomputer/omicron/issues/12128 for now.
+[profile.dev.package.nexus-external-api]
+opt-level = 3
+
 #
 # It's common during development to use a local copy of various complex
 # dependencies.  If you want to use those, uncomment one of these blocks.
