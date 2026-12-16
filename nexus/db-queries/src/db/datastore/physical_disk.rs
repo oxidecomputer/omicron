@@ -2025,7 +2025,8 @@ mod test {
         // randomly generated rack ID and should therefore be ignored since
         // there's no corresponding initialized rack in the database:
         let sled2 = create_test_sled(&datastore).await;
-        add_sled_to_inventory(&mut builder, &sled2, vec![inv_disk.clone()]);
+        let inv_disk2 = create_inv_disk("serial-002".to_string(), 1);
+        add_sled_to_inventory(&mut builder, &sled2, vec![inv_disk2]);
 
         let collection = builder.build();
         let collection_id = collection.id;
