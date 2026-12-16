@@ -505,15 +505,6 @@ impl DataStore {
                     .await
                     .map_err(|txn_error| txn_error.into_diesel(&err))?;
 
-                let skipped_disks = self
-                    .physical_disk_skipped_adoption_count(
-                        &conn,
-                        inventory_collection_id,
-                        new_inv_disks.len(),
-                    )
-                    .await
-                    .map_err(|txn_error| txn_error.into_diesel(&err))?;
-
                 // Enable adoption for each disk.
                 for disk in new_inv_disks {
                     // Insert the adoption request.
@@ -530,7 +521,13 @@ impl DataStore {
                     .execute_async(&conn)
                     .await?;
                 }
-                Ok(skipped_disks)
+
+                self.physical_disk_skipped_adoption_count(
+                    &conn,
+                    inventory_collection_id,
+                )
+                .await
+                .map_err(|txn_error| txn_error.into_diesel(&err))
             }
         })
         .await
@@ -646,20 +643,17 @@ impl DataStore {
     /// disks are being skipped over by the `physical_disk_adoption` background
     /// task.
     ///
-    /// It works by getting a full list of physical disks in the given inventory
-    /// collection, filtering out only the ones that already have adoption
-    /// requests, counting the results, and then subtracting the number that we
-    /// are planning to generate adoption requests for (as provided in the
-    /// `count_to_adopt` parameter).
+    /// We get this by counting the number of disks in inventory that don't have
+    /// outstanding adoption requests after the background task has finished
+    /// inserting adoption requests for eligible disks.
     ///
-    /// At the risk of stating the obvious, this should almost certainly be
-    /// called from within the same database transaction as
-    /// `physical_disk_list_new_inventory_on_connection`.
+    /// At the risk of stating the obvious, this should be called from within
+    /// the same database transaction as the rest of the adoption work being
+    /// done by the background task.
     async fn physical_disk_skipped_adoption_count(
         &self,
         conn: &async_bb8_diesel::Connection<DbConnection>,
         inventory_collection_id: CollectionUuid,
-        count_to_adopt: usize,
     ) -> Result<usize, TransactionError<Error>> {
         use nexus_db_schema::schema::inv_physical_disk::dsl as inv_physical_disk_dsl;
         use nexus_db_schema::schema::physical_disk_adoption_request::dsl as adoption_request_dsl;
@@ -693,10 +687,7 @@ impl DataStore {
         // Pretty safe to assume a `count(*)` query won't return a negative
         // number, but just in case:
         debug_assert!(unadopted_count >= 0);
-        let unadopted_count = usize::try_from(unadopted_count).unwrap_or(0);
-
-        debug_assert!(unadopted_count >= count_to_adopt);
-        Ok(unadopted_count.saturating_sub(count_to_adopt))
+        Ok(usize::try_from(unadopted_count).unwrap_or(0))
     }
 
     /// Returns all physical disks which are eligible for adoption.
