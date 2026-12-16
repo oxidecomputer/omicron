@@ -1776,6 +1776,22 @@ mod test {
         let sled_a = create_test_sled(&datastore).await;
         let sled_b = create_test_sled(&datastore).await;
 
+        // If there're no corresponding initialized racks for our test sleds,
+        // the queries will filter out those sleds' adoption requests, so insert
+        // test racks with matching rack IDs
+        let test_rack_a = Rack {
+            identity: RackIdentity::new(sled_a.rack_id()),
+            initialized: true,
+            rack_subnet: None,
+        };
+        let test_rack_b = Rack {
+            identity: RackIdentity::new(sled_b.rack_id()),
+            initialized: true,
+            rack_subnet: None,
+        };
+        datastore.rack_insert(&opctx, &test_rack_a).await.unwrap();
+        datastore.rack_insert(&opctx, &test_rack_b).await.unwrap();
+
         // No inventory -> No adoptable disks
         let adoptable_disks = datastore
             .physical_disk_adoptable_list(
