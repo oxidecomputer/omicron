@@ -16,9 +16,15 @@
   <service_fmri value='svc:/oxide/switch_zone_setup:default' />
   </dependency>
 
+  <dependency name='zone_network_setup' grouping='require_all' restart_on='none'
+    type='service'>
+  <service_fmri value='svc:/oxide/zone-network-setup:default' />
+  </dependency>
+
   <exec_method type='method' name='start'
-      exec='ctrun -l child -o noorphan,regent /opt/oxide/sush-proxy/bin/sush-proxy --address %{config/address} --mgs-address %{config/mgs-address} --tls %{config/tls} --priv-key %{config/priv-key} --cert-chain %{config/cert-chain} --home %{config/home} &amp;'
+      exec='ctrun -l child -o noorphan,regent /opt/oxide/sush-proxy/bin/sush-proxy --mgs-address %{config/mgs-address} --tls %{config/tls} --priv-key %{config/priv-key} --cert-chain %{config/cert-chain} --home %{config/home} &amp;'
     timeout_seconds='0' />
+  <exec_method type='method' name='refresh' exec=':kill -USR1' timeout_seconds='0' />
   <exec_method type='method' name='stop' exec=':kill' timeout_seconds='0' />
 
   <property_group name='startd' type='framework'>
@@ -26,7 +32,8 @@
   </property_group>
 
   <property_group name='config' type='application'>
-    <propval name='address' type='astring' value='unknown' />
+    <propval name='address' type='astring' value='[::1]:12352' />
+    <property name='interface' type='astring' />
     <propval name='mgs-address' type='astring' value='unknown' />
     <propval name='home' type='astring' value='unknown:unknown' />
     <propval name='tls' type='astring' value='unknown' />

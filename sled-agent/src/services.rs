@@ -2533,14 +2533,24 @@ impl ServiceManager {
                             );
                         }
                     }
-                    let config = PropertyGroupBuilder::new("config")
-                        // Bind `::` so the proxy serves all interfaces,
-                        // particularly the tech ports.
-                        .add_property(
+                    let mut config = PropertyGroupBuilder::new("config");
+                    for address in addresses {
+                        config = config.add_property(
                             "address",
                             "astring",
-                            &format!("[::]:{SUSH_PROXY_PORT}"),
-                        )
+                            &format!("[{address}]:{SUSH_PROXY_PORT}"),
+                        );
+                    }
+                    if real_sidecar {
+                        for interface in ["techport0", "techport1"] {
+                            config = config.add_property(
+                                "interface",
+                                "astring",
+                                interface,
+                            );
+                        }
+                    }
+                    let config = config
                         .add_property(
                             "mgs-address",
                             "astring",
@@ -3678,7 +3688,26 @@ impl ServiceManager {
                             // nothing to configure
                         }
                         SwitchService::SushProxy { .. } => {
-                            // nothing to configure
+                            info!(
+                                self.inner.log,
+                                "configuring sush-proxy service"
+                            );
+                            smfh.delpropvalue_default_instance(
+                                "config/address",
+                                "*",
+                            )?;
+                            for address in &request.addresses {
+                                smfh.addpropvalue_type_default_instance(
+                                    "config/address",
+                                    &format!("[{address}]:{SUSH_PROXY_PORT}"),
+                                    "astring",
+                                )?;
+                            }
+                            smfh.refresh()?;
+                            info!(
+                                self.inner.log,
+                                "refreshed sush-proxy service with new configuration"
+                            );
                         }
                         SwitchService::Mgd => {
                             info!(self.inner.log, "configuring mgd service");
