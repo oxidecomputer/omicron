@@ -34,7 +34,7 @@ use nexus_test_utils::resource_helpers::{
 use nexus_test_utils_macros::nexus_test;
 use nexus_types::external_api::instance::InstanceCpuCount;
 use nexus_types::external_api::instance::{
-    InstanceCreate, InstanceNetworkInterfaceAttachment,
+    InstanceCreate, InstanceNetworkInterfaceAttachment, InstanceVirtualPlatform,
 };
 use nexus_types::external_api::multicast::{
     InstanceMulticastGroupJoin, InstanceMulticastMember, MulticastGroup,
@@ -81,6 +81,7 @@ async fn test_multicast_api_behavior(cptestctx: &ControlPlaneTestContext) {
         boot_disk: None,
         start: false, // Create stopped
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
         enable_jumbo_frames: false,
@@ -114,6 +115,7 @@ async fn test_multicast_api_behavior(cptestctx: &ControlPlaneTestContext) {
         boot_disk: None,
         start: false, // Create stopped
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
         enable_jumbo_frames: false,
@@ -198,6 +200,7 @@ async fn test_multicast_api_behavior(cptestctx: &ControlPlaneTestContext) {
         boot_disk: None,
         start: false, // Create stopped to test UUID operations on non-running instances
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
         enable_jumbo_frames: false,
@@ -335,6 +338,7 @@ async fn test_multicast_api_behavior(cptestctx: &ControlPlaneTestContext) {
         boot_disk: None,
         start: false, // Create stopped to test UUID operations on non-running instances
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
         enable_jumbo_frames: false,

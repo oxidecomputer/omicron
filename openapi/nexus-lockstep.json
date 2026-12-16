@@ -5775,7 +5775,7 @@
           },
           "boot_disk_id": {
             "nullable": true,
-            "description": "The ID of the disk used to boot this instance, if a specific one is assigned",
+            "description": "The ID of the disk used to boot this instance, if a specific one is assigned.",
             "type": "string",
             "format": "uuid"
           },
@@ -5797,7 +5797,7 @@
             "type": "boolean"
           },
           "hostname": {
-            "description": "RFC1035-compliant hostname for the instance",
+            "description": "RFC1035-compliant hostname for the instance.",
             "type": "string"
           },
           "id": {
@@ -5806,7 +5806,7 @@
             "format": "uuid"
           },
           "memory": {
-            "description": "Memory allocated for this instance",
+            "description": "Memory allocated for this instance.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/ByteCount"
@@ -5822,7 +5822,7 @@
             ]
           },
           "ncpus": {
-            "description": "Number of CPUs allocated for this instance",
+            "description": "Number of CPUs allocated for this instance.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/InstanceCpuCount"
@@ -5864,6 +5864,14 @@
           "time_run_state_updated": {
             "type": "string",
             "format": "date-time"
+          },
+          "virtual_platform": {
+            "description": "The virtual platform for this instance.\n\nAn instance's virtual platform specifies guest software's perception of emulated hardware's identifiers, features, and in some cases, behavior. See the documentation of `InstanceVirtualPlatform` for more details.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/InstanceVirtualPlatform"
+              }
+            ]
           }
         },
         "required": [
@@ -5880,7 +5888,8 @@
           "stop_timeout_seconds",
           "time_created",
           "time_modified",
-          "time_run_state_updated"
+          "time_run_state_updated",
+          "virtual_platform"
         ]
       },
       "InstanceAutoRestartPolicy": {
@@ -6063,6 +6072,39 @@
             "type": "string",
             "enum": [
               "destroyed"
+            ]
+          }
+        ]
+      },
+      "InstanceVirtualPlatform": {
+        "description": "The baseline configuration for an instance's emulated hardware.\n\nInstance virtual platforms specify guest software's perception of emulated hardware's identifiers, features, and in some cases, behavior. Virtual platforms are versioned, and a virtual platform of a specific version will not change across rack software updates.\n\nVirtual platforms are named with three parts, a \"kind\", and a version number with \"major\" and \"minor\" components. For example, `generic_v1_p0` has a \"kind\" (`generic`), with the version `v1_p0` being read like `v1.0` meaning a \"major version\" of `1` and a \"minor version\" of `0`.\n\nThe kind of a virtual platform reflects the broad category or unique capabilities of that platform that will not change between versions. The only virtual platform kind is currently `generic`, the platforms suitable for general-purpose x86 virtual machines.\n\nMajor versions indicate changes to a virtual platform which may require guest software changes to understand, but are generally consistent with the intended use cases for the kind of instance. For example, all versions of the `generic` kind are general-purpose x86 virtual platforms, but changing the major version from `generic_v0` to `generic_v1` changes the apparent CPU topology and NVMe controller identity fields, which guest software may not anticipate.\n\nMinor versions indicate changes to a virtual platform which are expected to be compatible with guest software. As an example, support for NVMe Asynchronous Event Requests is widespread, and will be an eventual minor version addition to a virtual platform.\n\nInstead of a concrete minor version, an instance can be configured with the symbolic minor version `latest`. An instance specifying a virtual platform like `generic_v1_latest` will be instantiated with the most recent `generic_v1_p*` as of its start time, expecting that minor version changes of that virtual platform will not introduce incompatibilities. Once such an instance has started, its virtual platform will remain that specific kind, major, and minor version until it is stopped.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "generic_v0_latest",
+              "generic_v1_latest"
+            ]
+          },
+          {
+            "description": "The initial virtual platform provided to instances.\n\n`generic_v0` is bug-compatible with instances that were created before the introduction of versioned virtual platforms. `generic_v0` is suitable for most workloads, but some guest OSes and software may behave unexpectedly due to flaws that have been corrected in later versions.\n\nGuests of `generic_v0` virtual machines see each vCPU as a separate socket, each containing one logical processor. As a result:\n\n* Windows Server instances on `generic_v0` can only use up to 64 vCPUs due to Windows Server's 64 socket limit. * The Linux kernel configurations in some distributions do not tolerate more than 64 sockets, and will fail to boot in high-socket-count VMs.\n\nAdditionally, `generic_v0` NVMe controller identity fields do not conform to the NVMe specification; they are padded with NUL (`\\x00`) rather than space (`\\x20`). Guest software which expects specification-compliant padding may behave in unexpected ways.",
+            "type": "string",
+            "enum": [
+              "generic_v0_p0"
+            ]
+          },
+          {
+            "description": "The `generic_v1_p0` virtual platform.\n\n`generic_v1` platforms differs from `generic_v0` by presenting all vCPUs within a single socket, and correctly padding NVMe controller identity fields with space (`\\x20`).\n\nGuests of `generic_v1` platforms see more accurate CPU topologies, including enablement of SMT. All `generic_v1` instances must have even vCPU counts, as each vCPU must be paired with an SMT sibling.",
+            "type": "string",
+            "enum": [
+              "generic_v1_p0"
+            ]
+          },
+          {
+            "description": "`generic_v1_p1` adds to `generic_v1_p0` by providing the bhyve Extended Destination ID hypervisor enlightenment.\n\nThe `generic_v1_p1` instance platform is necessary for instances with more than 254 vCPUs.",
+            "type": "string",
+            "enum": [
+              "generic_v1_p1"
             ]
           }
         ]

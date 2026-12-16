@@ -33,7 +33,7 @@ use nexus_test_utils::resource_helpers::{
 use nexus_types::deployment::SledFilter;
 use nexus_types::external_api::instance::{InstanceCpuCount, InstanceState};
 use nexus_types::external_api::instance::{
-    InstanceCreate, InstanceNetworkInterfaceAttachment,
+    InstanceCreate, InstanceNetworkInterfaceAttachment, InstanceVirtualPlatform,
 };
 use nexus_types::external_api::ip_pool::{
     IpPool, IpPoolAssignment, IpPoolCreate, IpPoolRange, IpPoolType, IpRange,
@@ -1213,6 +1213,7 @@ pub(crate) async fn instance_for_multicast_groups(
             disks: vec![],
             boot_disk: None,
             cpu_platform: None,
+            virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
             start,
             auto_restart_policy: Default::default(),
             anti_affinity_groups: Vec::new(),
