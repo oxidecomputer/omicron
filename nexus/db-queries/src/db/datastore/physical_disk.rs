@@ -2144,13 +2144,15 @@ mod test {
 
         // Enabling adoption for all new disks should ensure this disk is
         // adopted
-        datastore
+        let skipped = datastore
             .physical_disk_enable_adoption_for_all_new_disks_in_inventory(
                 &opctx,
                 collection_id,
             )
             .await
             .expect("enabling adoption should succeed");
+
+        assert_eq!(skipped, 1);
 
         // We should no longer treat this disk as new since it has an
         // adoption request.
