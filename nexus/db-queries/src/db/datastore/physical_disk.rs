@@ -2067,7 +2067,7 @@ mod test {
             .expect("failed to list new disks");
         assert!(new.is_empty());
 
-        // Adopting the disk should also continue to not return it as an new disk
+        // Adopting the disk should also continue to not return it as a new disk
         let (disk, zpool) = create_disk_zpool_combo(sled.id(), &inv_disk);
         datastore
             .physical_disk_and_zpool_insert(&opctx, disk.clone(), zpool)
