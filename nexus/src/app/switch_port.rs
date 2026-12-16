@@ -319,10 +319,15 @@ impl super::Nexus {
         let link = dpd
             .link_get(&port_id, &link_id)
             .await
-            .map_err(|e| {
-                Error::internal_error(&format!(
+            .map_err(|e| match e.status() {
+                Some(StatusCode::NOT_FOUND) => {
+                    Error::non_resourcetype_not_found(format!(
+                        "no link configured on switch port {port}"
+                    ))
+                }
+                _ => Error::internal_error(&format!(
                     "failed to get port status for {port} {e}"
-                ))
+                )),
             })?
             .into_inner();
 

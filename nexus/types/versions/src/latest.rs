@@ -202,10 +202,12 @@ pub mod instance {
 
     pub use crate::v2026_11_30_00::instance::StopTimeoutSeconds;
 
-    pub use crate::v2026_12_10_01::instance::Instance;
     pub use crate::v2026_12_10_01::instance::InstanceCpuPlatform;
-    pub use crate::v2026_12_10_01::instance::InstanceCreate;
-    pub use crate::v2026_12_10_01::instance::InstanceUpdate;
+
+    pub use crate::v2026_12_15_02::instance::Instance;
+    pub use crate::v2026_12_15_02::instance::InstanceCreate;
+    pub use crate::v2026_12_15_02::instance::InstanceUpdate;
+    pub use crate::v2026_12_15_02::instance::InstanceVirtualPlatform;
 }
 
 pub mod internet_gateway {
@@ -243,7 +245,7 @@ pub mod ip_pool {
     pub use crate::v2026_06_11_00::ip_pool::IpPoolFilter;
     pub use crate::v2026_06_11_00::ip_pool::SystemIpPoolFilter;
 
-    pub use crate::v2026_12_15_00::ip_pool::IpPoolCreate;
+    pub use crate::v2026_12_16_00::ip_pool::IpPoolCreate;
 }
 
 pub mod metrics {
@@ -705,13 +707,14 @@ pub mod path_params {
 }
 
 pub mod wicket_ssh_auth {
-    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuth;
-    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthCreate;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthGenerationSelector;
-    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthKind;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthStatus;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthStatusSled;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthStatusSledLatest;
     pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshAuthSwitchZoneStatus;
-    pub use crate::v2026_12_02_01::wicket_ssh_auth::WicketSshKey;
+
+    pub use crate::v2026_12_15_01::wicket_ssh_auth::WicketSshAuth;
+    pub use crate::v2026_12_15_01::wicket_ssh_auth::WicketSshAuthCreate;
+    pub use crate::v2026_12_15_01::wicket_ssh_auth::WicketSshAuthKind;
+    pub use crate::v2026_12_15_01::wicket_ssh_auth::WicketSshKey;
 }
