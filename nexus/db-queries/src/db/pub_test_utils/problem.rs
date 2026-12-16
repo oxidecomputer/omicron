@@ -27,6 +27,8 @@ use nexus_db_schema::schema::problem_support_bundle::dsl as problem_bundle_dsl;
 use nexus_types::fm::Sitrep;
 use nexus_types::fm::SitrepMetadata;
 use nexus_types::fm::problem::ProblemCode;
+use nexus_types::fm::problem::ProblemState;
+use nexus_types::fm::problem::Resolution;
 use omicron_generation_kinds::ProblemRevNum;
 use omicron_generation_kinds::SitrepAlertGeneration;
 use omicron_generation_kinds::SitrepProblemGeneration;
@@ -77,7 +79,7 @@ pub async fn insert_current_sitrep(
         .expect("inserting a sitrep should succeed");
 }
 
-/// Returns revision `revision` of the problem `id`.
+/// Returns revision `revision` of the problem `id`, in the given `state`.
 ///
 /// Each revision's `time_created` is `revision` seconds after `time_base`, so
 /// that revisions are distinguishable by timestamp.
@@ -86,13 +88,21 @@ pub fn make_revision(
     revision: u32,
     time_base: DateTime<Utc>,
     code: ProblemCode,
+    state: impl Into<ProblemState>,
 ) -> ProblemRevision {
+    let (time_resolved, resolution) = match state.into() {
+        ProblemState::Active => (None, None),
+        ProblemState::Resolved(Resolution { time_resolved, message }) => {
+            (Some(time_resolved), Some(message))
+        }
+    };
     ProblemRevision {
         problem_id: id.into(),
         revision: rev(revision).into(),
         time_created: time_base
             + chrono::TimeDelta::seconds(i64::from(revision)),
-        time_resolved: None,
+        time_resolved,
+        resolution,
         code: SqlU32::new(code.into()),
         summary: format!("My Cool Problem (rev {revision})"),
         description: format!(
@@ -133,8 +143,13 @@ pub async fn create_with_revisions(
         .unwrap();
     let mut inserted = Vec::new();
     for revision in 1..=revisions {
-        let revision =
-            make_revision(id, revision, time_base, ProblemCode::UnhealthyZpool);
+        let revision = make_revision(
+            id,
+            revision,
+            time_base,
+            ProblemCode::UnhealthyZpool,
+            ProblemState::Active,
+        );
         let was_inserted = datastore
             .problem_revision_insert(opctx, revision.clone())
             .await
