@@ -183,6 +183,10 @@ impl BackgroundTask for PhysicalDiskAdoption {
                         &err,
                     );
 
+                    status.errors.push(
+                        "failed to enable adoption for new disks".to_owned(),
+                    );
+
                     // We still want to adopt disks that already are enabled for
                     // adoption below so we fall through.
                 }
