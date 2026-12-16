@@ -63,7 +63,7 @@
 //! and their child records) are left in place, but are also considered
 //! soft-deleted. All queries that read a problem's child records perform INNER
 //! JOINs with the [`problem`] table and filter out problems where
-//! `time_deleted` ins not `NULL`, so no records associated with a soft-deleted
+//! `time_deleted` is not `NULL`, so no records associated with a soft-deleted
 //! problem are listed. Problems can be hard-deleted by deleting the problem
 //! record along with all its children once the problem record has been
 //! soft-deleted (but note that this isn't currently implemented).
