@@ -1,5 +1,5 @@
 ALTER TYPE
- omicron.public.vmm_cpu_platform
+ omicron.public.vmm_virtual_platform
 ADD VALUE IF NOT EXISTS
  'generic_v1_p1'
 AFTER
