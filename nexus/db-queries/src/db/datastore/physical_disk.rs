@@ -474,11 +474,14 @@ impl DataStore {
     /// inserted and automatically adopted. Eventually we want to make it so
     /// that all new physical disks are manually adopted, but this is a more
     /// complicated change.
+    ///
+    /// Returns the number of disks skipped due to being deemed ineligible for
+    /// automatic adoption.
     pub async fn physical_disk_enable_adoption_for_all_new_disks_in_inventory(
         &self,
         opctx: &OpContext,
         inventory_collection_id: CollectionUuid,
-    ) -> Result<(), Error> {
+    ) -> Result<usize, Error> {
         opctx.authorize(authz::Action::Modify, &authz::FLEET).await?;
 
         let conn = &*self.pool_connection_authorized(opctx).await?;
@@ -502,6 +505,15 @@ impl DataStore {
                     .await
                     .map_err(|txn_error| txn_error.into_diesel(&err))?;
 
+                let skipped_disks = self
+                    .physical_disk_skipped_adoption_count(
+                        &conn,
+                        inventory_collection_id,
+                        new_inv_disks.len(),
+                    )
+                    .await
+                    .map_err(|txn_error| txn_error.into_diesel(&err))?;
+
                 // Enable adoption for each disk.
                 for disk in new_inv_disks {
                     // Insert the adoption request.
@@ -518,7 +530,7 @@ impl DataStore {
                     .execute_async(&conn)
                     .await?;
                 }
-                Ok(())
+                Ok(skipped_disks)
             }
         })
         .await
@@ -617,6 +629,74 @@ impl DataStore {
             .await?;
 
         Ok(disks)
+    }
+
+    /// This compliments `physical_disk_list_new_inventory_on_connection` by
+    /// returning a count of disks that would be deemed ineligible by that
+    /// function's queries.
+    ///
+    /// More specifically, this returns the number of physical disks that are:
+    ///  - not already adopted, and
+    ///  - don't already have an outstanding adoption request, and
+    ///  - are currently ineligible for automatic adoption (i.e. are filtered
+    ///    out by `physical_disk_list_new_inventory_on_connection` for some
+    ///    reason other than the disk already having an adoption request)
+    ///
+    /// Essentially this provides a way for operators to see how many unadopted
+    /// disks are being skipped over by the `physical_disk_adoption` background
+    /// task.
+    ///
+    /// It works by getting a full list of physical disks in the given inventory
+    /// collection, filtering out only the ones that already have adoption
+    /// requests, counting the results, and then subtracting the number that we
+    /// are planning to generate adoption requests for (as provided in the
+    /// `count_to_adopt` parameter).
+    ///
+    /// At the risk of stating the obvious, this should almost certainly be
+    /// called from within the same database transaction as
+    /// `physical_disk_list_new_inventory_on_connection`.
+    async fn physical_disk_skipped_adoption_count(
+        &self,
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        inventory_collection_id: CollectionUuid,
+        count_to_adopt: usize,
+    ) -> Result<usize, TransactionError<Error>> {
+        use nexus_db_schema::schema::inv_physical_disk::dsl as inv_physical_disk_dsl;
+        use nexus_db_schema::schema::physical_disk_adoption_request::dsl as adoption_request_dsl;
+
+        let unadopted_count = inv_physical_disk_dsl::inv_physical_disk
+            .filter(
+                inv_physical_disk_dsl::inv_collection_id
+                    .eq(inventory_collection_id.into_untyped_uuid()),
+            )
+            .filter(diesel::dsl::not(diesel::dsl::exists(
+                adoption_request_dsl::physical_disk_adoption_request
+                    .select(0.into_sql::<diesel::sql_types::Integer>())
+                    .filter(adoption_request_dsl::time_deleted.is_null())
+                    .filter(
+                        adoption_request_dsl::vendor
+                            .eq(inv_physical_disk_dsl::vendor),
+                    )
+                    .filter(
+                        adoption_request_dsl::model
+                            .eq(inv_physical_disk_dsl::model),
+                    )
+                    .filter(
+                        adoption_request_dsl::serial
+                            .eq(inv_physical_disk_dsl::serial),
+                    ),
+            )))
+            .select(diesel::dsl::count_star())
+            .first_async::<i64>(conn)
+            .await?;
+
+        // Pretty safe to assume a `count(*)` query won't return a negative
+        // number, but just in case:
+        debug_assert!(unadopted_count >= 0);
+        let unadopted_count = usize::try_from(unadopted_count).unwrap_or(0);
+
+        debug_assert!(unadopted_count >= count_to_adopt);
+        Ok(unadopted_count.saturating_sub(count_to_adopt))
     }
 
     /// Returns all physical disks which are eligible for adoption.
