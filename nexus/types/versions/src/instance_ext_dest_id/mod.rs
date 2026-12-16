@@ -2,9 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Version `INSTANCE_VIRTUAL_PLATFORMS` of the Nexus external API.
+//! Version `INSTANCE_EXT_DEST_ID` of the Nexus external API.
 //!
-//! Adds a new `InstanceVirtualPlatform` enum to instances. Several structures
-//! that get this new enum come along for the change.
+//! Adds a new virtual platform providing the bhyve Extended Destination ID
+//! hypervisor enlightenment.
 
 pub mod instance;
