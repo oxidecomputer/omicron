@@ -47,6 +47,7 @@ use nexus_types_versions::v2026_11_05_00;
 use nexus_types_versions::v2026_11_11_00;
 use nexus_types_versions::v2026_11_24_00;
 use nexus_types_versions::v2026_11_30_00;
+use nexus_types_versions::v2026_12_02_01;
 use nexus_types_versions::v2026_12_08_00;
 use nexus_types_versions::v2026_12_10_01;
 use nexus_types_versions::v2026_12_14_01;
@@ -111,6 +112,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_15_01, WICKET_SSH_AUTH_RSA_KEYSIZE),
     (2026_12_15_00, INSTANCE_VIRTUAL_PLATFORMS),
     (2026_12_14_01, MULTICAST_MEMBER_PARENT_KIND),
     (2026_12_14_00, ADD_PROBLEM_RESOLUTIONS),
@@ -11299,7 +11301,7 @@ pub trait NexusExternalApi {
         method = POST,
         path = "/v1/system/wicket/ssh-auth",
         tags = ["system/wicket"],
-        versions = VERSION_WICKET_SSH_AUTH..,
+        versions = VERSION_WICKET_SSH_AUTH_RSA_KEYSIZE..,
     }]
     async fn wicket_ssh_auth_create(
         rqctx: RequestContext<Self::Context>,
@@ -11308,6 +11310,31 @@ pub trait NexusExternalApi {
         HttpResponseCreated<latest::wicket_ssh_auth::WicketSshAuth>,
         HttpError,
     >;
+
+    /// Add an SSH authentication setting for access to `wicket`
+    ///
+    /// This setting is applied system-wide to SSH connections to `wicket` via
+    /// the technician port. Application of the requested setting happens
+    /// asynchronously in the background. Use the `wicket` SSH auth status
+    /// endpoint to view the setting in effect on all sleds.
+    #[endpoint {
+        operation_id = "wicket_ssh_auth_create",
+        method = POST,
+        path = "/v1/system/wicket/ssh-auth",
+        tags = ["system/wicket"],
+        versions = VERSION_WICKET_SSH_AUTH..VERSION_WICKET_SSH_AUTH_RSA_KEYSIZE,
+    }]
+    async fn wicket_ssh_auth_create_v2026_12_02_01(
+        rqctx: RequestContext<Self::Context>,
+        params: TypedBody<v2026_12_02_01::wicket_ssh_auth::WicketSshAuthCreate>,
+    ) -> Result<
+        HttpResponseCreated<v2026_12_02_01::wicket_ssh_auth::WicketSshAuth>,
+        HttpError,
+    > {
+        Self::wicket_ssh_auth_create(rqctx, params.map(From::from))
+            .await
+            .map(|auth| auth.map(From::from))
+    }
 
     /// View the details of a `wicket` SSH setting
     ///
@@ -11319,7 +11346,7 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/system/wicket/ssh-auth",
         tags = ["system/wicket"],
-        versions = VERSION_WICKET_SSH_AUTH..,
+        versions = VERSION_WICKET_SSH_AUTH_RSA_KEYSIZE..,
     }]
     async fn wicket_ssh_auth_view(
         rqctx: RequestContext<Self::Context>,
@@ -11327,6 +11354,33 @@ pub trait NexusExternalApi {
             latest::wicket_ssh_auth::WicketSshAuthGenerationSelector,
         >,
     ) -> Result<HttpResponseOk<latest::wicket_ssh_auth::WicketSshAuth>, HttpError>;
+
+    /// View the details of a `wicket` SSH setting
+    ///
+    /// This endpoint returns the most-recently-created setting by default. It
+    /// can also return a setting specified by generation number; e.g., if the
+    /// `wicket` SSH auth status endpoint indicates an older generation is still
+    /// in effect.
+    #[endpoint {
+        operation_id = "wicket_ssh_auth_view",
+        method = GET,
+        path = "/v1/system/wicket/ssh-auth",
+        tags = ["system/wicket"],
+        versions = VERSION_WICKET_SSH_AUTH..VERSION_WICKET_SSH_AUTH_RSA_KEYSIZE,
+    }]
+    async fn wicket_ssh_auth_view_v2026_12_02_01(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<
+            latest::wicket_ssh_auth::WicketSshAuthGenerationSelector,
+        >,
+    ) -> Result<
+        HttpResponseOk<v2026_12_02_01::wicket_ssh_auth::WicketSshAuth>,
+        HttpError,
+    > {
+        Self::wicket_ssh_auth_view(rqctx, query_params)
+            .await
+            .map(|auth| auth.map(From::from))
+    }
 
     /// View the status of `wicket` SSH authentication across the system
     ///
