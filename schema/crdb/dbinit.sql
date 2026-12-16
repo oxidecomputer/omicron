@@ -1419,6 +1419,7 @@ CREATE TYPE IF NOT EXISTS omicron.public.instance_virtual_platform AS ENUM (
   'generic_v0_p0',
   'generic_v0_latest',
   'generic_v1_p0',
+  'generic_v1_p1',
   'generic_v1_latest'
 );
 
@@ -6930,7 +6931,8 @@ CREATE TYPE IF NOT EXISTS omicron.public.vmm_cpu_platform AS ENUM (
 
 CREATE TYPE IF NOT EXISTS omicron.public.vmm_virtual_platform AS ENUM (
   'generic_v0_p0',
-  'generic_v1_p0'
+  'generic_v1_p0',
+  'generic_v1_p1'
 );
 
 /* Describes why a VMM record is in the 'failed' `vmm_state`. */
@@ -10741,7 +10743,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '340.0.0', NULL)
+    (TRUE, NOW(), NOW(), '341.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;

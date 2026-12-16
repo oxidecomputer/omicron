@@ -30,6 +30,7 @@ impl_enum_type!(
 
     GenericV0P0 => b"generic_v0_p0"
     GenericV1P0 => b"generic_v1_p0"
+    GenericV1P1 => b"generic_v1_p1"
 );
 
 // The explicit virtual platforms described by `VmmVirtualPlatform` are a subset
@@ -40,6 +41,7 @@ impl From<VmmVirtualPlatform> for DbInstanceVirtualPlatform {
         match value {
             VmmVirtualPlatform::GenericV0P0 => Self::GenericV0P0,
             VmmVirtualPlatform::GenericV1P0 => Self::GenericV1P0,
+            VmmVirtualPlatform::GenericV1P1 => Self::GenericV1P1,
         }
     }
 }
@@ -49,6 +51,7 @@ impl VmmVirtualPlatform {
         match self {
             VmmVirtualPlatform::GenericV0P0 => "generic_v0_p0",
             VmmVirtualPlatform::GenericV1P0 => "generic_v1_p0",
+            VmmVirtualPlatform::GenericV1P1 => "generic_v1_p1",
         }
     }
 }

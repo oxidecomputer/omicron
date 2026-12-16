@@ -226,6 +226,7 @@ impl InstanceVirtualPlatform {
             InstanceVirtualPlatform::GenericV0P0 => "generic_v0_p0",
             InstanceVirtualPlatform::GenericV0Latest => "generic_v0_latest",
             InstanceVirtualPlatform::GenericV1P0 => "generic_v1_p0",
+            InstanceVirtualPlatform::GenericV1P1 => "generic_v1_p1",
             InstanceVirtualPlatform::GenericV1Latest => "generic_v1_latest",
         }
     }

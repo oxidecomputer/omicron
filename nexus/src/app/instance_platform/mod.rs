@@ -180,6 +180,7 @@ impl PlatformDefinition {
             // the CPU topology does not indicate SMT.
             VmmVirtualPlatform::GenericV0P0 => false,
             VmmVirtualPlatform::GenericV1P0 => true,
+            VmmVirtualPlatform::GenericV1P1 => true,
         };
 
         if has_smt {
@@ -225,7 +226,23 @@ impl PlatformDefinition {
                     });
                 }
             }
+            // `GenericV1P0` more reasonably supports vCPU counts above 254,
+            // with them all being in one socket, but does not provide the
+            // Extended Destination ID enlightenment which would allow
+            // higher-numbered vCPUs to be usable.
             VmmVirtualPlatform::GenericV1P0 => {
+                if num_cpus > MAX_CPUS_NO_X2APIC {
+                    return Err(InstantiationError::VirtualPlatform {
+                        platform: self.virtual_platform,
+                        field: "ncpus",
+                        what: format!(
+                            "vCPU counts above {}",
+                            MAX_CPUS_NO_X2APIC
+                        ),
+                    });
+                }
+            }
+            VmmVirtualPlatform::GenericV1P1 => {
                 // A pessimistic assumption, but practically speaking "None"
                 // means the caller will later choose `amd_milan` as the "most
                 // generic" platform at instance-start-time.
@@ -284,6 +301,12 @@ impl super::Nexus {
             }
             db::model::VmmVirtualPlatform::GenericV1P0 => {
                 versions::generic_v1::generate_vmm_spec(
+                    self, reason, instance, vmm, disks, nics, ssh_keys,
+                )
+                .await
+            }
+            db::model::VmmVirtualPlatform::GenericV1P1 => {
+                versions::generic_v1::generate_vmm_spec_v1p1(
                     self, reason, instance, vmm, disks, nics, ssh_keys,
                 )
                 .await
