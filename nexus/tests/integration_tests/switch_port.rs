@@ -6,7 +6,9 @@
 
 use http::StatusCode;
 use http::method::Method;
+use nexus_test_utils::RACK_UUID;
 use nexus_test_utils::http_testing::{AuthnMode, NexusRequest, RequestBuilder};
+use nexus_test_utils::resource_helpers::object_get_error;
 use nexus_test_utils_macros::nexus_test;
 use nexus_types::external_api::networking::{
     Address, AddressConfig, AddressLotBlockCreate, AddressLotCreate,
@@ -1105,4 +1107,20 @@ async fn test_scrimlet_reconcilers_update_on_bootstore_change(
     .expect(
         "switch0's mgd should have the configured route after bootstore update",
     );
+}
+
+/// Requesting the status of a port that has no configured link returns a 404.
+#[nexus_test]
+async fn test_port_status_unconfigured(ctx: &ControlPlaneTestContext) {
+    // The test harness only configures qsfp0.
+    let error = object_get_error(
+        &ctx.external_client,
+        &format!(
+            "/v1/system/hardware/switch-port/qsfp9/status?\
+             rack_id={RACK_UUID}&switch_slot=switch0"
+        ),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_eq!(error.message, "no link configured on switch port qsfp9");
 }

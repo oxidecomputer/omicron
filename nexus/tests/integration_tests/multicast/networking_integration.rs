@@ -22,6 +22,7 @@ use nexus_types::external_api::floating_ip::{
     AddressAllocator, FloatingIp, FloatingIpAttach,
 };
 use nexus_types::external_api::instance::InstanceCpuCount;
+use nexus_types::external_api::instance::InstanceVirtualPlatform;
 use nexus_types::external_api::instance::{
     EphemeralIpCreate, ExternalIpCreate, InstanceCreate,
     InstanceNetworkInterfaceAttachment,
@@ -95,6 +96,7 @@ async fn test_multicast_external_ip_scenarios(
             disks: vec![],
             boot_disk: None,
             cpu_platform: None,
+            virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
             start: true, // Start the instance
             auto_restart_policy: Default::default(),
             anti_affinity_groups: Vec::new(),
@@ -243,6 +245,7 @@ async fn test_multicast_external_ip_scenarios(
             disks: vec![],
             boot_disk: None,
             cpu_platform: None,
+            virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
             start: true,
             auto_restart_policy: Default::default(),
             anti_affinity_groups: Vec::new(),
@@ -408,6 +411,7 @@ async fn test_multicast_external_ip_scenarios(
             disks: vec![],
             boot_disk: None,
             cpu_platform: None,
+            virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
             start: true,
             auto_restart_policy: Default::default(),
             anti_affinity_groups: Vec::new(),
@@ -533,6 +537,7 @@ async fn test_multicast_with_floating_ip_basic(
         disks: vec![],
         boot_disk: None,
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
         start: true, // Start the instance
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),

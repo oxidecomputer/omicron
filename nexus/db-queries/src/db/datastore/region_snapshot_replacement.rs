@@ -1409,26 +1409,54 @@ impl DataStore {
         })
     }
 
+    /// Return if a read-only target was soft or hard deleted.
     pub async fn read_only_target_deleted(
         &self,
         request: &RegionSnapshotReplacement,
     ) -> Result<bool, Error> {
-        let deleted = match request.replacement_type() {
+        match request.replacement_type() {
             ReadOnlyTargetReplacement::RegionSnapshot {
                 dataset_id,
                 region_id,
                 snapshot_id,
-            } => self
-                .region_snapshot_get(dataset_id.into(), region_id, snapshot_id)
-                .await?
-                .is_none(),
+            } => {
+                let region_snapshot = self
+                    .region_snapshot_get(
+                        dataset_id.into(),
+                        region_id,
+                        snapshot_id,
+                    )
+                    .await?;
+
+                match region_snapshot {
+                    None => {
+                        // hard deleted
+                        Ok(true)
+                    }
+
+                    Some(region_snapshot) => {
+                        // soft-deleted?
+                        Ok(region_snapshot.deleting)
+                    }
+                }
+            }
 
             ReadOnlyTargetReplacement::ReadOnlyRegion { region_id } => {
-                self.get_region_optional(region_id).await?.is_none()
-            }
-        };
+                let region = self.get_region_optional(region_id).await?;
 
-        Ok(deleted)
+                match region {
+                    None => {
+                        // hard deleted
+                        Ok(true)
+                    }
+
+                    Some(region) => {
+                        // soft-deleted?
+                        Ok(region.deleting())
+                    }
+                }
+            }
+        }
     }
 
     /// Returns Ok(Some(_)) if the read-only target exists and the target
