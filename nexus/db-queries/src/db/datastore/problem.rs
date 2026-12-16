@@ -1256,11 +1256,15 @@ mod test {
             .expect_err("updating a nonexistent problem should fail");
         assert_matches!(err, Error::ObjectNotFound { .. });
 
+        let now = omicron_common::now_db_precision();
         let authz_problem = create_published(
             opctx,
             datastore,
-            omicron_common::now_db_precision(),
-            true,
+            now,
+            Resolution {
+                time_resolved: now,
+                message: "the zpool is healthy again".to_string(),
+            },
         )
         .await;
         datastore
@@ -1357,7 +1361,16 @@ mod test {
 
         // A deleted problem. The existing revision is left alone, but no new
         // revision may be inserted.
-        let deleted = create_published(opctx, datastore, now, true).await;
+        let deleted = create_published(
+            opctx,
+            datastore,
+            now,
+            Resolution {
+                time_resolved: now,
+                message: "the zpool is healthy again".to_string(),
+            },
+        )
+        .await;
         let revisions = load_revisions(datastore, &deleted).await;
         datastore
             .problem_delete(opctx, &deleted)
@@ -1473,7 +1486,16 @@ mod test {
             .await;
         let now = omicron_common::now_db_precision();
 
-        let authz_problem = create_published(opctx, datastore, now, true).await;
+        let authz_problem = create_published(
+            opctx,
+            datastore,
+            now,
+            Resolution {
+                time_resolved: now,
+                message: "the zpool is healthy again".to_string(),
+            },
+        )
+        .await;
         let id = authz_problem.id();
         let alert_id = create_alert(opctx, datastore).await;
         let attached = datastore
@@ -1637,13 +1659,14 @@ mod test {
         assert_not_deleted(no_current_revision).await;
 
         // A problem whose current revision is active.
-        let active = create_published(opctx, datastore, now, false).await;
+        let active =
+            create_published(opctx, datastore, now, ProblemState::Active).await;
         assert_not_deleted(active).await;
 
         // A problem whose current revision is active, but which has a later
         // resolved revision that hasn't been made current yet.
         let pending_resolution =
-            create_published(opctx, datastore, now, false).await;
+            create_published(opctx, datastore, now, ProblemState::Active).await;
         let resolving = make_revision(
             pending_resolution.id(),
             2,
@@ -1723,13 +1746,23 @@ mod test {
             .await;
         let now = omicron_common::now_db_precision();
 
-        let active = create_published(opctx, datastore, now, false).await;
-        let resolved = create_published(opctx, datastore, now, true).await;
+        let active =
+            create_published(opctx, datastore, now, ProblemState::Active).await;
+        let resolved = create_published(
+            opctx,
+            datastore,
+            now,
+            Resolution {
+                time_resolved: now,
+                message: "the zpool is healthy again".to_string(),
+            },
+        )
+        .await;
 
         // A problem whose current revision is active, but which also has a
         // later revision that is resolved and not yet current.
         let pending_resolution =
-            create_published(opctx, datastore, now, false).await;
+            create_published(opctx, datastore, now, ProblemState::Active).await;
         let resolving_revision = make_revision(
             pending_resolution.id(),
             2,
@@ -1759,7 +1792,16 @@ mod test {
         // A deleted problem. Since only resolved problems may be deleted, this
         // also checks that a deleted problem is excluded from the list of
         // resolved problems.
-        let deleted = create_published(opctx, datastore, now, true).await;
+        let deleted = create_published(
+            opctx,
+            datastore,
+            now,
+            Resolution {
+                time_resolved: now,
+                message: "the zpool is healthy again".to_string(),
+            },
+        )
+        .await;
         datastore
             .problem_delete(opctx, &deleted)
             .await
@@ -1827,10 +1869,17 @@ mod test {
         let mut expected = Vec::new();
         for (i, offset) in offsets.into_iter().enumerate() {
             let time_created = base + chrono::TimeDelta::seconds(offset);
-            let resolved = i % 3 == 2;
+            let state = if i % 3 == 2 {
+                ProblemState::Resolved(Resolution {
+                    time_resolved: time_created,
+                    message: "the zpool is healthy again".to_string(),
+                })
+            } else {
+                ProblemState::Active
+            };
+            let resolved = state.is_resolved();
             let problem =
-                create_published(opctx, datastore, time_created, resolved)
-                    .await;
+                create_published(opctx, datastore, time_created, state).await;
             expected.push((time_created, problem.id(), resolved));
         }
         expected.sort_by_key(|&(time_created, id, _)| {

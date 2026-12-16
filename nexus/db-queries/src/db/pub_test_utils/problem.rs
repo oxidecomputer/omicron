@@ -185,15 +185,13 @@ pub async fn create_with_revisions(
 }
 
 /// Creates a problem with the provided `time_created`, and inserts and makes
-/// current its first revision, so that the problem is published.
-///
-/// If `resolved` is true, the first revision is resolved, so the problem may
-/// be deleted with [`DataStore::problem_delete`].
+/// current its first revision, in the given `state`, so that the problem is
+/// published.
 pub async fn create_published(
     opctx: &OpContext,
     datastore: &DataStore,
     time_created: DateTime<Utc>,
-    resolved: bool,
+    state: impl Into<ProblemState>,
 ) -> authz::Problem {
     let id = ProblemUuid::new_v4();
     let identity = ProblemIdentity {
@@ -215,14 +213,6 @@ pub async fn create_published(
         .await
         .unwrap();
 
-    let state = if resolved {
-        ProblemState::Resolved(Resolution {
-            time_resolved: time_created,
-            message: "the zpool is healthy again".to_string(),
-        })
-    } else {
-        ProblemState::Active
-    };
     let revision =
         make_revision(id, 1, time_created, ProblemCode::UnhealthyZpool, state);
     datastore
