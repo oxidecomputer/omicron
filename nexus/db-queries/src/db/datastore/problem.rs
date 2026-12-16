@@ -602,7 +602,7 @@ impl DataStore {
     /// - [`Error::InvalidRequest`] if the problem is not `resolved` as of its
     ///   current revision. Active problems cannot be deleted.
     /// - [`Error::InternalError`] in the event of an unexpected database error.
-    pub async fn problem_delete(
+    pub async fn problem_soft_delete(
         &self,
         opctx: &OpContext,
         authz_problem: &authz::Problem,
@@ -1268,7 +1268,7 @@ mod test {
         )
         .await;
         datastore
-            .problem_delete(opctx, &authz_problem)
+            .problem_soft_delete(opctx, &authz_problem)
             .await
             .expect("deleting a resolved problem should succeed");
         // Even though revision 1 is already current, the problem is reported
@@ -1373,7 +1373,7 @@ mod test {
         .await;
         let revisions = load_revisions(datastore, &deleted).await;
         datastore
-            .problem_delete(opctx, &deleted)
+            .problem_soft_delete(opctx, &deleted)
             .await
             .expect("deleting a resolved problem should succeed");
         let err = datastore
@@ -1542,7 +1542,7 @@ mod test {
         );
 
         datastore
-            .problem_delete(opctx, &authz_problem)
+            .problem_soft_delete(opctx, &authz_problem)
             .await
             .expect("deleting a resolved problem should succeed");
         assert!(load_problem(datastore, id).await.time_deleted.is_some());
@@ -1617,7 +1617,7 @@ mod test {
 
         // Deleting it again finds nothing to delete.
         let err = datastore
-            .problem_delete(opctx, &authz_problem)
+            .problem_soft_delete(opctx, &authz_problem)
             .await
             .expect_err("deleting a deleted problem should fail");
         assert_matches!(err, Error::ObjectNotFound { .. });
@@ -1640,7 +1640,7 @@ mod test {
 
         let assert_not_deleted = |authz_problem: authz::Problem| async move {
             let err = datastore
-                .problem_delete(opctx, &authz_problem)
+                .problem_soft_delete(opctx, &authz_problem)
                 .await
                 .expect_err("deleting an unresolved problem should fail");
             assert_matches!(err, Error::InvalidRequest { .. });
@@ -1689,7 +1689,7 @@ mod test {
             authz::Problem::new(authz::FLEET, id, LookupType::by_id(id))
         };
         let err = datastore
-            .problem_delete(opctx, &missing)
+            .problem_soft_delete(opctx, &missing)
             .await
             .expect_err("deleting a nonexistent problem should fail");
         assert_matches!(err, Error::ObjectNotFound { .. });
@@ -1803,7 +1803,7 @@ mod test {
         )
         .await;
         datastore
-            .problem_delete(opctx, &deleted)
+            .problem_soft_delete(opctx, &deleted)
             .await
             .expect("deleting a resolved problem should succeed");
 
