@@ -1441,7 +1441,7 @@ mod tests {
             .expect("attaching an alert to a live problem should succeed");
         assert_eq!(attached, 1);
         datastore
-            .problem_delete(opctx, &deleted)
+            .problem_soft_delete(opctx, &deleted)
             .await
             .expect("deleting a resolved problem should succeed");
         let err = datastore

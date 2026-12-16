@@ -3104,7 +3104,7 @@ mod test {
             );
         assert_eq!(attached, 1);
         datastore
-            .problem_delete(opctx, &deleted)
+            .problem_soft_delete(opctx, &deleted)
             .await
             .expect("deleting a resolved problem should succeed");
         let result = datastore
