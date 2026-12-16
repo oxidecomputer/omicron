@@ -146,7 +146,7 @@ impl TryFrom<InstanceVirtualPlatform>
             }
             InstanceVirtualPlatform::GenericV1P1 => {
                 return Err(Unrepresentable {
-                    what: "the generic_v0_p1 virtual platform",
+                    what: "the generic_v1_p1 virtual platform",
                 });
             }
             InstanceVirtualPlatform::GenericV1Latest => {
