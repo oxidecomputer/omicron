@@ -714,6 +714,8 @@ mod test {
     use nexus_db_model::fm::RendezvousProblemCreated;
     use nexus_db_schema::schema::rendezvous_problem_created::dsl as marker_dsl;
     use nexus_types::fm::problem::ProblemCode;
+    use nexus_types::fm::problem::ProblemState;
+    use nexus_types::fm::problem::Resolution;
     use nexus_types::identity::Asset;
     use omicron_common::api::external::LookupType;
     use omicron_test_utils::dev;
@@ -777,6 +779,7 @@ mod test {
             2,
             DateTime::UNIX_EPOCH,
             ProblemCode::UnhealthyZpool,
+            ProblemState::Active,
         );
         let authz_problem =
             authz::Problem::new(authz::FLEET, id, LookupType::by_id(id));
@@ -1200,7 +1203,13 @@ mod test {
         let err = datastore
             .problem_revision_insert(
                 opctx,
-                make_revision(missing, 1, now, ProblemCode::UnhealthyZpool),
+                make_revision(
+                    missing,
+                    1,
+                    now,
+                    ProblemCode::UnhealthyZpool,
+                    ProblemState::Active,
+                ),
             )
             .await
             .expect_err(
@@ -1231,6 +1240,7 @@ mod test {
                     2,
                     now,
                     ProblemCode::UnhealthyZpool,
+                    ProblemState::Active,
                 ),
             )
             .await
@@ -1262,6 +1272,7 @@ mod test {
                     1,
                     now,
                     ProblemCode::UnhealthyZpool,
+                    ProblemState::Active,
                 ),
             )
             .await
@@ -1318,14 +1329,12 @@ mod test {
     }
 
     /// Creates a problem with the provided `time_created`, and inserts
-    /// and makes current its first revision.
-    ///
-    /// If `resolved` is true, the first revision is resolved.
+    /// and makes current its first revision, in the given `state`.
     async fn create_current_problem(
         opctx: &OpContext,
         datastore: &DataStore,
         time_created: DateTime<Utc>,
-        resolved: bool,
+        state: impl Into<ProblemState>,
     ) -> authz::Problem {
         let id = ProblemUuid::new_v4();
         let identity = ProblemIdentity {
@@ -1344,11 +1353,13 @@ mod test {
             .await
             .unwrap();
 
-        let mut revision =
-            make_revision(id, 1, time_created, ProblemCode::UnhealthyZpool);
-        if resolved {
-            resolve_revision(&mut revision);
-        }
+        let revision = make_revision(
+            id,
+            1,
+            time_created,
+            ProblemCode::UnhealthyZpool,
+            state,
+        );
         datastore
             .problem_revision_insert(opctx, revision)
             .await
@@ -1408,21 +1419,35 @@ mod test {
             .await;
         let now = omicron_common::now_db_precision();
 
-        let active = create_current_problem(opctx, datastore, now, false).await;
-        let resolved =
-            create_current_problem(opctx, datastore, now, true).await;
+        let active =
+            create_current_problem(opctx, datastore, now, ProblemState::Active)
+                .await;
+        let resolved = create_current_problem(
+            opctx,
+            datastore,
+            now,
+            Resolution {
+                time_resolved: now,
+                message: "the zpool is healthy again".to_string(),
+            },
+        )
+        .await;
 
         // A problem whose current revision is active, but which also has a
         // later revision that is resolved and not yet current.
         let pending_resolution =
-            create_current_problem(opctx, datastore, now, false).await;
-        let mut resolving_revision = make_revision(
+            create_current_problem(opctx, datastore, now, ProblemState::Active)
+                .await;
+        let resolving_revision = make_revision(
             pending_resolution.id(),
             2,
             now,
             ProblemCode::UnhealthyZpool,
+            Resolution {
+                time_resolved: now,
+                message: "the zpool is healthy again".to_string(),
+            },
         );
-        resolve_revision(&mut resolving_revision);
         datastore
             .problem_revision_insert(opctx, resolving_revision)
             .await
@@ -1441,7 +1466,8 @@ mod test {
 
         // A deleted problem.
         let deleted =
-            create_current_problem(opctx, datastore, now, false).await;
+            create_current_problem(opctx, datastore, now, ProblemState::Active)
+                .await;
         {
             let conn = datastore.pool_connection_for_tests().await.unwrap();
             diesel::update(problem_dsl::problem)
@@ -1514,14 +1540,18 @@ mod test {
         let mut expected = Vec::new();
         for (i, offset) in offsets.into_iter().enumerate() {
             let time_created = base + chrono::TimeDelta::seconds(offset);
-            let resolved = i % 3 == 2;
-            let problem = create_current_problem(
-                opctx,
-                datastore,
-                time_created,
-                resolved,
-            )
-            .await;
+            let state = if i % 3 == 2 {
+                ProblemState::Resolved(Resolution {
+                    time_resolved: time_created,
+                    message: "the zpool is healthy again".to_string(),
+                })
+            } else {
+                ProblemState::Active
+            };
+            let resolved = state.is_resolved();
+            let problem =
+                create_current_problem(opctx, datastore, time_created, state)
+                    .await;
             expected.push((time_created, problem.id(), resolved));
         }
         expected.sort_by_key(|&(time_created, id, _)| {
