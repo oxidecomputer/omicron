@@ -11512,9 +11512,7 @@ pub trait NexusExternalApi {
         HttpResponseCreated<v2026_12_02_01::wicket_ssh_auth::WicketSshAuth>,
         HttpError,
     > {
-        Self::wicket_ssh_auth_create(rqctx, params.map(From::from))
-            .await
-            .map(|auth| auth.map(From::from))
+        Self::wicket_ssh_auth_create(rqctx, params).await
     }
 
     /// View the details of a `wicket` SSH setting
@@ -11558,9 +11556,7 @@ pub trait NexusExternalApi {
         HttpResponseOk<v2026_12_02_01::wicket_ssh_auth::WicketSshAuth>,
         HttpError,
     > {
-        Self::wicket_ssh_auth_view(rqctx, query_params)
-            .await
-            .map(|auth| auth.map(From::from))
+        Self::wicket_ssh_auth_view(rqctx, query_params).await
     }
 
     /// View the status of `wicket` SSH authentication across the system
