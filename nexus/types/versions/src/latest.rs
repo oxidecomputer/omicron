@@ -632,8 +632,6 @@ pub mod sled {
     pub use crate::v2025_11_20_00::sled::SledState;
     pub use crate::v2025_11_20_00::sled::SwitchSelector;
 
-    pub use crate::v2026_08_12_00::sled::Sled;
-
     pub use crate::v2026_12_08_00::sled::DEFAULT_MAX_CRUCIBLE_RESOURCES;
     pub use crate::v2026_12_08_00::sled::SledExpungeCubby;
     pub use crate::v2026_12_08_00::sled::SledExpungeCubbySource;
@@ -647,6 +645,8 @@ pub mod sled {
     pub use crate::v2026_12_08_00::sled::SledExpungeResponseOutcome;
 
     pub use crate::v2026_12_11_00::sled::SledExpunge;
+
+    pub use crate::v2026_12_16_00::sled::Sled;
 }
 
 pub mod ssh_key {
