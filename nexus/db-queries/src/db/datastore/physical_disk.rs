@@ -2082,6 +2082,23 @@ mod test {
             .expect("failed to list new disks");
         assert!(new.is_empty());
 
+        // If we add a rack for sled2, but set `initialized` to `false`, its
+        // disk should still not generate an adoption request:
+        let test_rack = Rack {
+            identity: RackIdentity::new(sled2.rack_id()),
+            initialized: false,
+            rack_subnet: None,
+        };
+        datastore.rack_insert(&opctx, &test_rack).await.unwrap();
+        let new = datastore
+            .physical_disk_list_new_inventory_on_connection(
+                &conn,
+                collection_id,
+            )
+            .await
+            .expect("failed to list new disks");
+        assert!(new.is_empty());
+
         // Expunging the disk should also continue to not return it as an new disk
         use nexus_db_schema::schema::physical_disk::dsl;
         diesel::update(dsl::physical_disk)
