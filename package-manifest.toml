@@ -700,10 +700,10 @@ source.repo = "maghemite"
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "cbffcac2382cf278f3054caa3b81e29b37316449"
+source.commit = "5a9d5a5fcc428c0ba801b19a345654d282816597"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mg-ddm-gz.sha256.txt
-source.sha256 = "5be73047186baf7427ee7d84d36cc686fb465c169e476dedc50ce5558c719b15"
+source.sha256 = "42a4297c748420090550a49c8043b809465f1cb186db8bc42a43ecebc35795e9"
 output.type = "tarball"
 
 [package.mg-ddm]
@@ -716,10 +716,10 @@ source.repo = "maghemite"
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "cbffcac2382cf278f3054caa3b81e29b37316449"
+source.commit = "5a9d5a5fcc428c0ba801b19a345654d282816597"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mg-ddm.sha256.txt
-source.sha256 = "26c1db900b9a3451771b626d8a4275ca88fa84c224b5d44c9b00ea499ff9ae33"
+source.sha256 = "52a99b933da98ddfa382a059fa1709c5a062598c5ff24cd83460dcd8332850ad"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -731,10 +731,10 @@ source.repo = "maghemite"
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "cbffcac2382cf278f3054caa3b81e29b37316449"
+source.commit = "5a9d5a5fcc428c0ba801b19a345654d282816597"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mgd.sha256.txt
-source.sha256 = "8c0fe2651753dfda3bc20020b5529b8deadfa63d17346460ee8274304a4eabf6"
+source.sha256 = "43542340a4fae639f292e421d3d27cd50b9bad68590057efd5671f4c7a0c0386"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -782,8 +782,8 @@ only_for_targets.image = "standard"
 # the other `source.*` keys.
 source.type = "prebuilt"
 source.repo = "dendrite"
-source.commit = "5de9330d45313dbf07a1cb9cedccffb00ba05dbf"
-source.sha256 = "141e06f1210411563004be490003043d40fb4b603b9fbad7b2865d85d8d3380f"
+source.commit = "01ff703036abfa02e12344d0bc446231fa8cc998"
+source.sha256 = "5e27e8ab4d1a6bdba518934fb72a7c9b477ea5a4674b47238fcf62d52c8385a1"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -809,8 +809,8 @@ only_for_targets.image = "standard"
 # the other `source.*` keys.
 source.type = "prebuilt"
 source.repo = "dendrite"
-source.commit = "5de9330d45313dbf07a1cb9cedccffb00ba05dbf"
-source.sha256 = "527debc39a4d4b795f5de98df460a1baad3f0bead0f4b0d0ef20f59a4a6056be"
+source.commit = "01ff703036abfa02e12344d0bc446231fa8cc998"
+source.sha256 = "11729ee7aebd40523f704ec6cc5a610289b735e5585e0dbb962c67de515f078a"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -829,8 +829,8 @@ only_for_targets.image = "standard"
 # the other `source.*` keys.
 source.type = "prebuilt"
 source.repo = "dendrite"
-source.commit = "5de9330d45313dbf07a1cb9cedccffb00ba05dbf"
-source.sha256 = "41289e6cf13a9e3df319a1d97c1b93cbc9f425ce2cd51d83084b136e18a2aed0"
+source.commit = "01ff703036abfa02e12344d0bc446231fa8cc998"
+source.sha256 = "cee51cd43ea3043f851909b95f37bbb94d1a7a85a966e02f5c0744c8e522afa4"
 output.type = "zone"
 output.intermediate_only = true
 
