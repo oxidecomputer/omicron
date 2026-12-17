@@ -82,7 +82,7 @@ async fn test_multicast_api_behavior(cptestctx: &ControlPlaneTestContext) {
         boot_disk: None,
         start: false, // Create stopped
         cpu_platform: None,
-        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
+        virtual_platform: InstanceVirtualPlatform::GenericV0Latest,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
         enable_jumbo_frames: false,
@@ -116,7 +116,7 @@ async fn test_multicast_api_behavior(cptestctx: &ControlPlaneTestContext) {
         boot_disk: None,
         start: false, // Create stopped
         cpu_platform: None,
-        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
+        virtual_platform: InstanceVirtualPlatform::GenericV0Latest,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
         enable_jumbo_frames: false,
@@ -201,7 +201,7 @@ async fn test_multicast_api_behavior(cptestctx: &ControlPlaneTestContext) {
         boot_disk: None,
         start: false, // Create stopped to test UUID operations on non-running instances
         cpu_platform: None,
-        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
+        virtual_platform: InstanceVirtualPlatform::GenericV0Latest,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
         enable_jumbo_frames: false,
@@ -339,7 +339,7 @@ async fn test_multicast_api_behavior(cptestctx: &ControlPlaneTestContext) {
         boot_disk: None,
         start: false, // Create stopped to test UUID operations on non-running instances
         cpu_platform: None,
-        virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
+        virtual_platform: InstanceVirtualPlatform::GenericV0Latest,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
         enable_jumbo_frames: false,

@@ -1213,7 +1213,7 @@ pub(crate) async fn instance_for_multicast_groups(
             disks: vec![],
             boot_disk: None,
             cpu_platform: None,
-            virtual_platform: InstanceVirtualPlatform::GenericV1Latest,
+            virtual_platform: InstanceVirtualPlatform::GenericV0Latest,
             start,
             auto_restart_policy: Default::default(),
             anti_affinity_groups: Vec::new(),
