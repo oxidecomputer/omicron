@@ -353,9 +353,9 @@ pub async fn list_attached_support_bundles(
 /// creation marker) in place.
 ///
 /// Nothing in Nexus currently hard-deletes problems
-/// ([`DataStore::problem_delete`] soft-deletes them). This helper is intended
-/// to be used to test how queries behave when a problem's record is missing but
-/// records that refer to it remain.
+/// ([`DataStore::problem_soft_delete`] soft-deletes them, natch). This helper
+/// is intended to be used to test how queries behave when a problem's record is
+/// missing but records that refer to it remain.
 pub async fn hard_delete(
     datastore: &DataStore,
     authz_problem: &authz::Problem,
