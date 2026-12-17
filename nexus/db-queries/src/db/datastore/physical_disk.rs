@@ -2179,6 +2179,7 @@ mod test {
             .await
             .expect("enabling adoption should succeed");
 
+        // sled2's disk should be skipped since it has no rack
         assert_eq!(skipped, 1);
 
         // We should no longer treat this disk as new since it has an
@@ -2206,6 +2207,18 @@ mod test {
             .await
             .expect("failed to list new disks");
         assert!(new.is_empty());
+
+        // Re-running the function to enable adoption should still report
+        // skipping 1 disk, since sled1's disk is now adopted and sled2's disk
+        // is still ineligible due to there being no corresponding rack record
+        let skipped = datastore
+            .physical_disk_enable_adoption_for_all_new_disks_in_inventory(
+                &opctx,
+                collection_id,
+            )
+            .await
+            .expect("enabling adoption should succeed");
+        assert_eq!(skipped, 1);
 
         // If we add a rack for sled2, but set `initialized` to `false`, its
         // disk should still not generate an adoption request:
