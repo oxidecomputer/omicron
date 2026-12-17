@@ -668,7 +668,7 @@ impl DataStore {
                     ),
             )
             // Filter out physical disks that exist in
-            // `physical_disk_adoption_request`. This are also filtered out by
+            // `physical_disk_adoption_request`. These are also filtered out by
             // `physical_disk_list_new_inventory_on_connection` but only because
             // they are in the process of being adopted already, so they don't
             // count as "skipped".
