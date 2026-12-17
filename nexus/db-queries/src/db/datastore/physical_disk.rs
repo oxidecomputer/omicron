@@ -694,14 +694,18 @@ impl DataStore {
             // and therefore is not an unadopted disk that's been skipped. This
             // is subtly different from the filter in
             // `physical_disk_list_new_inventory_on_connection`, as that one
-            // also looks at deleted rows in order to filter out disks which
-            // have previously been expunged; those disks *do* count as
-            // "skipped" for the purposes of this metric, so we ignore those
-            // rows here.
+            // also looks at soft-deleted rows and rows with a policy marking
+            // them as expunged; those disks *do* count as "skipped" for the
+            // purposes of this metric (since they are both unadopted and
+            // ineligible for automatic adoption) so we ignore those rows here.
             .filter(diesel::dsl::not(diesel::dsl::exists(
                 physical_disk_dsl::physical_disk
                     .select(0.into_sql::<diesel::sql_types::Integer>())
                     .filter(physical_disk_dsl::time_deleted.is_null())
+                    .filter(
+                        physical_disk_dsl::disk_policy
+                            .ne(PhysicalDiskPolicy::Expunged),
+                    )
                     .filter(physical_disk_dsl::variant.eq(PhysicalDiskKind::U2))
                     .filter(
                         physical_disk_dsl::vendor
@@ -2256,6 +2260,17 @@ mod test {
             .await
             .expect("failed to list new disks");
         assert!(new.is_empty());
+
+        // And, after expunging the disk, we should now count that disk as
+        // skipped as it should no longer automatically be re-adopted:
+        let skipped = datastore
+            .physical_disk_enable_adoption_for_all_new_disks_in_inventory(
+                &opctx,
+                collection_id,
+            )
+            .await
+            .expect("enabling adoption should succeed");
+        assert_eq!(skipped, 2);
 
         db.terminate().await;
         logctx.cleanup_successful();
