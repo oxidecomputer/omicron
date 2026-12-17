@@ -659,7 +659,7 @@ impl DataStore {
         use nexus_db_schema::schema::physical_disk::dsl as physical_disk_dsl;
         use nexus_db_schema::schema::physical_disk_adoption_request::dsl as adoption_request_dsl;
 
-        let unadopted_count = inv_physical_disk_dsl::inv_physical_disk
+        let skipped_count = inv_physical_disk_dsl::inv_physical_disk
             .filter(
                 inv_physical_disk_dsl::inv_collection_id
                     .eq(inventory_collection_id.into_untyped_uuid())
@@ -726,8 +726,8 @@ impl DataStore {
 
         // Pretty safe to assume a `count(*)` query won't return a negative
         // number, but just in case:
-        debug_assert!(unadopted_count >= 0);
-        Ok(usize::try_from(unadopted_count).unwrap_or(0))
+        debug_assert!(skipped_count >= 0);
+        Ok(usize::try_from(skipped_count).unwrap_or(0))
     }
 
     /// Returns all physical disks which are eligible for adoption.
