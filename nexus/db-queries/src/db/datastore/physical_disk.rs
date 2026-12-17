@@ -628,7 +628,7 @@ impl DataStore {
         Ok(disks)
     }
 
-    /// This compliments `physical_disk_list_new_inventory_on_connection` by
+    /// This complements `physical_disk_list_new_inventory_on_connection` by
     /// returning a count of disks that would be deemed ineligible by that
     /// function's queries.
     ///
