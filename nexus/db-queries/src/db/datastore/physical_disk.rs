@@ -656,6 +656,7 @@ impl DataStore {
         inventory_collection_id: CollectionUuid,
     ) -> Result<usize, TransactionError<Error>> {
         use nexus_db_schema::schema::inv_physical_disk::dsl as inv_physical_disk_dsl;
+        use nexus_db_schema::schema::physical_disk::dsl as physical_disk_dsl;
         use nexus_db_schema::schema::physical_disk_adoption_request::dsl as adoption_request_dsl;
 
         let unadopted_count = inv_physical_disk_dsl::inv_physical_disk
@@ -685,6 +686,33 @@ impl DataStore {
                     )
                     .filter(
                         adoption_request_dsl::serial
+                            .eq(inv_physical_disk_dsl::serial),
+                    ),
+            )))
+            // Filter out any disks in the inventory for which we *currently*
+            // have a control plane disk, since this counts as already adopted,
+            // and therefore is not an unadopted disk that's been skipped. This
+            // is subtly different from the filter in
+            // `physical_disk_list_new_inventory_on_connection`, as that one
+            // also looks at deleted rows in order to filter out disks which
+            // have previously been expunged; those disks *do* count as
+            // "skipped" for the purposes of this metric, so we ignore those
+            // rows here.
+            .filter(diesel::dsl::not(diesel::dsl::exists(
+                physical_disk_dsl::physical_disk
+                    .select(0.into_sql::<diesel::sql_types::Integer>())
+                    .filter(physical_disk_dsl::time_deleted.is_null())
+                    .filter(physical_disk_dsl::variant.eq(PhysicalDiskKind::U2))
+                    .filter(
+                        physical_disk_dsl::vendor
+                            .eq(inv_physical_disk_dsl::vendor),
+                    )
+                    .filter(
+                        physical_disk_dsl::model
+                            .eq(inv_physical_disk_dsl::model),
+                    )
+                    .filter(
+                        physical_disk_dsl::serial
                             .eq(inv_physical_disk_dsl::serial),
                     ),
             )))
