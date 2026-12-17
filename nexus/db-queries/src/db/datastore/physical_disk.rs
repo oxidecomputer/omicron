@@ -708,6 +708,10 @@ impl DataStore {
                     )
                     .filter(physical_disk_dsl::variant.eq(PhysicalDiskKind::U2))
                     .filter(
+                        physical_disk_dsl::sled_id
+                            .eq(inv_physical_disk_dsl::sled_id),
+                    )
+                    .filter(
                         physical_disk_dsl::vendor
                             .eq(inv_physical_disk_dsl::vendor),
                     )
@@ -2152,7 +2156,7 @@ mod test {
         // there's no corresponding initialized rack in the database:
         let sled2 = create_test_sled(&datastore).await;
         let inv_disk2 = create_inv_disk("serial-002".to_string(), 1);
-        add_sled_to_inventory(&mut builder, &sled2, vec![inv_disk2]);
+        add_sled_to_inventory(&mut builder, &sled2, vec![inv_disk2.clone()]);
 
         let collection = builder.build();
         let collection_id = collection.id;
@@ -2271,6 +2275,95 @@ mod test {
             .await
             .expect("enabling adoption should succeed");
         assert_eq!(skipped, 2);
+
+        // Now test a disk that was adopted on one sled and then physically
+        // moved to another. (TODO maybe move this to a separate test? This one
+        // is getting pretty big.)
+
+        // Start by adopting a new disk on the first sled:
+        let inv_disk3 = create_inv_disk("serial-003".to_string(), 2);
+        datastore
+            .physical_disk_enable_adoption(
+                &opctx,
+                inv_disk3.identity.clone().into(),
+            )
+            .await
+            .expect("failed to create adoption request");
+        let (disk3, zpool3) = create_disk_zpool_combo(sled.id(), &inv_disk3);
+        datastore
+            .physical_disk_and_zpool_insert(&opctx, disk3, zpool3)
+            .await
+            .expect("failed to adopt disk");
+
+        // Then take a new inventory collection in which the new disk has moved
+        // to the second sled:
+        let mut builder = nexus_inventory::CollectionBuilder::new("test");
+        add_sled_to_inventory(
+            &mut builder,
+            &sled2,
+            vec![inv_disk2.clone(), inv_disk3.clone()],
+        );
+        let collection = builder.build();
+        let moved_collection_id = collection.id;
+        datastore
+            .inventory_insert_collection(&opctx, &collection)
+            .await
+            .expect("failed to insert collection");
+
+        // The second sled's rack is still marked as uninitialized, so both its
+        // disks should be counted as skipped:
+        let new = datastore
+            .physical_disk_list_new_inventory_on_connection(
+                &conn,
+                moved_collection_id,
+            )
+            .await
+            .expect("failed to list new disks");
+        assert!(new.is_empty());
+        let skipped = datastore
+            .physical_disk_enable_adoption_for_all_new_disks_in_inventory(
+                &opctx,
+                moved_collection_id,
+            )
+            .await
+            .expect("enabling adoption should succeed");
+        assert_eq!(skipped, 2);
+
+        // Once we mark the second sled's rack as initialized, both its disks
+        // should get adopted and neither should count as skipped:
+        {
+            use nexus_db_schema::schema::rack::dsl as rack_dsl;
+            diesel::update(rack_dsl::rack)
+                .filter(rack_dsl::id.eq(to_db_typed_uuid(sled2.rack_id())))
+                .set(rack_dsl::initialized.eq(true))
+                .execute_async(
+                    &*datastore
+                        .pool_connection_authorized(&opctx)
+                        .await
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+        let new = datastore
+            .physical_disk_list_new_inventory_on_connection(
+                &conn,
+                moved_collection_id,
+            )
+            .await
+            .expect("failed to list new disks");
+        let mut new_serials: Vec<_> =
+            new.into_iter().map(|disk| disk.serial).collect();
+        new_serials.sort();
+        assert_eq!(new_serials, vec!["serial-002", "serial-003"]);
+        let skipped = datastore
+            .physical_disk_enable_adoption_for_all_new_disks_in_inventory(
+                &opctx,
+                moved_collection_id,
+            )
+            .await
+            .expect("enabling adoption should succeed");
+        assert_eq!(skipped, 0);
 
         db.terminate().await;
         logctx.cleanup_successful();
