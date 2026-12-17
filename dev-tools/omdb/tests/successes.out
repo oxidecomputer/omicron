@@ -1095,6 +1095,7 @@ task: "physical_disk_adoption"
   last completed activation: <REDACTED ITERATIONS>, triggered by <TRIGGERED_BY_REDACTED>
     started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
 physical disks added: 0
+physical disks skipped: 0
 /!\ task disabled
 
 task: "populate_switch_ports"
@@ -1848,6 +1849,7 @@ task: "physical_disk_adoption"
   last completed activation: <REDACTED ITERATIONS>, triggered by <TRIGGERED_BY_REDACTED>
     started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
 physical disks added: 0
+physical disks skipped: 0
 /!\ task disabled
 
 task: "populate_switch_ports"
