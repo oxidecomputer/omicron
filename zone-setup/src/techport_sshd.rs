@@ -101,7 +101,11 @@ fn current_tp_listen_addrs() -> anyhow::Result<BTreeSet<TechportListenAddr>> {
     Ok(ifaddrs
         .filter_map(|ifa| {
             let addr = ifa.address?.as_sockaddr_in6()?.ip();
-            TechportListenAddr::new(&ifa.interface_name, addr)
+            if addr.is_unspecified() {
+                None
+            } else {
+                TechportListenAddr::new(&ifa.interface_name, addr)
+            }
         })
         .collect())
 }
