@@ -33,6 +33,7 @@ crucible-pantry-client.workspace = true
 crucible-common.workspace = true
 dns-service-client.workspace = true
 dpd-client.workspace = true
+dpd-types.workspace = true
 diesel.workspace = true
 ereport-types.workspace = true
 mg-admin-client.workspace = true

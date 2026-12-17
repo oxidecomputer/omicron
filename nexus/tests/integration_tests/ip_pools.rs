@@ -1091,6 +1091,28 @@ async fn test_ip_pool_range_overlapping_ranges_fails(
     };
     test_bad_ip_ranges(client, &ip_pool_add_range_url, &ipv4_range).await;
 
+    // Both endpoints are unicast, but the range encloses 224.0.0.0/4.
+    let encloses_multicast = IpRange::V4(
+        Ipv4Range::new(
+            std::net::Ipv4Addr::new(223, 255, 255, 255),
+            std::net::Ipv4Addr::new(240, 0, 0, 0),
+        )
+        .unwrap(),
+    );
+    let err = object_create_error(
+        client,
+        &ip_pool_add_range_url,
+        &encloses_multicast,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let expected_range = format!(
+        "{}-{}",
+        encloses_multicast.first_address(),
+        encloses_multicast.last_address()
+    );
+    assert!(err.message.contains(&expected_range), "Received: {}", err.message);
+
     // IPv6 tests removed along with support for IPv6 ranges in
     // https://github.com/oxidecomputer/omicron/pull/5107
     // Put them back when IPv6 ranges are supported again.
@@ -1143,14 +1165,12 @@ async fn test_bad_ip_ranges(
 
 /// Test that multicast pools reject reserved IPv4 multicast address ranges.
 ///
-/// This test ensures operators receive immediate feedback when configuring
-/// IP pools, preventing users from encountering Dendrite errors later when
-/// allocating addresses for multicast groups.
+/// Nexus uses `dpd-types` to reject these ranges when the operator adds
+/// them to the pool, before `dpd` gets a request to create a group.
 ///
-/// TODO: Add IPv6 reserved range tests (ff00::/16 reserved-scope, ff01::/16
-/// interface-local, ff02::/16 link-local) once IPv6 multicast support is
-/// enabled. The validation code exists and matches Dendrite's validation
-/// (see dendrite/dpd/src/mcast/validate.rs).
+/// TODO: Add IPv6 cases for ff00::/16 (reserved scope) and ff01::/16
+/// (interface-local). `test_multicast_ip_pool_range_validation` already
+/// covers ff02::/16 (link-local).
 #[nexus_test]
 async fn test_ip_pool_multicast_rejects_reserved_ranges(
     cptestctx: &ControlPlaneTestContext,
@@ -1181,14 +1201,18 @@ async fn test_ip_pool_multicast_rejects_reserved_ranges(
         )
         .unwrap(),
     );
-    let error = object_create_error(
+    let err = object_create_error(
         client,
         add_url,
         &link_local_range,
         StatusCode::BAD_REQUEST,
     )
     .await;
-    assert!(error.message.contains("link-local multicast"));
+    assert!(
+        err.message.contains("link-local IPv4 multicast"),
+        "Received: {}",
+        err.message
+    );
 
     // IPv4 GLOP multicast (233.0.0.0/8) is allowed (customer may have use case)
     let glop_range = IpRange::V4(
@@ -1221,7 +1245,6 @@ async fn test_ip_pool_multicast_rejects_reserved_ranges(
     object_create::<_, IpPoolRange>(client, add_url, &valid_asm_range).await;
 
     // Ranges that touch reserved boundaries should be rejected
-    // Range starting in valid space but ending in link-local
     let boundary_range_low = IpRange::V4(
         Ipv4Range::new(
             std::net::Ipv4Addr::new(224, 0, 0, 0),
@@ -1229,14 +1252,18 @@ async fn test_ip_pool_multicast_rejects_reserved_ranges(
         )
         .unwrap(),
     );
-    let error = object_create_error(
+    let err = object_create_error(
         client,
         add_url,
         &boundary_range_low,
         StatusCode::BAD_REQUEST,
     )
     .await;
-    assert!(error.message.contains("link-local multicast"));
+    assert!(
+        err.message.contains("Address 224.0.0.0 is reserved"),
+        "Received: {}",
+        err.message
+    );
 }
 
 #[nexus_test]

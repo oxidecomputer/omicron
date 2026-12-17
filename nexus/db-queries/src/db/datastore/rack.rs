@@ -6,6 +6,7 @@
 
 use super::DataStore;
 use super::dns::DnsVersionUpdateBuilder;
+use super::ip_pool::IpPoolRangeKind;
 use super::rendezvous_sled_bp_availability::SledBpAvailabilityWriteError;
 use crate::authz;
 use crate::context::OpContext;
@@ -943,7 +944,7 @@ impl DataStore {
                                 &conn,
                                 &authz_pool,
                                 &db_pool,
-                                &range,
+                                IpPoolRangeKind::Unicast(&range),
                             )
                             .await
                             .map_err(|e| {
