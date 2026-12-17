@@ -32,17 +32,17 @@ use nexus_test_utils::resource_helpers::{
     object_create_error,
 };
 use nexus_test_utils_macros::nexus_test;
+use nexus_types::external_api::instance::InstanceCpuCount;
 use nexus_types::external_api::instance::{
-    InstanceCreate, InstanceNetworkInterfaceAttachment,
+    InstanceCreate, InstanceNetworkInterfaceAttachment, InstanceVirtualPlatform,
 };
 use nexus_types::external_api::multicast::{
     InstanceMulticastGroupJoin, InstanceMulticastMember, MulticastGroup,
     MulticastGroupIdentifier, MulticastGroupJoinSpec, MulticastGroupMember,
 };
+use nexus_types_versions::latest::instance::Instance;
 use omicron_common::address::is_ssm_address;
-use omicron_common::api::external::{
-    ByteCount, IdentityMetadataCreateParams, Instance, InstanceCpuCount,
-};
+use omicron_common::api::external::{ByteCount, IdentityMetadataCreateParams};
 
 use super::*;
 
@@ -81,8 +81,11 @@ async fn test_multicast_api_behavior(cptestctx: &ControlPlaneTestContext) {
         boot_disk: None,
         start: false, // Create stopped
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV0Latest,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
+        enable_jumbo_frames: false,
+        stop_timeout_seconds: Default::default(),
     };
 
     let instance_url = format!("/v1/instances?project={project_name}");
@@ -112,8 +115,11 @@ async fn test_multicast_api_behavior(cptestctx: &ControlPlaneTestContext) {
         boot_disk: None,
         start: false, // Create stopped
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV0Latest,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
+        enable_jumbo_frames: false,
+        stop_timeout_seconds: Default::default(),
     };
     let instance2: Instance =
         object_create(client, &instance_url, &instance2_params).await;
@@ -194,8 +200,11 @@ async fn test_multicast_api_behavior(cptestctx: &ControlPlaneTestContext) {
         boot_disk: None,
         start: false, // Create stopped to test UUID operations on non-running instances
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV0Latest,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
+        enable_jumbo_frames: false,
+        stop_timeout_seconds: Default::default(),
     };
 
     let (instance3, group) = ops::join2(
@@ -329,8 +338,11 @@ async fn test_multicast_api_behavior(cptestctx: &ControlPlaneTestContext) {
         boot_disk: None,
         start: false, // Create stopped to test UUID operations on non-running instances
         cpu_platform: None,
+        virtual_platform: InstanceVirtualPlatform::GenericV0Latest,
         auto_restart_policy: Default::default(),
         anti_affinity_groups: Vec::new(),
+        enable_jumbo_frames: false,
+        stop_timeout_seconds: Default::default(),
     };
     let err = object_create_error(
         client,

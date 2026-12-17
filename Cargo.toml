@@ -656,9 +656,9 @@ libnvme = { git = "https://github.com/oxidecomputer/libnvme", rev = "dd5bb221d32
 libtopo = "0.2.1"
 linear-map = "1.2.0"
 live-tests-macros = { path = "live-tests/macros" }
-lldpd_client = { git = "https://github.com/oxidecomputer/lldp", rev = "10f5fc8ba985bd23f7698d09222eb2923bb40863", package = "lldpd-client" }
-lldp_protocol = { git = "https://github.com/oxidecomputer/lldp", rev = "10f5fc8ba985bd23f7698d09222eb2923bb40863", package = "protocol" }
-lldpd-types = { git = "https://github.com/oxidecomputer/lldp", rev = "10f5fc8ba985bd23f7698d09222eb2923bb40863", package = "lldpd-types" }
+lldpd_client = { git = "https://github.com/oxidecomputer/lldp", rev = "6d053359bc91135b234b96e5af1f6840730424b1", package = "lldpd-client" }
+lldp_protocol = { git = "https://github.com/oxidecomputer/lldp", rev = "6d053359bc91135b234b96e5af1f6840730424b1", package = "protocol" }
+lldpd-types = { git = "https://github.com/oxidecomputer/lldp", rev = "6d053359bc91135b234b96e5af1f6840730424b1", package = "lldpd-types" }
 lpc55_areas = { git = "https://github.com/oxidecomputer/lpc55_support" }
 omicron-deployment-graph = { path = "dev-tools/omicron-deployment-graph" }
 macaddr = { version = "1.0.1", features = ["serde_std"] }
