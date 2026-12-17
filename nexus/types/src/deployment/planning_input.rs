@@ -295,12 +295,11 @@ impl PlanningInput {
         &self.policy.wicket_ssh_auth
     }
 
-    /// State of the Nexus zone, if it is currently running or about to be
-    pub fn nexus_zone_state(
+    /// The currently running and about-to-be-running Nexus zones
+    pub fn nexus_zone_states(
         &self,
-        zone_id: OmicronZoneUuid,
-    ) -> Option<PlanningInputNexusState> {
-        self.nexus_zone_states.get(&zone_id).copied()
+    ) -> &BTreeMap<OmicronZoneUuid, PlanningInputNexusState> {
+        &self.nexus_zone_states
     }
 
     /// ID of the currently running Nexus zones

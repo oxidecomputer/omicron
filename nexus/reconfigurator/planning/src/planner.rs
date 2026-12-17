@@ -2240,7 +2240,7 @@ impl<'a> Planner<'a> {
         // In order to do a handoff, there must be Nexus instances at the
         // proposed generation number. These Nexuses must also have records in
         // "db_metadata_nexus" (this is verified by checking that new Nexuses
-        // are `NotYet` in `self.input.nexus_zone_state`).
+        // are `NotYet` in `self.input.nexus_zone_states`).
         let current_generation = self.blueprint.nexus_generation();
         let proposed_generation = self.blueprint.nexus_generation().next();
         let mut old_nexuses_at_current_gen = 0;
@@ -2250,8 +2250,8 @@ impl<'a> Planner<'a> {
             if let BlueprintZoneType::Nexus(nexus_zone) = &z.zone_type {
                 if nexus_zone.nexus_generation == proposed_generation {
                     nexuses_at_proposed_gen += 1;
-                    if self.input.nexus_zone_state(z.id)
-                        != Some(PlanningInputNexusState::NotYet)
+                    if self.input.nexus_zone_states().get(&z.id)
+                        != Some(&PlanningInputNexusState::NotYet)
                     {
                         nexuses_at_proposed_gen_missing_metadata_record += 1;
                     }
@@ -2550,8 +2550,8 @@ impl<'a> Planner<'a> {
         let mut image_source = None;
         for sled_id in self.input.all_sled_ids(SledFilter::InService) {
             for zone in self.blueprint.current_in_service_sled_zones(sled_id) {
-                if self.input.nexus_zone_state(zone.id)
-                    == Some(PlanningInputNexusState::Active)
+                if self.input.nexus_zone_states().get(&zone.id)
+                    == Some(&PlanningInputNexusState::Active)
                 {
                     image_source = Some(zone.image_source.clone());
                     break;
