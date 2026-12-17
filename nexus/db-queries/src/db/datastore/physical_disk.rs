@@ -661,7 +661,10 @@ impl DataStore {
         let unadopted_count = inv_physical_disk_dsl::inv_physical_disk
             .filter(
                 inv_physical_disk_dsl::inv_collection_id
-                    .eq(inventory_collection_id.into_untyped_uuid()),
+                    .eq(inventory_collection_id.into_untyped_uuid())
+                    .and(
+                        inv_physical_disk_dsl::variant.eq(PhysicalDiskKind::U2),
+                    ),
             )
             .filter(diesel::dsl::not(diesel::dsl::exists(
                 adoption_request_dsl::physical_disk_adoption_request
