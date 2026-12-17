@@ -58,9 +58,10 @@
 //! being deleted, child records attached to a problem are *owned* by the
 //! problem and are therefore deleted along with it.
 //!
-//! [`DataStore::problem_delete`] deletes a problem by soft-deleting its
-//! [`problem`] record. Other records owned by the problem (i.e., its revisions
-//! and their child records) are left in place, but are also considered
+//! [`DataStore::problem_soft_delete`] deletes a problem by soft-deleting its
+//! [`problem`] record (which you probably could have figured out from the
+//! name). Other records owned by the problem (i.e., its revisions and their
+//! child records) are left in place, but are also considered
 //! soft-deleted. All queries that read a problem's child records perform INNER
 //! JOINs with the [`problem`] table and filter out problems where
 //! `time_deleted` is not `NULL`, so no records associated with a soft-deleted
@@ -73,7 +74,7 @@
 //! revision with the `resolved` state made current, no future sitrep will
 //! request subsequent revisions of that problem. This property is enforced by
 //! the sitrep builder in `nexus-fm`. Problems may only be deleted once they
-//! have reached the `resolved` state, which [`DataStore::problem_delete`]
+//! have reached the `resolved` state, which [`DataStore::problem_soft_delete`]
 //! enforces. Because problems are only created by the fault management sitrep,
 //! the [`SitrepGuardedInsert`] mechanism is used to ensure that if a problem is
 //! deleted, a rendezvous task which is operating on an out-of-date sitrep does
