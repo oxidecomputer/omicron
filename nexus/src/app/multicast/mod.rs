@@ -45,7 +45,7 @@
 //! mapped deterministically into this /64 and persisted with a per-group salt
 //! for collision avoidance.
 //!
-//! [`UNDERLAY_MULTICAST_SUBNET`]: omicron_common::address::UNDERLAY_MULTICAST_SUBNET
+//! [`UNDERLAY_MULTICAST_SUBNET`]: dpd_types::mcast::UNDERLAY_MULTICAST_SUBNET
 
 use std::net::IpAddr;
 use std::sync::Arc;

@@ -15296,6 +15296,7 @@ dependencies = [
  "ddm-admin-client",
  "ddm-api-types",
  "dpd-client",
+ "dpd-types",
  "dropshot",
  "either",
  "futures",

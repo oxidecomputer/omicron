@@ -36,7 +36,7 @@
 //! - **ASM addresses**: Sources are **optional** per-member. Empty sources
 //!   means receive from any source; non-empty enables source filtering.
 //!
-//! [`UNDERLAY_MULTICAST_SUBNET`]: omicron_common::address::UNDERLAY_MULTICAST_SUBNET
+//! [`UNDERLAY_MULTICAST_SUBNET`]: dpd_types::mcast::UNDERLAY_MULTICAST_SUBNET
 
 use std::collections::HashMap;
 use std::net::IpAddr;
