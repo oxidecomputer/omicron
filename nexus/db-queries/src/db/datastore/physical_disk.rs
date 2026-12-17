@@ -666,6 +666,11 @@ impl DataStore {
                         inv_physical_disk_dsl::variant.eq(PhysicalDiskKind::U2),
                     ),
             )
+            // Filter out physical disks that exist in
+            // `physical_disk_adoption_request`. This are also filtered out by
+            // `physical_disk_list_new_inventory_on_connection` but only because
+            // they are in the process of being adopted already, so they don't
+            // count as "skipped".
             .filter(diesel::dsl::not(diesel::dsl::exists(
                 adoption_request_dsl::physical_disk_adoption_request
                     .select(0.into_sql::<diesel::sql_types::Integer>())
