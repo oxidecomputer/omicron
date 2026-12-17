@@ -27,7 +27,9 @@ use crate::config::SidecarRevision;
 use crate::ddm_reconciler::DdmReconciler;
 use crate::metrics::MetricsRequestQueue;
 use crate::profile::*;
-use crate::sush::{SUSH_PROXY_CERT_CHAIN_PATH, SUSH_PROXY_KEY_PATH};
+use crate::sush::{
+    SUSH_PROXY_CERT_CHAIN_PATH, SUSH_PROXY_KEY_PATH, generate_proxy_identity,
+};
 use camino::{Utf8Path, Utf8PathBuf};
 use clickhouse_admin_types::CLICKHOUSE_KEEPER_CONFIG_DIR;
 use clickhouse_admin_types::CLICKHOUSE_KEEPER_CONFIG_FILE;
@@ -2516,7 +2518,6 @@ impl ServiceManager {
                     info!(self.inner.log, "Setting up Simulated SP service");
                 }
                 SwitchService::SushProxy { tls, baseboard } => {
-                    /* sush proxy is disabled for now, don't generate a cert
                     info!(self.inner.log, "Setting up sush-proxy service");
                     if let SushProxyTls::RotVouched = tls {
                         if let Err(err) = generate_proxy_identity(
@@ -2532,7 +2533,6 @@ impl ServiceManager {
                             );
                         }
                     }
-                    */
                     let config = PropertyGroupBuilder::new("config")
                         // Bind `::` so the proxy serves all interfaces,
                         // particularly the tech ports.
@@ -2568,7 +2568,6 @@ impl ServiceManager {
                         );
                     sush_proxy_service = sush_proxy_service.add_instance(
                         ServiceInstanceBuilder::new("default")
-                            .disable()
                             .add_property_group(config),
                     );
                 }
