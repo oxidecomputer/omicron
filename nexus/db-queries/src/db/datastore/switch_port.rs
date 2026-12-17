@@ -2231,6 +2231,7 @@ async fn do_switch_port_settings_delete(
             .returning(SwitchPortLinkConfig::as_returning())
             .get_results_async(conn)
             .await?;
+
     // delete lldp configs
     use nexus_db_schema::schema::lldp_link_config;
     let lldp_link_ids: Vec<Uuid> =
@@ -2377,6 +2378,16 @@ async fn do_switch_port_settings_delete(
             .await?;
     }
 
+    // Clear port_settings_id on any switch ports that reference these settings
+    use nexus_db_schema::schema::switch_port;
+    use nexus_db_schema::schema::switch_port::dsl as switch_port_dsl;
+
+    diesel::update(switch_port_dsl::switch_port)
+        .filter(switch_port::port_settings_id.eq(to_db_typed_uuid(id)))
+        .set(switch_port::port_settings_id.eq(None::<Uuid>))
+        .execute_async(conn)
+        .await?;
+
     Ok(())
 }
 
@@ -2393,6 +2404,7 @@ mod test {
         BfdSessionEnable, BgpAnnounceSetCreate, BgpAnnouncementCreate,
         BgpConfigCreate, BgpPeer, BgpPeerConfig, SwitchPortConfigCreate,
         SwitchPortGeometry, SwitchPortSettingsCreate,
+        SwitchPortSettingsSelector,
     };
     use nexus_types::identity::Resource;
     use omicron_common::api::external::{
@@ -2401,6 +2413,7 @@ mod test {
     use omicron_test_utils::dev;
     use omicron_uuid_kinds::GenericUuid;
     use omicron_uuid_kinds::RackUuid;
+    use omicron_uuid_kinds::SwitchPortSettingsUuid;
     use sled_agent_types::early_networking::BfdMode;
     use sled_agent_types::early_networking::ImportExportPolicy;
     use sled_agent_types::early_networking::NumberedRouter;
@@ -3109,6 +3122,78 @@ mod test {
         assert_eq!(data.applied_ports.len(), 1);
         assert_eq!(data.applied_ports[0].0.id, ports[1]);
         assert_eq!(data.bootstore_generation, generations[1]);
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// Regression test: deleting switch port settings while they are still
+    /// applied to a port must clear `port_settings_id` on that port.
+    #[tokio::test]
+    async fn test_switch_port_settings_delete_clears_port_settings_id() {
+        let logctx = dev::test_setup_log(
+            "test_switch_port_settings_delete_clears_port_settings_id",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+
+        let rack_id = nexus_test_utils::RACK_UUID;
+
+        let port = datastore
+            .switch_port_create(
+                opctx,
+                rack_id,
+                SwitchSlot::Switch0,
+                "qsfp0".parse::<Name>().unwrap().into(),
+            )
+            .await
+            .unwrap();
+
+        let settings =
+            SwitchPortSettingsCreate::new(IdentityMetadataCreateParams {
+                name: "test-settings".parse().unwrap(),
+                description: "test settings".into(),
+            });
+        let settings_id = datastore
+            .switch_port_settings_create(opctx, &settings, None, false)
+            .await
+            .unwrap()
+            .settings
+            .id();
+
+        datastore
+            .switch_port_set_settings_id(
+                opctx,
+                port.id,
+                Some(settings_id),
+                UpdatePrecondition::DontCare,
+            )
+            .await
+            .unwrap();
+
+        // Verify settings are applied before we delete them.
+        let port = datastore.switch_port_get(opctx, port.id).await.unwrap();
+        assert_eq!(
+            port.port_settings_id.map(SwitchPortSettingsUuid::from),
+            Some(settings_id),
+        );
+
+        // Delete the settings while they are still applied to the port.
+        datastore
+            .switch_port_settings_delete(
+                opctx,
+                &SwitchPortSettingsSelector {
+                    port_settings: Some(NameOrId::Id(
+                        settings_id.into_untyped_uuid(),
+                    )),
+                },
+            )
+            .await
+            .unwrap();
+
+        // The port's port_settings_id must now be cleared.
+        let port = datastore.switch_port_get(opctx, port.id).await.unwrap();
+        assert_eq!(port.port_settings_id, None);
 
         db.terminate().await;
         logctx.cleanup_successful();
