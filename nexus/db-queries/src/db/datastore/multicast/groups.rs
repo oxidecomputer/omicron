@@ -22,16 +22,17 @@ use diesel::result::{
     DatabaseErrorKind::UniqueViolation,
     Error::{DatabaseError, NotFound},
 };
+use dpd_types::mcast::ExternalMulticastIp;
 use ipnetwork::IpNetwork;
 use ref_cast::RefCast;
 use slog::{debug, error, info};
+use slog_error_chain::InlineErrorChain;
 use uuid::Uuid;
 
-use nexus_db_errors::{ErrorHandler, public_error_from_diesel};
+use nexus_db_errors::{ErrorHandler, OptionalError, public_error_from_diesel};
 use nexus_db_lookup::DbConnection;
 use nexus_types::external_api::multicast::{self as views};
 use nexus_types::identity::Resource;
-use nexus_types::multicast::MulticastGroupCreate;
 use omicron_common::api::external::http_pagination::PaginatedBy;
 use omicron_common::api::external::{
     self, CreateResult, DataPageParams, DeleteResult,
@@ -79,13 +80,10 @@ impl From<ExternalMulticastGroupWithSources> for views::MulticastGroup {
 /// Note: Source IPs are per-member, not per-group,
 /// allowing for [(S_1, G), ..., (S_n, G)] group pairings.
 #[derive(Debug, Clone)]
-pub(crate) struct MulticastGroupAllocationParams {
+pub struct MulticastGroupAllocationParams {
     pub identity: IdentityMetadataCreateParams,
     /// How to allocate the multicast IP address.
     pub ip_allocation: MulticastIpAllocation,
-    /// Derived for whether the joining member has source IPs.
-    /// Used for default pool selection -> if true, prefer SSM pool first.
-    pub has_sources: bool,
 }
 
 /// Multicast IP allocation method.
@@ -93,24 +91,22 @@ pub(crate) struct MulticastGroupAllocationParams {
 /// When an explicit IP is provided, the pool is inferred from the address
 /// since IP pool ranges cannot overlap.
 #[derive(Debug, Clone)]
-pub(crate) enum MulticastIpAllocation {
+pub enum MulticastIpAllocation {
     /// Use a specific multicast IP address. Pool is inferred from the address.
-    Explicit { ip: IpAddr },
+    Explicit { ip: ExternalMulticastIp },
     /// Auto-allocate from the default multicast pool for the silo.
     Auto {
-        /// IP version for default pool selection.
-        /// Required if both IPv4 and IPv6 default multicast pools exist.
+        /// Filter eligible pools by IP version.
+        ///
+        /// This is required when the lookup would otherwise find both
+        /// IPv4 and IPv6 pools.
         ip_version: Option<IpVersion>,
+        /// If the join specified source IPs.
+        ///
+        /// Note: if true, allocation tries the default SSM pool before the
+        /// ASM pool.
+        has_sources: bool,
     },
-}
-
-impl std::fmt::Display for MulticastIpAllocation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Explicit { .. } => write!(f, "inferred"),
-            Self::Auto { .. } => write!(f, "default"),
-        }
-    }
 }
 
 impl DataStore {
@@ -245,26 +241,15 @@ impl DataStore {
     /// The external multicast IP is allocated from an inferred or default pool.
     /// If an explicit IP is provided, the pool is inferred from the address.
     /// Otherwise, the default multicast pool is used.
-    pub async fn multicast_group_create(
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) async fn multicast_group_create(
         &self,
         opctx: &OpContext,
-        params: &MulticastGroupCreate,
+        params: &MulticastGroupAllocationParams,
     ) -> CreateResult<ExternalMulticastGroup> {
-        let ip_allocation = match params.multicast_ip {
-            Some(ip) => MulticastIpAllocation::Explicit { ip },
-            None => {
-                MulticastIpAllocation::Auto { ip_version: params.ip_version }
-            }
-        };
-        self.allocate_external_multicast_group(
-            opctx,
-            MulticastGroupAllocationParams {
-                identity: params.identity.clone(),
-                ip_allocation,
-                has_sources: params.has_sources,
-            },
-        )
-        .await
+        self.allocate_external_multicast_group(opctx, params)
+            .await
+            .map(|(group, _)| group)
     }
 
     /// Fetch an external multicast group by ID.
@@ -413,7 +398,7 @@ impl DataStore {
         use nexus_db_schema::schema::multicast_group_member;
         let now = Utc::now();
 
-        // Atomic: only mark `Deleting` if no active members exist.
+        // Atomic: only mark "Deleting" if no active members exist.
         let rows = diesel::update(multicast_group::table)
             .filter(multicast_group::id.eq(group_id.into_untyped_uuid()))
             .filter(
@@ -547,43 +532,29 @@ impl DataStore {
     ///
     /// # Pool Selection
     ///
-    /// - **With explicit IP**: Pool is resolved from the IP address.
-    /// - **Without explicit IP + `source_ips`**: Auto-select an SSM pool. If no
-    ///   SSM pool is linked, we fall back to an ASM pool.
-    /// - **Without explicit IP + no `source_ips`**: Auto-select an ASM pool.
-    ///
-    /// ## ASM Fallback for Join-by-Name
-    ///
-    /// When `source_ips` are provided without an explicit IP (the join-by-name
-    /// case), this function falls back to an ASM pool if no SSM pool is linked,
-    /// as source filtering still works on ASM addresses via IGMPv3/MLDv2, just
-    /// without SSM's network-level guarantees.
-    ///
-    /// **Note:** Only "pool not found" triggers fallback. Actual errors (DB
-    /// failures, permission issues) propagate normally.
-    ///
-    /// See [`Self::allocate_external_multicast_group_on_conn`] for the
-    /// connection-reusing variant.
-    pub(crate) async fn allocate_external_multicast_group(
+    /// - An explicit IP determines the pool.
+    /// - With sources, auto-allocation tries SSM first and falls back to ASM
+    ///   only on [`external::Error::ObjectNotFound`].
+    /// - Without sources, auto-allocation uses ASM.
+    pub async fn allocate_external_multicast_group(
         &self,
         opctx: &OpContext,
-        params: MulticastGroupAllocationParams,
-    ) -> CreateResult<ExternalMulticastGroup> {
+        params: &MulticastGroupAllocationParams,
+    ) -> CreateResult<(ExternalMulticastGroup, ExternalMulticastIp)> {
         let group_id = Uuid::new_v4();
 
         // Pool resolution based on IP allocation method:
         // - Explicit IP: infer pool from address (pools have non-overlapping ranges)
         // - Auto: use default multicast pool based on has_sources preference
         //
-        // Note: Source IPs are per-member, not per-group. SSM validation
-        // (sources required for SSM addresses) is enforced
-        // at member join time in `resolve_multicast_group_identifier_with_sources`.
+        // SSM source validation runs at member join time in
+        // `resolve_multicast_group_identifier_with_sources`.
         let (authz_pool, explicit_ip) = match &params.ip_allocation {
             MulticastIpAllocation::Explicit { ip } => {
                 let pool = self
                     .ip_pool_fetch_containing_address_in_current_silo(
                         opctx,
-                        *ip,
+                        ip.ip(),
                         IpPoolType::Multicast,
                     )
                     .await
@@ -596,13 +567,13 @@ impl DataStore {
                         }
                         other => other,
                     })?;
-                (pool, Some(*ip))
+                (pool, Some(ip.ip()))
             }
-            MulticastIpAllocation::Auto { ip_version } => {
+            MulticastIpAllocation::Auto { ip_version, has_sources } => {
                 let pool = self
                     .fetch_default_multicast_pool(
                         opctx,
-                        params.has_sources,
+                        *has_sources,
                         *ip_version,
                     )
                     .await?;
@@ -614,8 +585,7 @@ impl DataStore {
         debug!(
             opctx.log,
             "multicast group allocation";
-            "pool_selection" => %params.ip_allocation,
-            "has_sources" => params.has_sources,
+            "ip_allocation" => ?params.ip_allocation,
             "pool_id" => %authz_pool.id(),
         );
 
@@ -637,47 +607,88 @@ impl DataStore {
             },
         );
 
-        let conn = self.pool_connection_authorized(opctx).await?;
-        Self::allocate_external_multicast_group_on_conn(&conn, data).await
-    }
-
-    /// Allocate an external multicast group using provided connection.
-    pub(crate) async fn allocate_external_multicast_group_on_conn(
-        conn: &async_bb8_diesel::Connection<DbConnection>,
-        data: IncompleteExternalMulticastGroup,
-    ) -> Result<ExternalMulticastGroup, external::Error> {
         let name = data.name.to_string();
-        let explicit_ip = data.explicit_address.is_some();
+        let explicit_addr = data.explicit_address;
+        let err = OptionalError::new();
+        let conn = self.pool_connection_authorized(opctx).await?;
 
-        NextExternalMulticastGroup::new(data).get_result_async(conn).await.map_err(|e| {
-            match e {
-                NotFound => {
-                    if explicit_ip {
+        self.transaction_retry_wrapper("allocate_external_multicast_group")
+            .transaction(&conn, |conn| {
+                let data = data.clone();
+                let err = err.clone();
+                async move {
+                    Self::allocate_external_multicast_group_in_txn(
+                        &conn, err, data,
+                    )
+                    .await
+                }
+            })
+            .await
+            .map_err(|e| {
+                if let Some(err) = err.take() {
+                    return err;
+                }
+                match e {
+                    NotFound if explicit_addr.is_some() => {
                         external::Error::invalid_request(
                             "Requested multicast IP address is not available in the specified pool range",
                         )
-                    } else {
-                        external::Error::insufficient_capacity(
-                            "No multicast IP addresses available",
-                            "NextExternalMulticastGroup::new returned NotFound",
+                    }
+                    NotFound => external::Error::insufficient_capacity(
+                        "No multicast IP addresses available",
+                        "NextExternalMulticastGroup::new returned NotFound",
+                    ),
+                    // Multicast group: name conflict
+                    DatabaseError(UniqueViolation, ..) => {
+                        public_error_from_diesel(
+                            e,
+                            ErrorHandler::Conflict(
+                                ResourceType::MulticastGroup,
+                                &name,
+                            ),
+                        )
+                    }
+                    _ => {
+                        crate::db::queries::external_multicast_group::from_diesel(
+                            e,
                         )
                     }
                 }
-                // Multicast group: name conflict
-                DatabaseError(UniqueViolation, ..) => {
-                    public_error_from_diesel(
-                        e,
-                        ErrorHandler::Conflict(
-                            ResourceType::MulticastGroup,
-                            &name,
-                        ),
-                    )
-                }
-                _ => {
-                    crate::db::queries::external_multicast_group::from_diesel(e)
-                }
-            }
-        })
+            })
+    }
+
+    async fn allocate_external_multicast_group_in_txn(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        err: OptionalError<external::Error>,
+        data: IncompleteExternalMulticastGroup,
+    ) -> Result<
+        (ExternalMulticastGroup, ExternalMulticastIp),
+        diesel::result::Error,
+    > {
+        let group: ExternalMulticastGroup =
+            NextExternalMulticastGroup::new(data)
+                .get_result_async(conn)
+                .await?;
+        // The allocation query selects the address for auto-allocation.
+        // Validate the result before the transaction commits.
+        //
+        // Note (2026-12-14): Range add checks addresses via
+        // `MulticastRange::new`. Ranges stored before that check are not
+        // re-validated. Shipped racks can hold such ranges, but joins were
+        // gated off by `multicast.enabled`, without addresses ever allocated
+        // from them. An address that fails here *would* come from one of these
+        // ranges, but allocation does not skip it, as multicast was not run
+        // on the rack.
+        match group.dpd_multicast_ip() {
+            Ok(multicast_ip) => Ok((group, multicast_ip)),
+            Err(e) => Err(err.bail(external::Error::internal_error(&format!(
+                "allocated address {} from IP pool range {} fails \
+                 multicast validation: {}",
+                group.multicast_ip.ip(),
+                group.ip_pool_range_id,
+                InlineErrorChain::new(&e)
+            )))),
+        }
     }
 
     /// Deallocate an external multicast group address for IP pool cleanup.
@@ -743,13 +754,14 @@ impl DataStore {
         &self,
         opctx: &OpContext,
         external_group: MulticastGroup,
-        multicast_ip: IpNetwork,
+        underlay_ip: dpd_types::mcast::UnderlayMulticastIpv6,
     ) -> Result<EnsureUnderlayResult, external::Error> {
         use nexus_db_schema::schema::multicast_group::dsl as external_dsl;
         use nexus_db_schema::schema::underlay_multicast_group::dsl as underlay_dsl;
 
         let external_group_id = external_group.id();
         let tag = external_group.tag;
+        let multicast_ip = IpNetwork::from(IpAddr::V6(underlay_ip.ip()));
 
         // Try to create new underlay multicast group
         let result =
@@ -772,7 +784,7 @@ impl DataStore {
                         opctx.log,
                         "Created new underlay multicast group";
                         "group_id" => %created_group.id,
-                        "multicast_ip" => %multicast_ip
+                        "multicast_ip" => %underlay_ip
                     );
                     EnsureUnderlayResult::Created(created_group)
                 }
@@ -794,14 +806,14 @@ impl DataStore {
                         info!(
                             opctx.log,
                             "Underlay multicast group exists (idempotent)";
-                            "multicast_ip" => %multicast_ip,
+                            "multicast_ip" => %underlay_ip,
                         );
                         EnsureUnderlayResult::Existing(existing)
                     } else {
                         // Collision means different external group
                         info!(
                             opctx.log,
-                            "Underlay IP {multicast_ip} collision";
+                            "Underlay IP {underlay_ip} collision";
                             "our_tag" => ?tag,
                             "existing_tag" => ?existing.tag,
                         );
@@ -813,7 +825,7 @@ impl DataStore {
                         opctx.log,
                         "Failed to create underlay multicast group";
                         "error" => ?e,
-                        "multicast_ip" => %multicast_ip,
+                        "multicast_ip" => %underlay_ip,
                         "tag" => ?tag
                     );
                     return Err(public_error_from_diesel(
@@ -929,7 +941,6 @@ mod tests {
     use diesel::result::DatabaseErrorKind;
     use nexus_db_schema::schema::{multicast_group, underlay_multicast_group};
     use nexus_types::identity::Resource;
-    use nexus_types::multicast::MulticastGroupCreate;
     use omicron_common::address::{IpRange, Ipv4Range, Ipv6Range};
     use omicron_test_utils::dev;
     use omicron_uuid_kinds::{GenericUuid, InstanceUuid};
@@ -1011,14 +1022,15 @@ mod tests {
 
         // Exhaust the pool by allocating both addresses
         let group1 = {
-            let params = MulticastGroupCreate {
+            let params = MulticastGroupAllocationParams {
                 identity: IdentityMetadataCreateParams {
                     name: "first-group".parse().unwrap(),
                     description: "First group".to_string(),
                 },
-                multicast_ip: None,
-                has_sources: false,
-                ip_version: None,
+                ip_allocation: MulticastIpAllocation::Auto {
+                    ip_version: None,
+                    has_sources: false,
+                },
             };
             datastore
                 .multicast_group_create(&opctx, &params)
@@ -1028,14 +1040,15 @@ mod tests {
         let first_ip = group1.multicast_ip.ip();
 
         {
-            let params = MulticastGroupCreate {
+            let params = MulticastGroupAllocationParams {
                 identity: IdentityMetadataCreateParams {
                     name: "second-group".parse().unwrap(),
                     description: "Second group".to_string(),
                 },
-                multicast_ip: None,
-                has_sources: false,
-                ip_version: None,
+                ip_allocation: MulticastIpAllocation::Auto {
+                    ip_version: None,
+                    has_sources: false,
+                },
             };
             datastore
                 .multicast_group_create(&opctx, &params)
@@ -1045,16 +1058,16 @@ mod tests {
 
         // Verify exhaustion: third allocation should fail
         {
-            let params = MulticastGroupCreate {
+            let params = MulticastGroupAllocationParams {
                 identity: IdentityMetadataCreateParams {
                     name: "third-group".parse().unwrap(),
                     description: "Should fail".to_string(),
                 },
-                multicast_ip: None,
-                has_sources: false,
-                ip_version: None,
+                ip_allocation: MulticastIpAllocation::Auto {
+                    ip_version: None,
+                    has_sources: false,
+                },
             };
-
             let err = datastore
                 .multicast_group_create(&opctx, &params)
                 .await
@@ -1068,14 +1081,15 @@ mod tests {
         }
 
         {
-            let params = MulticastGroupCreate {
+            let params = MulticastGroupAllocationParams {
                 identity: IdentityMetadataCreateParams {
                     name: "first-group".parse().unwrap(),
                     description: String::new(),
                 },
-                multicast_ip: None,
-                has_sources: false,
-                ip_version: None,
+                ip_allocation: MulticastIpAllocation::Auto {
+                    ip_version: None,
+                    has_sources: false,
+                },
             };
             let err = datastore
                 .multicast_group_create(&opctx, &params)
@@ -1098,14 +1112,15 @@ mod tests {
                 .expect("Should deallocate first group");
             assert!(deleted, "Should successfully deallocate the group");
 
-            let params = MulticastGroupCreate {
+            let params = MulticastGroupAllocationParams {
                 identity: IdentityMetadataCreateParams {
                     name: "reuse-group".parse().unwrap(),
                     description: "Should reuse freed IP".to_string(),
                 },
-                multicast_ip: None,
-                has_sources: false,
-                ip_version: None,
+                ip_allocation: MulticastIpAllocation::Auto {
+                    ip_version: None,
+                    has_sources: false,
+                },
             };
             let reused_group = datastore
                 .multicast_group_create(&opctx, &params)
@@ -1123,6 +1138,85 @@ mod tests {
                 "Should be different group instances"
             );
         }
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    #[tokio::test]
+    async fn test_multicast_group_allocation_rejects_unvalidated_range() {
+        use crate::db::queries::ALLOW_FULL_TABLE_SCAN_SQL;
+        use async_bb8_diesel::AsyncSimpleConnection;
+        use nexus_db_schema::schema::ip_pool_range;
+
+        let logctx = dev::test_setup_log(
+            "test_multicast_group_allocation_rejects_unvalidated_range",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+
+        let setup = multicast::create_test_setup_with_range(
+            &opctx,
+            &datastore,
+            "unvalidated-range-pool",
+            "unvalidated-range-project",
+            (232, 100, 3, 1),
+            (232, 100, 3, 10),
+        )
+        .await;
+
+        let ranges = datastore
+            .ip_pool_list_ranges(
+                &opctx,
+                &setup.authz_pool,
+                &DataPageParams::max_page(),
+            )
+            .await
+            .expect("Should list pool ranges");
+        assert_eq!(ranges.len(), 1);
+
+        let ssm_null = IpAddr::V4(Ipv4Addr::new(232, 0, 0, 0));
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        let updated = diesel::update(ip_pool_range::table)
+            .filter(ip_pool_range::id.eq(ranges[0].id))
+            .set(ip_pool_range::first_address.eq(IpNetwork::from(ssm_null)))
+            .execute_async(&*conn)
+            .await
+            .unwrap();
+        assert_eq!(updated, 1);
+
+        let params = MulticastGroupAllocationParams {
+            identity: IdentityMetadataCreateParams {
+                name: "unvalidated-range-group".parse().unwrap(),
+                description: "Allocation from an unvalidated range".to_string(),
+            },
+            ip_allocation: MulticastIpAllocation::Auto {
+                ip_version: None,
+                has_sources: true,
+            },
+        };
+        let err = datastore
+            .multicast_group_create(&opctx, &params)
+            .await
+            .expect_err("allocation of 232.0.0.0 should fail validation");
+        match err {
+            Error::InternalError { internal_message } => assert!(
+                internal_message.contains("232.0.0.0")
+                    && internal_message.contains("fails multicast validation"),
+                "Received: {internal_message}"
+            ),
+            other => panic!("Received: {other:?}"),
+        }
+
+        let rows: i64 = datastore
+            .transaction_non_retry_wrapper("count_multicast_groups")
+            .transaction(&conn, |conn| async move {
+                conn.batch_execute_async(ALLOW_FULL_TABLE_SCAN_SQL).await?;
+                multicast_group::table.count().get_result_async(&conn).await
+            })
+            .await
+            .unwrap();
+        assert_eq!(rows, 0, "Received {rows} group rows, deleted included");
 
         db.terminate().await;
         logctx.cleanup_successful();
@@ -1225,14 +1319,15 @@ mod tests {
             .expect("Should link multicast pool to silo");
 
         let allocate = |name: &'static str| {
-            let params = MulticastGroupCreate {
+            let params = MulticastGroupAllocationParams {
                 identity: IdentityMetadataCreateParams {
                     name: name.parse().unwrap(),
                     description: String::new(),
                 },
-                multicast_ip: None,
-                has_sources: false,
-                ip_version: Some(IpVersion::V6.into()),
+                ip_allocation: MulticastIpAllocation::Auto {
+                    ip_version: Some(IpVersion::V6.into()),
+                    has_sources: false,
+                },
             };
             async move {
                 datastore
@@ -1242,18 +1337,21 @@ mod tests {
             }
         };
 
-        let top_group = datastore
-            .multicast_group_create(
-                &opctx,
-                &MulticastGroupCreate {
-                    identity: IdentityMetadataCreateParams {
-                        name: "top".parse().unwrap(),
+        let top_group: ExternalMulticastGroup =
+            NextExternalMulticastGroup::new(
+                IncompleteExternalMulticastGroup::new(
+                    IncompleteExternalMulticastGroupParams {
+                        id: Uuid::new_v4(),
+                        name: Name("top".parse().unwrap()),
                         description: String::new(),
+                        ip_pool_id: ip_pool.id(),
+                        explicit_address: Some(IpAddr::V6(top)),
+                        vni: Vni(external::Vni::DEFAULT_MULTICAST_VNI),
                     },
-                    multicast_ip: Some(IpAddr::V6(top)),
-                    has_sources: false,
-                    ip_version: None,
-                },
+                ),
+            )
+            .get_result_async(
+                &*datastore.pool_connection_for_tests().await.unwrap(),
             )
             .await
             .expect("Should create a group at the last IPv6 address");
@@ -1375,14 +1473,15 @@ mod tests {
             .expect("Should link multicast pool to silo");
 
         // Create group without specifying pool (should use default)
-        let params_default = MulticastGroupCreate {
+        let params_default = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "auto-alloc-group".parse().unwrap(),
                 description: "Group using default pool".to_string(),
             },
-            multicast_ip: None,
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Auto {
+                ip_version: None,
+                has_sources: false,
+            },
         };
 
         let group_default = datastore
@@ -1400,14 +1499,15 @@ mod tests {
         );
 
         // Create another group from default pool
-        let params_second = MulticastGroupCreate {
+        let params_second = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "second-alloc-group".parse().unwrap(),
                 description: "Second group from default pool".to_string(),
             },
-            multicast_ip: None,
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Auto {
+                ip_version: None,
+                has_sources: false,
+            },
         };
         let group_second = datastore
             .multicast_group_create(&opctx, &params_second)
@@ -1532,14 +1632,14 @@ mod tests {
             .expect("Should link multicast pool to silo");
 
         // Create external multicast group with explicit address
-        let params = MulticastGroupCreate {
+        let params = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "test-group".parse().unwrap(),
                 description: "Comprehensive test group".to_string(),
             },
-            multicast_ip: Some("224.1.3.3".parse().unwrap()),
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Explicit {
+                ip: "224.1.3.3".parse().unwrap(),
+            },
         };
 
         let external_group = datastore
@@ -1554,7 +1654,8 @@ mod tests {
         assert_eq!(external_group.underlay_group_id, None);
 
         // Create underlay group using ensure method (this would normally be done by reconciler)
-        let underlay_ip: IpNetwork = "ff04::1".parse().unwrap();
+        let underlay_ip: dpd_types::mcast::UnderlayMulticastIpv6 =
+            "ff04::1".parse().unwrap();
         let underlay_group = match datastore
             .ensure_underlay_multicast_group(
                 &opctx,
@@ -1572,7 +1673,10 @@ mod tests {
         };
 
         // Verify underlay group properties
-        assert_eq!(underlay_group.multicast_ip, underlay_ip);
+        assert_eq!(
+            underlay_group.multicast_ip.ip(),
+            IpAddr::V6(underlay_ip.ip())
+        );
         let linked = datastore
             .multicast_group_fetch(
                 &opctx,
@@ -1682,14 +1786,14 @@ mod tests {
 
         // Create group with specific IP
         let target_ip = "224.10.1.101".parse().unwrap();
-        let params = MulticastGroupCreate {
+        let params = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "reuse-test".parse().unwrap(),
                 description: "Group for IP reuse test".to_string(),
             },
-            multicast_ip: Some(target_ip),
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Explicit {
+                ip: ExternalMulticastIp::new(target_ip).unwrap(),
+            },
         };
 
         let group1 = datastore
@@ -1709,14 +1813,14 @@ mod tests {
         assert_eq!(deleted, true, "Should successfully deallocate the group");
 
         // Create another group with the same IP - should succeed due to time_deleted filtering
-        let params2 = MulticastGroupCreate {
+        let params2 = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "reuse-test-2".parse().unwrap(),
                 description: "Second group reusing same IP".to_string(),
             },
-            multicast_ip: Some(target_ip),
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Explicit {
+                ip: ExternalMulticastIp::new(target_ip).unwrap(),
+            },
         };
 
         let group2 = datastore
@@ -1794,14 +1898,15 @@ mod tests {
             .expect("Should link pool to silo");
 
         // Create a group
-        let params = MulticastGroupCreate {
+        let params = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "dealloc-test".parse().unwrap(),
                 description: "Group for deallocation testing".to_string(),
             },
-            multicast_ip: None,
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Auto {
+                ip_version: None,
+                has_sources: false,
+            },
         };
 
         let group = datastore
@@ -1928,14 +2033,14 @@ mod tests {
             .expect("Should link multicast pool to silo");
 
         // Test creating a multicast group
-        let params = MulticastGroupCreate {
+        let params = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "fetch-test-group".parse().unwrap(),
                 description: "Test group for fetch operations".to_string(),
             },
-            multicast_ip: Some("224.100.10.5".parse().unwrap()),
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Explicit {
+                ip: "224.100.10.5".parse().unwrap(),
+            },
         };
 
         let group = datastore
@@ -2044,34 +2149,34 @@ mod tests {
             .expect("Should link multicast pool to silo");
 
         // Create fleet-scoped multicast groups
-        let params_1 = MulticastGroupCreate {
+        let params_1 = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "fleet-group-1".parse().unwrap(),
                 description: "Fleet-wide group 1".to_string(),
             },
-            multicast_ip: Some("224.100.20.10".parse().unwrap()),
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Explicit {
+                ip: "224.100.20.10".parse().unwrap(),
+            },
         };
 
-        let params_2 = MulticastGroupCreate {
+        let params_2 = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "fleet-group-2".parse().unwrap(),
                 description: "Fleet-wide group 2".to_string(),
             },
-            multicast_ip: Some("224.100.20.11".parse().unwrap()),
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Explicit {
+                ip: "224.100.20.11".parse().unwrap(),
+            },
         };
 
-        let params_3 = MulticastGroupCreate {
+        let params_3 = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "fleet-group-3".parse().unwrap(),
                 description: "Fleet-wide group 3".to_string(),
             },
-            multicast_ip: Some("224.100.20.12".parse().unwrap()),
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Explicit {
+                ip: "224.100.20.12".parse().unwrap(),
+            },
         };
 
         // Create groups (all are fleet-scoped)
@@ -2182,14 +2287,14 @@ mod tests {
             .await
             .expect("Should link multicast pool to silo");
 
-        let params = MulticastGroupCreate {
+        let params = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "state-test-group".parse().unwrap(),
                 description: "Test group for state transitions".to_string(),
             },
-            multicast_ip: Some("224.100.30.5".parse().unwrap()),
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Explicit {
+                ip: "224.100.30.5".parse().unwrap(),
+            },
         };
 
         // Create group - starts in "Creating" state
@@ -2528,14 +2633,15 @@ mod tests {
 
         // Create group without an explicit IP: this should trigger
         // fallback to an ASM pool
-        let params = MulticastGroupCreate {
+        let params = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "source-filtered-group".parse().unwrap(),
                 description: "Group using ASM pool".to_string(),
             },
-            multicast_ip: None, // No explicit IP -> triggers pool auto-selection
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Auto {
+                ip_version: None,
+                has_sources: false,
+            },
         };
 
         // This should succeed via ASM pool (no SSM pool exists)
@@ -2626,14 +2732,15 @@ mod tests {
             .expect("Should link ASM pool to silo");
 
         // Create group with has_sources: true should fall back to ASM
-        let fallback_params = MulticastGroupCreate {
+        let fallback_params = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "fallback-to-asm".parse().unwrap(),
                 description: "Should fall back to ASM when no SSM".to_string(),
             },
-            multicast_ip: None,
-            has_sources: true,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Auto {
+                ip_version: None,
+                has_sources: true,
+            },
         };
         let fallback_group = datastore
             .multicast_group_create(&opctx, &fallback_params)
@@ -2703,14 +2810,15 @@ mod tests {
             .expect("Should link SSM pool to silo");
 
         // Now with both pools, has_sources: true should prefer SSM
-        let ssm_params = MulticastGroupCreate {
+        let ssm_params = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "prefers-ssm".parse().unwrap(),
                 description: "Should prefer SSM over ASM".to_string(),
             },
-            multicast_ip: None,
-            has_sources: true,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Auto {
+                ip_version: None,
+                has_sources: true,
+            },
         };
         let ssm_group = datastore
             .multicast_group_create(&opctx, &ssm_params)
@@ -2726,14 +2834,15 @@ mod tests {
 
         // Case: has_sources: false should still use ASM
 
-        let asm_params = MulticastGroupCreate {
+        let asm_params = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "uses-asm".parse().unwrap(),
                 description: "has_sources=false should use ASM".to_string(),
             },
-            multicast_ip: None,
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Auto {
+                ip_version: None,
+                has_sources: false,
+            },
         };
         let asm_group = datastore
             .multicast_group_create(&opctx, &asm_params)
@@ -2801,14 +2910,15 @@ mod tests {
             .await
             .expect("Should link IPv6 SSM pool to silo");
 
-        let unversioned_params = MulticastGroupCreate {
+        let unversioned_params = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "needs-ip-version".parse().unwrap(),
                 description: "SSM pools of both families".to_string(),
             },
-            multicast_ip: None,
-            has_sources: true,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Auto {
+                ip_version: None,
+                has_sources: true,
+            },
         };
         let err = datastore
             .multicast_group_create(&opctx, &unversioned_params)
@@ -2887,14 +2997,14 @@ mod tests {
             .expect("Should link pool to silo");
 
         // Create first external group
-        let params1 = MulticastGroupCreate {
+        let params1 = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "collision-group-1".parse().unwrap(),
                 description: "First group for collision test".to_string(),
             },
-            multicast_ip: Some("224.10.1.1".parse().unwrap()),
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Explicit {
+                ip: "224.10.1.1".parse().unwrap(),
+            },
         };
         let external_group1 = datastore
             .multicast_group_create(&opctx, &params1)
@@ -2902,14 +3012,14 @@ mod tests {
             .expect("Should create first external group");
 
         // Create second external group (different IP, different tag)
-        let params2 = MulticastGroupCreate {
+        let params2 = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "collision-group-2".parse().unwrap(),
                 description: "Second group for collision test".to_string(),
             },
-            multicast_ip: Some("224.10.1.2".parse().unwrap()),
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Explicit {
+                ip: "224.10.1.2".parse().unwrap(),
+            },
         };
         let external_group2 = datastore
             .multicast_group_create(&opctx, &params2)
@@ -2923,7 +3033,8 @@ mod tests {
         );
 
         // Ensure underlay for first group with specific IP
-        let underlay_ip: IpNetwork = "ff04::dead:beef".parse().unwrap();
+        let underlay_ip: dpd_types::mcast::UnderlayMulticastIpv6 =
+            "ff04::dead:beef".parse().unwrap();
         let res1 = datastore
             .ensure_underlay_multicast_group(
                 &opctx,
@@ -3028,14 +3139,14 @@ mod tests {
             .await
             .expect("Should link pool to silo");
 
-        let params = MulticastGroupCreate {
+        let params = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "long-tag-group".parse().unwrap(),
                 description: "Group with the longest tag".to_string(),
             },
-            multicast_ip: Some(IpAddr::V6(group_ip)),
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Explicit {
+                ip: ExternalMulticastIp::new(IpAddr::V6(group_ip)).unwrap(),
+            },
         };
         let group = datastore
             .multicast_group_create(&opctx, &params)
@@ -3046,7 +3157,8 @@ mod tests {
         assert_eq!(expected_tag.len(), 76);
         assert_eq!(group.tag.as_deref(), Some(expected_tag.as_str()));
 
-        let underlay_ip: IpNetwork = "ff04::dead:beef".parse().unwrap();
+        let underlay_ip: dpd_types::mcast::UnderlayMulticastIpv6 =
+            "ff04::dead:beef".parse().unwrap();
         let res = datastore
             .ensure_underlay_multicast_group(&opctx, group, underlay_ip)
             .await
@@ -3119,14 +3231,14 @@ mod tests {
             .expect("Should link pool to silo");
 
         // Create external group
-        let params = MulticastGroupCreate {
+        let params = MulticastGroupAllocationParams {
             identity: IdentityMetadataCreateParams {
                 name: "salt-test-group".parse().unwrap(),
                 description: "Group for salt testing".to_string(),
             },
-            multicast_ip: Some("224.20.1.1".parse().unwrap()),
-            has_sources: false,
-            ip_version: None,
+            ip_allocation: MulticastIpAllocation::Explicit {
+                ip: "224.20.1.1".parse().unwrap(),
+            },
         };
         let external_group = datastore
             .multicast_group_create(&opctx, &params)

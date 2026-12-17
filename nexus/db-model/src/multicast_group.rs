@@ -76,10 +76,11 @@
 //! The RPW ensures eventual consistency between database state and dataplane
 //! configuration (applied via DPD to switches).
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use chrono::{DateTime, Utc};
 use diesel::{AsExpression, FromSqlRow, Insertable, Queryable, Selectable};
+use dpd_types::mcast;
 use ipnetwork::IpNetwork;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -457,12 +458,16 @@ impl MemberParentRef {
 
 /// Database representation of an underlay multicast group.
 ///
-/// Underlay groups are system-generated admin-local IPv6 multicast addresses
-/// used as a NAT target for internal multicast traffic. Underlay groups are
-/// VNI-agnostic; the VNI is an overlay identifier carried by [ExternalMulticastGroup].
+/// Oxide reserves the admin-local subnet `ff04::/64` for underlay NAT
+/// targets. Dendrite's [`UnderlayMulticastIpv6`] checks subnet membership.
+///
+/// Underlay groups are VNI-agnostic: the VNI is an overlay identifier carried
+/// by [ExternalMulticastGroup].
 ///
 /// These are distinct from [ExternalMulticastGroup] which are external-facing
 /// addresses allocated from IP pools, specified by users or applications.
+///
+/// [`UnderlayMulticastIpv6`]: mcast::UnderlayMulticastIpv6
 #[derive(
     Queryable,
     Insertable,
@@ -498,6 +503,63 @@ pub struct UnderlayMulticastGroup {
     pub version_added: Generation,
     /// Version when this group was removed.
     pub version_removed: Option<Generation>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoredMulticastIpError {
+    #[error("invalid stored external multicast address for group {group_id}")]
+    External {
+        group_id: Uuid,
+        #[source]
+        source: mcast::ExternalMulticastIpError,
+    },
+    #[error("invalid stored underlay multicast address for group {group_id}")]
+    Underlay {
+        group_id: Uuid,
+        #[source]
+        source: mcast::UnderlayMulticastError,
+    },
+    #[error("stored underlay address {ip} for group {group_id} is not IPv6")]
+    UnderlayNotIpv6 { group_id: Uuid, ip: Ipv4Addr },
+}
+
+impl ExternalMulticastGroup {
+    /// Validate the stored address using `dpd-types`.
+    ///
+    /// The `INET` column is read as `IpNetwork` without `dpd-types` address
+    /// validation. This method validates the stored address before use by DPD.
+    pub fn dpd_multicast_ip(
+        &self,
+    ) -> Result<mcast::ExternalMulticastIp, StoredMulticastIpError> {
+        mcast::ExternalMulticastIp::new(self.multicast_ip.ip()).map_err(
+            |source| StoredMulticastIpError::External {
+                group_id: self.identity.id,
+                source,
+            },
+        )
+    }
+}
+
+impl UnderlayMulticastGroup {
+    /// Validate the stored underlay address using `dpd-types`.
+    pub fn dpd_multicast_ip(
+        &self,
+    ) -> Result<mcast::UnderlayMulticastIpv6, StoredMulticastIpError> {
+        match self.multicast_ip.ip() {
+            IpAddr::V6(ip) => {
+                mcast::UnderlayMulticastIpv6::new(ip).map_err(|source| {
+                    StoredMulticastIpError::Underlay {
+                        group_id: self.id,
+                        source,
+                    }
+                })
+            }
+            IpAddr::V4(ip) => Err(StoredMulticastIpError::UnderlayNotIpv6 {
+                group_id: self.id,
+                ip,
+            }),
+        }
+    }
 }
 
 #[cfg(test)]

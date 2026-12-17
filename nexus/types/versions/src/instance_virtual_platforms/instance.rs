@@ -29,7 +29,7 @@ use crate::v2026_12_10_01::instance::InstanceCpuPlatform;
 
 // Chosen so that while we are making virtual platforms configurable today, the
 // behavior chosen by defaults doesn't change. It might change later!
-fn virt_platform_default() -> InstanceVirtualPlatform {
+pub(crate) fn virt_platform_default() -> InstanceVirtualPlatform {
     InstanceVirtualPlatform::GenericV0Latest
 }
 

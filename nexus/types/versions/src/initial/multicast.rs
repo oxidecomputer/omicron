@@ -59,7 +59,6 @@ pub struct MulticastGroupSelector {
 use omicron_common::api::external::{
     IdentityMetadataCreateParams, IdentityMetadataUpdateParams, Nullable,
 };
-use serde::de;
 
 /// Path parameter for multicast group lookup by IP address.
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -75,14 +74,14 @@ pub struct MulticastGroupCreate {
     pub identity: IdentityMetadataCreateParams,
     /// The multicast IP address to allocate. If None, one will be allocated
     /// from the default pool.
-    #[serde(default, deserialize_with = "validate_multicast_ip_param")]
+    #[serde(default)]
     pub multicast_ip: Option<IpAddr>,
     /// Source IP addresses for Source-Specific Multicast (SSM).
     ///
     /// None uses default behavior (Any-Source Multicast).
     /// Empty list explicitly allows any source (Any-Source Multicast).
     /// Non-empty list restricts to specific sources (SSM).
-    #[serde(default, deserialize_with = "validate_source_ips_param")]
+    #[serde(default)]
     pub source_ips: Option<Vec<IpAddr>>,
     /// Name or ID of the IP pool to allocate from. If None, uses the default
     /// multicast pool.
@@ -101,11 +100,7 @@ pub struct MulticastGroupCreate {
 pub struct MulticastGroupUpdate {
     #[serde(flatten)]
     pub identity: IdentityMetadataUpdateParams,
-    #[serde(
-        default,
-        deserialize_with = "validate_source_ips_param",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_ips: Option<Vec<IpAddr>>,
     /// Multicast VLAN (MVLAN) for egress multicast traffic to upstream networks.
     /// Set to null to clear the MVLAN. Valid range: 2-4094 when provided.
@@ -195,36 +190,4 @@ where
             .map_err(serde::de::Error::custom),
         None => Ok(Some(Nullable(None))), // Explicit null to clear
     }
-}
-
-use crate::impls::multicast::{validate_multicast_ip, validate_source_ip};
-
-/// Deserializer for validating multicast IP addresses.
-pub(crate) fn validate_multicast_ip_param<'de, D>(
-    deserializer: D,
-) -> Result<Option<IpAddr>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let ip_opt = Option::<IpAddr>::deserialize(deserializer)?;
-    if let Some(ip) = ip_opt {
-        validate_multicast_ip(ip).map_err(|e| de::Error::custom(e))?;
-    }
-    Ok(ip_opt)
-}
-
-/// Deserializer for validating source IP addresses.
-pub(crate) fn validate_source_ips_param<'de, D>(
-    deserializer: D,
-) -> Result<Option<Vec<IpAddr>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let ips_opt = Option::<Vec<IpAddr>>::deserialize(deserializer)?;
-    if let Some(ref ips) = ips_opt {
-        for ip in ips {
-            validate_source_ip(*ip).map_err(|e| de::Error::custom(e))?;
-        }
-    }
-    Ok(ips_opt)
 }

@@ -8,6 +8,7 @@ use super::NexusSaga;
 use super::SagaInitError;
 use super::subsaga_append;
 use crate::app::MAX_DISKS_PER_INSTANCE;
+use crate::app::multicast::MulticastJoinParams;
 use crate::app::sagas::declare_saga_actions;
 use crate::app::sagas::disk_create::{self, SagaDiskCreate};
 use nexus_db_lookup::LookupPath;
@@ -1102,14 +1103,11 @@ async fn sic_join_instance_multicast_group(
     //    doesn't exist.
     // b) For name/ID identifiers, the group must already exist.
     // Validation (address family + SSM) happens inside resolve.
-    let group_id = osagactx
+    let params =
+        MulticastJoinParams::new(&join_spec).map_err(saga_action_failed)?;
+    let join = osagactx
         .nexus()
-        .resolve_multicast_group_identifier_with_sources(
-            &opctx,
-            &join_spec.group,
-            join_spec.source_ips.as_deref(),
-            join_spec.ip_version,
-        )
+        .resolve_multicast_group_identifier_with_sources(&opctx, &params)
         .await
         .map_err(saga_action_failed)?;
 
@@ -1123,9 +1121,9 @@ async fn sic_join_instance_multicast_group(
     if let Err(e) = datastore
         .multicast_group_member_attach_to_instance(
             &opctx,
-            group_id,
+            join.group_id(),
             instance_id,
-            join_spec.source_ips.as_deref(),
+            join.source_ips().as_deref(),
         )
         .await
     {
@@ -1145,7 +1143,7 @@ async fn sic_join_instance_multicast_group(
     info!(
         osagactx.log(),
         "successfully joined instance to multicast group";
-        "group_id" => %group_id,
+        "group_id" => %join.group_id(),
         "instance_id" => %instance_id
     );
 

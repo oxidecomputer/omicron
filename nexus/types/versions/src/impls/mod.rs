@@ -46,7 +46,7 @@ mod alert;
 mod expunge_precheck;
 mod hardware;
 mod instance;
-pub(crate) mod multicast;
+mod multicast;
 mod networking;
 mod physical_disk;
 mod policy;

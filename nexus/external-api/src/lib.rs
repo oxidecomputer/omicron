@@ -37,6 +37,7 @@ use nexus_types_versions::v2026_01_22_00;
 use nexus_types_versions::v2026_01_30_01;
 use nexus_types_versions::v2026_01_31_00;
 use nexus_types_versions::v2026_02_13_01;
+use nexus_types_versions::v2026_03_14_00;
 use nexus_types_versions::v2026_04_16_00;
 use nexus_types_versions::v2026_05_07_00;
 use nexus_types_versions::v2026_05_20_00;
@@ -53,6 +54,7 @@ use nexus_types_versions::v2026_12_08_00;
 use nexus_types_versions::v2026_12_10_01;
 use nexus_types_versions::v2026_12_14_01;
 use nexus_types_versions::v2026_12_15_00;
+use nexus_types_versions::v2026_12_15_02;
 
 use omicron_common::address::IpRange;
 use omicron_common::api::external::{
@@ -114,6 +116,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_16_01, MULTICAST_CHECKED_JOINS),
     (2026_12_16_00, MULTICAST_SSM_DOCS),
     (2026_12_15_02, INSTANCE_EXT_DEST_ID),
     (2026_12_15_01, WICKET_SSH_AUTH_RSA_KEYSIZE),
@@ -3330,7 +3333,7 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/multicast-groups",
         tags = ["experimental"],
-        versions = VERSION_MULTICAST_DROP_MVLAN..,
+        versions = VERSION_MULTICAST_CHECKED_JOINS..,
     }]
     async fn multicast_group_list(
         rqctx: RequestContext<Self::Context>,
@@ -3339,6 +3342,31 @@ pub trait NexusExternalApi {
         HttpResponseOk<ResultsPage<latest::multicast::MulticastGroup>>,
         HttpError,
     >;
+
+    /// List multicast groups
+    #[endpoint {
+        method = GET,
+        path = "/v1/multicast-groups",
+        tags = ["experimental"],
+        operation_id = "multicast_group_list",
+        versions = VERSION_MULTICAST_DROP_MVLAN..VERSION_MULTICAST_CHECKED_JOINS,
+    }]
+    async fn multicast_group_list_v2026_03_14_00(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<PaginatedByNameOrId>,
+    ) -> Result<
+        HttpResponseOk<ResultsPage<v2026_03_14_00::multicast::MulticastGroup>>,
+        HttpError,
+    > {
+        Self::multicast_group_list(rqctx, query_params).await.map(
+            |HttpResponseOk(page)| {
+                HttpResponseOk(ResultsPage {
+                    items: page.items.into_iter().map(Into::into).collect(),
+                    next_page: page.next_page,
+                })
+            },
+        )
+    }
 
     /// List multicast groups
     ///
@@ -3357,14 +3385,14 @@ pub trait NexusExternalApi {
         HttpResponseOk<ResultsPage<v2026_01_08_00::multicast::MulticastGroup>>,
         HttpError,
     > {
-        Self::multicast_group_list(rqctx, query_params).await.map(
-            |HttpResponseOk(page)| {
+        Self::multicast_group_list_v2026_03_14_00(rqctx, query_params)
+            .await
+            .map(|HttpResponseOk(page)| {
                 HttpResponseOk(ResultsPage {
                     items: page.items.into_iter().map(Into::into).collect(),
                     next_page: page.next_page,
                 })
-            },
-        )
+            })
     }
 
     /// List multicast groups
@@ -3428,12 +3456,36 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/multicast-groups/{multicast_group}",
         tags = ["experimental"],
-        versions = VERSION_MULTICAST_DROP_MVLAN..,
+        versions = VERSION_MULTICAST_CHECKED_JOINS..,
     }]
     async fn multicast_group_view(
         rqctx: RequestContext<Self::Context>,
         path_params: Path<latest::multicast::MulticastGroupPath>,
     ) -> Result<HttpResponseOk<latest::multicast::MulticastGroup>, HttpError>;
+
+    /// Fetch multicast group
+    ///
+    /// The group can be specified by name, UUID, or multicast IP address.
+    /// (e.g., "224.1.2.3" or "ff38::1").
+    #[endpoint {
+        method = GET,
+        path = "/v1/multicast-groups/{multicast_group}",
+        tags = ["experimental"],
+        operation_id = "multicast_group_view",
+        versions = VERSION_MULTICAST_DROP_MVLAN..VERSION_MULTICAST_CHECKED_JOINS,
+    }]
+    async fn multicast_group_view_v2026_03_14_00(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<v2026_01_08_00::multicast::MulticastGroupPath>,
+    ) -> Result<
+        HttpResponseOk<v2026_03_14_00::multicast::MulticastGroup>,
+        HttpError,
+    > {
+        let path = path_params.try_map(TryInto::try_into)?;
+        Self::multicast_group_view(rqctx, path)
+            .await
+            .map(|resp| resp.map(Into::into))
+    }
 
     /// Fetch multicast group
     ///
@@ -3452,7 +3504,7 @@ pub trait NexusExternalApi {
         HttpResponseOk<v2026_01_08_00::multicast::MulticastGroup>,
         HttpError,
     > {
-        Self::multicast_group_view(rqctx, path_params)
+        Self::multicast_group_view_v2026_03_14_00(rqctx, path_params)
             .await
             .map(|resp| resp.map(Into::into))
     }
@@ -3539,7 +3591,7 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/multicast-groups/{multicast_group}/members",
         tags = ["experimental"],
-        versions = VERSION_MULTICAST_MEMBER_PARENT_KIND..,
+        versions = VERSION_MULTICAST_CHECKED_JOINS..,
     }]
     async fn multicast_group_member_list(
         rqctx: RequestContext<Self::Context>,
@@ -3549,6 +3601,37 @@ pub trait NexusExternalApi {
         HttpResponseOk<ResultsPage<latest::multicast::MulticastGroupMember>>,
         HttpError,
     >;
+
+    /// List members of multicast group
+    ///
+    /// The group can be specified by name, UUID, or multicast IP address.
+    #[endpoint {
+        method = GET,
+        path = "/v1/multicast-groups/{multicast_group}/members",
+        tags = ["experimental"],
+        operation_id = "multicast_group_member_list",
+        versions = VERSION_MULTICAST_MEMBER_PARENT_KIND..VERSION_MULTICAST_CHECKED_JOINS,
+    }]
+    async fn multicast_group_member_list_v2026_12_14_01(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<v2026_01_08_00::multicast::MulticastGroupPath>,
+        query_params: Query<PaginatedById>,
+    ) -> Result<
+        HttpResponseOk<
+            ResultsPage<v2026_12_14_01::multicast::MulticastGroupMember>,
+        >,
+        HttpError,
+    > {
+        let path = path_params.try_map(TryInto::try_into)?;
+        Self::multicast_group_member_list(rqctx, path, query_params).await.map(
+            |HttpResponseOk(page)| {
+                HttpResponseOk(ResultsPage {
+                    items: page.items.into_iter().map(Into::into).collect(),
+                    next_page: page.next_page,
+                })
+            },
+        )
+    }
 
     /// List members of multicast group
     ///
@@ -3570,25 +3653,29 @@ pub trait NexusExternalApi {
         >,
         HttpError,
     > {
-        Self::multicast_group_member_list(rqctx, path_params, query_params)
-            .await
-            .map(|HttpResponseOk(page)| {
-                HttpResponseOk(ResultsPage {
-                    items: page
-                        .items
-                        .into_iter()
-                        .filter_map(|member| match member {
-                            v2026_12_14_01::multicast::MulticastGroupMember::Instance(
-                                member,
-                            ) => Some(member.into()),
-                            v2026_12_14_01::multicast::MulticastGroupMember::Probe(
-                                _,
-                            ) => None,
-                        })
-                        .collect(),
-                    next_page: page.next_page,
-                })
+        Self::multicast_group_member_list_v2026_12_14_01(
+            rqctx,
+            path_params,
+            query_params,
+        )
+        .await
+        .map(|HttpResponseOk(page)| {
+            HttpResponseOk(ResultsPage {
+                items: page
+                    .items
+                    .into_iter()
+                    .filter_map(|member| match member {
+                        v2026_12_14_01::multicast::MulticastGroupMember::Instance(
+                            member,
+                        ) => Some(member.into()),
+                        v2026_12_14_01::multicast::MulticastGroupMember::Probe(
+                            _,
+                        ) => None,
+                    })
+                    .collect(),
+                next_page: page.next_page,
             })
+        })
     }
 
     /// List members of multicast group
@@ -3611,7 +3698,8 @@ pub trait NexusExternalApi {
         >,
         HttpError,
     > {
-        let path = path_params.map(Into::into);
+        let path = path_params
+            .map(v2026_01_08_00::multicast::MulticastGroupPath::from);
         Self::multicast_group_member_list_v2026_01_08_00(
             rqctx,
             path,
@@ -4274,13 +4362,33 @@ pub trait NexusExternalApi {
         method = POST,
         path = "/v1/instances",
         tags = ["instances"],
-        versions = VERSION_INSTANCE_EXT_DEST_ID..,
+        versions = VERSION_MULTICAST_CHECKED_JOINS..,
     }]
     async fn instance_create(
         rqctx: RequestContext<Self::Context>,
         query_params: Query<latest::project::ProjectSelector>,
         new_instance: TypedBody<latest::instance::InstanceCreate>,
     ) -> Result<HttpResponseCreated<latest::instance::Instance>, HttpError>;
+
+    /// Create instance
+    #[endpoint {
+        operation_id = "instance_create",
+        method = POST,
+        path = "/v1/instances",
+        tags = ["instances"],
+        versions = VERSION_INSTANCE_EXT_DEST_ID..VERSION_MULTICAST_CHECKED_JOINS,
+    }]
+    async fn instance_create_v2026_12_15_02(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<v2025_11_20_00::project::ProjectSelector>,
+        new_instance: TypedBody<v2026_12_15_02::instance::InstanceCreate>,
+    ) -> Result<
+        HttpResponseCreated<v2026_12_15_02::instance::Instance>,
+        HttpError,
+    > {
+        let new_instance = new_instance.try_map(TryInto::try_into)?;
+        Self::instance_create(rqctx, query_params, new_instance).await
+    }
 
     #[endpoint {
         operation_id = "instance_create",
@@ -4298,7 +4406,7 @@ pub trait NexusExternalApi {
         HttpError,
     > {
         let requested = requested_version(&rqctx);
-        let resp = Self::instance_create(
+        let resp = Self::instance_create_v2026_12_15_02(
             rqctx,
             query_params,
             new_instance.map(Into::into),
@@ -4341,7 +4449,7 @@ pub trait NexusExternalApi {
     }]
     async fn instance_create_v2026_11_30_00(
         rqctx: RequestContext<Self::Context>,
-        query_params: Query<latest::project::ProjectSelector>,
+        query_params: Query<v2025_11_20_00::project::ProjectSelector>,
         new_instance: TypedBody<v2026_11_30_00::instance::InstanceCreate>,
     ) -> Result<
         HttpResponseCreated<v2026_11_30_00::instance::Instance>,
@@ -4802,7 +4910,7 @@ pub trait NexusExternalApi {
         method = PUT,
         path = "/v1/instances/{instance}",
         tags = ["instances"],
-        versions = VERSION_INSTANCE_EXT_DEST_ID..,
+        versions = VERSION_MULTICAST_CHECKED_JOINS..,
     }]
     async fn instance_update(
         rqctx: RequestContext<Self::Context>,
@@ -4810,6 +4918,26 @@ pub trait NexusExternalApi {
         path_params: Path<latest::path_params::InstancePath>,
         instance_config: TypedBody<latest::instance::InstanceUpdate>,
     ) -> Result<HttpResponseOk<latest::instance::Instance>, HttpError>;
+
+    /// Update instance
+    #[endpoint {
+        operation_id = "instance_update",
+        method = PUT,
+        path = "/v1/instances/{instance}",
+        tags = ["instances"],
+        versions = VERSION_INSTANCE_EXT_DEST_ID..VERSION_MULTICAST_CHECKED_JOINS,
+    }]
+    async fn instance_update_v2026_12_15_02(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<v2025_11_20_00::project::OptionalProjectSelector>,
+        path_params: Path<v2025_11_20_00::path_params::InstancePath>,
+        instance_config: TypedBody<v2026_12_15_02::instance::InstanceUpdate>,
+    ) -> Result<HttpResponseOk<v2026_12_15_02::instance::Instance>, HttpError>
+    {
+        let instance_config = instance_config.try_map(TryInto::try_into)?;
+        Self::instance_update(rqctx, query_params, path_params, instance_config)
+            .await
+    }
 
     #[endpoint {
         operation_id = "instance_update",
@@ -4826,7 +4954,7 @@ pub trait NexusExternalApi {
     ) -> Result<HttpResponseOk<v2026_12_15_00::instance::Instance>, HttpError>
     {
         let requested = requested_version(&rqctx);
-        let resp = Self::instance_update(
+        let resp = Self::instance_update_v2026_12_15_02(
             rqctx,
             query_params,
             path_params,
@@ -4870,8 +4998,8 @@ pub trait NexusExternalApi {
     }]
     async fn instance_update_v2026_11_30_00(
         rqctx: RequestContext<Self::Context>,
-        query_params: Query<latest::project::OptionalProjectSelector>,
-        path_params: Path<latest::path_params::InstancePath>,
+        query_params: Query<v2025_11_20_00::project::OptionalProjectSelector>,
+        path_params: Path<v2025_11_20_00::path_params::InstancePath>,
         instance_config: TypedBody<v2026_11_30_00::instance::InstanceUpdate>,
     ) -> Result<HttpResponseOk<v2026_11_30_00::instance::Instance>, HttpError>
     {
@@ -8050,7 +8178,7 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/instances/{instance}/multicast-groups",
         tags = ["experimental"],
-        versions = VERSION_MULTICAST_MEMBER_PARENT_KIND..,
+        versions = VERSION_MULTICAST_CHECKED_JOINS..,
     }]
     async fn instance_multicast_group_list(
         rqctx: RequestContext<Self::Context>,
@@ -8069,6 +8197,36 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/instances/{instance}/multicast-groups",
         tags = ["experimental"],
+        versions = VERSION_MULTICAST_MEMBER_PARENT_KIND..VERSION_MULTICAST_CHECKED_JOINS,
+    }]
+    async fn instance_multicast_group_list_v2026_12_14_01(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<
+            PaginatedById<v2025_11_20_00::project::OptionalProjectSelector>,
+        >,
+        path_params: Path<v2025_11_20_00::path_params::InstancePath>,
+    ) -> Result<
+        HttpResponseOk<
+            ResultsPage<v2026_12_14_01::multicast::InstanceMulticastMember>,
+        >,
+        HttpError,
+    > {
+        Self::instance_multicast_group_list(rqctx, query_params, path_params)
+            .await
+            .map(|HttpResponseOk(page)| {
+                HttpResponseOk(ResultsPage {
+                    next_page: page.next_page,
+                    items: page.items.into_iter().map(Into::into).collect(),
+                })
+            })
+    }
+
+    /// List multicast groups for an instance
+    #[endpoint {
+        method = GET,
+        path = "/v1/instances/{instance}/multicast-groups",
+        tags = ["experimental"],
+        operation_id = "instance_multicast_group_list",
         versions = VERSION_MULTICAST_IMPLICIT_LIFECYCLE_UPDATES..VERSION_MULTICAST_MEMBER_PARENT_KIND,
     }]
     async fn instance_multicast_group_list_v2026_01_08_00(
@@ -8083,14 +8241,18 @@ pub trait NexusExternalApi {
         >,
         HttpError,
     > {
-        Self::instance_multicast_group_list(rqctx, query_params, path_params)
-            .await
-            .map(|HttpResponseOk(page)| {
-                HttpResponseOk(ResultsPage {
-                    next_page: page.next_page,
-                    items: page.items.into_iter().map(Into::into).collect(),
-                })
+        Self::instance_multicast_group_list_v2026_12_14_01(
+            rqctx,
+            query_params,
+            path_params,
+        )
+        .await
+        .map(|HttpResponseOk(page)| {
+            HttpResponseOk(ResultsPage {
+                next_page: page.next_page,
+                items: page.items.into_iter().map(Into::into).collect(),
             })
+        })
     }
 
     /// List multicast groups for an instance
@@ -8149,7 +8311,51 @@ pub trait NexusExternalApi {
         method = PUT,
         path = "/v1/instances/{instance}/multicast-groups/{multicast_group}",
         tags = ["experimental"],
-        versions = VERSION_MULTICAST_MEMBER_PARENT_KIND..,
+        operation_id = "instance_multicast_group_join",
+        versions = VERSION_MULTICAST_MEMBER_PARENT_KIND..VERSION_MULTICAST_CHECKED_JOINS,
+    }]
+    async fn instance_multicast_group_join_v2026_12_14_01(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<
+            v2026_01_08_00::multicast::InstanceMulticastGroupPath,
+        >,
+        query_params: Query<v2025_11_20_00::project::OptionalProjectSelector>,
+        body_params: TypedBody<
+            v2026_01_08_00::multicast::InstanceMulticastGroupJoin,
+        >,
+    ) -> Result<
+        HttpResponseCreated<v2026_12_14_01::multicast::InstanceMulticastMember>,
+        HttpError,
+    > {
+        let path = path_params.try_map(TryInto::try_into)?;
+        Self::instance_multicast_group_join(
+            rqctx,
+            path,
+            query_params,
+            body_params.map(Into::into),
+        )
+        .await
+        .map(|resp| resp.map(Into::into))
+    }
+
+    /// Join multicast group by name, IP address, or UUID
+    ///
+    /// Groups can be referenced by name, IP address, or UUID:
+    ///
+    /// - **Name**: a missing group is created with an IP allocated from a
+    ///   multicast pool linked to the caller's silo.
+    /// - **IP address**: a missing group is created at that address if a
+    ///   linked pool contains it.
+    /// - **UUID**: must refer to an existing group.
+    ///
+    /// Source IPs are optional for ASM addresses but required for SSM addresses
+    /// (IPv4 `232.0.0.0/8`, IPv6 `ff3x` or `ffbx` with a zero prefix-length
+    /// octet). Duplicate IPs in the request are automatically deduplicated.
+    #[endpoint {
+        method = PUT,
+        path = "/v1/instances/{instance}/multicast-groups/{multicast_group}",
+        tags = ["experimental"],
+        versions = VERSION_MULTICAST_CHECKED_JOINS..,
     }]
     async fn instance_multicast_group_join(
         rqctx: RequestContext<Self::Context>,
@@ -8172,10 +8378,10 @@ pub trait NexusExternalApi {
     /// (232.0.0.0/8 for IPv4, ff3x::/32 for IPv6). Duplicate IPs in the request
     /// are automatically deduplicated, with a maximum of 64 source IPs allowed.
     #[endpoint {
-        operation_id = "instance_multicast_group_join",
         method = PUT,
         path = "/v1/instances/{instance}/multicast-groups/{multicast_group}",
         tags = ["experimental"],
+        operation_id = "instance_multicast_group_join",
         versions = VERSION_MULTICAST_IMPLICIT_LIFECYCLE_UPDATES..VERSION_MULTICAST_MEMBER_PARENT_KIND,
     }]
     async fn instance_multicast_group_join_v2026_01_08_00(
@@ -8191,14 +8397,14 @@ pub trait NexusExternalApi {
         HttpResponseCreated<v2026_01_08_00::multicast::MulticastGroupMember>,
         HttpError,
     > {
-        Self::instance_multicast_group_join(
+        Self::instance_multicast_group_join_v2026_12_14_01(
             rqctx,
             path_params,
             query_params,
             body_params,
         )
         .await
-        .map(|HttpResponseCreated(member)| HttpResponseCreated(member.into()))
+        .map(|resp| resp.map(Into::into))
     }
 
     /// Join multicast group
@@ -8229,13 +8435,32 @@ pub trait NexusExternalApi {
         method = DELETE,
         path = "/v1/instances/{instance}/multicast-groups/{multicast_group}",
         tags = ["experimental"],
-        versions = VERSION_MULTICAST_IMPLICIT_LIFECYCLE_UPDATES..,
+        versions = VERSION_MULTICAST_CHECKED_JOINS..,
     }]
     async fn instance_multicast_group_leave(
         rqctx: RequestContext<Self::Context>,
         path_params: Path<latest::multicast::InstanceMulticastGroupPath>,
         query_params: Query<latest::project::OptionalProjectSelector>,
     ) -> Result<HttpResponseDeleted, HttpError>;
+
+    /// Leave multicast group by name, IP address, or UUID
+    #[endpoint {
+        method = DELETE,
+        path = "/v1/instances/{instance}/multicast-groups/{multicast_group}",
+        tags = ["experimental"],
+        operation_id = "instance_multicast_group_leave",
+        versions = VERSION_MULTICAST_IMPLICIT_LIFECYCLE_UPDATES..VERSION_MULTICAST_CHECKED_JOINS,
+    }]
+    async fn instance_multicast_group_leave_v2026_01_08_00(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<
+            v2026_01_08_00::multicast::InstanceMulticastGroupPath,
+        >,
+        query_params: Query<v2025_11_20_00::project::OptionalProjectSelector>,
+    ) -> Result<HttpResponseDeleted, HttpError> {
+        let path = path_params.try_map(TryInto::try_into)?;
+        Self::instance_multicast_group_leave(rqctx, path, query_params).await
+    }
 
     /// Leave multicast group
     ///
@@ -8254,8 +8479,14 @@ pub trait NexusExternalApi {
         >,
         query_params: Query<v2025_11_20_00::project::OptionalProjectSelector>,
     ) -> Result<HttpResponseDeleted, HttpError> {
-        let path = path_params.map(Into::into);
-        Self::instance_multicast_group_leave(rqctx, path, query_params).await
+        let path = path_params
+            .map(v2026_01_08_00::multicast::InstanceMulticastGroupPath::from);
+        Self::instance_multicast_group_leave_v2026_01_08_00(
+            rqctx,
+            path,
+            query_params,
+        )
+        .await
     }
 
     // Snapshots

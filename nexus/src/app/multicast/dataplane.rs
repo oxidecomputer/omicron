@@ -31,32 +31,39 @@
 //! source filtering at the **group level** using the union of all member
 //! sources.
 //!
-//! - **SSM addresses** (per `is_ssm_address`): Sources are **required** per-member.
-//!   Each member must specify at least one source IP.
+//! - **SSM addresses** ([`is_ssm_address`]) cover IPv4 232/8 plus IPv6 ff3x
+//!   and ffbx groups whose prefix-length octet is zero ([RFC 3306 §6],
+//!   [RFC 7371 §4.1.2]). Sources are **required**: each member must specify
+//!   at least one source IP.
 //! - **ASM addresses**: Sources are **optional** per-member. Empty sources
 //!   means receive from any source; non-empty enables source filtering.
 //!
 //! [`UNDERLAY_MULTICAST_SUBNET`]: dpd_types::mcast::UNDERLAY_MULTICAST_SUBNET
+//! [`is_ssm_address`]: dpd_types::mcast::is_ssm_address
+//! [RFC 3306 §6]: https://www.rfc-editor.org/rfc/rfc3306#section-6
+//! [RFC 7371 §4.1.2]: https://www.rfc-editor.org/rfc/rfc7371#section-4.1.2
 
 use std::collections::HashMap;
-use std::net::IpAddr;
-use std::net::Ipv6Addr;
 
-use dpd_client::ExternalMulticastIp;
 use futures::future::try_join_all;
 use oxnet::MulticastMac;
 use slog::{Logger, debug, error, info};
+use slog_error_chain::InlineErrorChain;
 
+use dpd_client::Error as DpdError;
+use dpd_client::MISSING_NAT_TARGET_ERROR_CODE;
 use dpd_client::types::{
     ExternalForwarding, ExternalInternalForwarding, ExternalNatTarget, IpSrc,
     MacAddr, MulticastGroupCreateExternalEntry,
     MulticastGroupCreateUnderlayEntry, MulticastGroupExternalResponse,
     MulticastGroupMember, MulticastGroupResponse,
     MulticastGroupUnderlayResponse, MulticastGroupUpdateExternalEntry,
-    MulticastGroupUpdateUnderlayEntry, NatTarget,
+    MulticastGroupUpdateUnderlayEntry,
 };
-use dpd_client::{Error as DpdError, MulticastTag, UnderlayMulticastIpv6};
-use dpd_types::mcast::is_ssm_address;
+use dpd_types::mcast::{
+    ExactSource, ExternalMulticastIp, MulticastTag, SourceEntry, SourceFilter,
+    UnderlayMulticastIpv6,
+};
 use internal_dns_resolver::Resolver;
 
 use nexus_db_model::{ExternalMulticastGroup, UnderlayMulticastGroup};
@@ -65,6 +72,7 @@ use nexus_types::identity::Resource;
 use omicron_common::api::external::Error;
 use sled_agent_types::early_networking::SwitchSlot;
 
+use super::invalid_stored_address;
 use crate::app::dpd_clients;
 use crate::app::network_conversions::VniType;
 
@@ -103,55 +111,66 @@ impl IntoExternalResponse for MulticastGroupResponse {
     }
 }
 
-/// Convert an [`IpAddr`] into a DPD [`UnderlayMulticastIpv6`],
-/// rejecting IPv4.
-///
-/// Note: named without the `Ipv6` suffix because the input type is the general
-/// `IpAddr`.
-trait IntoUnderlayMulticast {
-    /// Convert to [`UnderlayMulticastIpv6`], rejecting IPv4 addresses.
-    fn into_underlay_multicast(self) -> Result<UnderlayMulticastIpv6, Error>;
-}
-
-impl IntoUnderlayMulticast for IpAddr {
-    fn into_underlay_multicast(self) -> Result<UnderlayMulticastIpv6, Error> {
-        match self {
-            IpAddr::V6(ipv6) => ipv6.into_underlay_multicast(),
-            IpAddr::V4(_) => Err(Error::internal_error(
-                "underlay multicast groups must use IPv6 addresses",
-            )),
-        }
-    }
-}
-
-impl IntoUnderlayMulticast for Ipv6Addr {
-    fn into_underlay_multicast(self) -> Result<UnderlayMulticastIpv6, Error> {
-        UnderlayMulticastIpv6::new(self).map_err(|e| {
-            Error::internal_error(format!(
-                "{self} failed conversion into UnderlayMulticastIpv6: {e}"
-            ))
-        })
-    }
-}
-
-trait IntoExternalMulticastIp {
-    /// Converts to [`ExternalMulticastIp`] or returns an
-    /// omicron error on failure.
-    fn into_external_multicast_ip(self) -> Result<ExternalMulticastIp, Error>;
-}
-
-impl IntoExternalMulticastIp for IpAddr {
-    fn into_external_multicast_ip(self) -> Result<ExternalMulticastIp, Error> {
-        ExternalMulticastIp::new(self).map_err(|e| {
-            Error::internal_error(format!(
-                "{self} is not permitted as multicast group IP address: {e}"
-            ))
-        })
-    }
-}
-
 /// Result type for multicast dataplane operations.
 pub(crate) type MulticastDataplaneResult<T> = Result<T, Error>;
+
+/// Build the source filter that DPD stores for a group from its member
+/// sources.
+///
+/// An ASM group with any member wanting any source gets an unrestricted
+/// filter.
+///
+/// Returns `None` for an SSM group without member sources, which DPD
+/// rejects.
+pub(crate) fn group_source_filter(
+    group_ip: ExternalMulticastIp,
+    state: &SourceFilterState,
+) -> Result<Option<SourceFilter>, Error> {
+    if !group_ip.is_ssm() && state.has_any_source_member {
+        return Ok(Some(SourceFilter::Any));
+    }
+    let sources = state
+        .specific_sources
+        .iter()
+        .map(|ip| {
+            ExactSource::new(*ip).map(SourceEntry::Exact).map_err(|err| {
+                Error::internal_error(&format!(
+                    "invalid stored member source {ip}: {}",
+                    InlineErrorChain::new(&err)
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if group_ip.is_ssm() && sources.is_empty() {
+        return Ok(None);
+    }
+    SourceFilter::from_entries(group_ip, Some(&sources)).map(Some).map_err(
+        |err| {
+            Error::internal_error(&format!(
+                "invalid stored member sources for group {}: {}",
+                group_ip.ip(),
+                InlineErrorChain::new(&err)
+            ))
+        },
+    )
+}
+
+/// Build the DPD request sources for a group's source filter.
+pub(crate) fn dpd_sources(filter: &SourceFilter) -> Vec<IpSrc> {
+    // DPD keeps the current filter if an update omits sources. Send
+    // `IpSrc::Any` explicitly for unrestricted ASM.
+    filter.to_entries().map_or_else(
+        || vec![IpSrc::Any],
+        |entries| entries.into_iter().map(IpSrc::from).collect(),
+    )
+}
+
+/// Internal error for an SSM group with no member sources to program.
+pub(crate) fn ssm_without_sources(group_ip: ExternalMulticastIp) -> Error {
+    Error::internal_error(&format!(
+        "SSM multicast group {group_ip} has no member sources to program"
+    ))
+}
 
 /// Client for multicast dataplane operations.
 ///
@@ -178,7 +197,7 @@ pub(crate) struct MulticastDataplaneClient {
 pub(crate) struct GroupUpdateParams<'a> {
     pub external_group: &'a ExternalMulticastGroup,
     pub underlay_group: &'a UnderlayMulticastGroup,
-    pub source_filter: &'a SourceFilterState,
+    pub source_filter: &'a SourceFilter,
 }
 
 impl MulticastDataplaneClient {
@@ -276,6 +295,24 @@ impl MulticastDataplaneClient {
         match client.multicast_group_create_external(create).await {
             Ok(r) => Ok(r.into_inner()),
             Err(DpdError::ErrorResponse(resp))
+                if resp.error_code.as_deref()
+                    == Some(MISSING_NAT_TARGET_ERROR_CODE) =>
+            {
+                error!(
+                    self.log,
+                    "external create found no underlay group";
+                    "external_ip" => %create.group_ip,
+                    "underlay_ip" => %create.internal_forwarding.nat_target.internal_ip,
+                    "switch" => ?switch,
+                    "dpd_operation" => "dpd_ensure_external_created",
+                    "dpd_error" => %resp.message,
+                    "request_id" => %resp.request_id,
+                );
+                Err(Error::internal_error(
+                    "external create found no underlay group",
+                ))
+            }
+            Err(DpdError::ErrorResponse(resp))
                 if resp.status() == reqwest::StatusCode::CONFLICT =>
             {
                 debug!(
@@ -318,14 +355,14 @@ impl MulticastDataplaneClient {
     async fn dpd_update_external_or_create(
         &self,
         client: &dpd_client::Client,
-        group_ip: IpAddr,
+        group_ip: ExternalMulticastIp,
         tag: &MulticastTag,
         update: &MulticastGroupUpdateExternalEntry,
         create: &MulticastGroupCreateExternalEntry,
         switch: &SwitchSlot,
     ) -> MulticastDataplaneResult<MulticastGroupExternalResponse> {
         match client
-            .multicast_group_update_external(&create.group_ip, tag, update)
+            .multicast_group_update_external(&group_ip, tag, update)
             .await
         {
             Ok(r) => Ok(r.into_inner()),
@@ -333,41 +370,7 @@ impl MulticastDataplaneClient {
                 if resp.status() == reqwest::StatusCode::NOT_FOUND =>
             {
                 // Create missing, then fetch-or-return
-                match client.multicast_group_create_external(create).await {
-                    Ok(r) => Ok(r.into_inner()),
-                    Err(DpdError::ErrorResponse(resp))
-                        if resp.status() == reqwest::StatusCode::CONFLICT =>
-                    {
-                        let response = client
-                            .multicast_group_get(&group_ip)
-                            .await
-                            .map_err(|e| {
-                                error!(
-                                    self.log,
-                                    "external fetch after conflict failed";
-                                    "external_ip" => %group_ip,
-                                    "switch" => ?switch,
-                                    "error" => %e,
-                                    "dpd_operation" => "dpd_update_external_or_create"
-                                );
-                                Error::internal_error(
-                                    "external fetch after conflict failed",
-                                )
-                            })?;
-                        Ok(response.into_inner().into_external_response()?)
-                    }
-                    Err(e) => {
-                        error!(
-                            self.log,
-                            "external ensure failed";
-                            "external_ip" => %group_ip,
-                            "switch" => ?switch,
-                            "error" => %e,
-                            "dpd_operation" => "dpd_update_external_or_create"
-                        );
-                        Err(Error::internal_error("external ensure failed"))
-                    }
-                }
+                self.dpd_ensure_external_created(client, create, switch).await
             }
             Err(e) => {
                 error!(
@@ -402,6 +405,10 @@ impl MulticastDataplaneClient {
         MulticastGroupUnderlayResponse,
         MulticastGroupExternalResponse,
     )> {
+        let external_group_mcast = external_group
+            .dpd_multicast_ip()
+            .map_err(invalid_stored_address)?;
+
         debug!(
             self.log,
             "DPD multicast group creation initiated across rack switches";
@@ -411,8 +418,8 @@ impl MulticastDataplaneClient {
             "underlay_multicast_ip" => %underlay_group.multicast_ip,
             "vni" => ?external_group.vni,
             "switch_count" => self.switch_count(),
-            "multicast_scope" => if external_group.multicast_ip.ip().is_ipv4() { "IPv4_External" } else { "IPv6_External" },
-            "address_mode" => if is_ssm_address(external_group.multicast_ip.ip()) { "SSM" } else { "ASM" },
+            "ip_version" => if external_group.multicast_ip.ip().is_ipv4() { "v4" } else { "v6" },
+            "address_mode" => if external_group_mcast.is_ssm() { "SSM" } else { "ASM" },
             "has_any_source_member" => source_filter.has_any_source_member,
             "specific_sources_count" => source_filter.specific_sources.len(),
             "dpd_operation" => "create_groups"
@@ -423,50 +430,27 @@ impl MulticastDataplaneClient {
             Error::internal_error("multicast group missing tag")
         })?;
 
-        let underlay_ip_admin =
-            underlay_group.multicast_ip.ip().into_underlay_multicast()?;
+        let underlay_ip_admin = underlay_group
+            .dpd_multicast_ip()
+            .map_err(invalid_stored_address)?;
+        let underlay_ipv6 = underlay_ip_admin.ip();
 
-        let nat_target = NatTarget {
-            internal_ip: underlay_ip_admin.ip(),
-            inner_mac: MacAddr {
-                a: underlay_ip_admin.ip().derive_multicast_mac(),
-            },
+        let nat_target = ExternalNatTarget {
+            internal_ip: underlay_ip_admin,
+            inner_mac: MacAddr { a: underlay_ipv6.derive_multicast_mac() },
             vni: external_group.vni.0.into_vni(),
         };
 
-        let external_group_ip = external_group.multicast_ip.ip();
-        let group_ip = external_group_ip.into_external_multicast_ip()?;
-
-        // Source filtering per RFC 4607:
-        // - SSM (per `is_ssm_address`): always use specific sources. API
-        //   validation prevents SSM joins without sources.
-        // - ASM: use specific sources when all members specify sources,
-        //   otherwise None to allow any source at the switch level.
-        let sources_dpd = if is_ssm_address(external_group_ip) {
-            Some(
-                source_filter
-                    .specific_sources
-                    .iter()
-                    .map(|ip| IpSrc::Exact(*ip))
-                    .collect::<Vec<_>>(),
-            )
-        } else if source_filter.has_any_source_member {
-            None
-        } else {
-            Some(
-                source_filter
-                    .specific_sources
-                    .iter()
-                    .map(|ip| IpSrc::Exact(*ip))
-                    .collect::<Vec<_>>(),
-            )
-        };
+        let srcs_dpd = Some(dpd_sources(
+            &group_source_filter(external_group_mcast, source_filter)?
+                .ok_or_else(|| ssm_without_sources(external_group_mcast))?,
+        ));
 
         let create_operations =
             dpd_clients.into_iter().map(|(switch_slot, client)| {
                 let tag = tag.clone();
                 let nat_target = nat_target.clone();
-                let sources = sources_dpd.clone();
+                let sources = srcs_dpd.clone();
                 async move {
                     // Ensure underlay is present idempotently
                     let underlay_response = self
@@ -482,16 +466,12 @@ impl MulticastDataplaneClient {
                     // yet supported. When egress support is added, this should
                     // be populated from group configuration.
                     let external_entry = MulticastGroupCreateExternalEntry {
-                        group_ip,
+                        group_ip: external_group_mcast,
                         external_forwarding: ExternalForwarding {
                             vlan_id: None,
                         },
                         internal_forwarding: ExternalInternalForwarding {
-                            nat_target: ExternalNatTarget {
-                                inner_mac: nat_target.inner_mac,
-                                internal_ip: underlay_ip_admin,
-                                vni: nat_target.vni,
-                            },
+                            nat_target,
                         },
                         tag: Some(tag.clone()),
                         sources,
@@ -521,7 +501,7 @@ impl MulticastDataplaneClient {
                 "external_group_id" => %external_group.id(),
                 "external_multicast_ip" => %external_group.multicast_ip.ip(),
                 "underlay_multicast_ip" => %underlay_group.multicast_ip.ip(),
-                "multicast_scope" => if external_group.multicast_ip.ip().is_ipv4() { "IPv4_External" } else { "IPv6_External" },
+                "ip_version" => if external_group.multicast_ip.ip().is_ipv4() { "v4" } else { "v6" },
                 "switch_count" => self.switch_count(),
                 "dpd_error" => %e,
                 "recovery" => "saga_will_rollback_partial_configuration",
@@ -577,15 +557,13 @@ impl MulticastDataplaneClient {
         // Pre-compute shared data once
         let underlay_ip_admin = params
             .underlay_group
-            .multicast_ip
-            .ip()
-            .into_underlay_multicast()?;
+            .dpd_multicast_ip()
+            .map_err(invalid_stored_address)?;
+        let underlay_ipv6 = underlay_ip_admin.ip();
 
-        let nat_target = NatTarget {
-            internal_ip: underlay_ip_admin.ip(),
-            inner_mac: MacAddr {
-                a: underlay_ip_admin.ip().derive_multicast_mac(),
-            },
+        let nat_target = ExternalNatTarget {
+            internal_ip: underlay_ip_admin,
+            inner_mac: MacAddr { a: underlay_ipv6.derive_multicast_mac() },
             vni: params.external_group.vni.0.into_vni(),
         };
 
@@ -593,32 +571,18 @@ impl MulticastDataplaneClient {
             params.external_group.tag.clone().ok_or_else(|| {
                 Error::internal_error("multicast group missing tag")
             })?;
-        let external_group_ip = params.external_group.multicast_ip.ip();
-        let group_ip = external_group_ip.into_external_multicast_ip()?;
+        let external_group_mcast = params
+            .external_group
+            .dpd_multicast_ip()
+            .map_err(invalid_stored_address)?;
 
-        // When an update omits sources, dpd keeps the current filter. For an
-        // ASM group, dpd treats an empty list as any source. An ASM group with
-        // an any-source member sends the empty list to widen the filter.
-        let sources_dpd = Some(
-            if !is_ssm_address(external_group_ip)
-                && params.source_filter.has_any_source_member
-            {
-                Vec::new()
-            } else {
-                params
-                    .source_filter
-                    .specific_sources
-                    .iter()
-                    .map(|ip| IpSrc::Exact(*ip))
-                    .collect::<Vec<_>>()
-            },
-        );
+        let srcs_dpd = dpd_sources(params.source_filter);
 
         let update_operations =
             dpd_clients.into_iter().map(|(switch_slot, client)| {
                 let external_tag = external_tag.clone();
                 let nat_target = nat_target.clone();
-                let sources = sources_dpd.clone();
+                let sources = srcs_dpd.clone();
                 async move {
                     // Ensure/get underlay members, create if missing
                     let (members, existing_tag) = match client
@@ -702,31 +666,26 @@ impl MulticastDataplaneClient {
                     // be populated from group configuration.
                     let external_forwarding =
                         ExternalForwarding { vlan_id: None };
-                    let internal_forwarding = ExternalInternalForwarding {
-                        nat_target: ExternalNatTarget {
-                            inner_mac: nat_target.inner_mac,
-                            internal_ip: underlay_ip_admin,
-                            vni: nat_target.vni,
-                        },
-                    };
+                    let internal_forwarding =
+                        ExternalInternalForwarding { nat_target };
 
                     let update_entry = MulticastGroupUpdateExternalEntry {
                         external_forwarding: external_forwarding.clone(),
                         internal_forwarding: internal_forwarding.clone(),
-                        sources: sources.clone(),
+                        sources: Some(sources.clone()),
                     };
                     let create_entry = MulticastGroupCreateExternalEntry {
-                        group_ip,
+                        group_ip: external_group_mcast,
                         external_forwarding,
                         internal_forwarding,
                         tag: Some(external_tag),
-                        sources,
+                        sources: Some(sources),
                     };
 
                     let external_response = self
                         .dpd_update_external_or_create(
                             client,
-                            external_group_ip,
+                            external_group_mcast,
                             &tag,
                             &update_entry,
                             &create_entry,
@@ -794,17 +753,18 @@ impl MulticastDataplaneClient {
     {
         let dpd_clients = &self.dpd_clients;
         let operation_name = operation_name.to_string();
+        let underlay_ip_admin = underlay_group
+            .dpd_multicast_ip()
+            .map_err(invalid_stored_address)?;
 
         let modify_ops = dpd_clients.iter().map(|(switch_slot, client)| {
-            let underlay_ip = underlay_group.multicast_ip.ip();
+            let underlay_ip = underlay_ip_admin.ip();
             let member = member.clone();
             let log = self.log.clone();
             let modify_fn = modify_fn.clone();
             let operation_name = operation_name.clone();
 
             async move {
-                let underlay_ip_admin = underlay_ip.into_underlay_multicast()?;
-
                 // Get current underlay group state, create if missing
                 let current_group_res = client
                     .multicast_group_get_underlay(&underlay_ip_admin)
@@ -1042,78 +1002,28 @@ impl MulticastDataplaneClient {
         .await
     }
 
-    /// Detect and log cross-switch drift for multicast groups.
-    ///
-    /// We logs errors if:
-    /// - Group is present on some switches but missing on others (presence drift)
-    /// - Group has different configurations across switches (config drift)
-    fn log_drift_issues<'a>(
+    pub(crate) async fn fetch_external_groups_for_drift_check(
         &self,
-        group_ip: IpAddr,
-        first_location: &SwitchSlot,
-        first_config: &MulticastGroupResponse,
-        found_results: &[&'a (
-            &'a SwitchSlot,
-            Option<MulticastGroupResponse>,
-        )],
-        not_found_count: usize,
-    ) {
-        let total_switches = found_results.len() + not_found_count;
-
-        // Check for cross-switch presence drift (group missing on some switches)
-        if not_found_count > 0 {
-            error!(
-                self.log,
-                "cross-switch drift detected: group missing on some switches";
-                "group_ip" => %group_ip,
-                "switches_with_group" => found_results.len(),
-                "switches_without_group" => not_found_count,
-                "total_switches" => total_switches,
-                "dpd_operation" => "fetch_external_group_for_drift_check"
-            );
-        }
-
-        // Check for config mismatches between switches (functional style)
-        found_results
-            .iter()
-            .filter_map(|(loc, resp)| resp.as_ref().map(|r| (loc, r)))
-            .filter(|(_, cfg)| *cfg != first_config)
-            .for_each(|(switch_slot, _)| {
-                error!(
-                    self.log,
-                    "cross-switch drift detected: different configs on switches";
-                    "group_ip" => %group_ip,
-                    "first_switch" => ?first_location,
-                    "mismatched_switch" => ?switch_slot,
-                    "dpd_operation" => "fetch_external_group_for_drift_check"
-                );
-            });
-    }
-
-    /// Fetch external multicast group DPD state for RPW drift detection.
-    ///
-    /// Queries all switches to detect configuration drift. If any switch has
-    /// different state (missing group, different config), it will return the
-    /// found state, so the reconciler can initiate an UPDATE
-    /// saga that will fix all switches atomically.
-    pub(crate) async fn fetch_external_group_for_drift_check(
-        &self,
-        group_ip: IpAddr,
-    ) -> MulticastDataplaneResult<Option<MulticastGroupExternalResponse>> {
+        group_ip: ExternalMulticastIp,
+    ) -> MulticastDataplaneResult<
+        Vec<(SwitchSlot, Option<MulticastGroupExternalResponse>)>,
+    > {
         debug!(
             self.log,
             "fetching external group state from all switches for drift detection";
             "group_ip" => %group_ip,
             "switch_count" => self.switch_count(),
-            "dpd_operation" => "fetch_external_group_for_drift_check"
+            "dpd_operation" => "fetch_external_groups_for_drift_check"
         );
 
         let fetch_ops = self.dpd_clients.iter().map(|(switch_slot, client)| {
             let log = self.log.clone();
             async move {
-                match client.multicast_group_get(&group_ip).await {
+                match client.multicast_group_get(&group_ip.ip()).await {
                     Ok(response) => {
-                        Ok((switch_slot, Some(response.into_inner())))
+                        let group =
+                            response.into_inner().into_external_response()?;
+                        Ok((*switch_slot, Some(group)))
                     }
                     Err(DpdError::ErrorResponse(resp))
                         if resp.status() == reqwest::StatusCode::NOT_FOUND =>
@@ -1123,9 +1033,9 @@ impl MulticastDataplaneClient {
                             "external group not found on switch";
                             "group_ip" => %group_ip,
                             "switch" => ?switch_slot,
-                            "dpd_operation" => "fetch_external_group_for_drift_check"
+                            "dpd_operation" => "fetch_external_groups_for_drift_check"
                         );
-                        Ok((switch_slot, None))
+                        Ok((*switch_slot, None))
                     }
                     Err(e) => {
                         error!(
@@ -1134,7 +1044,7 @@ impl MulticastDataplaneClient {
                             "group_ip" => %group_ip,
                             "switch" => ?switch_slot,
                             "error" => %e,
-                            "dpd_operation" => "fetch_external_group_for_drift_check"
+                            "dpd_operation" => "fetch_external_groups_for_drift_check"
                         );
                         Err(Error::internal_error(&format!(
                             "failed to fetch external group from DPD: {e}"
@@ -1144,52 +1054,7 @@ impl MulticastDataplaneClient {
             }
         });
 
-        let results = try_join_all(fetch_ops).await?;
-
-        // Partition results into found/not-found for drift analysis
-        let (found, not_found): (Vec<_>, Vec<_>) =
-            results.iter().partition(|(_, resp)| resp.is_some());
-
-        if found.is_empty() {
-            // Group doesn't exist on any switch
-            debug!(
-                self.log,
-                "external group not found on any switch (expected for new groups)";
-                "group_ip" => %group_ip,
-                "switches_queried" => results.len(),
-                "dpd_operation" => "fetch_external_group_for_drift_check"
-            );
-            return Ok(None);
-        }
-
-        // Get first found config for comparison and return value
-        let (first_location, first_config) = found
-            .first()
-            .and_then(|(loc, resp)| resp.as_ref().map(|r| (*loc, r)))
-            .expect(
-                "found_results non-empty check guarantees at least one element",
-            );
-
-        // Detect and log any cross-switch drift
-        self.log_drift_issues(
-            group_ip,
-            first_location,
-            first_config,
-            &found,
-            not_found.len(),
-        );
-
-        debug!(
-            self.log,
-            "external group state fetched from all switches";
-            "group_ip" => %group_ip,
-            "switches_queried" => results.len(),
-            "switches_with_group" => found.len(),
-            "dpd_operation" => "fetch_external_group_for_drift_check"
-        );
-
-        // Return first found config (reconciler will compare with DB and launch UPDATE if needed)
-        Ok(Some(first_config.clone().into_external_response()?))
+        try_join_all(fetch_ops).await
     }
 
     /// Fetch the hardware backplane map from DPD for topology validation.
@@ -1275,7 +1140,7 @@ impl MulticastDataplaneClient {
     /// order by switch location.
     pub(crate) async fn fetch_underlay_members(
         &self,
-        underlay_ip: IpAddr,
+        underlay_ip: UnderlayMulticastIpv6,
     ) -> MulticastDataplaneResult<Option<Vec<MulticastGroupMember>>> {
         let (switch_slot, client) = self.select_one_switch()?;
 
@@ -1287,12 +1152,7 @@ impl MulticastDataplaneClient {
             "dpd_operation" => "fetch_underlay_members"
         );
 
-        match client
-            .multicast_group_get_underlay(
-                &underlay_ip.into_underlay_multicast()?,
-            )
-            .await
-        {
+        match client.multicast_group_get_underlay(&underlay_ip).await {
             Ok(response) => {
                 let members = response.into_inner().members;
                 debug!(

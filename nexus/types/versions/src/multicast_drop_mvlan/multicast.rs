@@ -19,10 +19,6 @@ use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 use uuid::Uuid;
 
-use crate::v2025_11_20_00::multicast::{
-    validate_multicast_ip_param, validate_source_ips_param,
-};
-
 /// View of a Multicast Group
 #[derive(
     ObjectIdentity, Debug, PartialEq, Clone, Deserialize, Serialize, JsonSchema,
@@ -57,14 +53,14 @@ pub struct MulticastGroupCreate {
     pub identity: IdentityMetadataCreateParams,
     /// The multicast IP address to allocate. If None, one will be allocated
     /// from the default pool.
-    #[serde(default, deserialize_with = "validate_multicast_ip_param")]
+    #[serde(default)]
     pub multicast_ip: Option<IpAddr>,
     /// Source IP addresses for Source-Specific Multicast (SSM).
     ///
     /// None uses default behavior (Any-Source Multicast).
     /// Empty list explicitly allows any source (Any-Source Multicast).
     /// Non-empty list restricts to specific sources (SSM).
-    #[serde(default, deserialize_with = "validate_source_ips_param")]
+    #[serde(default)]
     pub source_ips: Option<Vec<IpAddr>>,
     /// Name or ID of the IP pool to allocate from. If None, uses the default
     /// multicast pool.
@@ -77,11 +73,7 @@ pub struct MulticastGroupCreate {
 pub struct MulticastGroupUpdate {
     #[serde(flatten)]
     pub identity: IdentityMetadataUpdateParams,
-    #[serde(
-        default,
-        deserialize_with = "validate_source_ips_param",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_ips: Option<Vec<IpAddr>>,
 }
 
