@@ -725,19 +725,40 @@ impl InputLoader {
             // No parent sitrep, so no resolved problems, so nothing to look up.
             return Ok(BTreeMap::new());
         };
-        // This is bounded by the number of resolved problems in the parent
-        // sitrep, so it shouldn't need to be split into batches.
-        let resolved_problem_ids = parent
+
+        let mut resolved_problem_ids = parent
             .problems
             .by_id()
             .iter()
-            .filter(|p| p.state().is_resolved())
-            .map(|p| &p.id);
-        let existence = self
+            .filter(|p: &&Arc<fm::SitrepProblem>| p.state().is_resolved())
+            .map(|p: &Arc<fm::SitrepProblem>| p.id)
+            .peekable();
+
+        // In practice I really don't think we will have more than 1000 resolved
+        // problems in a sitrep, but, well, unbounded db queries are scawwy.
+        let batch_size = datastore::SQL_BATCH_SIZE.get() as usize;
+        let mut existence = self
             .datastore
-            .problem_existence_check(opctx, resolved_problem_ids)
+            .problem_existence_check(
+                opctx,
+                resolved_problem_ids.by_ref().take(batch_size),
+            )
             .await
             .context("failed to look up problem existence")?;
+
+        // More to do?
+        while resolved_problem_ids.peek().is_some() {
+            let more = self
+                .datastore
+                .problem_existence_check(
+                    opctx,
+                    resolved_problem_ids.by_ref().take(batch_size),
+                )
+                .await
+                .context("failed to look up problem existence")?;
+            existence.extend(more);
+        }
+
         Ok(existence)
     }
 }
