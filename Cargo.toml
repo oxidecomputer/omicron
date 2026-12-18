@@ -668,10 +668,10 @@ ntp-admin-api = { path = "ntp-admin/api" }
 ntp-admin-client = { path = "clients/ntp-admin-client" }
 ntp-admin-types = { path = "ntp-admin/types" }
 ntp-admin-types-versions = { path = "ntp-admin/types/versions" }
-mg-admin-client = { git = "https://github.com/oxidecomputer/maghemite", rev = "5a9d5a5fcc428c0ba801b19a345654d282816597" }
-mg-api-types = { git = "https://github.com/oxidecomputer/maghemite", rev = "5a9d5a5fcc428c0ba801b19a345654d282816597" }
-ddm-admin-client = { git = "https://github.com/oxidecomputer/maghemite", rev = "5a9d5a5fcc428c0ba801b19a345654d282816597" }
-ddm-api-types = { git = "https://github.com/oxidecomputer/maghemite", rev = "5a9d5a5fcc428c0ba801b19a345654d282816597" }
+mg-admin-client = { git = "https://github.com/oxidecomputer/maghemite", rev = "fb6bd968a842589a380f16cff851982bbc809cbd" }
+mg-api-types = { git = "https://github.com/oxidecomputer/maghemite", rev = "fb6bd968a842589a380f16cff851982bbc809cbd" }
+ddm-admin-client = { git = "https://github.com/oxidecomputer/maghemite", rev = "fb6bd968a842589a380f16cff851982bbc809cbd" }
+ddm-api-types = { git = "https://github.com/oxidecomputer/maghemite", rev = "fb6bd968a842589a380f16cff851982bbc809cbd" }
 multimap = "0.10.1"
 nexus-auth = { path = "nexus/auth" }
 nexus-background-task-interface = { path = "nexus/background-task-interface" }

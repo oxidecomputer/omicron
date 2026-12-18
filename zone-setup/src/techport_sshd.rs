@@ -12,12 +12,14 @@
 //! Only technician port addresses are reconciled as ssh listening addresses.
 
 use anyhow::{Context, bail};
+use atomicwrites::{AtomicFile, OverwriteBehavior};
 use camino::Utf8Path;
 use illumos_utils::svcadm::Svcadm;
 use slog::{Logger, error, info, warn};
 use slog_error_chain::InlineErrorChain;
 use std::collections::BTreeSet;
 use std::fmt;
+use std::io::Write;
 use std::net::Ipv6Addr;
 use std::time::Duration;
 use tokio::time::MissedTickBehavior;
@@ -27,6 +29,13 @@ pub const TECHPORTS: [&str; 2] = ["techport0", "techport1"];
 
 /// Path of the sshd listening configuration file.
 pub const LISTEN_CONF: &str = "/etc/ssh/sshd_config.d/listen.conf";
+
+const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
+
+const CANDIDATE_LISTEN_CONF: &str =
+    "/etc/ssh/sshd_config.d/listen.conf.candidate";
+
+const CANDIDATE_SSHD_CONFIG: &str = "/etc/ssh/sshd_config.candidate";
 
 /// FMRI of the SSH SMF service
 const SSH_FMRI: &str = "svc:/network/ssh:default";
@@ -111,22 +120,22 @@ fn current_tp_listen_addrs() -> anyhow::Result<BTreeSet<TechportListenAddr>> {
 }
 
 fn write_atomic(path: &Utf8Path, contents: &str) -> anyhow::Result<()> {
-    let tmp = path.with_extension("conf.tmp");
-    std::fs::write(&tmp, contents).with_context(|| format!("writing {tmp}"))?;
-    std::fs::rename(&tmp, path)
-        .with_context(|| format!("renaming {tmp} to {path}"))?;
-    Ok(())
+    AtomicFile::new(path, OverwriteBehavior::AllowOverwrite)
+        .write(|f| f.write_all(contents.as_bytes()))
+        .with_context(|| format!("failed writing {path} atomically"))
 }
 
-async fn validate_sshd_config() -> anyhow::Result<()> {
+async fn validate_sshd_config(config: &Utf8Path) -> anyhow::Result<()> {
     let output = tokio::process::Command::new(SSHD)
         .arg("-t")
+        .arg("-f")
+        .arg(config)
         .output()
         .await
-        .with_context(|| format!("running {SSHD} -t"))?;
+        .with_context(|| format!("running {SSHD} -t -f {config}"))?;
     if !output.status.success() {
         bail!(
-            "{SSHD} -t failed ({}): {}",
+            "{SSHD} -t -f {config} failed ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim(),
         );
@@ -134,30 +143,39 @@ async fn validate_sshd_config() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn apply(
-    addrs: &BTreeSet<TechportListenAddr>,
-    last_good: &mut String,
-) -> anyhow::Result<()> {
-    let path = Utf8Path::new(LISTEN_CONF);
+async fn validate_candidate(contents: &str) -> anyhow::Result<()> {
+    let main = std::fs::read_to_string(SSHD_CONFIG)
+        .with_context(|| format!("reading {SSHD_CONFIG}"))?;
+    let include = format!("Include {LISTEN_CONF}");
+    if !main.lines().any(|l| l.trim() == include) {
+        bail!("{SSHD_CONFIG} does not contain \"{include}\"");
+    }
+    let candidate_main: String = main
+        .lines()
+        .map(|l| {
+            if l.trim() == include {
+                format!("Include {CANDIDATE_LISTEN_CONF}\n")
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect();
+
+    write_atomic(Utf8Path::new(CANDIDATE_LISTEN_CONF), contents)?;
+    write_atomic(Utf8Path::new(CANDIDATE_SSHD_CONFIG), &candidate_main)?;
+    let result =
+        validate_sshd_config(Utf8Path::new(CANDIDATE_SSHD_CONFIG)).await;
+    let _ = std::fs::remove_file(CANDIDATE_SSHD_CONFIG);
+    let _ = std::fs::remove_file(CANDIDATE_LISTEN_CONF);
+    result
+}
+
+async fn apply(addrs: &BTreeSet<TechportListenAddr>) -> anyhow::Result<()> {
     let contents = render_listen_conf(addrs);
 
-    write_atomic(path, &contents)?;
+    validate_candidate(&contents).await?;
 
-    // Validate the config with the latest addresses. If it fails go back to the
-    // last known good config. A failing config may be due to the config itself
-    // or it may be something external like an interface disappearing on us that
-    // could be transient. In either case, we'll retry on the next
-    // reconciliation loop. Checks are only done using sshd -t so this should
-    // not be disruptive, we only refresh the service below on success.
-    if let Err(e) = validate_sshd_config().await {
-        write_atomic(path, last_good)
-            .context("restoring listen.conf after failed validation")?;
-        return Err(e);
-    }
-
-    // If we are here sshd -t succeeded, so set the last known good contents
-    // to the current contents and proceed with service refresh.
-    *last_good = contents;
+    write_atomic(Utf8Path::new(LISTEN_CONF), &contents)?;
 
     Svcadm::refresh_service(SSH_FMRI)
         .await
@@ -172,9 +190,6 @@ pub async fn run(log: &Logger) -> anyhow::Result<()> {
 
     // The set of addresses sshd is currently running with.
     let mut applied: Option<BTreeSet<TechportListenAddr>> = None;
-
-    // The last known good config.
-    let mut last_good = render_listen_conf(&BTreeSet::new());
 
     let mut interval = tokio::time::interval(RECONCILE_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -203,7 +218,7 @@ pub async fn run(log: &Logger) -> anyhow::Result<()> {
             desired.iter().map(|a| a.to_string()).collect();
 
         // Attempt to apply the updated ssh listening config.
-        match apply(&desired, &mut last_good).await {
+        match apply(&desired).await {
             Ok(()) => {
                 info!(log, "updated sshd listen addresses"; "addrs" => ?addrs);
                 applied = Some(desired);

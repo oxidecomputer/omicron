@@ -11,6 +11,11 @@
     <service_fmri value='svc:/milestone/multi-user:default' />
   </dependency>
 
+  <dependency name='ssh' grouping='require_all' restart_on='none'
+    type='service'>
+    <service_fmri value='svc:/network/ssh:default' />
+  </dependency>
+
   <exec_method type='method' name='start'
     exec='ctrun -l child -o noorphan,regent /opt/oxide/zone-setup-cli/bin/zone-setup techport-sshd &amp;'
     timeout_seconds='0' />
