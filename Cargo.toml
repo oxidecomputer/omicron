@@ -550,8 +550,8 @@ digest = "0.10.7"
 dns-server = { path = "dns-server" }
 dns-server-api = { path = "dns-server-api" }
 dns-service-client = { path = "clients/dns-service-client" }
-dpd-client = { git = "https://github.com/oxidecomputer/dendrite", rev = "84867e9596d0d95f044c46da80ef3217cfca3b2c" }
-dpd-types = { git = "https://github.com/oxidecomputer/dendrite", rev = "84867e9596d0d95f044c46da80ef3217cfca3b2c" }
+dpd-client = { git = "https://github.com/oxidecomputer/dendrite", rev = "01ff703036abfa02e12344d0bc446231fa8cc998" }
+dpd-types = { git = "https://github.com/oxidecomputer/dendrite", rev = "01ff703036abfa02e12344d0bc446231fa8cc998" }
 dropshot = { version = "0.18.0", features = [ "usdt-probes" ] }
 dropshot-api-manager = "0.9.1"
 dropshot-api-manager-types = "0.9.1"
@@ -668,10 +668,10 @@ ntp-admin-api = { path = "ntp-admin/api" }
 ntp-admin-client = { path = "clients/ntp-admin-client" }
 ntp-admin-types = { path = "ntp-admin/types" }
 ntp-admin-types-versions = { path = "ntp-admin/types/versions" }
-mg-admin-client = { git = "https://github.com/oxidecomputer/maghemite", rev = "930995dec9fe02a363be74c3fbda187b8c5f7cf9" }
-mg-api-types = { git = "https://github.com/oxidecomputer/maghemite", rev = "930995dec9fe02a363be74c3fbda187b8c5f7cf9" }
-ddm-admin-client = { git = "https://github.com/oxidecomputer/maghemite", rev = "930995dec9fe02a363be74c3fbda187b8c5f7cf9" }
-ddm-api-types = { git = "https://github.com/oxidecomputer/maghemite", rev = "930995dec9fe02a363be74c3fbda187b8c5f7cf9" }
+mg-admin-client = { git = "https://github.com/oxidecomputer/maghemite", rev = "6e82c0f18dd2c70b2deaf5fc4fcdba394383a2b3" }
+mg-api-types = { git = "https://github.com/oxidecomputer/maghemite", rev = "6e82c0f18dd2c70b2deaf5fc4fcdba394383a2b3" }
+ddm-admin-client = { git = "https://github.com/oxidecomputer/maghemite", rev = "6e82c0f18dd2c70b2deaf5fc4fcdba394383a2b3" }
+ddm-api-types = { git = "https://github.com/oxidecomputer/maghemite", rev = "6e82c0f18dd2c70b2deaf5fc4fcdba394383a2b3" }
 multimap = "0.10.1"
 nexus-auth = { path = "nexus/auth" }
 nexus-background-task-interface = { path = "nexus/background-task-interface" }

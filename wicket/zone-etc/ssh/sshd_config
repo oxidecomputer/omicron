@@ -4,8 +4,8 @@
 
 #Port 22
 #AddressFamily any
-#ListenAddress 0.0.0.0
-#ListenAddress ::
+
+Include /etc/ssh/sshd_config.d/listen.conf
 
 # General server hardening
 

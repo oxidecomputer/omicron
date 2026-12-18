@@ -56,8 +56,10 @@ use internal_dns_types::names::DNS_ZONE;
 use nexus_config::{ConfigDropshotWithTls, DeploymentConfig};
 use omicron_common::address::AZ_PREFIX_LENGTH;
 use omicron_common::address::BOOTSTRAP_AGENT_LOCKSTEP_PORT;
+use omicron_common::address::DDMD_PORT;
 use omicron_common::address::DENDRITE_PORT;
 use omicron_common::address::LLDP_PORT;
+use omicron_common::address::MGD_PORT;
 use omicron_common::address::MGS_PORT;
 use omicron_common::address::NTP_ADMIN_PORT;
 use omicron_common::address::RACK_PREFIX_LENGTH;
@@ -2440,6 +2442,8 @@ impl ServiceManager {
         let mut mg_ddm_service = ServiceBuilder::new("oxide/mg-ddm");
         let mut uplink_service = ServiceBuilder::new("oxide/uplink");
         let mut sush_proxy_service = ServiceBuilder::new("oxide/sush-proxy");
+        let techport_sshd_service = ServiceBuilder::new("oxide/techport-sshd")
+            .add_instance(ServiceInstanceBuilder::new("default"));
 
         let mut switch_zone_setup_config = PropertyGroupBuilder::new("config")
             .add_property(
@@ -2959,6 +2963,14 @@ impl ServiceManager {
                     }
 
                     for address in addresses {
+                        mgd_config = mgd_config.add_property(
+                            "address",
+                            "astring",
+                            &format!("[{}]:{}", address, MGD_PORT),
+                        );
+                    }
+
+                    for address in addresses {
                         if *address != Ipv6Addr::LOCALHOST {
                             let az_prefix =
                                 Ipv6Subnet::<AZ_PREFIX_LENGTH>::new(*address);
@@ -2985,10 +2997,6 @@ impl ServiceManager {
                     let mut mg_ddm_config = PropertyGroupBuilder::new("config")
                         .add_property("mode", "astring", mode)
                         .add_property("dendrite", "astring", "true")
-                        // We must bind to "::" so the ddmd scrimlet reconciler
-                        // in the global zone can reach the ddm-admin port in
-                        // the switch zone via the underlay network.
-                        .add_property("admin_host", "astring", "::")
                         .add_property(
                             "router_id",
                             "astring",
@@ -3007,6 +3015,14 @@ impl ServiceManager {
                                 "astring",
                                 &i.rack_id.to_string(),
                             );
+                    }
+
+                    for address in addresses {
+                        mg_ddm_config = mg_ddm_config.add_property(
+                            "address",
+                            "astring",
+                            &format!("[{}]:{}", address, DDMD_PORT),
+                        );
                     }
 
                     for address in addresses {
@@ -3102,7 +3118,8 @@ impl ServiceManager {
             .add_service(mgd_service)
             .add_service(mg_ddm_service)
             .add_service(uplink_service)
-            .add_service(sush_proxy_service);
+            .add_service(sush_proxy_service)
+            .add_service(techport_sshd_service);
 
         // If we have the rack subnet, also set up /etc/resolv.conf.
         if let Some(info) = info {
@@ -3684,6 +3701,17 @@ impl ServiceManager {
                         SwitchService::Mgd => {
                             info!(self.inner.log, "configuring mgd service");
                             smfh.delpropvalue_default_instance(
+                                "config/address",
+                                "*",
+                            )?;
+                            for address in &request.addresses {
+                                smfh.addpropvalue_type_default_instance(
+                                    "config/address",
+                                    &format!("[{}]:{}", address, MGD_PORT),
+                                    "astring",
+                                )?;
+                            }
+                            smfh.delpropvalue_default_instance(
                                 "config/dns_servers",
                                 "*",
                             )?;
@@ -3723,6 +3751,17 @@ impl ServiceManager {
                         }
                         SwitchService::MgDdm { mode, baseboard } => {
                             info!(self.inner.log, "configuring mg-ddm service");
+                            smfh.delpropvalue_default_instance(
+                                "config/address",
+                                "*",
+                            )?;
+                            for address in &request.addresses {
+                                smfh.addpropvalue_type_default_instance(
+                                    "config/address",
+                                    &format!("[{}]:{}", address, DDMD_PORT),
+                                    "astring",
+                                )?;
+                            }
                             smfh.delpropvalue_default_instance(
                                 "config/mode",
                                 "*",

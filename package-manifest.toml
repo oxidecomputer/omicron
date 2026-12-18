@@ -558,6 +558,7 @@ source.type = "local"
 source.paths = [
   { from = "smf/switch_zone_setup/manifest.xml", to = "/var/svc/manifest/site/switch_zone_setup/manifest.xml" },
   { from = "smf/switch_zone_setup/support_authorized_keys", to = "/opt/oxide/support/authorized_keys" },
+  { from = "smf/techport-sshd/manifest.xml", to = "/var/svc/manifest/site/techport-sshd/manifest.xml" },
   { from = "/opt/ooce/pgsql-18/lib/amd64", to = "/opt/ooce/pgsql-18/lib/amd64" },
 ]
 output.type = "zone"
@@ -700,10 +701,10 @@ source.repo = "maghemite"
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "930995dec9fe02a363be74c3fbda187b8c5f7cf9"
+source.commit = "6e82c0f18dd2c70b2deaf5fc4fcdba394383a2b3"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mg-ddm-gz.sha256.txt
-source.sha256 = "719ef51f9b20bac5216ea40d517a75e77d01f34d84887cb498b58e00093a299d"
+source.sha256 = "676caa1a08c6872bf845dab0b45cd3c32cfb49450a7f94ab5150557da9bcb09d"
 output.type = "tarball"
 
 [package.mg-ddm]
@@ -716,10 +717,10 @@ source.repo = "maghemite"
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "930995dec9fe02a363be74c3fbda187b8c5f7cf9"
+source.commit = "6e82c0f18dd2c70b2deaf5fc4fcdba394383a2b3"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mg-ddm.sha256.txt
-source.sha256 = "509b811641f743b39a8b9239cd0359883b8f86795077bf7a94cce1ba02748d5e"
+source.sha256 = "0f858c7de315ed072d3b53472d6e00c97cea7c3a5e20ca9e9efee24a52c2a44e"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -731,10 +732,10 @@ source.repo = "maghemite"
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "930995dec9fe02a363be74c3fbda187b8c5f7cf9"
+source.commit = "6e82c0f18dd2c70b2deaf5fc4fcdba394383a2b3"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mgd.sha256.txt
-source.sha256 = "ceb9b0204256106dce69102c4d5c8de072b80ffdf8798d303de1deb40131ade1"
+source.sha256 = "9634d2eeb44de9a5cd66213d65548f2f418d3119f647f19d0f5e6c5ec9b56cff"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -782,8 +783,8 @@ only_for_targets.image = "standard"
 # the other `source.*` keys.
 source.type = "prebuilt"
 source.repo = "dendrite"
-source.commit = "84867e9596d0d95f044c46da80ef3217cfca3b2c"
-source.sha256 = "711e690fa003c0ae08c2e0ad747c02babb8e1a934d7ae0c3c107c68a3b1df731"
+source.commit = "01ff703036abfa02e12344d0bc446231fa8cc998"
+source.sha256 = "5e27e8ab4d1a6bdba518934fb72a7c9b477ea5a4674b47238fcf62d52c8385a1"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -809,8 +810,8 @@ only_for_targets.image = "standard"
 # the other `source.*` keys.
 source.type = "prebuilt"
 source.repo = "dendrite"
-source.commit = "84867e9596d0d95f044c46da80ef3217cfca3b2c"
-source.sha256 = "0291a1831b0dbdd17d0d9dceb9ac63a502de6082af3440317b6086835d4a7043"
+source.commit = "01ff703036abfa02e12344d0bc446231fa8cc998"
+source.sha256 = "11729ee7aebd40523f704ec6cc5a610289b735e5585e0dbb962c67de515f078a"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -829,8 +830,8 @@ only_for_targets.image = "standard"
 # the other `source.*` keys.
 source.type = "prebuilt"
 source.repo = "dendrite"
-source.commit = "84867e9596d0d95f044c46da80ef3217cfca3b2c"
-source.sha256 = "90c141dd03ef201da4a4c5174501044ffb31e7340d7142f05649a4188eadff48"
+source.commit = "01ff703036abfa02e12344d0bc446231fa8cc998"
+source.sha256 = "cee51cd43ea3043f851909b95f37bbb94d1a7a85a966e02f5c0744c8e522afa4"
 output.type = "zone"
 output.intermediate_only = true
 
