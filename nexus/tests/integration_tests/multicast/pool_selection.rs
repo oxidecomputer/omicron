@@ -202,12 +202,13 @@ async fn test_pool_selection_ssm_asm(cptestctx: &ControlPlaneTestContext) {
     assert_eq!(group3.state, "Active");
 }
 
-/// Test IP version disambiguation when both IPv4 and IPv6 multicast pools exist.
+/// Test pool selection for a new multicast group when both IPv4 and IPv6
+/// ASM pools are linked to the silo.
 ///
-/// This verifies that:
-/// 1. Joining by name without `ip_version` returns an error when both pools exist
-/// 2. Specifying `ip_version=V4` selects the IPv4 pool
-/// 3. Specifying `ip_version=V6` selects the IPv6 pool
+/// Joining by name needs `ip_version` to select the IPv4 or IPv6 pool unless
+/// its sources identify the IP family. With an IPv4 source and `ip_version`
+/// omitted, Nexus infers IPv4 and falls back to the IPv4 ASM pool because
+/// only ASM pools are already linked.
 #[nexus_test]
 async fn test_ip_version_disambiguation(cptestctx: &ControlPlaneTestContext) {
     let client = &cptestctx.external_client;
@@ -232,8 +233,6 @@ async fn test_ip_version_disambiguation(cptestctx: &ControlPlaneTestContext) {
     )
     .await;
 
-    // Attempting to join by name without ip_version should fail
-    // because we can't determine which pool to use
     let join_url = format!(
         "/v1/instances/{}/multicast-groups/ambiguous-group?project={PROJECT_NAME}",
         instance.identity.id
@@ -337,4 +336,113 @@ async fn test_ip_version_disambiguation(cptestctx: &ControlPlaneTestContext) {
             );
         }
     }
+
+    let sourced_join_url = format!(
+        "/v1/instances/{}/multicast-groups/sourced-group?project={PROJECT_NAME}",
+        instance.identity.id
+    );
+    let sourced_member: InstanceMulticastMember = put_upsert(
+        client,
+        &sourced_join_url,
+        &InstanceMulticastGroupJoin {
+            source_ips: Some(vec!["10.0.0.1".parse().unwrap()]),
+            ip_version: None,
+        },
+    )
+    .await;
+    assert!(
+        sourced_member.multicast_ip.is_ipv4(),
+        "IPv4 sources without ip_version should select the IPv4 pool, \
+         Received: {}",
+        sourced_member.multicast_ip
+    );
+
+    let mixed_join_url = format!(
+        "/v1/instances/{}/multicast-groups/mixed-group?project={PROJECT_NAME}",
+        instance.identity.id
+    );
+    let err: dropshot::HttpErrorResponseBody = NexusRequest::new(
+        RequestBuilder::new(client, http::Method::PUT, &mixed_join_url)
+            .body(Some(&InstanceMulticastGroupJoin {
+                source_ips: Some(vec![
+                    "10.0.0.1".parse().unwrap(),
+                    "2001:db8::1".parse().unwrap(),
+                ]),
+                ip_version: None,
+            }))
+            .expect_status(Some(StatusCode::BAD_REQUEST)),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute()
+    .await
+    .unwrap()
+    .parsed_body()
+    .unwrap();
+    assert!(
+        err.message.contains("10.0.0.1") && err.message.contains("2001:db8::1"),
+        "Received: {}",
+        err.message
+    );
+
+    let mismatch_join_url = format!(
+        "/v1/instances/{}/multicast-groups/mismatch-group?project={PROJECT_NAME}",
+        instance.identity.id
+    );
+    let err: dropshot::HttpErrorResponseBody = NexusRequest::new(
+        RequestBuilder::new(client, http::Method::PUT, &mismatch_join_url)
+            .body(Some(&InstanceMulticastGroupJoin {
+                source_ips: Some(vec!["2001:db8::1".parse().unwrap()]),
+                ip_version: Some(IpVersion::V4),
+            }))
+            .expect_status(Some(StatusCode::BAD_REQUEST)),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute()
+    .await
+    .unwrap()
+    .parsed_body()
+    .unwrap();
+    assert!(
+        err.message.contains(&IpVersion::V4.to_string())
+            && err.message.contains(&IpVersion::V6.to_string()),
+        "Received: {}",
+        err.message
+    );
+
+    // The mismatch is rejected before allocation.
+    NexusRequest::new(
+        RequestBuilder::new(
+            client,
+            http::Method::GET,
+            "/v1/multicast-groups/mismatch-group",
+        )
+        .expect_status(Some(StatusCode::NOT_FOUND)),
+    )
+    .authn_as(AuthnMode::PrivilegedUser)
+    .execute()
+    .await
+    .unwrap();
+
+    let v6_source: IpAddr = "2001:db8::1".parse().unwrap();
+    let created: InstanceMulticastMember = put_upsert(
+        client,
+        &mismatch_join_url,
+        &InstanceMulticastGroupJoin {
+            source_ips: Some(vec![v6_source]),
+            ip_version: None,
+        },
+    )
+    .await;
+    assert!(created.multicast_ip.is_ipv6(), "Received: {created:?}");
+
+    let existing: InstanceMulticastMember = put_upsert(
+        client,
+        &mismatch_join_url,
+        &InstanceMulticastGroupJoin {
+            source_ips: Some(vec![v6_source]),
+            ip_version: Some(IpVersion::V4),
+        },
+    )
+    .await;
+    assert_eq!(existing.multicast_group_id, created.multicast_group_id);
 }

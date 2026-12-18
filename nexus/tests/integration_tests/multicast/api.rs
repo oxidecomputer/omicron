@@ -22,6 +22,8 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
+use dpd_client::types::{IpSrc, MulticastGroupResponse};
+use dpd_types::mcast::is_ssm_address;
 use http::{Method, StatusCode};
 
 use nexus_test_utils::http_testing::{
@@ -41,7 +43,6 @@ use nexus_types::external_api::multicast::{
     MulticastGroupIdentifier, MulticastGroupJoinSpec, MulticastGroupMember,
 };
 use nexus_types_versions::latest::instance::Instance;
-use omicron_common::address::is_ssm_address;
 use omicron_common::api::external::{ByteCount, IdentityMetadataCreateParams};
 
 use super::*;
@@ -608,6 +609,32 @@ async fn test_ssm_source_validation(cptestctx: &ControlPlaneTestContext) {
             "Expected InvalidRequest for SSM without sources, got: {:?}",
             error.error_code
         );
+
+        for source_ip in ["240.0.0.1", "0.1.2.3"] {
+            let err = NexusRequest::new(
+                RequestBuilder::new(client, Method::PUT, &join_url)
+                    .body(Some(&InstanceMulticastGroupJoin {
+                        source_ips: Some(vec![source_ip.parse().unwrap()]),
+                        ip_version: None,
+                    }))
+                    .expect_status(Some(StatusCode::BAD_REQUEST)),
+            )
+            .authn_as(AuthnMode::PrivilegedUser)
+            .execute()
+            .await
+            .unwrap_or_else(|err| {
+                panic!(
+                    "join with reserved source {source_ip} should fail: {err}"
+                )
+            })
+            .parsed_body::<dropshot::HttpErrorResponseBody>()
+            .unwrap();
+            assert!(
+                err.message.contains(source_ip),
+                "Received: {}",
+                err.message
+            );
+        }
     }
 
     // Case: Join existing SSM group without sources fails (all lookup methods)
@@ -872,6 +899,50 @@ async fn test_join_by_ip_existing_group(cptestctx: &ControlPlaneTestContext) {
 async fn test_join_by_ip_asm_with_sources_succeeds(
     cptestctx: &ControlPlaneTestContext,
 ) {
+    async fn dpd_sources(
+        cptestctx: &ControlPlaneTestContext,
+        ip: IpAddr,
+    ) -> Result<Option<Vec<IpSrc>>, dpd_client::Error<dpd_client::types::Error>>
+    {
+        match nexus_test_utils::dpd_client(cptestctx)
+            .multicast_group_get(&ip)
+            .await?
+            .into_inner()
+        {
+            MulticastGroupResponse::External { sources, .. } => Ok(sources),
+            MulticastGroupResponse::Underlay { .. } => {
+                panic!("expected external multicast group")
+            }
+        }
+    }
+
+    async fn wait_for_dpd_sources(
+        cptestctx: &ControlPlaneTestContext,
+        ip: IpAddr,
+        expected: &Option<Vec<IpSrc>>,
+    ) {
+        wait_for_condition_with_reconciler(
+            &cptestctx.lockstep_client,
+            || async {
+                match dpd_sources(cptestctx, ip).await {
+                    Ok(actual) if &actual == expected => Ok(()),
+                    Ok(actual) => Err(CondCheckError::<()>::NotYet {
+                        status: Some(format!("dpd sources {actual:?}")),
+                    }),
+                    Err(err) => Err(CondCheckError::NotYet {
+                        status: Some(format!("dpd lookup: {err}")),
+                    }),
+                }
+            },
+            &POLL_INTERVAL,
+            &MULTICAST_OPERATION_TIMEOUT,
+        )
+        .await
+        .unwrap_or_else(|err| {
+            panic!("DPD sources for {ip} did not become {expected:?}: {err:?}")
+        });
+    }
+
     let client = &cptestctx.external_client;
     let project_name = "join-by-ip-asm-sources-project";
 
@@ -892,6 +963,17 @@ async fn test_join_by_ip_asm_with_sources_succeeds(
     let (instance1, instance2) = ops::join2(
         create_instance(client, project_name, "asm-sources-inst-1"),
         create_instance(client, project_name, "asm-sources-inst-2"),
+    )
+    .await;
+    ops::join2(
+        instance_wait_for_running_with_simulation(
+            cptestctx,
+            InstanceUuid::from_untyped_uuid(instance1.identity.id),
+        ),
+        instance_wait_for_running_with_simulation(
+            cptestctx,
+            InstanceUuid::from_untyped_uuid(instance2.identity.id),
+        ),
     )
     .await;
 
@@ -925,6 +1007,18 @@ async fn test_join_by_ip_asm_with_sources_succeeds(
     let mut expected_sources = vec![source1, source2];
     expected_sources.sort();
     assert_eq!(actual_sources, expected_sources);
+
+    wait_for_member_state(
+        cptestctx,
+        &expected_group_name,
+        instance1.identity.id,
+        nexus_db_model::MulticastGroupMemberState::Joined,
+    )
+    .await;
+    let expected_dpd_sources = Some(
+        expected_sources.iter().copied().map(IpSrc::Exact).collect::<Vec<_>>(),
+    );
+    wait_for_dpd_sources(cptestctx, explicit_ip, &expected_dpd_sources).await;
 
     // Second instance joins without sources (any-source subscription)
     let join_url2 = format!(
@@ -976,6 +1070,17 @@ async fn test_join_by_ip_asm_with_sources_succeeds(
     listed_sources.sort();
     assert_eq!(listed_sources, expected_sources);
     assert!(listed_group.has_any_source_member);
+
+    // The any-source member must clear the exact filter in DPD. An update
+    // that omits sources would retain it.
+    wait_for_member_state(
+        cptestctx,
+        &expected_group_name,
+        instance2.identity.id,
+        nexus_db_model::MulticastGroupMemberState::Joined,
+    )
+    .await;
+    wait_for_dpd_sources(cptestctx, explicit_ip, &None).await;
 
     cleanup_instances(
         cptestctx,

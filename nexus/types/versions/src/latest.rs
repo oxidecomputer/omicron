@@ -242,9 +242,10 @@ pub mod ip_pool {
 
     pub use crate::v2026_06_11_00::ip_pool::IpPoolAssignParam;
     pub use crate::v2026_06_11_00::ip_pool::IpPoolAssignment;
-    pub use crate::v2026_06_11_00::ip_pool::IpPoolCreate;
     pub use crate::v2026_06_11_00::ip_pool::IpPoolFilter;
     pub use crate::v2026_06_11_00::ip_pool::SystemIpPoolFilter;
+
+    pub use crate::v2026_12_16_00::ip_pool::IpPoolCreate;
 }
 
 pub mod metrics {

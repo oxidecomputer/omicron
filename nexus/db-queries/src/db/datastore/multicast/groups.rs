@@ -477,9 +477,9 @@ impl DataStore {
     /// source IPs.
     ///
     /// Pool selection rule(s):
-    /// - If `has_sources` is true: try SSM pool (232/8) first, fallback to ASM
+    /// - If `has_sources` = true: try an SSM pool first, fallback to ASM
     ///   with sources
-    /// - If `has_sources` is false: use ASM pool directly
+    /// - If `has_sources` = false: use ASM pool directly
     ///
     /// The fallback allows groups with sources to use ASM addresses when SSM
     /// pools are not configured, since source filtering still works via
@@ -498,7 +498,7 @@ impl DataStore {
             match self.ip_pools_fetch_ssm_multicast(opctx, db_ip_version).await
             {
                 Ok((pool, _)) => Ok(pool),
-                Err(_) => {
+                Err(external::Error::ObjectNotFound { .. }) => {
                     // SSM pool unavailable -> fallback to ASM pool.
                     // Source filtering still works on ASM addresses via IGMPv3/MLDv2,
                     // just without SSM's network-level source guarantees.
@@ -510,6 +510,7 @@ impl DataStore {
                         .await
                         .map(|(pool, _)| pool)
                 }
+                Err(e) => Err(e),
             }
         } else {
             // No sources -> ASM
@@ -525,17 +526,15 @@ impl DataStore {
             // message about pool setup.
             match &e {
                 external::Error::ObjectNotFound { .. } => {
-                    // SSM = 232/8 or ff3x::/32, ASM = 224/8 or ff0x::/16
-                    let pool_type =
+                    let pool_kind =
                         if has_sources { "SSM or ASM" } else { "ASM" };
                     let prefix = match ip_version {
-                        Some(v) => format!("No {v} {pool_type}"),
-                        None => format!("No {pool_type}"),
+                        Some(v) => format!("No {v} {pool_kind}"),
+                        None => format!("No {pool_kind}"),
                     };
                     external::Error::invalid_request(format!(
                         "{prefix} multicast pool linked to your silo. \
-                         Create a multicast pool and link it to your silo, \
-                         or provide an explicit pool or multicast address.",
+                         Create a multicast pool and link it to your silo.",
                     ))
                 }
                 // Preserve all other errors (including ambiguity errors)
@@ -549,8 +548,8 @@ impl DataStore {
     /// # Pool Selection
     ///
     /// - **With explicit IP**: Pool is resolved from the IP address.
-    /// - **Without explicit IP + `source_ips`**: Auto-select SSM pool (232/8,
-    ///   ff3x::/32). If no SSM pool is linked, we fall back to an ASM pool.
+    /// - **Without explicit IP + `source_ips`**: Auto-select an SSM pool. If no
+    ///   SSM pool is linked, we fall back to an ASM pool.
     /// - **Without explicit IP + no `source_ips`**: Auto-select an ASM pool.
     ///
     /// ## ASM Fallback for Join-by-Name
@@ -577,7 +576,7 @@ impl DataStore {
         // - Auto: use default multicast pool based on has_sources preference
         //
         // Note: Source IPs are per-member, not per-group. SSM validation
-        // (sources required for 232/8 or ff3x::/32 addresses) is enforced
+        // (sources required for SSM addresses) is enforced
         // at member join time in `resolve_multicast_group_identifier_with_sources`.
         let (authz_pool, explicit_ip) = match &params.ip_allocation {
             MulticastIpAllocation::Explicit { ip } => {
@@ -927,6 +926,8 @@ mod tests {
 
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+    use diesel::result::DatabaseErrorKind;
+    use nexus_db_schema::schema::{multicast_group, underlay_multicast_group};
     use nexus_types::identity::Resource;
     use nexus_types::multicast::MulticastGroupCreate;
     use omicron_common::address::{IpRange, Ipv4Range, Ipv6Range};
@@ -935,11 +936,14 @@ mod tests {
 
     use crate::db::datastore::Error;
     use crate::db::datastore::LookupType;
+    use crate::db::datastore::multicast::range::MulticastRange;
     use crate::db::model::{
-        IncompleteIpPoolResource, IpPool, IpPoolAssignment, IpPoolResourceType,
-        IpVersion,
+        IncompleteIpPoolResource, IpPool, IpPoolAssignment, IpPoolRange,
+        IpPoolResourceType, IpVersion,
     };
-    use crate::db::pub_test_utils::helpers::create_instance_with_vmm;
+    use crate::db::pub_test_utils::helpers::{
+        create_instance_with_vmm, expect_constraint_violation,
+    };
     use crate::db::pub_test_utils::{TestDatabase, multicast};
 
     #[tokio::test]
@@ -980,7 +984,12 @@ mod tests {
             .unwrap(),
         );
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &range)
+            .ip_pool_add_multicast_range(
+                &opctx,
+                &authz_pool,
+                &ip_pool,
+                &MulticastRange::new(&range).unwrap(),
+            )
             .await
             .expect("Should add multicast range to pool");
 
@@ -1150,7 +1159,7 @@ mod tests {
             addr.parse().unwrap_or_else(|err| panic!("{addr}: {err}"))
         };
         // We use a span larger than i64::MAX, starting at ::fffe to check the
-        // transition from ::ffff to ::1:0 on the third allocation.
+        // transition from ::ffff to ::1:0 on the fifth allocation.
         let range = IpRange::V6(
             Ipv6Range::new(
                 parse("ff0e::fffe"),
@@ -1159,7 +1168,12 @@ mod tests {
             .unwrap(),
         );
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &range)
+            .ip_pool_add_multicast_range(
+                &opctx,
+                &authz_pool,
+                &ip_pool,
+                &MulticastRange::new(&range).unwrap(),
+            )
             .await
             .expect("Should add wide IPv6 multicast range");
 
@@ -1167,20 +1181,30 @@ mod tests {
             Ipv6Range::new(parse("ff05::1"), parse("ff05::2")).unwrap(),
         );
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &lower_range)
-            .await
-            .expect("Should add lower IPv6 multicast range");
-
-        let top = parse("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff");
-        let top_range = datastore
-            .ip_pool_add_range(
+            .ip_pool_add_multicast_range(
                 &opctx,
                 &authz_pool,
                 &ip_pool,
-                &IpRange::V6(Ipv6Range::new(top, top).unwrap()),
+                &MulticastRange::new(&lower_range).unwrap(),
             )
             .await
-            .expect("Should add top IPv6 multicast range");
+            .expect("Should add lower IPv6 multicast range");
+
+        // MulticastRange rejects the last IPv6 address. We insert the range
+        // directly to check that the allocator doesn't overflow INET by
+        // +1'ing to that address.
+        let top = parse("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff");
+        let top_range = IpPoolRange::new(
+            &IpRange::V6(Ipv6Range::new(top, top).unwrap()),
+            ip_pool.id(),
+        );
+        diesel::insert_into(nexus_db_schema::schema::ip_pool_range::table)
+            .values(top_range.clone())
+            .execute_async(
+                &*datastore.pool_connection_for_tests().await.unwrap(),
+            )
+            .await
+            .expect("Should insert top IPv6 multicast range");
 
         datastore
             .ip_pool_link_silo(
@@ -1325,7 +1349,12 @@ mod tests {
             .unwrap(),
         );
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &range)
+            .ip_pool_add_multicast_range(
+                &opctx,
+                &authz_pool,
+                &ip_pool,
+                &MulticastRange::new(&range).unwrap(),
+            )
             .await
             .expect("Should add multicast range to pool");
 
@@ -1481,7 +1510,12 @@ mod tests {
             .unwrap(),
         );
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &range)
+            .ip_pool_add_multicast_range(
+                &opctx,
+                &authz_pool,
+                &ip_pool,
+                &MulticastRange::new(&range).unwrap(),
+            )
             .await
             .expect("Should add multicast range to pool");
 
@@ -1520,11 +1554,12 @@ mod tests {
         assert_eq!(external_group.underlay_group_id, None);
 
         // Create underlay group using ensure method (this would normally be done by reconciler)
+        let underlay_ip: IpNetwork = "ff04::1".parse().unwrap();
         let underlay_group = match datastore
             .ensure_underlay_multicast_group(
                 &opctx,
                 external_group.clone(),
-                "ff04::1".parse().unwrap(),
+                underlay_ip,
             )
             .await
             .expect("Should create underlay group")
@@ -1537,7 +1572,51 @@ mod tests {
         };
 
         // Verify underlay group properties
-        assert!(underlay_group.multicast_ip.ip().is_ipv6());
+        assert_eq!(underlay_group.multicast_ip, underlay_ip);
+        let linked = datastore
+            .multicast_group_fetch(
+                &opctx,
+                MulticastGroupUuid::from_untyped_uuid(external_group.id()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(linked.underlay_group_id, Some(underlay_group.id));
+
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        let top_of_subnet: IpNetwork =
+            "ff04::ffff:ffff:ffff:ffff".parse().unwrap();
+        let past_subnet: IpNetwork = "ff04:0:0:1::".parse().unwrap();
+
+        diesel::update(underlay_multicast_group::table)
+            .filter(underlay_multicast_group::id.eq(underlay_group.id))
+            .set(underlay_multicast_group::multicast_ip.eq(top_of_subnet))
+            .execute_async(&*conn)
+            .await
+            .expect("underlay should accept the last address in ff04::/64");
+
+        let underlay_res = diesel::update(underlay_multicast_group::table)
+            .filter(underlay_multicast_group::id.eq(underlay_group.id))
+            .set(underlay_multicast_group::multicast_ip.eq(past_subnet))
+            .execute_async(&*conn)
+            .await;
+        let underlay_constraint = expect_constraint_violation(
+            &underlay_res,
+            DatabaseErrorKind::CheckViolation,
+            "underlay outside ff04::/64",
+        );
+        assert_eq!(underlay_constraint, "underlay_ipv6_admin_scoped");
+
+        let external_res = diesel::update(multicast_group::table)
+            .filter(multicast_group::id.eq(external_group.id()))
+            .set(multicast_group::multicast_ip.eq(top_of_subnet))
+            .execute_async(&*conn)
+            .await;
+        let external_constraint = expect_constraint_violation(
+            &external_res,
+            DatabaseErrorKind::CheckViolation,
+            "external inside ff04::/64",
+        );
+        assert_eq!(external_constraint, "external_multicast_ip_valid");
 
         db.terminate().await;
         logctx.cleanup_successful();
@@ -1580,7 +1659,12 @@ mod tests {
             .unwrap(),
         );
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &range)
+            .ip_pool_add_multicast_range(
+                &opctx,
+                &authz_pool,
+                &ip_pool,
+                &MulticastRange::new(&range).unwrap(),
+            )
             .await
             .expect("Should add multicast range to pool");
 
@@ -1688,7 +1772,12 @@ mod tests {
             .unwrap(),
         );
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &range)
+            .ip_pool_add_multicast_range(
+                &opctx,
+                &authz_pool,
+                &ip_pool,
+                &MulticastRange::new(&range).unwrap(),
+            )
             .await
             .expect("Should add multicast range to pool");
 
@@ -1813,7 +1902,12 @@ mod tests {
         );
 
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &range)
+            .ip_pool_add_multicast_range(
+                &opctx,
+                &authz_pool,
+                &ip_pool,
+                &MulticastRange::new(&range).unwrap(),
+            )
             .await
             .expect("Should add range to pool");
 
@@ -1924,7 +2018,12 @@ mod tests {
         );
 
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &range)
+            .ip_pool_add_multicast_range(
+                &opctx,
+                &authz_pool,
+                &ip_pool,
+                &MulticastRange::new(&range).unwrap(),
+            )
             .await
             .expect("Should add range to pool");
 
@@ -2058,7 +2157,12 @@ mod tests {
         );
 
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &range)
+            .ip_pool_add_multicast_range(
+                &opctx,
+                &authz_pool,
+                &ip_pool,
+                &MulticastRange::new(&range).unwrap(),
+            )
             .await
             .expect("Should add range to pool");
 
@@ -2396,7 +2500,12 @@ mod tests {
             .unwrap(),
         );
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &range)
+            .ip_pool_add_multicast_range(
+                &opctx,
+                &authz_pool,
+                &ip_pool,
+                &MulticastRange::new(&range).unwrap(),
+            )
             .await
             .expect("Should add ASM range to pool");
 
@@ -2447,8 +2556,11 @@ mod tests {
         logctx.cleanup_successful();
     }
 
-    /// Test that `has_sources: true` selects SSM pool when available,
-    /// falls back to ASM when SSM unavailable, and prefers SSM when both exist.
+    /// Test that with `has_sources: true`: we prefer an SSM pool and fall
+    /// back to ASM only if no SSM pool matches the request.
+    ///
+    /// If both IPv4 and IPv6 SSM pools are linked to the silo, the caller
+    /// must specify `ip_version`.
     #[tokio::test]
     async fn test_multicast_group_has_sources_pool_selection() {
         let logctx = dev::test_setup_log(
@@ -2488,11 +2600,11 @@ mod tests {
             .unwrap(),
         );
         datastore
-            .ip_pool_add_range(
+            .ip_pool_add_multicast_range(
                 &opctx,
                 &asm_authz_pool,
                 &asm_ip_pool,
-                &asm_range,
+                &MulticastRange::new(&asm_range).unwrap(),
             )
             .await
             .expect("Should add ASM range to pool");
@@ -2565,11 +2677,11 @@ mod tests {
             .unwrap(),
         );
         datastore
-            .ip_pool_add_range(
+            .ip_pool_add_multicast_range(
                 &opctx,
                 &ssm_authz_pool,
                 &ssm_ip_pool,
-                &ssm_range,
+                &MulticastRange::new(&ssm_range).unwrap(),
             )
             .await
             .expect("Should add SSM range to pool");
@@ -2634,6 +2746,83 @@ mod tests {
             "has_sources=false should use ASM, got {asm_ip}",
         );
 
+        // With both IPv4 and IPv6 SSM pools linked, omitting `ip_version`
+        // should result in an error even though an ASM pool is available.
+        let ssm_v6_pool = datastore
+            .ip_pool_create(
+                &opctx,
+                IpPool::new_multicast(
+                    &IdentityMetadataCreateParams {
+                        name: "ssm-v6-multicast-pool".parse().unwrap(),
+                        description: "SSM multicast pool (ff3e::)".to_string(),
+                    },
+                    IpVersion::V6,
+                    IpPoolAssignment::Silos,
+                ),
+            )
+            .await
+            .expect("Should create IPv6 SSM multicast IP pool");
+        let ssm_v6_authz_pool = authz::IpPool::new(
+            authz::FLEET,
+            ssm_v6_pool.id(),
+            LookupType::ById(ssm_v6_pool.id()),
+        );
+        let ssm_v6_range = IpRange::V6(
+            Ipv6Range::new(
+                "ff3e::1".parse().unwrap(),
+                "ff3e::10".parse().unwrap(),
+            )
+            .unwrap(),
+        );
+        datastore
+            .ip_pool_add_multicast_range(
+                &opctx,
+                &ssm_v6_authz_pool,
+                &ssm_v6_pool,
+                &MulticastRange::new(&ssm_v6_range).unwrap(),
+            )
+            .await
+            .expect("Should add IPv6 SSM range to pool");
+        datastore
+            .ip_pool_link_silo(
+                &opctx,
+                IncompleteIpPoolResource {
+                    resource_id: opctx
+                        .authn
+                        .silo_required()
+                        .unwrap()
+                        .id()
+                        .into_untyped_uuid(),
+                    resource_type: IpPoolResourceType::Silo,
+                    ip_pool_id: ssm_v6_pool.id(),
+                    is_default: false,
+                },
+            )
+            .await
+            .expect("Should link IPv6 SSM pool to silo");
+
+        let unversioned_params = MulticastGroupCreate {
+            identity: IdentityMetadataCreateParams {
+                name: "needs-ip-version".parse().unwrap(),
+                description: "SSM pools of both families".to_string(),
+            },
+            multicast_ip: None,
+            has_sources: true,
+            ip_version: None,
+        };
+        let err = datastore
+            .multicast_group_create(&opctx, &unversioned_params)
+            .await
+            .expect_err("SSM pools of both families should need ip_version");
+        assert!(
+            matches!(
+                &err,
+                external::Error::InvalidRequest { message }
+                    if message.external_message().contains("ip_version")
+            ),
+            "Received: {err:?}"
+        );
+
         db.terminate().await;
         logctx.cleanup_successful();
     }
@@ -2676,7 +2865,12 @@ mod tests {
             .unwrap(),
         );
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &range)
+            .ip_pool_add_multicast_range(
+                &opctx,
+                &authz_pool,
+                &ip_pool,
+                &MulticastRange::new(&range).unwrap(),
+            )
             .await
             .expect("Should add multicast range");
 
@@ -2813,7 +3007,12 @@ mod tests {
             "ff0e:1234:5678:9abc:def0:1234:5678:9abc".parse().unwrap();
         let range = IpRange::V6(Ipv6Range::new(group_ip, group_ip).unwrap());
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &range)
+            .ip_pool_add_multicast_range(
+                &opctx,
+                &authz_pool,
+                &ip_pool,
+                &MulticastRange::new(&range).unwrap(),
+            )
             .await
             .expect("Should add multicast range");
 
@@ -2898,7 +3097,12 @@ mod tests {
             .unwrap(),
         );
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &ip_pool, &range)
+            .ip_pool_add_multicast_range(
+                &opctx,
+                &authz_pool,
+                &ip_pool,
+                &MulticastRange::new(&range).unwrap(),
+            )
             .await
             .expect("Should add multicast range");
 
