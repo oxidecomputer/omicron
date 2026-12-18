@@ -751,9 +751,11 @@ impl DataStore {
             .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?
             .into_iter()
             .collect::<HashSet<Uuid>>();
+        // N.B. that this intentionally includes soft-deleted records, since we
+        // can reliably detect their deletion even if their creation marker is
+        // gone for some reason.
         let found_records = problem_dsl::problem
             .filter(problem_dsl::id.eq_any(ids.clone()))
-            .filter(problem_dsl::time_deleted.is_null())
             .select(Problem::as_select())
             .load_async(&*conn)
             .await
@@ -761,19 +763,24 @@ impl DataStore {
 
         // Begin constructing the map of IDs to the existence of the
         // corresponding problem. First, for every problem record we found, we
-        // know that problem exists...
+        // know that problem either exists or has been soft-deleted...
         let mut existence: BTreeMap<_, _> = found_records
             .into_iter()
             .map(|problem| {
-                let current_revision = problem.current_revision();
-                (problem.id(), ProblemExistence::Exists { current_revision })
+                let existence = if problem.time_deleted.is_some() {
+                    ProblemExistence::Deleted
+                } else {
+                    let current_revision = problem.current_revision();
+                    ProblemExistence::Exists { current_revision }
+                };
+                (problem.id(), existence)
             })
             .collect();
         // Next, consider the problem IDs that were *not* returned by querying
-        // the problem table. These are the IDs of problems that do not exist in
-        // the database. If we *did* find a creation marker for that problem's
-        // ID, we know it has been deleted. Otherwise, the lack of a marker
-        // indicates it has not yet been created.
+        // the problem table. These are the IDs of problems that have no record
+        // in the database. If we *did* find a creation marker for that
+        // problem's ID, we know it has been hard-deleted. Otherwise, the lack
+        // of a marker indicates it has not yet been created.
         for id in ids {
             existence.entry(ProblemUuid::from_untyped_uuid(id)).or_insert_with(
                 || {
@@ -1818,8 +1825,8 @@ mod test {
     }
 
     /// `problem_existence_check` reports whether each requested problem's
-    /// records exist, and uses the creation marker to tell deleted problems
-    /// (whether soft- or hard-deleted) from problems that were never created.
+    /// records exist, and uses the creation marker to tell hard-deleted
+    /// problems from problems that were never created.
     #[tokio::test]
     async fn test_problem_existence_check() {
         let logctx = dev::test_setup_log("test_problem_existence_check");
@@ -1858,6 +1865,31 @@ mod test {
             .expect("deleting a resolved problem should succeed");
         expected.insert(soft_deleted.id(), ProblemExistence::Deleted);
 
+        // A soft-deleted problem whose creation marker no longer exists. A
+        // soft-deleted record is sufficient to know that the problem was
+        // deleted, regardless of the marker.
+        let soft_deleted_no_marker =
+            create_published(opctx, datastore, now, resolution.clone()).await;
+        datastore
+            .problem_soft_delete(opctx, &soft_deleted_no_marker)
+            .await
+            .expect("deleting a resolved problem should succeed");
+        {
+            let conn = datastore.pool_connection_for_tests().await.unwrap();
+            let deleted =
+                diesel::delete(marker_dsl::rendezvous_problem_created)
+                    .filter(
+                        marker_dsl::problem_id.eq(soft_deleted_no_marker
+                            .id()
+                            .into_untyped_uuid()),
+                    )
+                    .execute_async(&*conn)
+                    .await
+                    .expect("deleting the creation marker should succeed");
+            assert_eq!(deleted, 1, "the creation marker should have existed");
+        }
+        expected.insert(soft_deleted_no_marker.id(), ProblemExistence::Deleted);
+
         // A hard-deleted problem, which has a creation marker.
         let hard_deleted =
             create_published(opctx, datastore, now, resolution).await;
@@ -1877,6 +1909,7 @@ mod test {
                     unpublished.id(),
                     published.id(),
                     soft_deleted.id(),
+                    soft_deleted_no_marker.id(),
                     hard_deleted.id(),
                     not_created,
                 ],
