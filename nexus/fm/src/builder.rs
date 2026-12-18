@@ -119,7 +119,7 @@ impl<'a> SitrepBuilder<'a> {
             resolved_problems_copied_forward,
             alerts_changed: inputs.alerts_changed(),
             support_bundles_changed: inputs.support_bundles_changed(),
-            resolved_problems_dropped: inputs.problems_dropped(),
+            resolved_problems_dropped: inputs.resolved_problems_dropped(),
             active_problems,
             cases,
         }
