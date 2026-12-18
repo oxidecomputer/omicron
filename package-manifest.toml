@@ -701,10 +701,10 @@ source.repo = "maghemite"
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "fb6bd968a842589a380f16cff851982bbc809cbd"
+source.commit = "6e82c0f18dd2c70b2deaf5fc4fcdba394383a2b3"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mg-ddm-gz.sha256.txt
-source.sha256 = "097aba5ebb8b89af1e38d1fc8841ba3b34f86335851ed41af26fd41d14af3429"
+source.sha256 = "676caa1a08c6872bf845dab0b45cd3c32cfb49450a7f94ab5150557da9bcb09d"
 output.type = "tarball"
 
 [package.mg-ddm]
@@ -717,10 +717,10 @@ source.repo = "maghemite"
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "fb6bd968a842589a380f16cff851982bbc809cbd"
+source.commit = "6e82c0f18dd2c70b2deaf5fc4fcdba394383a2b3"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mg-ddm.sha256.txt
-source.sha256 = "b514e9827e8142d85601000411884abf6a5ce94e2fd3c62807ba281cb5ab8034"
+source.sha256 = "0f858c7de315ed072d3b53472d6e00c97cea7c3a5e20ca9e9efee24a52c2a44e"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -732,7 +732,7 @@ source.repo = "maghemite"
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "fb6bd968a842589a380f16cff851982bbc809cbd"
+source.commit = "6e82c0f18dd2c70b2deaf5fc4fcdba394383a2b3"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mgd.sha256.txt
 source.sha256 = "9634d2eeb44de9a5cd66213d65548f2f418d3119f647f19d0f5e6c5ec9b56cff"
