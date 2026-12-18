@@ -71,7 +71,6 @@ use x509_cert::Certificate;
 use x509_cert::der::{Decode as _, DecodePem as _, Reader as _, SliceReader};
 use x509_cert::time::{Time, Validity};
 
-use sush_api::version_policy;
 use sush_common::keys::{EphemeralKey, KeyType, pem_cert_chain};
 use sush_common::targets::Cubbies;
 use sush_server::executor::PathIsolation;
@@ -141,7 +140,7 @@ impl SushHandles {
             log_headers: vec![],
             compression: Default::default(),
         })
-        .version_policy(version_policy())
+        .version_policy(sush_api::version_policy())
         .start()
         .context("failed to start the sush API server")?;
         info!(
