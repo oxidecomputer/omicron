@@ -165,7 +165,7 @@ impl BackgroundTask for PhysicalDiskAdoption {
             // check to see if adoption is enabled. Therefore in the case of
             // new disks we automatically fill in an adoption request as if an
             // operator had done so manually via the external API.
-            if let Err(err) = self
+            match self
                 .datastore
                 .physical_disk_enable_adoption_for_all_new_disks_in_inventory(
                     opctx,
@@ -173,16 +173,24 @@ impl BackgroundTask for PhysicalDiskAdoption {
                 )
                 .await
             {
-                let err = InlineErrorChain::new(&err);
-                warn!(
-                    &opctx.log,
-                    "Physical Disk Adoption: \
-                     failed to enable adoption for new disks";
-                    &err,
-                );
+                Ok(skipped_count) => status.disks_skipped = skipped_count,
+                Err(err) => {
+                    let err = InlineErrorChain::new(&err);
+                    warn!(
+                        &opctx.log,
+                        "Physical Disk Adoption: \
+                         failed to enable adoption for new disks";
+                        &err,
+                    );
 
-                // We still want to adopt disks that already are enabled for
-                // adoption below so we fall through.
+                    let msg = format!(
+                        "failed to enable adoption for new disks: {err}"
+                    );
+                    status.errors.push(msg);
+
+                    // We still want to adopt disks that already are enabled for
+                    // adoption below so we fall through.
+                }
             }
 
             self.physical_disk_adopt(opctx, collection_id, &mut status).await

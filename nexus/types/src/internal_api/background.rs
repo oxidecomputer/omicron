@@ -1998,6 +1998,10 @@ pub struct PhysicalDiskAdoptionStatus {
     /// The number of physical disks added during this activation
     pub disks_added: usize,
 
+    /// The number of disks that were deemed ineligible for automatic adoption
+    /// during this activation
+    pub disks_skipped: usize,
+
     /// Errors encountered during this activation
     pub errors: Vec<String>,
 }

@@ -4951,6 +4951,7 @@ fn print_task_physical_disk_adoption(details: &serde_json::Value) {
         }
     };
     println!("physical disks added: {}", status.disks_added);
+    println!("physical disks skipped: {}", status.disks_skipped);
     for error in status.errors {
         println!("{ERRICON} {error}");
     }

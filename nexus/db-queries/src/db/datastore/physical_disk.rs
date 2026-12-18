@@ -474,11 +474,14 @@ impl DataStore {
     /// inserted and automatically adopted. Eventually we want to make it so
     /// that all new physical disks are manually adopted, but this is a more
     /// complicated change.
+    ///
+    /// Returns the number of disks skipped due to being deemed ineligible for
+    /// automatic adoption.
     pub async fn physical_disk_enable_adoption_for_all_new_disks_in_inventory(
         &self,
         opctx: &OpContext,
         inventory_collection_id: CollectionUuid,
-    ) -> Result<(), Error> {
+    ) -> Result<usize, Error> {
         opctx.authorize(authz::Action::Modify, &authz::FLEET).await?;
 
         let conn = &*self.pool_connection_authorized(opctx).await?;
@@ -518,7 +521,13 @@ impl DataStore {
                     .execute_async(&conn)
                     .await?;
                 }
-                Ok(())
+
+                self.physical_disk_skipped_adoption_count(
+                    &conn,
+                    inventory_collection_id,
+                )
+                .await
+                .map_err(|txn_error| txn_error.into_diesel(&err))
             }
         })
         .await
@@ -529,8 +538,7 @@ impl DataStore {
                 // The transaction setup/teardown itself encountered a diesel error.
                 None => public_error_from_diesel(e, ErrorHandler::Server),
             }
-        })?;
-        Ok(())
+        })
     }
 
     /// Returns all physical disks in inventory that are inserted in
@@ -618,6 +626,112 @@ impl DataStore {
             .await?;
 
         Ok(disks)
+    }
+
+    /// This complements `physical_disk_list_new_inventory_on_connection` by
+    /// returning a count of disks that would be deemed ineligible by that
+    /// function's queries.
+    ///
+    /// More specifically, this returns the number of physical disks that are:
+    ///  - not already adopted, and
+    ///  - don't already have an outstanding adoption request, and
+    ///  - are currently ineligible for automatic adoption (i.e. are filtered
+    ///    out by `physical_disk_list_new_inventory_on_connection` for some
+    ///    reason other than the disk already having an adoption request)
+    ///
+    /// Essentially this provides a way for operators to see how many unadopted
+    /// disks are being skipped over by the `physical_disk_adoption` background
+    /// task.
+    ///
+    /// We get this by counting the number of disks in inventory that don't have
+    /// outstanding adoption requests after the background task has finished
+    /// inserting adoption requests for eligible disks.
+    ///
+    /// At the risk of stating the obvious, this should be called from within
+    /// the same database transaction as the rest of the adoption work being
+    /// done by the background task.
+    async fn physical_disk_skipped_adoption_count(
+        &self,
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        inventory_collection_id: CollectionUuid,
+    ) -> Result<usize, TransactionError<Error>> {
+        use nexus_db_schema::schema::inv_physical_disk::dsl as inv_physical_disk_dsl;
+        use nexus_db_schema::schema::physical_disk::dsl as physical_disk_dsl;
+        use nexus_db_schema::schema::physical_disk_adoption_request::dsl as adoption_request_dsl;
+
+        let skipped_count = inv_physical_disk_dsl::inv_physical_disk
+            .filter(
+                inv_physical_disk_dsl::inv_collection_id
+                    .eq(inventory_collection_id.into_untyped_uuid())
+                    .and(
+                        inv_physical_disk_dsl::variant.eq(PhysicalDiskKind::U2),
+                    ),
+            )
+            // Filter out physical disks that exist in
+            // `physical_disk_adoption_request`. These are also filtered out by
+            // `physical_disk_list_new_inventory_on_connection` but only because
+            // they are in the process of being adopted already, so they don't
+            // count as "skipped".
+            .filter(diesel::dsl::not(diesel::dsl::exists(
+                adoption_request_dsl::physical_disk_adoption_request
+                    .select(0.into_sql::<diesel::sql_types::Integer>())
+                    .filter(adoption_request_dsl::time_deleted.is_null())
+                    .filter(
+                        adoption_request_dsl::vendor
+                            .eq(inv_physical_disk_dsl::vendor),
+                    )
+                    .filter(
+                        adoption_request_dsl::model
+                            .eq(inv_physical_disk_dsl::model),
+                    )
+                    .filter(
+                        adoption_request_dsl::serial
+                            .eq(inv_physical_disk_dsl::serial),
+                    ),
+            )))
+            // Filter out any disks in the inventory for which we *currently*
+            // have a control plane disk, since this counts as already adopted,
+            // and therefore is not an unadopted disk that's been skipped. This
+            // is subtly different from the filter in
+            // `physical_disk_list_new_inventory_on_connection`, as that one
+            // also looks at soft-deleted rows and rows with a policy marking
+            // them as expunged; those disks *do* count as "skipped" for the
+            // purposes of this metric (since they are both unadopted and
+            // ineligible for automatic adoption) so we ignore those rows here.
+            .filter(diesel::dsl::not(diesel::dsl::exists(
+                physical_disk_dsl::physical_disk
+                    .select(0.into_sql::<diesel::sql_types::Integer>())
+                    .filter(physical_disk_dsl::time_deleted.is_null())
+                    .filter(
+                        physical_disk_dsl::disk_policy
+                            .ne(PhysicalDiskPolicy::Expunged),
+                    )
+                    .filter(physical_disk_dsl::variant.eq(PhysicalDiskKind::U2))
+                    .filter(
+                        physical_disk_dsl::sled_id
+                            .eq(inv_physical_disk_dsl::sled_id),
+                    )
+                    .filter(
+                        physical_disk_dsl::vendor
+                            .eq(inv_physical_disk_dsl::vendor),
+                    )
+                    .filter(
+                        physical_disk_dsl::model
+                            .eq(inv_physical_disk_dsl::model),
+                    )
+                    .filter(
+                        physical_disk_dsl::serial
+                            .eq(inv_physical_disk_dsl::serial),
+                    ),
+            )))
+            .select(diesel::dsl::count_star())
+            .first_async::<i64>(conn)
+            .await?;
+
+        // Pretty safe to assume a `count(*)` query won't return a negative
+        // number, but just in case:
+        debug_assert!(skipped_count >= 0);
+        Ok(usize::try_from(skipped_count).unwrap_or(0))
     }
 
     /// Returns all physical disks which are eligible for adoption.
@@ -2042,7 +2156,7 @@ mod test {
         // there's no corresponding initialized rack in the database:
         let sled2 = create_test_sled(&datastore).await;
         let inv_disk2 = create_inv_disk("serial-002".to_string(), 1);
-        add_sled_to_inventory(&mut builder, &sled2, vec![inv_disk2]);
+        add_sled_to_inventory(&mut builder, &sled2, vec![inv_disk2.clone()]);
 
         let collection = builder.build();
         let collection_id = collection.id;
@@ -2065,13 +2179,16 @@ mod test {
 
         // Enabling adoption for all new disks should ensure this disk is
         // adopted
-        datastore
+        let skipped = datastore
             .physical_disk_enable_adoption_for_all_new_disks_in_inventory(
                 &opctx,
                 collection_id,
             )
             .await
             .expect("enabling adoption should succeed");
+
+        // sled2's disk should be skipped since it has no rack
+        assert_eq!(skipped, 1);
 
         // We should no longer treat this disk as new since it has an
         // adoption request.
@@ -2098,6 +2215,18 @@ mod test {
             .await
             .expect("failed to list new disks");
         assert!(new.is_empty());
+
+        // Re-running the function to enable adoption should still report
+        // skipping 1 disk, since sled1's disk is now adopted and sled2's disk
+        // is still ineligible due to there being no corresponding rack record
+        let skipped = datastore
+            .physical_disk_enable_adoption_for_all_new_disks_in_inventory(
+                &opctx,
+                collection_id,
+            )
+            .await
+            .expect("enabling adoption should succeed");
+        assert_eq!(skipped, 1);
 
         // If we add a rack for sled2, but set `initialized` to `false`, its
         // disk should still not generate an adoption request:
@@ -2135,6 +2264,106 @@ mod test {
             .await
             .expect("failed to list new disks");
         assert!(new.is_empty());
+
+        // And, after expunging the disk, we should now count that disk as
+        // skipped as it should no longer automatically be re-adopted:
+        let skipped = datastore
+            .physical_disk_enable_adoption_for_all_new_disks_in_inventory(
+                &opctx,
+                collection_id,
+            )
+            .await
+            .expect("enabling adoption should succeed");
+        assert_eq!(skipped, 2);
+
+        // Now test a disk that was adopted on one sled and then physically
+        // moved to another. (TODO maybe move this to a separate test? This one
+        // is getting pretty big.)
+
+        // Start by adopting a new disk on the first sled:
+        let inv_disk3 = create_inv_disk("serial-003".to_string(), 2);
+        datastore
+            .physical_disk_enable_adoption(
+                &opctx,
+                inv_disk3.identity.clone().into(),
+            )
+            .await
+            .expect("failed to create adoption request");
+        let (disk3, zpool3) = create_disk_zpool_combo(sled.id(), &inv_disk3);
+        datastore
+            .physical_disk_and_zpool_insert(&opctx, disk3, zpool3)
+            .await
+            .expect("failed to adopt disk");
+
+        // Then take a new inventory collection in which the new disk has moved
+        // to the second sled:
+        let mut builder = nexus_inventory::CollectionBuilder::new("test");
+        add_sled_to_inventory(
+            &mut builder,
+            &sled2,
+            vec![inv_disk2.clone(), inv_disk3.clone()],
+        );
+        let collection = builder.build();
+        let moved_collection_id = collection.id;
+        datastore
+            .inventory_insert_collection(&opctx, &collection)
+            .await
+            .expect("failed to insert collection");
+
+        // The second sled's rack is still marked as uninitialized, so both its
+        // disks should be counted as skipped:
+        let new = datastore
+            .physical_disk_list_new_inventory_on_connection(
+                &conn,
+                moved_collection_id,
+            )
+            .await
+            .expect("failed to list new disks");
+        assert!(new.is_empty());
+        let skipped = datastore
+            .physical_disk_enable_adoption_for_all_new_disks_in_inventory(
+                &opctx,
+                moved_collection_id,
+            )
+            .await
+            .expect("enabling adoption should succeed");
+        assert_eq!(skipped, 2);
+
+        // Once we mark the second sled's rack as initialized, both its disks
+        // should get adopted and neither should count as skipped:
+        {
+            use nexus_db_schema::schema::rack::dsl as rack_dsl;
+            diesel::update(rack_dsl::rack)
+                .filter(rack_dsl::id.eq(to_db_typed_uuid(sled2.rack_id())))
+                .set(rack_dsl::initialized.eq(true))
+                .execute_async(
+                    &*datastore
+                        .pool_connection_authorized(&opctx)
+                        .await
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+        let new = datastore
+            .physical_disk_list_new_inventory_on_connection(
+                &conn,
+                moved_collection_id,
+            )
+            .await
+            .expect("failed to list new disks");
+        let mut new_serials: Vec<_> =
+            new.into_iter().map(|disk| disk.serial).collect();
+        new_serials.sort();
+        assert_eq!(new_serials, vec!["serial-002", "serial-003"]);
+        let skipped = datastore
+            .physical_disk_enable_adoption_for_all_new_disks_in_inventory(
+                &opctx,
+                moved_collection_id,
+            )
+            .await
+            .expect("enabling adoption should succeed");
+        assert_eq!(skipped, 0);
 
         db.terminate().await;
         logctx.cleanup_successful();
