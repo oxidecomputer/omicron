@@ -42,7 +42,7 @@ resolved problems copied forward (4 total):
   * problem 99999999-0000-0000-0000-000000000001 (resolved at revision 1)
     copied forward because the external problem record has not yet been created
   * problem 99999999-0000-0000-0000-000000000002 (resolved at revision 3)
-    copied forward because not all requested revisions have been created yet (currently at 2)
+    copied forward because not all requested revisions have been published yet (currently at 2)
   * problem 99999999-0000-0000-0000-000000000003 (resolved at revision 1)
     /!\ WEIRD: the existence of this problem's records was not checked for some reason, and was copied forward unconditionally. analysis input loading SHOULD check all resolved problems!
   * problem 99999999-0000-0000-0000-000000000004 (resolved at revision 1)
