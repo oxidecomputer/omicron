@@ -24,6 +24,7 @@ use nexus_db_queries::db::model::ServiceKind;
 use nexus_db_queries::db::pagination::Paginator;
 use nexus_fm as fm;
 use nexus_types::deployment::SledFilter;
+use nexus_types::fm::problem::ProblemExistence;
 use nexus_types::in_service_disk::InServiceDisk;
 use nexus_types::internal_api::background::fm_analysis as status;
 use nexus_types::observed_certificate::ObservedCertificate;
@@ -37,6 +38,7 @@ use omicron_common::api::external::http_pagination::PaginatedBy;
 use omicron_uuid_kinds::AlertUuid;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::OmicronZoneUuid;
+use omicron_uuid_kinds::ProblemUuid;
 use omicron_uuid_kinds::SledUuid;
 use omicron_uuid_kinds::SupportBundleUuid;
 use slog_error_chain::InlineErrorChain;
@@ -126,7 +128,7 @@ impl InputLoader {
         // Spawn each preparation step in parallel.
         //
         // N.B. that right now, the concurrency limit here is just the number of
-        // steps that are defined. Right now, there are only 8 preparation
+        // steps that are defined. Right now, there are only 9 preparation
         // steps, so that's fine. In the future, if there are a whole lot of
         // steps, we may eventually want to think about having a concurrency
         // limit here, especially if steps can recursively spawn other
@@ -195,6 +197,9 @@ impl InputLoader {
                 }
                 Ok(LoadedInput::SupportBundleMarkers(marked)) => {
                     builder.add_marked_support_bundle_requests(marked);
+                }
+                Ok(LoadedInput::ResolvedProblems(existence)) => {
+                    builder.add_resolved_problem_existence(existence);
                 }
                 Err(err) => {
                     let error = InlineErrorChain::new(&*err);
@@ -293,6 +298,11 @@ impl InputLoader {
                 .await
                 .context("failed to load existing support bundle markers")
                 .map(LoadedInput::SupportBundleMarkers),
+            InputStep::ResolvedProblems => self
+                .load_resolved_problem_existence(opctx, parent_sitrep)
+                .await
+                .context("failed to check resolved problem existence")
+                .map(LoadedInput::ResolvedProblems),
         };
         let status = status::PreparationStepStatus {
             name: step.to_string(),
@@ -702,6 +712,34 @@ impl InputLoader {
             .context("failed to look up support bundle marker existence")?;
         Ok(marked)
     }
+
+    /// Checks whether the database records for resolved problems in the parent
+    /// sitrep exist. This is used to determine which resolved problems must be
+    /// copied forward into subsequent sitreps.
+    async fn load_resolved_problem_existence(
+        &self,
+        opctx: &OpContext,
+        parent: Option<&nexus_types::fm::Sitrep>,
+    ) -> anyhow::Result<BTreeMap<ProblemUuid, ProblemExistence>> {
+        let Some(parent) = parent else {
+            // No parent sitrep, so no resolved problems, so nothing to look up.
+            return Ok(BTreeMap::new());
+        };
+        // This is bounded by the number of resolved problems in the parent
+        // sitrep, so it shouldn't need to be split into batches.
+        let resolved_problem_ids = parent
+            .problems
+            .by_id()
+            .iter()
+            .filter(|p| p.state().is_resolved())
+            .map(|p| &p.id);
+        let existence = self
+            .datastore
+            .problem_existence_check(opctx, resolved_problem_ids)
+            .await
+            .context("failed to look up problem existence")?;
+        Ok(existence)
+    }
 }
 
 struct StepOutput {
@@ -731,6 +769,7 @@ enum LoadedInput {
     Ereports(Vec<fm::Ereport>),
     AlertMarkers(HashSet<AlertUuid>),
     SupportBundleMarkers(HashSet<SupportBundleUuid>),
+    ResolvedProblems(BTreeMap<ProblemUuid, ProblemExistence>),
 }
 
 impl InputStep {
@@ -743,17 +782,26 @@ impl InputStep {
 mod tests {
     use super::*;
     use nexus_db_queries::db::pub_test_utils::TestDatabase;
+    use nexus_db_queries::db::pub_test_utils::problem as problem_helpers;
     use nexus_db_queries::db::sitrep_guard::SitrepGuardedInsertOutcome;
     use nexus_inventory::CollectionBuilder;
     use nexus_types::alert::AlertClass;
+    use nexus_types::fm::AllProblems;
     use nexus_types::fm::Case;
     use nexus_types::fm::CurrentSitrep;
     use nexus_types::fm::DiagnosisEngineKind;
     use nexus_types::fm::FmConfig;
     use nexus_types::fm::Sitrep;
     use nexus_types::fm::SitrepMetadata;
+    use nexus_types::fm::SitrepProblem;
     use nexus_types::fm::SitrepVersion;
+    use nexus_types::fm::analysis_reports::ResolvedProblemReport;
     use nexus_types::fm::case;
+    use nexus_types::fm::problem::ProblemCode;
+    use nexus_types::fm::problem::ProblemState;
+    use nexus_types::fm::problem::Resolution;
+    use nexus_types::fm::problem::SitrepRevision;
+    use omicron_generation_kinds::ProblemRevNum;
     use omicron_generation_kinds::SitrepAlertGeneration;
     use omicron_generation_kinds::SitrepProblemGeneration;
     use omicron_generation_kinds::SitrepSupportBundleGeneration;
@@ -947,6 +995,204 @@ mod tests {
         );
         assert!(carried.unmarked_ereports.is_empty());
         assert_eq!(report.closed_cases_copied_forward.len(), 1);
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// Exercises the way that `prepare_inputs` checks which resolved problems
+    /// exist in the database, so that any resolved problems which have been
+    /// fully published are dropped from subsequent sitreps.
+    ///
+    /// Problem requests for resolved problems problems which have not been
+    /// brought up to date with their most recent revision (or deleted) are
+    /// copied forward into the next sitrep, with their state recorded in the
+    /// input report.
+    #[tokio::test]
+    async fn test_prepare_inputs_observes_resolved_problem_existence() {
+        let logctx = dev::test_setup_log(
+            "test_prepare_inputs_observes_resolved_problem_existence",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        problem_helpers::insert_current_sitrep(
+            opctx,
+            datastore,
+            SitrepProblemGeneration::new(),
+        )
+        .await;
+        let now = omicron_common::now_db_precision();
+        let resolution = Resolution {
+            time_resolved: now,
+            message: "the zpool is healthy again".to_string(),
+        };
+        let sitrep_id = SitrepUuid::new_v4();
+        let sitrep_problem = |id: ProblemUuid, latest: u32| SitrepProblem {
+            id,
+            requested_sitrep_id: sitrep_id,
+            comment: String::new(),
+            revisions: (1..=latest)
+                .map(|n| SitrepRevision {
+                    number: ProblemRevNum::from_u32(n),
+                    requested_sitrep_id: sitrep_id,
+                    state: if n == latest {
+                        ProblemState::Resolved(resolution.clone())
+                    } else {
+                        ProblemState::Active
+                    },
+                    code: ProblemCode::UnhealthyZpool,
+                    summary: String::new(),
+                    description: String::new(),
+                    action_required: String::new(),
+                })
+                .collect(),
+            alerts: iddqd::IdOrdMap::new(),
+            support_bundles: iddqd::IdOrdMap::new(),
+        };
+
+        // The parent sitrep's problems, the problems we expect to be copied
+        // forward into the analysis input, and the report entries we expect
+        // for them.
+        let mut parent_problems = Vec::new();
+        let mut expected_copied_forward = BTreeSet::new();
+        let mut expected_report = BTreeMap::new();
+
+        // A problem where the resolved revision has been created and made
+        // current. This should be dropped from the next sitrep, as there is no
+        // remaining rendezvous work to perform.
+        let published = problem_helpers::create_published(
+            opctx,
+            datastore,
+            now,
+            resolution.clone(),
+        )
+        .await
+        .id();
+        parent_problems.push(sitrep_problem(published, 1));
+
+        // A resolved problem that has been soft-deleted. This need no longer be
+        // copied forward either.
+        let soft_deleted = problem_helpers::create_published(
+            opctx,
+            datastore,
+            now,
+            resolution.clone(),
+        )
+        .await;
+        datastore
+            .problem_soft_delete(opctx, &soft_deleted)
+            .await
+            .expect("deleting a resolved problem should succeed");
+        parent_problems.push(sitrep_problem(soft_deleted.id(), 1));
+
+        // A problem that is current at an active revision 1, while the sitrep
+        // resolves it at revision 2. This problem must be copied forward, as
+        // the final revision still needs to be published.
+        let behind = problem_helpers::create_published(
+            opctx,
+            datastore,
+            now,
+            ProblemState::Active,
+        )
+        .await
+        .id();
+        parent_problems.push(sitrep_problem(behind, 2));
+        expected_copied_forward.insert(behind);
+        expected_report.insert(
+            behind,
+            ResolvedProblemReport {
+                latest_revision: ProblemRevNum::from_u32(2),
+                existence: Some(ProblemExistence::Exists {
+                    current_revision: ProblemRevNum::from_u32(1),
+                }),
+            },
+        );
+
+        // A resolved problem that rendezvous has not created yet. This problem
+        // must be copied forwards until it has been published.
+        let not_created = ProblemUuid::new_v4();
+        parent_problems.push(sitrep_problem(not_created, 1));
+        expected_copied_forward.insert(not_created);
+        expected_report.insert(
+            not_created,
+            ResolvedProblemReport {
+                latest_revision: ProblemRevNum::from_u32(1),
+                existence: Some(ProblemExistence::NotCreated),
+            },
+        );
+
+        let inv = Arc::new(CollectionBuilder::new("test").build());
+        let sitrep = Sitrep {
+            metadata: SitrepMetadata {
+                id: sitrep_id,
+                parent_sitrep_id: None,
+                inv_collection_id: inv.id,
+                next_inv_min_time_started: inv.time_done,
+                creator_id: OmicronZoneUuid::new_v4(),
+                comment: "test sitrep".to_string(),
+                time_created: Utc::now(),
+                alert_generation: SitrepAlertGeneration::new(),
+                support_bundle_generation: SitrepSupportBundleGeneration::new(),
+                problem_generation: SitrepProblemGeneration::new(),
+            },
+            cases: Default::default(),
+            ereports_by_id: Default::default(),
+            problems: AllProblems::try_from_iter(parent_problems)
+                .expect("test problems are valid"),
+        };
+        let parent: CurrentSitrep = Arc::new((
+            SitrepVersion {
+                id: sitrep_id,
+                version: 1,
+                time_made_current: Utc::now(),
+            },
+            sitrep,
+        ));
+
+        let builder = Input::builder(Some(parent), inv)
+            .expect("parent sitrep was produced from this inventory")
+            .config(FmConfig::default());
+        let PreparationResult { prep_result, .. } =
+            InputLoader::new(datastore.clone())
+                .prepare_inputs(opctx, builder)
+                .await;
+        let (input, report) =
+            prep_result.expect("input preparation should succeed");
+
+        // Every problem in the parent sitrep is resolved, so none are given to
+        // diagnosis engines as active problems...
+        assert!(
+            input.active_problems().is_empty(),
+            "{:#?}",
+            input.active_problems()
+        );
+        // ...and only the resolved problems with outstanding rendezvous work
+        // are copied forward, unchanged from the parent sitrep.
+        let parent_problems = &input
+            .parent_sitrep()
+            .expect("the input has a parent sitrep")
+            .problems;
+        let copied_forward = input.resolved_problems_copied_forward();
+        assert_eq!(
+            copied_forward
+                .iter()
+                .map(|problem| problem.id)
+                .collect::<BTreeSet<_>>(),
+            expected_copied_forward,
+        );
+        for problem in copied_forward {
+            assert_eq!(
+                Some(problem),
+                parent_problems.by_id().get(&problem.id),
+                "a problem copied forward should be unchanged from the \
+                 parent sitrep",
+            );
+        }
+
+        // Every problem in the parent sitrep is resolved, so every problem
+        // that was copied forward is listed in the report, with the reason it
+        // was copied forward.
+        assert_eq!(report.resolved_problems_copied_forward, expected_report);
 
         db.terminate().await;
         logctx.cleanup_successful();
