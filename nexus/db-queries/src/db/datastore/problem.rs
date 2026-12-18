@@ -710,37 +710,29 @@ impl DataStore {
         // snapshot. This is fine, IF AND ONLY IF the creation markers are
         // *always* read before the problem records themselves.
         //
-        // Creation markers are considered when there is no problem record found
-        // for a given ID, in order to determine whether the problem record is
-        // `NotCreated`, or has been created and was `Deleted`. The marker rows
-        // in the database are created by `SitrepGuardedInsert`, which writes
-        // both the problem record and the marker record atomically.
+        // The creation markers are considered when there is no problem record
+        // found for a given ID, in order to determine whether the problem
+        // record is `NotCreated`, or has been created and was `Deleted`. The
+        // marker rows in the database are created by `SitrepGuardedInsert`,
+        // which writes both the problem record and the marker record
+        // atomically. Therefore, if we observe a marker row but no problem row,
+        // the problem was created prior to the second query, and has since been
+        // deleted. If we read the creation markers only *after* reading problem
+        // records, however, we could race with a rendezvous task that creates
+        // both the marker and problem rows between the two queries, and
+        // incorrectly report a problem that was just created as having been
+        // `Deleted`.
         //
-        // If the problem rows were read before the marker rows, a FM rendezvous
-        // activation could create the problem record after we observed that the
-        // problem record did not exist, but before we read the creation
-        // markers. In that case, we would incorrectly report a problem that was
-        // in the process of being created as "deleted". On the other hand, by
-        // reading the creation marker records first (as we do here), we
-        // guarantee that if a creation marker for a given ID exists, then not
-        // finding the problem record for that ID *is* a positive indication
-        // that a problem record existed but was deleted.
-        //
-        // If the queries performed here observe neither a marker nor a problem
-        // record for a particular ID, we report that that ID is
-        // `NotCreated`. The result of a `NotCreated` status is that the problem
-        // request is copied into the next sitrep, even if it has been resolved.
-        //
-        // If the reason no marker record exists is because it has been
-        // garbage-collected, that would imply that the sitrep that is being
-        // prepared is far behind the current one and will never be made
-        // current, so the false positive `NotCreated` result in the case of a
-        // GCed marker is fine here. This is because these records are only
-        // garbage-collected once a sitrep with a newer problem generation no
-        // longer contains a request for the problem, so if we are checking the
-        // status of the problem, then we are behind the current sitrep. In that
-        // case, it is fine if we copy that request forward into a sitrep that
-        // will never be committed.
+        // If neither a creation marker nor a problem record is found for a
+        // particular problem ID, it is reported as `NotCreated`, so its request
+        // is copied into the next sitrep. This is also the result if the marker
+        // has been garbage-collected, which only happens once a sitrep at a
+        // later problem generation than the creation marker's generation no
+        // longer contains a request for that problem. Therefore, if the parent
+        // sitrep we are preparing an analysis step from still requests the
+        // problem, our parent is older than the current sitrep, and any new
+        // sitrep being prepared will never be made current. Copying the request
+        // forward into a sitrep that will never be committed is harmless.
         //
         // Hopefully this all makes sense!
         let found_creation_markers = marker_dsl::rendezvous_problem_created
