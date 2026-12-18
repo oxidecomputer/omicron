@@ -1295,7 +1295,7 @@ impl fmt::Display for InputReportMultilineDisplay<'_> {
                         writeln!(
                             f,
                             "{:indent$}copied forward because not all requested \
-                             revisions have been created yet (currently at \
+                             revisions have been published yet (currently at \
                               {current_revision})",
                             "",
                         )?
