@@ -726,12 +726,18 @@ impl InputLoader {
             return Ok(BTreeMap::new());
         };
 
+        // this may look like it should be should be a closure but
+        // unfortunately, as you probably already know, rust-lang/rust#64552
+        fn resolved_ids_only(
+            problem: &Arc<fm::SitrepProblem>,
+        ) -> Option<ProblemUuid> {
+            if problem.state().is_resolved() { Some(problem.id) } else { None }
+        }
         let mut resolved_problem_ids = parent
             .problems
             .by_id()
             .iter()
-            .filter(|p: &&Arc<fm::SitrepProblem>| p.state().is_resolved())
-            .map(|p: &Arc<fm::SitrepProblem>| p.id)
+            .filter_map(resolved_ids_only)
             .peekable();
 
         // In practice I really don't think we will have more than 1000 resolved
