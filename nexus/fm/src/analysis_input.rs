@@ -80,7 +80,7 @@ pub struct Input {
     /// finished with them. If this is non-zero,
     /// [`crate::builder::SitrepBuilder::build`] bumps the new sitrep's
     /// `problem_generation`.
-    problems_dropped: usize,
+    resolved_problems_dropped: usize,
     in_service_disks: Arc<IdOrdMap<InServiceDisk>>,
     in_service_sleds: Arc<BTreeSet<SledUuid>>,
     /// All non-terminal (running, unwinding, or abandoned) sagas, annotated
@@ -157,8 +157,8 @@ impl Input {
         &self.resolved_problems_copied_forward
     }
 
-    pub(crate) fn problems_dropped(&self) -> usize {
-        self.problems_dropped
+    pub(crate) fn resolved_problems_dropped(&self) -> usize {
+        self.resolved_problems_dropped
     }
 
     /// All control-plane-managed disks (`physical_disk.disk_policy =
@@ -660,7 +660,7 @@ impl Builder {
         // - the problem is resolved, but still has outstanding rendezvous work
         //   (i.e. more revisions to publish, and so on)
         let mut resolved_problems_copied_forward = IdOrdMap::new();
-        let mut problems_dropped = 0;
+        let mut resolved_problems_dropped = 0;
         for problem in parent_sitrep.iter().flat_map(|s| s.problems.by_id()) {
             if !problem.state().is_resolved() {
                 active_problems.insert_unique(problem.clone()).expect(
@@ -692,7 +692,7 @@ impl Builder {
                     None => false,
                 };
                 if rendezvous_finished {
-                    problems_dropped += 1;
+                    resolved_problems_dropped += 1;
                     continue;
                 }
                 report.resolved_problems_copied_forward.insert(
@@ -719,7 +719,7 @@ impl Builder {
             support_bundles_changed,
             active_problems,
             resolved_problems_copied_forward,
-            problems_dropped,
+            resolved_problems_dropped,
             in_service_disks,
             in_service_sleds,
             observed_sagas,
@@ -1686,7 +1686,7 @@ mod tests {
             ids(input.resolved_problems_copied_forward()),
             BTreeSet::new()
         );
-        assert_eq!(input.problems_dropped(), expected_dropped);
+        assert_eq!(input.resolved_problems_dropped(), expected_dropped);
         assert!(
             report.resolved_problems_copied_forward.is_empty(),
             "{:#?}",
@@ -1764,7 +1764,7 @@ mod tests {
             ids(input.resolved_problems_copied_forward()),
             expected_resolved
         );
-        assert_eq!(input.problems_dropped(), 0);
+        assert_eq!(input.resolved_problems_dropped(), 0);
         assert_eq!(report.resolved_problems_copied_forward, expected_report);
     }
 }
