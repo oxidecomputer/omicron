@@ -133,26 +133,28 @@ async fn run_proxy() -> anyhow::Result<()> {
         select! {
             result = &mut proxy => return result.context("running the proxy"),
             Some(SIGUSR1) = signals.next(), if smf => {
-                match read_smf_config() {
-                    Ok(config) => {
-                        let addresses = match config.resolve() {
-                            Ok(addrs) => addrs,
-                            Err(err) => {
-                                error!(
-                                    log, "failed to list interface addresses";
-                                    "error" => #%err,
-                                );
-                                continue;
-                            }
-                        };
-                        listen = config;
-                        tx_addresses.send_replace(addresses);
+                let config = match read_smf_config() {
+                    Ok(config) => config,
+                    Err(err) => {
+                        error!(
+                            log, "failed to reload listen addresses";
+                            "error" => #%err,
+                        );
+                        continue;
                     }
-                    Err(err) => error!(
-                        log, "failed to reload listen addresses";
-                        "error" => #%err,
-                    ),
-                }
+                };
+                let addresses = match config.resolve() {
+                    Ok(addresses) => addresses,
+                    Err(err) => {
+                        error!(
+                            log, "failed to list interface addresses";
+                            "error" => #%err,
+                        );
+                        continue;
+                    }
+                };
+                listen = config;
+                tx_addresses.send_replace(addresses);
             }
             _ = scan.tick() => {
                 match listen.resolve() {
