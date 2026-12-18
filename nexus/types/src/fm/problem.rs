@@ -764,6 +764,45 @@ pub struct Resolution {
     pub message: String,
 }
 
+/// The existence of a problem's externally visible records in the database.
+///
+/// This is distinct from the [`ProblemState`] type, which represents the
+/// externally visible state of the problem (i.e. whether it is active or
+/// resolved). Instead, this type indicates whether the problem's database
+/// records have been created or deleted.
+///
+/// Problem record existence is used by fault management analysis to determine
+/// whether a problem that was resolved in the parent sitrep must still be
+/// copied forward into the next sitrep. A resolved problem may only be dropped
+/// from the sitrep once FM rendezvous has fully created all database records
+/// requested for the problem, or it has been deleted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ProblemExistence {
+    /// The `problem` record has not been created yet.
+    ///
+    /// If the problem record does not exist, *and* there is no rendezvous
+    /// creation marker for it, the problem has not yet been created.
+    NotCreated,
+    /// The problem's `problem` record exists, and has not been deleted.
+    Exists {
+        /// The problem's current revision number.
+        current_revision: ProblemRevNum,
+    },
+    /// The problem was created, but has since been deleted.
+    ///
+    /// We can determine that a problem has been deleted if either of the
+    /// following are true:
+    ///
+    /// - The `problem` record exists but has a non-null `time_deleted` (i.e.
+    ///   it has been soft-deleted),
+    ///
+    /// - The problem record does not exist, but the rendezvous creation marker
+    ///   *does* exist, indicating that the problem was previously created but
+    ///   has since been hard-deleted.
+    Deleted,
+}
+
 /// A link between a problem and an alert.
 ///
 /// Linked alerts form a timeline of events over the course of a problem

@@ -36,7 +36,17 @@ pub struct ProblemSetBuilder<'parent> {
     rng: ProblemBuilderRng,
     sitrep_id: SitrepUuid,
     new_active_problems_requested: usize,
-    parent_problems: Option<&'parent AllProblems>,
+    /// The problems which are active in the parent sitrep, and which may
+    /// therefore be revised in the sitrep being built.
+    ///
+    /// Problems which are resolved in the parent sitrep can't be revised, so
+    /// they aren't given to the `ProblemSetBuilder`. Those that must still be
+    /// copied forward are added to the new sitrep by
+    /// [`SitrepBuilder::build`](crate::builder::SitrepBuilder::build) (see
+    /// [`analysis_input::Input::resolved_problems_copied_forward`]).
+    ///
+    /// [`analysis_input::Input::resolved_problems_copied_forward`]: crate::analysis_input::Input::resolved_problems_copied_forward
+    parent_active_problems: &'parent AllProblems,
 }
 
 /// Constructs a new revision of a problem in the sitrep being built.
@@ -408,10 +418,14 @@ impl PendingRevision {
 }
 
 impl<'parent> ProblemSetBuilder<'parent> {
+    /// Returns a new `ProblemSetBuilder` for the sitrep `sitrep_id`.
+    ///
+    /// `parent_active_problems` are the problems which are active in the
+    /// parent sitrep.
     pub fn new(
         rng: ProblemBuilderRng,
         sitrep_id: SitrepUuid,
-        parent_sitrep: Option<&'parent nexus_types::fm::Sitrep>,
+        parent_active_problems: &'parent AllProblems,
         log: slog::Logger,
     ) -> Self {
         Self {
@@ -420,7 +434,7 @@ impl<'parent> ProblemSetBuilder<'parent> {
             rng,
             sitrep_id,
             new_active_problems_requested: 0,
-            parent_problems: parent_sitrep.map(|s| &s.problems),
+            parent_active_problems,
         }
     }
 
@@ -438,9 +452,7 @@ impl<'parent> ProblemSetBuilder<'parent> {
             // carried forward problem that has not (yet) been revised in this
             // sitrep).
             let already_exists = self.pending_revisions.contains_key(&id)
-                || self
-                    .parent_problems
-                    .map_or(false, |p| p.by_id().contains_key(&id));
+                || self.parent_active_problems.contains(&id);
             if !already_exists {
                 break id;
             }
@@ -517,7 +529,8 @@ impl<'parent> ProblemSetBuilder<'parent> {
                 // Okay, does the problem exist in the parent sitrep? If so,
                 // create a pending revision for it, provided that the previous
                 // revision did not resolve it.
-                let parent_problem = self.parent_problems?.by_id().get(id)?;
+                let parent_problem =
+                    self.parent_active_problems.by_id().get(id)?;
                 if parent_problem.state().is_resolved() {
                     return None;
                 }
@@ -566,11 +579,15 @@ impl<'parent> ProblemSetBuilder<'parent> {
 
     /// Returns `true` if the problem set being constructed contains a problem
     /// with the given ID. This is true if there is a new active problem request
-    /// with that ID, *or* if the parent sitrep contains an active problem with
-    /// that ID.
+    /// or a pending revision with that ID, *or* if the parent sitrep contains
+    /// an active problem with that ID.
+    ///
+    /// This is `false` for a problem which is resolved in the parent sitrep,
+    /// even if it is copied forward into the new sitrep, since such a problem
+    /// can no longer be modified.
     pub fn contains_problem(&self, id: &ProblemUuid) -> bool {
         self.pending_revisions.contains_key(id)
-            || self.parent_problems.as_ref().map_or(false, |p| p.contains(id))
+            || self.parent_active_problems.contains(id)
     }
 
     /// Returns `true` if the problem set being constructed contains an
@@ -583,8 +600,9 @@ impl<'parent> ProblemSetBuilder<'parent> {
         if let Some(pending) = self.pending_revisions.get(id) {
             return !pending.is_resolved();
         }
-        self.parent_problems
-            .and_then(|p| p.by_id().get(id))
+        self.parent_active_problems
+            .by_id()
+            .get(id)
             .is_some_and(|p| !p.state().is_resolved())
     }
 
@@ -594,7 +612,10 @@ impl<'parent> ProblemSetBuilder<'parent> {
     /// The returned [`AllProblems`] contains every problem request that should
     /// be included in the new sitrep. This includes both problems which have
     /// been revised in this sitrep by [`Self::revise`], and any problems which
-    /// are carried forward unchanged from the parent sitrep.
+    /// are active in the parent sitrep and are carried forward unchanged. It
+    /// does *not* include problems which are resolved in the parent sitrep;
+    /// [`SitrepBuilder::build`](crate::builder::SitrepBuilder::build) adds
+    /// any of those that must be copied forward.
     ///
     /// The returned [`IdOrdMap`]`<`[`ActiveProblemReport`]>` contains an entry
     /// for every problem with activity to report in this sitrep. This includes:
@@ -616,13 +637,17 @@ impl<'parent> ProblemSetBuilder<'parent> {
     /// these invariants are always upheld, so any of these conditions is a bug
     /// in this module.
     pub fn build(self) -> (AllProblems, IdOrdMap<ActiveProblemReport>) {
-        let Self { mut pending_revisions, parent_problems, sitrep_id, .. } =
-            self;
+        let Self {
+            mut pending_revisions,
+            parent_active_problems,
+            sitrep_id,
+            ..
+        } = self;
         let mut problems = AllProblems::default();
         let mut reports = IdOrdMap::with_capacity(pending_revisions.len());
 
-        // Copy forward all problems from the parent sitrep.
-        for problem in parent_problems.into_iter().flat_map(|p| p.by_id()) {
+        // Copy forward the active problems from the parent sitrep.
+        for problem in parent_active_problems.by_id() {
             let problem =
                 // If there is a pending revision for any such problem, use that
                 // instead.
@@ -959,7 +984,7 @@ mod tests {
 
     fn builder<'a>(
         log: &slog::Logger,
-        parent_problems: Option<&'a AllProblems>,
+        parent_active_problems: &'a AllProblems,
     ) -> ProblemSetBuilder<'a> {
         let mut rng = SitrepBuilderRng::from_seed("problem_set");
         ProblemSetBuilder {
@@ -968,7 +993,7 @@ mod tests {
             rng: rng.problem_builder_rng(),
             sitrep_id: SitrepUuid::new_v4(),
             new_active_problems_requested: 0,
-            parent_problems,
+            parent_active_problems,
         }
     }
 
@@ -983,7 +1008,7 @@ mod tests {
         let id = parent.id;
         let parent_problems = AllProblems::try_from_iter([parent])
             .expect("parent problem is valid");
-        let mut problems = builder(&logctx.log, Some(&parent_problems));
+        let mut problems = builder(&logctx.log, &parent_problems);
         let mut rev = problems.revise(DE, &id).expect("problem is unresolved");
 
         rev.set_summary("parent summary", "no-op");
@@ -1026,7 +1051,7 @@ mod tests {
             parent.support_bundles.iter().next().unwrap().support_bundle_id;
         let parent_problems = AllProblems::try_from_iter([parent])
             .expect("parent problem is valid");
-        let mut problems = builder(&logctx.log, Some(&parent_problems));
+        let mut problems = builder(&logctx.log, &parent_problems);
         let mut rev = problems.revise(DE, &id).expect("problem is unresolved");
 
         rev.attach_alert(parent_alert, "already linked in parent");
@@ -1068,7 +1093,8 @@ mod tests {
     #[test]
     fn build_new_problem() {
         let logctx = dev::test_setup_log("build_new_problem");
-        let mut problems = builder(&logctx.log, None);
+        let no_parent_problems = AllProblems::default();
+        let mut problems = builder(&logctx.log, &no_parent_problems);
         let sitrep_id = problems.sitrep_id;
         let alert_id = AlertUuid::new_v4();
         let id = {
@@ -1117,7 +1143,7 @@ mod tests {
         let parent_requested_in = parent.requested_sitrep_id;
         let parent_problems = AllProblems::try_from_iter([parent])
             .expect("parent problem is valid");
-        let mut problems = builder(&logctx.log, Some(&parent_problems));
+        let mut problems = builder(&logctx.log, &parent_problems);
         let sitrep_id = problems.sitrep_id;
         let new_bundle = SupportBundleUuid::new_v4();
         {
@@ -1177,7 +1203,7 @@ mod tests {
         let parent_problems =
             AllProblems::try_from_iter([untouched, no_op, warned])
                 .expect("parent problems are valid");
-        let mut problems = builder(&logctx.log, Some(&parent_problems));
+        let mut problems = builder(&logctx.log, &parent_problems);
         {
             let mut rev = problems.revise(DE, &no_op_id).expect("unresolved");
             rev.set_summary("parent summary", "no-op");
@@ -1216,7 +1242,7 @@ mod tests {
         let id = parent.id;
         let parent_problems = AllProblems::try_from_iter([parent])
             .expect("parent problem is valid");
-        let mut problems = builder(&logctx.log, Some(&parent_problems));
+        let mut problems = builder(&logctx.log, &parent_problems);
         let sitrep_id = problems.sitrep_id;
         let time_resolved: DateTime<Utc> =
             "2026-01-01T00:00:00Z".parse().unwrap();
@@ -1250,7 +1276,7 @@ mod tests {
             ReportState::Resolved { sitrep_id, time_resolved },
         );
 
-        let mut next = builder(&logctx.log, Some(&built));
+        let mut next = builder(&logctx.log, &built);
         assert!(
             next.revise(DE, &id).is_none(),
             "a resolved problem must not be revised"
@@ -1277,7 +1303,7 @@ mod tests {
         let parent_id = parent.id;
         let parent_problems = AllProblems::try_from_iter([parent])
             .expect("parent problem is valid");
-        let mut problems = builder(&logctx.log, Some(&parent_problems));
+        let mut problems = builder(&logctx.log, &parent_problems);
         let new_id =
             problems.request_active_problem(DE, request(), "new problem").id();
         assert!(problems.contains_active_problem(&parent_id));
@@ -1302,7 +1328,7 @@ mod tests {
         assert!(!problems.contains_active_problem(&new_id));
 
         let (built, _) = problems.build();
-        let next = builder(&logctx.log, Some(&built));
+        let next = builder(&logctx.log, &built);
         assert!(!next.contains_active_problem(&parent_id));
         assert!(!next.contains_active_problem(&new_id));
         logctx.cleanup_successful();

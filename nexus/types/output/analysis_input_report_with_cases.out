@@ -38,6 +38,16 @@ cases (3 total):
       closed in sitrep: 55555555-5555-5555-5555-555555555555
       /!\ WEIRD: this case has no recorded reason for being copied forwards!
 
+resolved problems copied forward (4 total):
+  * problem 99999999-0000-0000-0000-000000000001 (resolved at revision 1)
+    copied forward because the external problem record has not yet been created
+  * problem 99999999-0000-0000-0000-000000000002 (resolved at revision 3)
+    copied forward because not all requested revisions have been created yet (currently at 2)
+  * problem 99999999-0000-0000-0000-000000000003 (resolved at revision 1)
+    /!\ WEIRD: the existence of this problem's records was not checked for some reason, and was copied forward unconditionally. analysis input loading SHOULD check all resolved problems!
+  * problem 99999999-0000-0000-0000-000000000004 (resolved at revision 1)
+    /!\ WEIRD: this problem has been deleted, but was copied forwards anyway. this seems like a bug!
+
 in-service control plane disks (2 total):
   * disk 11111111-1111-1111-1111-111111111111
   * disk 22222222-2222-2222-2222-222222222222
