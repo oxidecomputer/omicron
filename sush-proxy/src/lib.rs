@@ -15,7 +15,7 @@
 
 pub mod cubbies;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{SocketAddr, SocketAddrV6};
 use std::time::Duration;
 
@@ -25,9 +25,11 @@ use futures::future::join_all;
 use gateway_client::Client as MgsClient;
 use omicron_common::address::SUSH_API_PORT;
 use omicron_ddm_admin_client::Client as DdmClient;
+use rustls::ServerConfig;
 use sled_hardware_types::BaseboardId;
 use sled_hardware_types::underlay::BootstrapInterface;
-use slog::{Logger, debug, warn};
+use slog::{Logger, debug, error, info, warn};
+use sush_api::{VERSION_HEADER, oldest_version};
 use sush_common::targets::Cubbies;
 use sush_proxy::{ProxyServer, Sleds, Targets, platform_tls};
 use tokio::spawn;
@@ -52,15 +54,15 @@ pub enum Tls {
 }
 
 pub struct Config {
-    pub address: SocketAddr,
+    pub addresses: watch::Receiver<BTreeSet<SocketAddr>>,
     pub mgs_address: SocketAddrV6,
     pub tls: Tls,
     pub home: Option<BaseboardId>,
 }
 
-/// Start the proxy and run its discovery loops. This function
-/// only returns if the proxy cannot be started or a discovery
-/// loop dies.
+/// Keep a proxy server on each address and run the discovery loops.
+/// This function only returns if the proxy cannot be started or one
+/// of its loops dies.
 pub async fn run(log: &Logger, config: Config) -> Result<()> {
     let tls = match config.tls {
         Tls::RotVouched { priv_key, cert_chain } => Some(
@@ -70,16 +72,13 @@ pub async fn run(log: &Logger, config: Config) -> Result<()> {
         Tls::Insecure => None,
     };
     let (tx_sleds, tx_cubbies, targets) = Targets::channel();
-    let _proxy = ProxyServer::start(
-        log,
-        config.address,
+    let servers = spawn(update_servers(
+        log.clone(),
+        config.addresses,
         tls,
         targets,
         config.home,
-        CancellationToken::new(),
-    )
-    .await
-    .context("starting the proxy")?;
+    ));
 
     let ddm = DdmClient::localhost(log).context("reaching ddmd")?;
     let client = reqwest::ClientBuilder::new()
@@ -95,8 +94,62 @@ pub async fn run(log: &Logger, config: Config) -> Result<()> {
     let sleds = spawn(update_sleds(log.clone(), ddm, client, tx_sleds));
     let cubbies = spawn(update_cubbies(log.clone(), mgs, tx_cubbies));
     tokio::select! {
+        result = servers => bail!("proxy server loop died: {result:?}"),
         result = sleds => bail!("sled discovery loop died: {result:?}"),
         result = cubbies => bail!("cubby discovery loop died: {result:?}"),
+    }
+}
+
+/// Start a proxy server on each address in `addresses`, and stop
+/// ones not in that set. Returns only when the sender is dropped.
+async fn update_servers(
+    log: Logger,
+    mut addresses: watch::Receiver<BTreeSet<SocketAddr>>,
+    tls: Option<ServerConfig>,
+    targets: Targets,
+    home: Option<BaseboardId>,
+) {
+    let mut servers = BTreeMap::<SocketAddr, CancellationToken>::new();
+    loop {
+        let wanted = addresses.borrow_and_update().clone();
+        servers.retain(|address, shutdown| {
+            let keep = wanted.contains(address);
+            if !keep {
+                info!(log, "stopping sush proxy"; "address" => %address);
+                shutdown.cancel();
+            }
+            keep
+        });
+
+        for address in wanted {
+            if servers.contains_key(&address) {
+                continue;
+            }
+
+            let shutdown = CancellationToken::new();
+            match ProxyServer::start(
+                &log,
+                address,
+                tls.clone(),
+                targets.clone(),
+                home.clone(),
+                shutdown.clone(),
+            )
+            .await
+            {
+                Ok(_) => {
+                    servers.insert(address, shutdown);
+                }
+                Err(err) => error!(
+                    log, "failed to start sush proxy";
+                    "address" => %address, "error" => %err,
+                ),
+            }
+        }
+
+        if addresses.changed().await.is_err() {
+            return;
+        }
     }
 }
 
@@ -132,7 +185,9 @@ async fn update_sleds(
 }
 
 /// Probe candidate addresses concurrently and return the sleds that
-/// answer. The `/target` endpoint just returns the sled's baseboard ID.
+/// answer. The `/target` endpoint just returns the sled's baseboard ID;
+/// using the oldest known API version should allow probes to work across
+/// updates.
 async fn probe_sleds(
     log: &Logger,
     probe: &reqwest::Client,
@@ -142,6 +197,7 @@ async fn probe_sleds(
         let probe_result = async {
             probe
                 .get(format!("http://{addr}/target"))
+                .header(VERSION_HEADER, oldest_version().to_string())
                 .send()
                 .await?
                 .error_for_status()?

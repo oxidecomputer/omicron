@@ -140,6 +140,7 @@ impl SushHandles {
             log_headers: vec![],
             compression: Default::default(),
         })
+        .version_policy(sush_api::version_policy())
         .start()
         .context("failed to start the sush API server")?;
         info!(
@@ -484,7 +485,6 @@ async fn update_cubbies(log: Logger, tx_cubbies: watch::Sender<Cubbies>) {
 /// (a Trust Quorum signature over the tagged SPKI digest; see RFD 620
 /// §4.6.2.1). The key and chain are written as PEM under `zone_root`
 /// for the proxy to serve with.
-#[allow(dead_code)] // sush proxy disabled for now
 pub async fn generate_proxy_identity(
     log: &Logger,
     zone_root: &Utf8Path,

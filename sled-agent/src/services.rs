@@ -27,7 +27,9 @@ use crate::config::SidecarRevision;
 use crate::ddm_reconciler::DdmReconciler;
 use crate::metrics::MetricsRequestQueue;
 use crate::profile::*;
-use crate::sush::{SUSH_PROXY_CERT_CHAIN_PATH, SUSH_PROXY_KEY_PATH};
+use crate::sush::{
+    SUSH_PROXY_CERT_CHAIN_PATH, SUSH_PROXY_KEY_PATH, generate_proxy_identity,
+};
 use camino::{Utf8Path, Utf8PathBuf};
 use clickhouse_admin_types::CLICKHOUSE_KEEPER_CONFIG_DIR;
 use clickhouse_admin_types::CLICKHOUSE_KEEPER_CONFIG_FILE;
@@ -2516,7 +2518,6 @@ impl ServiceManager {
                     info!(self.inner.log, "Setting up Simulated SP service");
                 }
                 SwitchService::SushProxy { tls, baseboard } => {
-                    /* sush proxy is disabled for now, don't generate a cert
                     info!(self.inner.log, "Setting up sush-proxy service");
                     if let SushProxyTls::RotVouched = tls {
                         if let Err(err) = generate_proxy_identity(
@@ -2532,15 +2533,24 @@ impl ServiceManager {
                             );
                         }
                     }
-                    */
-                    let config = PropertyGroupBuilder::new("config")
-                        // Bind `::` so the proxy serves all interfaces,
-                        // particularly the tech ports.
-                        .add_property(
+                    let mut config = PropertyGroupBuilder::new("config");
+                    for address in addresses {
+                        config = config.add_property(
                             "address",
                             "astring",
-                            &format!("[::]:{SUSH_PROXY_PORT}"),
-                        )
+                            &format!("[{address}]:{SUSH_PROXY_PORT}"),
+                        );
+                    }
+                    if real_sidecar {
+                        for interface in ["techport0", "techport1"] {
+                            config = config.add_property(
+                                "interface",
+                                "astring",
+                                interface,
+                            );
+                        }
+                    }
+                    let config = config
                         .add_property(
                             "mgs-address",
                             "astring",
@@ -2568,7 +2578,6 @@ impl ServiceManager {
                         );
                     sush_proxy_service = sush_proxy_service.add_instance(
                         ServiceInstanceBuilder::new("default")
-                            .disable()
                             .add_property_group(config),
                     );
                 }
@@ -3679,7 +3688,26 @@ impl ServiceManager {
                             // nothing to configure
                         }
                         SwitchService::SushProxy { .. } => {
-                            // nothing to configure
+                            info!(
+                                self.inner.log,
+                                "configuring sush-proxy service"
+                            );
+                            smfh.delpropvalue_default_instance(
+                                "config/address",
+                                "*",
+                            )?;
+                            for address in &request.addresses {
+                                smfh.addpropvalue_type_default_instance(
+                                    "config/address",
+                                    &format!("[{address}]:{SUSH_PROXY_PORT}"),
+                                    "astring",
+                                )?;
+                            }
+                            smfh.refresh()?;
+                            info!(
+                                self.inner.log,
+                                "refreshed sush-proxy service with new configuration"
+                            );
                         }
                         SwitchService::Mgd => {
                             info!(self.inner.log, "configuring mgd service");
