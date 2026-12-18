@@ -529,28 +529,13 @@ impl super::Nexus {
             }
         };
 
-        // `ip_version` only guides creation. If a concurrent join created the
-        // group after the lookup above, the group's address selects instead.
         if let (Some(requested), Some(sources)) = (ip_version, source_version)
             && requested != sources
         {
-            return match group_lookup.fetch_for(authz::Action::Read).await {
-                Ok((.., db_group)) => {
-                    let group_ip = db_group.multicast_ip.ip();
-                    validate_source_address_family(group_ip, source_ips)?;
-                    validate_ssm_sources(group_ip, source_ips)?;
-                    Ok(MulticastGroupUuid::from_untyped_uuid(
-                        db_group.identity.id,
-                    ))
-                }
-                Err(external::Error::ObjectNotFound { .. }) => {
-                    Err(external::Error::invalid_request(format!(
-                        "ip_version {requested} does not match the source \
-                         IPs ({sources})",
-                    )))
-                }
-                Err(e) => Err(e),
-            };
+            return Err(external::Error::invalid_request(format!(
+                "ip_version {requested} does not match the source IPs \
+                 ({sources})",
+            )));
         }
 
         let create_params = MulticastGroupCreate {
