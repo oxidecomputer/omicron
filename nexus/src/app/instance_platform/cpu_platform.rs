@@ -1317,7 +1317,20 @@ pub fn turin_v3(vcpu_count: u16) -> Result<CpuIdDump, CpuPlatformError> {
         .set_processor_topology_info(Some(zeroed_topo_info))
         .expect("can set leaf 8000_001Eh");
 
-    Ok(cpuid.into_source())
+    let mut leaf = cpuid
+        .get_extended_processor_and_feature_identifiers()
+        .expect("Turin V3 defines leaf 8000_0001");
+    leaf.set_svm(true);
+    cpuid.set_extended_processor_and_feature_identifiers(Some(leaf));
+    let mut svm = CpuIdResult::empty();
+    svm.eax = 0x0000_0001;
+    svm.ebx = 0x0000_0008;
+    svm.ecx = 0x0000_0000;
+    svm.edx = 0x0004_2001;
+    let mut dump = cpuid.into_source();
+    dump.set_leaf(0x8000_000A, Some(svm));
+
+    Ok(dump)
 }
 
 pub fn milan_rfd314() -> CpuIdDump {
