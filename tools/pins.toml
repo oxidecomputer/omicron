@@ -12,6 +12,6 @@
 system_version = "24.0.0"
 
 # Helios should *not* be pinned except on release branches.
-#[helios]
-#commit = ""
-#incorporation = ""
+[helios]
+commit = "0742c946c677a20ce245e271da5b7fd968a9784b"
+incorporation = "24.0.0.0"
