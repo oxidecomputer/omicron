@@ -9,7 +9,7 @@
 # to as "v8", "version 8", or "release 8" to customers). The use of semantic
 # versioning is mostly to hedge for perhaps wanting something more granular in
 # the future.
-system_version = "24.0.0"
+system_version = "25.0.0"
 
 # Helios should *not* be pinned except on release branches.
 #[helios]
