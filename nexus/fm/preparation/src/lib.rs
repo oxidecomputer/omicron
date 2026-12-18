@@ -726,7 +726,7 @@ impl InputLoader {
             return Ok(BTreeMap::new());
         };
 
-        // this may look like it should be should be a closure but
+        // this may look like it should be a closure but
         // unfortunately, as you probably already know, rust-lang/rust#64552
         fn resolved_ids_only(
             problem: &Arc<fm::SitrepProblem>,
@@ -1031,7 +1031,7 @@ mod tests {
     /// exist in the database, so that any resolved problems which have been
     /// fully published are dropped from subsequent sitreps.
     ///
-    /// Problem requests for resolved problems problems which have not been
+    /// Problem requests for resolved problems which have not been
     /// brought up to date with their most recent revision (or deleted) are
     /// copied forward into the next sitrep, with their state recorded in the
     /// input report.
