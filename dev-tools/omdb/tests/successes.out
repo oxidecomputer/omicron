@@ -924,6 +924,7 @@ task: "fm_analysis"
       in_service_disks:       <REDACTED DURATION>ms
       in_service_sleds:       <REDACTED DURATION>ms
       observed_sagas:         <REDACTED DURATION>ms
+      resolved_problems:      <REDACTED DURATION>ms
       silo_certificates:      <REDACTED DURATION>ms
       support_bundle_markers: <REDACTED DURATION>ms
     started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
@@ -1688,6 +1689,7 @@ task: "fm_analysis"
       in_service_disks:       <REDACTED DURATION>ms
       in_service_sleds:       <REDACTED DURATION>ms
       observed_sagas:         <REDACTED DURATION>ms
+      resolved_problems:      <REDACTED DURATION>ms
       silo_certificates:      <REDACTED DURATION>ms
       support_bundle_markers: <REDACTED DURATION>ms
     started at <REDACTED_TIMESTAMP> (<REDACTED DURATION>s ago) and ran for <REDACTED DURATION>ms
