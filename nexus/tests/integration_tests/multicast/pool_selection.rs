@@ -422,4 +422,27 @@ async fn test_ip_version_disambiguation(cptestctx: &ControlPlaneTestContext) {
     .execute()
     .await
     .unwrap();
+
+    let v6_source: IpAddr = "2001:db8::1".parse().unwrap();
+    let created: InstanceMulticastMember = put_upsert(
+        client,
+        &mismatch_join_url,
+        &InstanceMulticastGroupJoin {
+            source_ips: Some(vec![v6_source]),
+            ip_version: None,
+        },
+    )
+    .await;
+    assert!(created.multicast_ip.is_ipv6(), "Received: {created:?}");
+
+    let existing: InstanceMulticastMember = put_upsert(
+        client,
+        &mismatch_join_url,
+        &InstanceMulticastGroupJoin {
+            source_ips: Some(vec![v6_source]),
+            ip_version: Some(IpVersion::V4),
+        },
+    )
+    .await;
+    assert_eq!(existing.multicast_group_id, created.multicast_group_id);
 }
