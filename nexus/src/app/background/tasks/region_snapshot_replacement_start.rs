@@ -191,13 +191,18 @@ impl RegionSnapshotReplacementDetector {
             let request_id = request.id;
             let replacement = request.replacement_type();
 
-            // If the region snapshot or read-only region is gone, then there
-            // are no more references in any volume, and the whole region
-            // snapshot replacement can be fast-tracked to Complete.
+            // If the region snapshot or read-only region has been soft or hard
+            // deleted, then it's gone (or on its way to being gone). There will
+            // be no more references in any volume (otherwise it wouldn't have
+            // been deleted!), and the whole region snapshot replacement can be
+            // fast-tracked to Complete.
 
             let deleted =
                 match self.datastore.read_only_target_deleted(&request).await {
-                    Ok(deleted) => deleted,
+                    Ok(deleted) => {
+                        // has this been soft or hard deleted?
+                        deleted
+                    }
 
                     Err(e) => {
                         let s = format!(
