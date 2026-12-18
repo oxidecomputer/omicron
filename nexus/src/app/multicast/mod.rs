@@ -511,27 +511,14 @@ impl super::Nexus {
             }
         };
 
-        // `ip_version` only guides creation. If a concurrent join created the
-        // group after the lookup above, the group's address selects instead.
         if let (Some(requested), Some(source_family)) =
             (ip_version, source_version)
             && requested != source_family
         {
-            return match group_lookup.fetch_for(authz::Action::Read).await {
-                Ok((.., db_group)) => {
-                    let group_ip = db_group
-                        .dpd_multicast_ip()
-                        .map_err(invalid_stored_address)?;
-                    MulticastJoin::new(db_group.identity.id, group_ip, sources)
-                }
-                Err(external::Error::ObjectNotFound { .. }) => {
-                    Err(external::Error::invalid_request(format!(
-                        "ip_version {requested} does not match the source \
-                         IPs ({source_family})",
-                    )))
-                }
-                Err(e) => Err(e),
-            };
+            return Err(external::Error::invalid_request(format!(
+                "ip_version {requested} does not match the source IPs \
+                 ({source_family})",
+            )));
         }
 
         let create_params = MulticastGroupAllocationParams {
