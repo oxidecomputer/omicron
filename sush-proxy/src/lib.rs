@@ -15,7 +15,7 @@
 
 pub mod cubbies;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{SocketAddr, SocketAddrV6};
 use std::time::Duration;
 
@@ -54,7 +54,7 @@ pub enum Tls {
 }
 
 pub struct Config {
-    pub addresses: watch::Receiver<Vec<SocketAddr>>,
+    pub addresses: watch::Receiver<BTreeSet<SocketAddr>>,
     pub mgs_address: SocketAddrV6,
     pub tls: Tls,
     pub home: Option<BaseboardId>,
@@ -101,10 +101,10 @@ pub async fn run(log: &Logger, config: Config) -> Result<()> {
 }
 
 /// Start a proxy server on each address in `addresses`, and stop
-/// ones not in that list. Returns only when the sender is dropped.
+/// ones not in that set. Returns only when the sender is dropped.
 async fn update_servers(
     log: Logger,
-    mut addresses: watch::Receiver<Vec<SocketAddr>>,
+    mut addresses: watch::Receiver<BTreeSet<SocketAddr>>,
     tls: Option<ServerConfig>,
     targets: Targets,
     home: Option<BaseboardId>,

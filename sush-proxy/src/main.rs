@@ -4,6 +4,7 @@
 
 //! Executable for the sush switch zone proxy.
 
+use std::collections::BTreeSet;
 use std::env::var_os;
 use std::net::{SocketAddr, SocketAddrV6};
 use std::time::Duration;
@@ -177,14 +178,12 @@ struct ListenConfig {
 impl ListenConfig {
     /// List the configured addresses and the current IPv6 addresses on
     /// the configured interfaces.
-    fn resolve(&self) -> anyhow::Result<Vec<SocketAddr>> {
-        let mut addresses = self.addresses.clone();
+    fn resolve(&self) -> anyhow::Result<BTreeSet<SocketAddr>> {
+        let mut addresses = BTreeSet::from_iter(self.addresses.iter().copied());
         addresses.extend(
             interface_addresses(&self.interfaces)
                 .context("listing interface addresses")?,
         );
-        addresses.sort();
-        addresses.dedup();
         Ok(addresses)
     }
 }
