@@ -604,7 +604,7 @@ helios-rot = { git = "https://github.com/oxidecomputer/helios-rot", rev = "ceb9f
 hex = "0.4.3"
 hex-literal = "0.4.1"
 hickory-client = "0.25.2"
-hickory-proto = "0.25.2"
+hickory-proto = "0.26.0"
 hickory-resolver = "0.25.2"
 hickory-server = "0.25.2"
 highway = "1.3.0"
