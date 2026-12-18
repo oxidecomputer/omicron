@@ -701,10 +701,10 @@ source.repo = "maghemite"
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "6e82c0f18dd2c70b2deaf5fc4fcdba394383a2b3"
+source.commit = "c48b48e0431c41b0edf63c718b087427a598026f"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mg-ddm-gz.sha256.txt
-source.sha256 = "676caa1a08c6872bf845dab0b45cd3c32cfb49450a7f94ab5150557da9bcb09d"
+source.sha256 = "f3bb74f68cacac205efdfd00f13e5b381b68dc796561ca10d3fd51b211fe8ade"
 output.type = "tarball"
 
 [package.mg-ddm]
@@ -717,10 +717,10 @@ source.repo = "maghemite"
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "6e82c0f18dd2c70b2deaf5fc4fcdba394383a2b3"
+source.commit = "c48b48e0431c41b0edf63c718b087427a598026f"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mg-ddm.sha256.txt
-source.sha256 = "0f858c7de315ed072d3b53472d6e00c97cea7c3a5e20ca9e9efee24a52c2a44e"
+source.sha256 = "6394d0b3fb2110f76c43ee26e71eb6c587519a00b8a6960bbdd15496638c4138"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -732,10 +732,10 @@ source.repo = "maghemite"
 # `tools/maghemite_openapi_version`. Failing to do so will cause a failure when
 # building `ddm-admin-client` (which will instruct you to update
 # `tools/maghemite_openapi_version`).
-source.commit = "6e82c0f18dd2c70b2deaf5fc4fcdba394383a2b3"
+source.commit = "c48b48e0431c41b0edf63c718b087427a598026f"
 # The SHA256 digest is automatically posted to:
 # https://buildomat.eng.oxide.computer/public/file/oxidecomputer/maghemite/image/<commit>/mgd.sha256.txt
-source.sha256 = "9634d2eeb44de9a5cd66213d65548f2f418d3119f647f19d0f5e6c5ec9b56cff"
+source.sha256 = "5ead5883244a610503f68673c6b21d2d9b377a564b90e33efc72c60ad476e5f9"
 output.type = "zone"
 output.intermediate_only = true
 
