@@ -691,7 +691,7 @@ impl DataStore {
     pub async fn problem_existence_check(
         &self,
         opctx: &OpContext,
-        problem_ids: impl IntoIterator<Item = &ProblemUuid>,
+        problem_ids: impl IntoIterator<Item = ProblemUuid>,
     ) -> Result<BTreeMap<ProblemUuid, ProblemExistence>, Error> {
         use nexus_db_schema::schema::rendezvous_problem_created::dsl as marker_dsl;
 
