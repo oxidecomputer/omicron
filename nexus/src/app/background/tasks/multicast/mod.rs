@@ -132,6 +132,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dpd_types::mcast::UNDERLAY_MULTICAST_SUBNET;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use internal_dns_resolver::Resolver;
@@ -145,7 +146,6 @@ use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
 use nexus_types::internal_api::background::MulticastGroupReconcilerStatus;
 use nexus_types::inventory::{Collection, SpType};
-use omicron_common::address::UNDERLAY_MULTICAST_SUBNET;
 use omicron_uuid_kinds::SledUuid;
 use sled_hardware_types::BaseboardId;
 
@@ -584,7 +584,7 @@ mod tests {
     use std::collections::HashSet;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
-    use omicron_common::address::IPV6_ADMIN_SCOPED_MULTICAST_PREFIX;
+    use dpd_types::mcast::IPV6_ADMIN_SCOPED_MULTICAST_PREFIX;
 
     /// Test IPv4 multicast mapping to admin-local IPv6 using default
     /// prefix (ff04::/64). IPv4 fits in lower 32 bits.
