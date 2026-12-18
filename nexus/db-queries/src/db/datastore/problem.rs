@@ -1897,7 +1897,7 @@ mod test {
         let existence = datastore
             .problem_existence_check(
                 opctx,
-                &[
+                [
                     unpublished.id(),
                     published.id(),
                     soft_deleted.id(),
@@ -1914,7 +1914,7 @@ mod test {
 
         // The returned map should only contain the requested problem IDs.
         let existence = datastore
-            .problem_existence_check(opctx, &[published.id()])
+            .problem_existence_check(opctx, [published.id()])
             .await
             .expect("loading problem record existence should succeed");
         assert_eq!(
@@ -1926,7 +1926,7 @@ mod test {
         );
         // ...and if no IDs are requested, the map is always empty.
         let existence = datastore
-            .problem_existence_check(opctx, &[])
+            .problem_existence_check(opctx, std::iter::empty())
             .await
             .expect("loading no problem record existence should succeed");
         assert!(existence.is_empty(), "{existence:?}");
