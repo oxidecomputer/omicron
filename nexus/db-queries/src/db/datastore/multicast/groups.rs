@@ -504,7 +504,7 @@ impl DataStore {
                     // just without SSM's network-level source guarantees.
                     info!(
                         opctx.log,
-                        "No SSM pool linked to silo, using ASM pool for source-filtered group"
+                        "No SSM pool available, trying ASM for a source-filtered group"
                     );
                     self.ip_pools_fetch_asm_multicast(opctx, db_ip_version)
                         .await
@@ -529,12 +529,12 @@ impl DataStore {
                     let pool_kind =
                         if has_sources { "SSM or ASM" } else { "ASM" };
                     let prefix = match ip_version {
-                        Some(v) => format!("No {v} {pool_kind}"),
+                        Some(v) => format!("No IP{v} {pool_kind}"),
                         None => format!("No {pool_kind}"),
                     };
                     external::Error::invalid_request(format!(
-                        "{prefix} multicast pool linked to your silo. \
-                         Create a multicast pool and link it to your silo.",
+                        "{prefix} multicast pool is available to your silo. \
+                         Check the pool links and address ranges.",
                     ))
                 }
                 // Preserve all other errors (including ambiguity errors)
@@ -1224,39 +1224,44 @@ mod tests {
             .await
             .expect("Should link multicast pool to silo");
 
-        let allocate = |name: &'static str| {
-            let params = MulticastGroupCreate {
-                identity: IdentityMetadataCreateParams {
-                    name: name.parse().unwrap(),
+        let err = datastore
+            .fetch_default_multicast_pool(
+                &opctx,
+                false,
+                Some(IpVersion::V6.into()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            Error::invalid_request(
+                "No IPv6 ASM multicast pool is available to your silo. \
+                 Check the pool links and address ranges."
+            )
+        );
+
+        let allocate = |name: &'static str, explicit_address| {
+            let data = IncompleteExternalMulticastGroup::new(
+                IncompleteExternalMulticastGroupParams {
+                    id: Uuid::new_v4(),
+                    name: Name(name.parse().unwrap()),
                     description: String::new(),
+                    ip_pool_id: ip_pool.id(),
+                    explicit_address,
+                    vni: Vni(external::Vni::DEFAULT_MULTICAST_VNI),
                 },
-                multicast_ip: None,
-                has_sources: false,
-                ip_version: Some(IpVersion::V6.into()),
-            };
+            );
             async move {
-                datastore
-                    .multicast_group_create(&opctx, &params)
-                    .await
-                    .unwrap_or_else(|err| panic!("{name}: {err}"))
+                let conn = datastore.pool_connection_for_tests().await.unwrap();
+                DataStore::allocate_external_multicast_group_on_conn(
+                    &conn, data,
+                )
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"))
             }
         };
 
-        let top_group = datastore
-            .multicast_group_create(
-                &opctx,
-                &MulticastGroupCreate {
-                    identity: IdentityMetadataCreateParams {
-                        name: "top".parse().unwrap(),
-                        description: String::new(),
-                    },
-                    multicast_ip: Some(IpAddr::V6(top)),
-                    has_sources: false,
-                    ip_version: None,
-                },
-            )
-            .await
-            .expect("Should create a group at the last IPv6 address");
+        let top_group = allocate("top", Some(IpAddr::V6(top))).await;
         assert_eq!(top_group.ip_pool_range_id, top_range.id);
 
         let expected = [
@@ -1271,7 +1276,7 @@ mod tests {
             ["group-0", "group-1", "group-2", "group-3", "group-4", "group-5"];
         let mut groups = Vec::new();
         for (name, addr) in names.into_iter().zip(expected) {
-            let group = allocate(name).await;
+            let group = allocate(name, None).await;
             assert_eq!(
                 group.multicast_ip.ip(),
                 IpAddr::V6(parse(addr)),
@@ -1301,7 +1306,7 @@ mod tests {
         for (name, addr) in
             ["refill-0", "refill-1"].into_iter().zip(freed_addrs)
         {
-            let refill = allocate(name).await;
+            let refill = allocate(name, None).await;
             assert_eq!(
                 refill.multicast_ip.ip(),
                 IpAddr::V6(parse(addr)),

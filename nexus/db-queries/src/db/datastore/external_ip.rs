@@ -1401,6 +1401,7 @@ impl DataStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::datastore::UnicastRange;
     use crate::db::datastore::multicast::range::MulticastRange;
     use crate::db::pub_test_utils::TestDatabase;
     use crate::db::pub_test_utils::helpers::{
@@ -1479,7 +1480,7 @@ mod tests {
                 opctx,
                 &service_pool.authz_pool,
                 &service_pool.db_pool,
-                &ip_range,
+                &UnicastRange::new(&ip_range).unwrap(),
             )
             .await
             .expect("add range to service ip pool");
@@ -1570,7 +1571,7 @@ mod tests {
                 opctx,
                 &service_pool.authz_pool,
                 &service_pool.db_pool,
-                &ip_range,
+                &UnicastRange::new(&ip_range).unwrap(),
             )
             .await
             .expect("add range to service ip pool");
@@ -1772,7 +1773,7 @@ mod tests {
                 &opctx,
                 &authz_unicast_pool,
                 &unicast_pool,
-                &unicast_range,
+                &UnicastRange::new(&unicast_range).unwrap(),
             )
             .await
             .expect("Should add unicast range");
@@ -2029,7 +2030,7 @@ mod tests {
                 &opctx,
                 &authz_unicast_pool,
                 &unicast_pool,
-                &unicast_range,
+                &UnicastRange::new(&unicast_range).unwrap(),
             )
             .await
             .expect("Should add unicast range");

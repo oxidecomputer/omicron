@@ -3621,6 +3621,7 @@ fn insert_target_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::datastore::UnicastRange;
     use crate::db::pub_test_utils::TestDatabase;
     use crate::db::pub_test_utils::helpers::create_service_ip_pool;
     use crate::db::raw_query_builder::QueryBuilder;
@@ -5810,7 +5811,7 @@ mod tests {
                     &opctx,
                     &service_pool.authz_pool,
                     &service_pool.db_pool,
-                    &pool_range,
+                    &UnicastRange::new(&pool_range).unwrap(),
                 )
                 .await
                 .expect("add range to service IP pool");
@@ -5902,8 +5903,11 @@ mod tests {
                 &opctx,
                 &service_pool.authz_pool,
                 &service_pool.db_pool,
-                &IpRange::try_from((nexus_ip, nexus_ip))
-                    .expect("valid IP range"),
+                &UnicastRange::new(
+                    &IpRange::try_from((nexus_ip, nexus_ip))
+                        .expect("valid IP range"),
+                )
+                .unwrap(),
             )
             .await
             .expect("add range to service IP pool");

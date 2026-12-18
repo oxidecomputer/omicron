@@ -40,7 +40,6 @@ use diesel::prelude::*;
 use diesel::result::DatabaseErrorKind;
 use diesel::result::Error as DieselError;
 use diesel::sql_types;
-use dpd_types::mcast::is_ssm_address;
 use ipnetwork::IpNetwork;
 use nexus_db_errors::ErrorHandler;
 use nexus_db_errors::OptionalError;
@@ -56,6 +55,7 @@ use nexus_db_model::Vpc;
 use nexus_db_schema::enums::IpKindEnum;
 use nexus_db_schema::enums::IpPoolAssignmentEnum;
 use nexus_types::silo::INTERNAL_SILO_ID;
+use omicron_common::address::IPV4_MULTICAST_RANGE;
 use omicron_common::address::IpRange;
 use omicron_common::api::external::CreateResult;
 use omicron_common::api::external::DataPageParams;
@@ -72,15 +72,62 @@ use omicron_common::api::external::http_pagination::PaginatedBy;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::SiloUuid;
 use ref_cast::RefCast;
+use slog_error_chain::InlineErrorChain;
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::num::NonZeroU32;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum IpPoolRangeKind<'a> {
-    Unicast(&'a IpRange),
+enum IpPoolRangeKind<'a> {
+    Unicast(&'a UnicastRange),
     Multicast(&'a MulticastRange),
+}
+
+/// An ordered [`IpRange`] that does not contain any multicast addresses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnicastRange(IpRange);
+
+impl UnicastRange {
+    pub fn new(range: &IpRange) -> Result<Self, UnicastRangeError> {
+        let first = range.first_address();
+        let last = range.last_address();
+        if first > last {
+            return Err(UnicastRangeError::Reversed { first, last });
+        }
+
+        let encloses_ipv4_multicast = matches!(
+            range,
+            IpRange::V4(range)
+                if range.first_address() < IPV4_MULTICAST_RANGE.first_addr()
+                    && range.last_address() > IPV4_MULTICAST_RANGE.last_addr()
+        );
+        match (first.is_multicast(), last.is_multicast()) {
+            (true, true) => Err(UnicastRangeError::Multicast { first, last }),
+            (false, false) if !encloses_ipv4_multicast => Ok(Self(*range)),
+            _ => Err(UnicastRangeError::Mixed { first, last }),
+        }
+    }
+
+    pub(crate) fn range(&self) -> &IpRange {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum UnicastRangeError {
+    #[error(
+        "IP range first address {first} must not be greater than its last \
+         address {last}"
+    )]
+    Reversed { first: IpAddr, last: IpAddr },
+    #[error("IP range {first}-{last} is multicast")]
+    Multicast { first: IpAddr, last: IpAddr },
+    #[error(
+        "IP range {first}-{last} cannot span multicast and unicast address \
+         spaces"
+    )]
+    Mixed { first: IpAddr, last: IpAddr },
 }
 
 /// Helper type with both an authz IP Pool and the actual DB record.
@@ -1763,7 +1810,7 @@ impl DataStore {
         opctx: &OpContext,
         authz_pool: &authz::IpPool,
         pool: &IpPool,
-        range: &IpRange,
+        range: &UnicastRange,
     ) -> CreateResult<IpPoolRange> {
         self.ip_pool_add_range_with_kind(
             opctx,
@@ -1808,6 +1855,9 @@ impl DataStore {
         let conn = self.pool_connection_authorized(opctx).await?;
         let res = if pool.pool_type == IpPoolType::Multicast {
             let err = OptionalError::new();
+            // Without a transaction around the consistency check and
+            // insertion, concurrent ASM and SSM inserts can both see an empty
+            // pool and commit.
             self.transaction_retry_wrapper("ip_pool_add_multicast_range")
                 .transaction(&conn, |conn| {
                     let err = err.clone();
@@ -1832,11 +1882,29 @@ impl DataStore {
         res.map_err(TransactionError::into_public_ignore_retries)
     }
 
-    /// Add a unicast or multicast range on an existing connection, which may
-    /// be inside a transaction context.
+    /// Add a unicast range on an existing connection.
     ///
-    /// The caller is responsible for authorizing the operation.
-    pub(crate) async fn ip_pool_add_range_on_connection(
+    /// Callers must authorize the operation.
+    pub(crate) async fn ip_pool_add_unicast_range_on_connection(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        authz_pool: &authz::IpPool,
+        pool: &IpPool,
+        range: &UnicastRange,
+    ) -> Result<IpPoolRange, TransactionError<Error>> {
+        Self::ip_pool_add_range_on_connection(
+            conn,
+            authz_pool,
+            pool,
+            IpPoolRangeKind::Unicast(range),
+        )
+        .await
+    }
+
+    /// Add a unicast or multicast range on an existing connection.
+    ///
+    /// The caller must authorize the operation. For multicast pools, it must
+    /// also start a transaction.
+    async fn ip_pool_add_range_on_connection(
         conn: &async_bb8_diesel::Connection<DbConnection>,
         authz_pool: &authz::IpPool,
         pool: &IpPool,
@@ -1845,7 +1913,7 @@ impl DataStore {
         use nexus_db_schema::schema::ip_pool_range::dsl;
 
         let (range, multicast_kind) = match range {
-            IpPoolRangeKind::Unicast(range) => (range, None),
+            IpPoolRangeKind::Unicast(range) => (range.range(), None),
             IpPoolRangeKind::Multicast(range) => {
                 (range.range(), Some(range.kind()))
             }
@@ -1878,7 +1946,7 @@ impl DataStore {
         // For multicast pools, validate ASM/SSM separation
         match (pool.pool_type, multicast_kind) {
             (IpPoolType::Multicast, Some(kind)) => {
-                Self::validate_multicast_pool_range_consistency_on_conn(
+                Self::validate_multicast_pool_range_consistency_on_connection(
                     conn, authz_pool, kind,
                 )
                 .await?;
@@ -2047,7 +2115,7 @@ impl DataStore {
     ///
     /// Takes in a connection so it can be called from within a
     /// transaction context.
-    async fn validate_multicast_pool_range_consistency_on_conn(
+    async fn validate_multicast_pool_range_consistency_on_connection(
         conn: &async_bb8_diesel::Connection<DbConnection>,
         authz_pool: &authz::IpPool,
         kind: MulticastRangeKind,
@@ -2061,10 +2129,32 @@ impl DataStore {
             .get_results_async(conn)
             .await?;
 
-        // Check if any existing range conflicts with the new range type
-        for existing_range in &existing_ranges {
-            let existing =
-                MulticastRangeKind::of(existing_range.first_address.ip());
+        Self::validate_multicast_pool_ranges(kind, &existing_ranges)?;
+        Ok(())
+    }
+
+    fn validate_multicast_pool_ranges<'a>(
+        kind: MulticastRangeKind,
+        ranges: impl IntoIterator<Item = &'a IpPoolRange>,
+    ) -> Result<(), Error> {
+        for existing_range in ranges {
+            let range = IpRange::try_from(existing_range).map_err(|err| {
+                Error::internal_error(format!(
+                    "invalid stored IP pool range {}: {}",
+                    existing_range.id,
+                    InlineErrorChain::new(&err),
+                ))
+            })?;
+            let existing = MulticastRange::new(&range)
+                .map_err(|err| {
+                    Error::invalid_request(format!(
+                        "Invalid multicast pool range {}-{}: {}",
+                        range.first_address(),
+                        range.last_address(),
+                        InlineErrorChain::new(&err),
+                    ))
+                })?
+                .kind();
 
             // If we have a mix of ASM and SSM within this pool, reject
             if existing != kind {
@@ -2074,8 +2164,7 @@ impl DataStore {
                     "Cannot mix {kind} and {existing} ranges in the same \
                      multicast pool (conflicts with {existing} range \
                      {fst}-{lst})"
-                ))
-                .into());
+                )));
             }
         }
 
@@ -2083,7 +2172,9 @@ impl DataStore {
     }
 
     /// Determine whether a multicast IP pool is SSM (true) or ASM (false).
-    /// Assumes pools are range-consistent (validated on range insertion).
+    ///
+    /// Returns an error if the pool is empty, contains an invalid range, or
+    /// mixes ASM and SSM ranges.
     pub async fn multicast_pool_is_ssm(
         &self,
         opctx: &OpContext,
@@ -2091,29 +2182,26 @@ impl DataStore {
     ) -> LookupResult<bool> {
         use nexus_db_schema::schema::ip_pool_range::dsl;
 
-        // Fetch any active range for the pool. Validation at insert time
-        // guarantees consistency across ranges in a multicast pool.
-        let range = dsl::ip_pool_range
+        let ranges = dsl::ip_pool_range
             .filter(dsl::ip_pool_id.eq(pool_id))
             .filter(dsl::time_deleted.is_null())
             .select(IpPoolRange::as_select())
-            .first_async::<IpPoolRange>(
+            .load_async::<IpPoolRange>(
                 &*self.pool_connection_authorized(opctx).await?,
             )
             .await
-            .optional()
             .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
 
-        let Some(range) = range else {
+        let Some(range) = ranges.first() else {
             return Err(Error::insufficient_capacity(
                 "No IP ranges available in multicast pool",
                 "multicast pool has no active ranges",
             ));
         };
 
-        let is_ssm = is_ssm_address(range.first_address.ip());
-
-        Ok(is_ssm)
+        let kind = MulticastRangeKind::of(range.first_address.ip());
+        Self::validate_multicast_pool_ranges(kind, &ranges)?;
+        Ok(kind == MulticastRangeKind::Ssm)
     }
 
     /// Look up an SSM multicast pool linked to the caller's silo.
@@ -2128,18 +2216,35 @@ impl DataStore {
     /// If `ip_version` is `None` and there are multiple SSM pools with
     /// different IP versions, returns an error asking the caller to specify
     /// which version.
+    ///
+    /// [`is_ssm_address`]: dpd_types::mcast::is_ssm_address
     pub async fn ip_pools_fetch_ssm_multicast(
         &self,
         opctx: &OpContext,
         ip_version: Option<IpVersion>,
+    ) -> LookupResult<(authz::IpPool, IpPool)> {
+        self.ip_pools_fetch_multicast(
+            opctx,
+            ip_version,
+            MulticastRangeKind::Ssm,
+        )
+        .await
+    }
+
+    async fn ip_pools_fetch_multicast(
+        &self,
+        opctx: &OpContext,
+        ip_version: Option<IpVersion>,
+        kind: MulticastRangeKind,
     ) -> LookupResult<(authz::IpPool, IpPool)> {
         use nexus_db_schema::schema::ip_pool;
         use nexus_db_schema::schema::ip_pool_range;
         use nexus_db_schema::schema::ip_pool_resource;
 
         let authz_silo_id = opctx.authn.silo_required()?.id();
-        let lookup_type =
-            LookupType::ByOther("SSM multicast pool for current silo".into());
+        let lookup_type = LookupType::ByOther(format!(
+            "{kind} multicast pool for current silo"
+        ));
 
         let mut query = ip_pool::table
             .inner_join(ip_pool_resource::table)
@@ -2164,61 +2269,57 @@ impl DataStore {
             query = query.filter(ip_pool::ip_version.eq(version));
         }
 
-        let pools: Vec<(IpPool, IpPoolRange, bool)> = query
+        let pools = query
             // Prefer default pool, then alphabetically by name
             .order((ip_pool_resource::is_default.desc(), ip_pool::name.asc()))
-            .select((
-                IpPool::as_select(),
-                IpPoolRange::as_select(),
-                ip_pool_resource::is_default,
-            ))
-            .load_async::<(IpPool, IpPoolRange, bool)>(
+            .select((IpPool::as_select(), IpPoolRange::as_select()))
+            .load_async::<(IpPool, IpPoolRange)>(
                 &*self.pool_connection_authorized(opctx).await?,
             )
             .await
             .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
 
-        // Pool admission requires a single kind per range, which makes the
-        // first address decide each range's kind. Pools are deduplicated by
-        // ID.
-        let mut ssm_pools: Vec<IpPool> = Vec::new();
-        let mut seen_pool_ids = HashSet::new();
-        for (pool, range, _is_default) in pools {
-            let is_ssm = is_ssm_address(range.first_address.ip());
-
-            if is_ssm && seen_pool_ids.insert(pool.id()) {
-                ssm_pools.push(pool);
+        let mut candidates = Vec::new();
+        // Active pool names are unique, so the sort keeps each pool's
+        // ranges together. Check all of them since the allocator can pick
+        // an address from any range in the pool.
+        for rows in pools.chunk_by(|a, b| a.0.id() == b.0.id()) {
+            let (pool, first) = &rows[0];
+            if MulticastRangeKind::of(first.first_address.ip()) != kind {
+                continue;
             }
+            let ranges = rows.iter().map(|(_, range)| range);
+            if let Err(err) = Self::validate_multicast_pool_ranges(kind, ranges)
+            {
+                slog::warn!(
+                    opctx.log,
+                    "skipping multicast pool with invalid ranges";
+                    "pool_id" => %pool.id(),
+                    InlineErrorChain::new(&err),
+                );
+                continue;
+            }
+            candidates.push(pool);
         }
 
-        // If `ip_version` was not specified and we have multiple SSM pools of
-        // different IP versions, return an error asking the caller to specify
-        // which version.
-        if ip_version.is_none() && ssm_pools.len() > 1 {
-            let has_v4 =
-                ssm_pools.iter().any(|p| p.ip_version == IpVersion::V4);
-            let has_v6 =
-                ssm_pools.iter().any(|p| p.ip_version == IpVersion::V6);
-            if has_v4 && has_v6 {
-                return Err(Error::invalid_request(
-                    "Multiple SSM multicast IP pools exist with different \
-                     IP versions. Please specify ip_version (v4 or v6).",
-                ));
-            }
-        }
-
-        match ssm_pools.into_iter().next() {
-            None => Err(public_error_from_diesel_lookup(
+        let Some(&pool) = candidates.first() else {
+            return Err(public_error_from_diesel_lookup(
                 DieselError::NotFound,
                 ResourceType::IpPool,
                 &lookup_type,
-            )),
-            Some(pool) => {
-                let authz_pool =
-                    authz::IpPool::new(authz::FLEET, pool.id(), lookup_type);
-                Ok((authz_pool, pool))
-            }
+            ));
+        };
+        if ip_version.is_none()
+            && candidates.iter().any(|p| p.ip_version != pool.ip_version)
+        {
+            return Err(Error::invalid_request(format!(
+                "Multiple {kind} multicast IP pools exist with different \
+                 IP versions. Please specify ip_version (v4 or v6)."
+            )));
         }
+        let authz_pool =
+            authz::IpPool::new(authz::FLEET, pool.id(), lookup_type);
+        Ok((authz_pool, pool.clone()))
     }
 
     /// Look up an ASM multicast pool linked to the caller's silo.
@@ -2232,95 +2333,19 @@ impl DataStore {
     ///
     /// If `ip_version` is `None` and there are multiple ASM pools with different
     /// IP versions, returns an error asking the caller to specify which version.
+    ///
+    /// [`is_ssm_address`]: dpd_types::mcast::is_ssm_address
     pub async fn ip_pools_fetch_asm_multicast(
         &self,
         opctx: &OpContext,
         ip_version: Option<IpVersion>,
     ) -> LookupResult<(authz::IpPool, IpPool)> {
-        use nexus_db_schema::schema::ip_pool;
-        use nexus_db_schema::schema::ip_pool_range;
-        use nexus_db_schema::schema::ip_pool_resource;
-
-        let authz_silo_id = opctx.authn.silo_required()?.id();
-        let lookup_type =
-            LookupType::ByOther("ASM multicast pool for current silo".into());
-
-        let mut query = ip_pool::table
-            .inner_join(ip_pool_resource::table)
-            .inner_join(
-                ip_pool_range::table
-                    .on(ip_pool_range::ip_pool_id.eq(ip_pool::id)),
-            )
-            .filter(
-                ip_pool_resource::resource_type.eq(IpPoolResourceType::Silo),
-            )
-            .filter(
-                ip_pool_resource::resource_id
-                    .eq(authz_silo_id.into_untyped_uuid()),
-            )
-            .filter(ip_pool::time_deleted.is_null())
-            .filter(ip_pool_range::time_deleted.is_null())
-            .filter(ip_pool::pool_type.eq(IpPoolType::Multicast))
-            .into_boxed();
-
-        // Filter by IP version if specified
-        if let Some(version) = ip_version {
-            query = query.filter(ip_pool::ip_version.eq(version));
-        }
-
-        let pools: Vec<(IpPool, IpPoolRange, bool)> = query
-            // Prefer default pool, then alphabetically by name
-            .order((ip_pool_resource::is_default.desc(), ip_pool::name.asc()))
-            .select((
-                IpPool::as_select(),
-                IpPoolRange::as_select(),
-                ip_pool_resource::is_default,
-            ))
-            .load_async::<(IpPool, IpPoolRange, bool)>(
-                &*self.pool_connection_authorized(opctx).await?,
-            )
-            .await
-            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
-
-        // Collect all ASM pools (deduplicating by pool ID)
-        let mut asm_pools: Vec<IpPool> = Vec::new();
-        let mut seen_pool_ids = HashSet::new();
-        for (pool, range, _is_default) in pools {
-            let is_ssm = is_ssm_address(range.first_address.ip());
-
-            if !is_ssm && seen_pool_ids.insert(pool.id()) {
-                asm_pools.push(pool);
-            }
-        }
-
-        // If `ip_version` was not specified and we have multiple ASM pools of
-        // different IP versions, return an error asking the caller to specify
-        // which version.
-        if ip_version.is_none() && asm_pools.len() > 1 {
-            let has_v4 =
-                asm_pools.iter().any(|p| p.ip_version == IpVersion::V4);
-            let has_v6 =
-                asm_pools.iter().any(|p| p.ip_version == IpVersion::V6);
-            if has_v4 && has_v6 {
-                return Err(Error::invalid_request(
-                    "Multiple ASM multicast IP pools exist with different \
-                     IP versions. Please specify ip_version (v4 or v6).",
-                ));
-            }
-        }
-
-        match asm_pools.into_iter().next() {
-            None => Err(public_error_from_diesel_lookup(
-                DieselError::NotFound,
-                ResourceType::IpPool,
-                &lookup_type,
-            )),
-            Some(pool) => {
-                let authz_pool =
-                    authz::IpPool::new(authz::FLEET, pool.id(), lookup_type);
-                Ok((authz_pool, pool))
-            }
-        }
+        self.ip_pools_fetch_multicast(
+            opctx,
+            ip_version,
+            MulticastRangeKind::Asm,
+        )
+        .await
     }
 }
 
@@ -2772,7 +2797,8 @@ mod test {
     use crate::db::datastore::ip_pool::{
         ASSIGNED_TO_EXTERNAL_SERVICE_ERROR, BAD_SILO_LINK_ERROR,
         DELETE_LAST_POOL_ERROR, POOL_HAS_IPS_ERROR, REASSIGN_LAST_POOL_ERROR,
-        assign_ip_pool_query, link_ip_pool_to_external_silo_query,
+        UnicastRange, assign_ip_pool_query,
+        link_ip_pool_to_external_silo_query,
         unlink_ip_pool_from_external_silo_query,
     };
     use crate::db::datastore::multicast::range::MulticastRange;
@@ -2816,6 +2842,28 @@ mod test {
         ExternalIpUuid, GenericUuid as _, OmicronZoneUuid,
     };
     use sled_agent_types::inventory::ZoneKind;
+
+    #[test]
+    fn test_unicast_range_rejects_reversed_endpoints() {
+        for range in [
+            IpRange::V4(Ipv4Range {
+                first: Ipv4Addr::new(192, 0, 2, 2),
+                last: Ipv4Addr::new(192, 0, 2, 1),
+            }),
+            IpRange::V6(Ipv6Range {
+                first: "2001:db8::2".parse().unwrap(),
+                last: "2001:db8::1".parse().unwrap(),
+            }),
+        ] {
+            assert_eq!(
+                UnicastRange::new(&range),
+                Err(super::UnicastRangeError::Reversed {
+                    first: range.first_address(),
+                    last: range.last_address(),
+                })
+            );
+        }
+    }
 
     #[tokio::test]
     async fn test_default_ip_pools() {
@@ -3088,7 +3136,12 @@ mod test {
             .unwrap(),
         );
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &pool, &range)
+            .ip_pool_add_range(
+                &opctx,
+                &authz_pool,
+                &pool,
+                &UnicastRange::new(&range).unwrap(),
+            )
             .await
             .expect("Could not add range");
 
@@ -3213,7 +3266,12 @@ mod test {
             .unwrap(),
         );
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &pool, &ipv6_range)
+            .ip_pool_add_range(
+                &opctx,
+                &authz_pool,
+                &pool,
+                &UnicastRange::new(&ipv6_range).unwrap(),
+            )
             .await
             .expect("Could not add range");
         let max_ips = datastore
@@ -3268,7 +3326,12 @@ mod test {
             .unwrap(),
         );
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &pool, &ipv6_range)
+            .ip_pool_add_range(
+                &opctx,
+                &authz_pool,
+                &pool,
+                &UnicastRange::new(&ipv6_range).unwrap(),
+            )
             .await
             .expect("Could not add range");
 
@@ -3332,7 +3395,12 @@ mod test {
 
             // Ensure we cannot insert a range of the other version.
             let res = datastore
-                .ip_pool_add_range(&opctx, &authz_pool, &pool, &range)
+                .ip_pool_add_range(
+                    &opctx,
+                    &authz_pool,
+                    &pool,
+                    &UnicastRange::new(&range).unwrap(),
+                )
                 .await;
             assert!(
                 res.is_err(),
@@ -4083,6 +4151,38 @@ mod test {
             .await
             .expect("Should find ASM V6 pool when ip_version specified");
         assert_eq!(found_v6_pool.id(), asm_v6_pool.id());
+
+        // Reproduce a pool admitted under the old `ff30::/12` IPv6 SSM prefix,
+        // which treated `ffbe::1` as ASM. Current validation ignores the X
+        // flag and treats it as SSM. The API would now reject it for an ASM
+        // pool, which is why the row goes in directly.
+        let addr = "ffbe::1".parse().unwrap();
+        let legacy_range = IpRange::V6(Ipv6Range::new(addr, addr).unwrap());
+        let row =
+            nexus_db_model::IpPoolRange::new(&legacy_range, asm_v6_pool.id());
+        diesel::insert_into(nexus_db_schema::schema::ip_pool_range::table)
+            .values(row)
+            .execute_async(
+                &*datastore.pool_connection_for_tests().await.unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_matches!(
+            datastore
+                .ip_pools_fetch_asm_multicast(&opctx, Some(IpVersion::V6))
+                .await,
+            Err(Error::ObjectNotFound { .. })
+        );
+        assert_matches!(
+            datastore
+                .ip_pools_fetch_ssm_multicast(&opctx, Some(IpVersion::V6))
+                .await,
+            Err(Error::ObjectNotFound { .. })
+        );
+        let (_, remaining) =
+            datastore.ip_pools_fetch_asm_multicast(&opctx, None).await.unwrap();
+        assert_eq!(remaining.id(), asm_pool.id());
 
         db.terminate().await;
         logctx.cleanup_successful();
@@ -5996,7 +6096,7 @@ mod test {
                 opctx,
                 &ipv4.authz_pool,
                 &ipv4.db_pool,
-                &ip_range,
+                &UnicastRange::new(&ip_range).unwrap(),
             )
             .await
             .unwrap();
@@ -6219,7 +6319,12 @@ mod test {
             .unwrap(),
         );
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &pool, &range)
+            .ip_pool_add_range(
+                &opctx,
+                &authz_pool,
+                &pool,
+                &UnicastRange::new(&range).unwrap(),
+            )
             .await
             .expect("Should add range to pool");
 
@@ -6409,7 +6514,12 @@ mod test {
             .unwrap(),
         );
         datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &pool, &range)
+            .ip_pool_add_range(
+                &opctx,
+                &authz_pool,
+                &pool,
+                &UnicastRange::new(&range).unwrap(),
+            )
             .await
             .expect("Should add range to pool");
 
@@ -6501,7 +6611,12 @@ mod test {
             .unwrap(),
         );
         let err = datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &pool, &range)
+            .ip_pool_add_range(
+                &opctx,
+                &authz_pool,
+                &pool,
+                &UnicastRange::new(&range).unwrap(),
+            )
             .await
             .expect_err(
                 "should fail to insert IP Pool range that overlaps \
@@ -6559,7 +6674,7 @@ mod test {
                 opctx,
                 &ipv4.authz_pool,
                 &ipv4.db_pool,
-                &ip_range,
+                &UnicastRange::new(&ip_range).unwrap(),
             )
             .await
             .unwrap();

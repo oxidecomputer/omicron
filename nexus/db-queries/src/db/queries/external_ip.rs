@@ -966,6 +966,7 @@ impl RunQueryDsl<DbConnection> for NextExternalIp {}
 mod tests {
     use crate::authz;
     use crate::db::datastore::DataStore;
+    use crate::db::datastore::UnicastRange;
     use crate::db::explain::ExplainableAsync as _;
     use crate::db::identity::Resource;
     use crate::db::model::IpKind;
@@ -2458,7 +2459,7 @@ mod tests {
                     context.db.opctx(),
                     &service_pool.authz_pool,
                     &service_pool.db_pool,
-                    &range,
+                    &UnicastRange::new(&range).unwrap(),
                 )
                 .await
                 .expect("Should be able to add range");
@@ -2520,7 +2521,7 @@ mod tests {
                 context.db.opctx(),
                 &authz_pool,
                 &db_pool,
-                &range2,
+                &UnicastRange::new(&range2).unwrap(),
             )
             .await
             .expect("able to add a second range to the pool");
@@ -2594,7 +2595,7 @@ mod tests {
                 context.db.opctx(),
                 &authz_pool,
                 &db_pool,
-                &range2,
+                &UnicastRange::new(&range2).unwrap(),
             )
             .await
             .expect("able to add a second range to the pool");
@@ -2667,7 +2668,7 @@ mod tests {
                 context.db.opctx(),
                 &authz_pool,
                 &db_pool,
-                &range2,
+                &UnicastRange::new(&range2).unwrap(),
             )
             .await
             .expect("able to add a second range to the pool");

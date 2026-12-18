@@ -13,6 +13,7 @@ use http::StatusCode;
 use http::method::Method;
 use nexus_db_queries::authz;
 use nexus_db_queries::context::OpContext;
+use nexus_db_queries::db::datastore::UnicastRange;
 use nexus_db_queries::db::fixed_data::silo::DEFAULT_SILO;
 use nexus_test_utils::http_testing::AuthnMode;
 use nexus_test_utils::http_testing::NexusRequest;
@@ -990,7 +991,12 @@ async fn test_ipv6_ip_pool_utilization_total(
     .unwrap();
     let big_range = IpRange::V6(ipv6_range);
     datastore
-        .ip_pool_add_range(&opctx, &authz_pool, &db_pool, &big_range)
+        .ip_pool_add_range(
+            &opctx,
+            &authz_pool,
+            &db_pool,
+            &UnicastRange::new(&big_range).unwrap(),
+        )
         .await
         .expect("could not add range");
 
