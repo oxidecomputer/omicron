@@ -16,6 +16,7 @@ use crate::blueprint_builder::BlueprintBuilder;
 use crate::blueprint_editor::ExternalNetworkingAllocator;
 use crate::planner::Planner;
 use crate::planner::rng::PlannerRng;
+use crate::system::NexusZoneState;
 use crate::system::RotStateOverrides;
 use crate::system::SimulatedSledResources;
 use crate::system::SledBuilder;
@@ -1063,7 +1064,9 @@ impl ExampleSystemBuilder {
             })
             .collect();
         input_builder.set_active_nexus_zones(active_nexus_zone_ids.clone());
-        system.set_active_nexus_zones(active_nexus_zone_ids);
+        for zone_id in active_nexus_zone_ids {
+            system.set_nexus_state(zone_id, NexusZoneState::Active);
+        }
 
         for sled_cfg in blueprint.sleds.values() {
             for zone in sled_cfg.zones.iter() {
@@ -1430,6 +1433,15 @@ mod tests {
             "expected 6 Nexus zones in blueprint, got {}: {:#?}",
             nexus_zones.len(),
             nexus_zones,
+        );
+        // Check that the system records each of those Nexus zones as active.
+        let expected_nexus_states: BTreeMap<_, _> = nexus_zones
+            .iter()
+            .map(|zone| (zone.id, NexusZoneState::Active))
+            .collect();
+        assert_eq!(
+            example.system.nexus_states().collect::<BTreeMap<_, _>>(),
+            expected_nexus_states,
         );
         let nexus_zones = collection_ledgered_zones_of_kind(
             &example.collection,
