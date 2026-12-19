@@ -135,4 +135,6 @@ pub mod update {
     pub use crate::v4::update::UpdateStep;
 
     pub use crate::v6::update::GetUpdateProgressResponse;
+
+    pub use crate::v8::update::AbortUpdateParams;
 }
