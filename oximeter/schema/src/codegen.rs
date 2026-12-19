@@ -6,8 +6,6 @@
 
 use crate::ir::find_schema_version;
 use crate::ir::load_schema;
-use chrono::prelude::DateTime;
-use chrono::prelude::Utc;
 use oximeter_types::AuthzScope;
 use oximeter_types::DatumType;
 use oximeter_types::FieldSchema;
@@ -491,14 +489,6 @@ fn quote_authz_scope(authz_scope: AuthzScope) -> TokenStream {
     }
 }
 
-fn quote_creation_time(created: DateTime<Utc>) -> TokenStream {
-    let secs = created.timestamp();
-    let nsecs = created.timestamp_subsec_nanos();
-    quote! {
-        ::chrono::DateTime::from_timestamp(#secs, #nsecs).unwrap()
-    }
-}
-
 fn quote_units(units: Units) -> TokenStream {
     match units {
         Units::None => quote! { ::oximeter::schema::Units::None },
@@ -547,7 +537,6 @@ fn quote_timeseries_schema(
     let datum_type = quote_datum_type(timeseries_schema.datum_type);
     let ver = timeseries_schema.version.get();
     let version = quote! { ::core::num::NonZeroU8::new(#ver).unwrap() };
-    let created = quote_creation_time(timeseries_schema.created);
     quote! {
         ::oximeter::schema::TimeseriesSchema {
             timeseries_name:
@@ -565,7 +554,7 @@ fn quote_timeseries_schema(
             ]),
             datum_type: #datum_type,
             version: #version,
-            created: #created,
+            created: ::chrono::Utc::now(),
         }
     }
 }
@@ -573,8 +562,34 @@ fn quote_timeseries_schema(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::prelude::Utc;
     use oximeter_types::TimeseriesDescription;
     use std::{collections::BTreeSet, num::NonZeroU8};
+
+    #[test]
+    fn generated_schema_tokens_ignore_created_timestamp() {
+        let schema = TimeseriesSchema {
+            timeseries_name: "foo:bar".parse().unwrap(),
+            description: TimeseriesDescription {
+                target: "a target".into(),
+                metric: "a metric".into(),
+            },
+            field_schema: BTreeSet::new(),
+            datum_type: DatumType::F64,
+            version: NonZeroU8::new(1).unwrap(),
+            authz_scope: AuthzScope::Fleet,
+            units: Units::None,
+            created: chrono::DateTime::from_timestamp(1, 0).unwrap(),
+        };
+
+        let mut later_schema = schema.clone();
+        later_schema.created = chrono::DateTime::from_timestamp(2, 0).unwrap();
+
+        let first = quote_timeseries_schema(&schema);
+        let second = quote_timeseries_schema(&later_schema);
+
+        assert_eq!(first.to_string(), second.to_string());
+    }
 
     #[test]
     fn emit_schema_types_generates_expected_tokens() {
