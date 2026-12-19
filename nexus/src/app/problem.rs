@@ -69,8 +69,8 @@ impl Nexus {
         _selector: &api::ProblemListParams,
         _pagparams: &DataPageParams<'_, Uuid>,
     ) -> ListResultVec<api::RelatedProblem> {
-        let (.., _authz_problem) =
-            problem_lookup.lookup_for(authz::Action::ListChildren).await?;
+        let (.., _authz_problem, _problem) =
+            problem_lookup.fetch_for(authz::Action::ListChildren).await?;
         // TODO(eliza): finish this part
         Ok(Vec::new())
     }
@@ -82,8 +82,8 @@ impl Nexus {
         _selector: &api::ProblemListParams,
         _pagparams: &DataPageParams<'_, Uuid>,
     ) -> ListResultVec<api::RelatedProblem> {
-        let (.., _authz_problem) =
-            problem_lookup.lookup_for(authz::Action::ListChildren).await?;
+        let (.., _authz_problem, problem) =
+            problem_lookup.fetch_for(authz::Action::ListChildren).await?;
         // TODO(eliza): finish this part
         Ok(Vec::new())
     }

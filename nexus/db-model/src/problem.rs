@@ -45,7 +45,8 @@ use crate::SqlU32;
 use chrono::{DateTime, Utc};
 use db_macros::Asset;
 use nexus_db_schema::schema::{
-    problem, problem_alert, problem_revision, problem_support_bundle,
+    problem, problem_alert, problem_causality, problem_revision,
+    problem_support_bundle,
 };
 use nexus_types::external_api::problem as api;
 use nexus_types::fm::problem::AlertLink;
@@ -370,4 +371,23 @@ impl From<ProblemView> for api::Problem {
             action_required,
         }
     }
+}
+
+/// A link between a "cause" problem and a "consequence" problem.
+///
+/// This corresponds to a record in the `problem_causality` table. A link is
+/// part of the consequence's `consequence_revision`, and refers to the cause's
+/// existing `cause_revision` without being part of it. When listing a
+/// problem's causes, a link is visible only if both problems' `problem`
+/// records exist and their current revisions are at least the link's
+/// respective revisions. A cause that has been soft-deleted still counts as
+/// having published every revision.
+#[derive(Clone, Debug, PartialEq, Queryable, Insertable, Selectable)]
+#[diesel(table_name = problem_causality)]
+pub struct ProblemCausality {
+    pub cause_id: DbTypedUuid<ProblemKind>,
+    pub cause_revision: DbTypedGeneration<ProblemRevKind>,
+    pub consequence_id: DbTypedUuid<ProblemKind>,
+    pub consequence_revision: DbTypedGeneration<ProblemRevKind>,
+    pub reason: String,
 }
