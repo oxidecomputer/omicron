@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "2026121502.0.0"
+    "version": "2026121600.0.0"
   },
   "paths": {
     "/device/auth": {
@@ -30695,6 +30695,14 @@
             "type": "string",
             "format": "uuid"
           },
+          "reservoir_ram": {
+            "description": "Amount of RAM dedicated to the VMM reservoir, from which instance memory is allocated",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ByteCount"
+              }
+            ]
+          },
           "slot": {
             "nullable": true,
             "description": "The physical slot in the rack where this sled was last observed to be located, or null if its location is not known at this time.",
@@ -30740,6 +30748,7 @@
           "id",
           "policy",
           "rack_id",
+          "reservoir_ram",
           "state",
           "time_created",
           "time_modified",

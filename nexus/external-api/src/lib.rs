@@ -42,6 +42,7 @@ use nexus_types_versions::v2026_05_07_00;
 use nexus_types_versions::v2026_05_20_00;
 use nexus_types_versions::v2026_06_05_00;
 use nexus_types_versions::v2026_06_08_00;
+use nexus_types_versions::v2026_08_12_00;
 use nexus_types_versions::v2026_08_14_00;
 use nexus_types_versions::v2026_11_05_00;
 use nexus_types_versions::v2026_11_11_00;
@@ -113,6 +114,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_16_00, SLED_RESERVOIR),
     (2026_12_15_02, INSTANCE_EXT_DEST_ID),
     (2026_12_15_01, WICKET_SSH_AUTH_RSA_KEYSIZE),
     (2026_12_15_00, INSTANCE_VIRTUAL_PLATFORMS),
@@ -9021,12 +9023,32 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/system/hardware/sleds",
         tags = ["system/hardware"],
-        versions = VERSION_SLED_SLOT..,
+        versions = VERSION_SLED_RESERVOIR..,
     }]
     async fn sled_list(
         rqctx: RequestContext<Self::Context>,
         query_params: Query<PaginatedById>,
     ) -> Result<HttpResponseOk<ResultsPage<latest::sled::Sled>>, HttpError>;
+
+    #[endpoint {
+        operation_id = "sled_list",
+        method = GET,
+        path = "/v1/system/hardware/sleds",
+        tags = ["system/hardware"],
+        versions = VERSION_SLED_SLOT..VERSION_SLED_RESERVOIR,
+    }]
+    async fn sled_list_v2026_08_12_00(
+        rqctx: RequestContext<Self::Context>,
+        query_params: Query<PaginatedById>,
+    ) -> Result<
+        HttpResponseOk<ResultsPage<v2026_08_12_00::sled::Sled>>,
+        HttpError,
+    > {
+        let HttpResponseOk(ResultsPage { items, next_page }) =
+            Self::sled_list(rqctx, query_params).await?;
+        let items = items.into_iter().map(Into::into).collect();
+        Ok(HttpResponseOk(ResultsPage { items, next_page }))
+    }
 
     #[endpoint {
         operation_id = "sled_list",
@@ -9043,7 +9065,7 @@ pub trait NexusExternalApi {
         HttpError,
     > {
         let HttpResponseOk(ResultsPage { items, next_page }) =
-            Self::sled_list(rqctx, query_params).await?;
+            Self::sled_list_v2026_08_12_00(rqctx, query_params).await?;
         let items = items.into_iter().map(Into::into).collect();
         Ok(HttpResponseOk(ResultsPage { items, next_page }))
     }
@@ -9053,12 +9075,26 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/system/hardware/sleds/{sled_id}",
         tags = ["system/hardware"],
-        versions = VERSION_SLED_SLOT..,
+        versions = VERSION_SLED_RESERVOIR..,
     }]
     async fn sled_view(
         rqctx: RequestContext<Self::Context>,
         path_params: Path<latest::path_params::SledPath>,
     ) -> Result<HttpResponseOk<latest::sled::Sled>, HttpError>;
+
+    #[endpoint {
+        operation_id = "sled_view",
+        method = GET,
+        path = "/v1/system/hardware/sleds/{sled_id}",
+        tags = ["system/hardware"],
+        versions = VERSION_SLED_SLOT..VERSION_SLED_RESERVOIR,
+    }]
+    async fn sled_view_v2026_08_12_00(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<v2025_11_20_00::path_params::SledPath>,
+    ) -> Result<HttpResponseOk<v2026_08_12_00::sled::Sled>, HttpError> {
+        Ok(Self::sled_view(rqctx, path_params).await?.map(Into::into))
+    }
 
     #[endpoint {
         operation_id = "sled_view",
@@ -9071,7 +9107,9 @@ pub trait NexusExternalApi {
         rqctx: RequestContext<Self::Context>,
         path_params: Path<v2025_11_20_00::path_params::SledPath>,
     ) -> Result<HttpResponseOk<v2025_11_20_00::sled::Sled>, HttpError> {
-        Ok(Self::sled_view(rqctx, path_params).await?.map(Into::into))
+        Ok(Self::sled_view_v2026_08_12_00(rqctx, path_params)
+            .await?
+            .map(Into::into))
     }
 
     /// Set sled provision policy
