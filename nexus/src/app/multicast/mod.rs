@@ -435,9 +435,8 @@ impl super::Nexus {
         let create_params = MulticastGroupCreate {
             identity: IdentityMetadataCreateParams {
                 name: generate_group_name_from_ip(ip)?,
-                description: format!(
-                    "Implicitly created multicast group for {ip}"
-                ),
+                description: "Implicitly created on first member join"
+                    .to_string(),
             },
             multicast_ip: Some(ip),
             has_sources,
@@ -516,7 +515,7 @@ impl super::Nexus {
         let create_params = MulticastGroupCreate {
             identity: IdentityMetadataCreateParams {
                 name: name.into(),
-                description: "Implicitly created for instance attachment"
+                description: "Implicitly created on first member join"
                     .to_string(),
             },
             multicast_ip: None,

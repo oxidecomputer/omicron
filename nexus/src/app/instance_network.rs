@@ -6,7 +6,6 @@
 
 use crate::app::network_conversions::VniType;
 use crate::app::switch_port;
-use nexus_background_task_interface::BackgroundTasks;
 use nexus_db_lookup::LookupPath;
 use nexus_db_model::ExternalIp;
 use nexus_db_model::IpAttachState;
@@ -25,7 +24,6 @@ use sled_agent_types::early_networking::SwitchSlot;
 use sled_agent_types::inventory::NetworkInterface;
 use slog_error_chain::InlineErrorChain;
 use std::collections::HashSet;
-use std::str::FromStr;
 use uuid::Uuid;
 
 use super::Nexus;
@@ -119,30 +117,6 @@ impl Nexus {
             instance_id,
             sled_ip_address,
             filters,
-        )
-        .await
-    }
-
-    /// The logic of this function should follow very closely what
-    /// `instance_ensure_dpd_config` does. However, there are enough differences
-    /// in the mechanics of how the logic is being carried out to justify having
-    /// this separate function, it seems.
-    pub(crate) async fn probe_ensure_dpd_config(
-        &self,
-        opctx: &OpContext,
-        probe_id: Uuid,
-        sled_ip_address: std::net::Ipv6Addr,
-        ip_index_filter: Option<usize>,
-        dpd_client: &dpd_client::Client,
-    ) -> Result<(), Error> {
-        probe_ensure_dpd_config(
-            &self.db_datastore,
-            &self.log,
-            opctx,
-            probe_id,
-            sled_ip_address,
-            ip_index_filter,
-            dpd_client,
         )
         .await
     }
@@ -255,23 +229,13 @@ impl Nexus {
         .await
     }
 
-    // The logic of this function should follow very closely what
-    // `instance_delete_dpd_config` does. However, there are enough differences
-    // in the mechanics of how the logic is being carried out to justify having
-    // this separate function, it seems.
-    pub(crate) async fn probe_delete_dpd_config(
-        &self,
-        opctx: &OpContext,
-        probe_id: Uuid,
-    ) -> Result<(), Error> {
-        probe_delete_dpd_config(
+    pub(super) async fn notify_probe_nat_change(&self) -> Result<(), Error> {
+        notify_dendrite_nat_state(
             &self.db_datastore,
             &self.log,
             self.resolver(),
-            opctx,
             &self.opctx_alloc,
-            probe_id,
-            &self.background_tasks,
+            None,
         )
         .await
     }
@@ -513,91 +477,6 @@ pub(crate) async fn instance_ensure_dpd_config(
     }
 
     Ok(nat_entries)
-}
-
-pub(crate) async fn probe_ensure_dpd_config(
-    datastore: &DataStore,
-    log: &slog::Logger,
-    opctx: &OpContext,
-    probe_id: Uuid,
-    sled_ip_address: std::net::Ipv6Addr,
-    ip_index_filter: Option<usize>,
-    dpd_client: &dpd_client::Client,
-) -> Result<(), Error> {
-    // All external IPs map to the primary network interface, so find that
-    // interface. If there is no such interface, there's no way to route
-    // traffic destined to those IPs, so there's nothing to configure and
-    // it's safe to return early.
-    let network_interface = match datastore
-        .derive_probe_network_interface_info(&opctx, probe_id)
-        .await?
-        .into_iter()
-        .find(|interface| interface.primary)
-    {
-        Some(interface) => interface,
-        None => {
-            info!(log, "probe has no primary network interface";
-                    "probe_id" => %probe_id);
-            return Ok(());
-        }
-    };
-
-    let mac_address =
-        macaddr::MacAddr6::from_str(&network_interface.mac.to_string())
-            .map_err(|e| {
-                Error::internal_error(&format!(
-                    "failed to convert mac address: {e}"
-                ))
-            })?;
-
-    info!(log, "looking up probe's external IPs";
-            "probe_id" => %probe_id);
-
-    let ips = datastore.probe_lookup_external_ips(&opctx, probe_id).await?;
-
-    if let Some(wanted_index) = ip_index_filter {
-        if let None = ips.get(wanted_index) {
-            return Err(Error::internal_error(&format!(
-                "failed to find external ip address at index: {}",
-                wanted_index
-            )));
-        }
-    }
-
-    let sled_address = Ipv6Net::host_net(sled_ip_address);
-
-    for target_ip in ips
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| {
-            if let Some(wanted_index) = ip_index_filter {
-                *index == wanted_index
-            } else {
-                true
-            }
-        })
-        .map(|(_, ip)| ip)
-    {
-        // For each external ip, add a nat entry to the database
-        ensure_nat_entry(
-            datastore,
-            target_ip,
-            sled_address,
-            &network_interface,
-            mac_address,
-            opctx,
-        )
-        .await?;
-    }
-
-    // Notify dendrite that there are changes for it to reconcile.
-    // In the event of a failure to notify dendrite, we'll log an error
-    // and rely on dendrite's RPW timer to catch it up.
-    if let Err(e) = dpd_client.nat_trigger_update().await {
-        error!(log, "failed to notify dendrite of nat updates"; "error" => ?e);
-    };
-
-    Ok(())
 }
 
 /// Attempts to delete all of the Dendrite configuration for the instance
@@ -861,92 +740,6 @@ async fn delete_attached_subnets_from_dendrite_inner(
             }
         }
     }
-    Ok(())
-}
-
-// The logic of this function should follow very closely what
-// `instance_delete_dpd_config` does. However, there are enough differences
-// in the mechanics of how the logic is being carried out to justify having
-// this separate function, it seems.
-pub(crate) async fn probe_delete_dpd_config(
-    datastore: &DataStore,
-    log: &slog::Logger,
-    resolver: &internal_dns_resolver::Resolver,
-    opctx: &OpContext,
-    opctx_alloc: &OpContext,
-    probe_id: Uuid,
-    background_tasks: &BackgroundTasks,
-) -> Result<(), Error> {
-    info!(log, "deleting probe dpd configuration";
-            "probe_id" => %probe_id);
-
-    let external_ips =
-        datastore.probe_lookup_external_ips(opctx, probe_id).await?;
-
-    let mut errors = vec![];
-    for entry in external_ips {
-        // Soft delete the NAT entry
-        match datastore.nat_delete_by_external_ip(&opctx, &entry).await {
-            Ok(_) => Ok(()),
-            Err(err) => match err {
-                Error::ObjectNotFound { .. } => {
-                    warn!(log, "no matching nat entries to soft delete");
-                    Ok(())
-                }
-                _ => {
-                    let message = format!(
-                        "failed to delete nat entry due to error: {err:?}"
-                    );
-                    error!(log, "{}", message);
-                    Err(Error::internal_error(&message))
-                }
-            },
-        }?;
-    }
-
-    let boundary_switches = boundary_switches(datastore, opctx_alloc).await?;
-
-    for switch in &boundary_switches {
-        debug!(
-            log, "notifying dendrite of updates";
-            "probe_id" => %probe_id,
-            "switch" => ?switch,
-        );
-
-        let dpd_clients =
-            super::dpd_clients(resolver, log).await.map_err(|e| {
-                Error::internal_error(&format!(
-                    "unable to get dpd_clients: {e}"
-                ))
-            })?;
-
-        let client_result = dpd_clients.get(switch).ok_or_else(|| {
-            Error::internal_error(&format!(
-                "unable to find dendrite client for {switch:?}"
-            ))
-        });
-
-        let dpd_client = match client_result {
-            Ok(client) => client,
-            Err(new_error) => {
-                errors.push(new_error);
-                continue;
-            }
-        };
-
-        background_tasks.activate(&background_tasks.task_v2p_manager);
-        // Notify dendrite that there are changes for it to reconcile.
-        // In the event of a failure to notify dendrite, we'll log an error
-        // and rely on dendrite's RPW timer to catch it up.
-        if let Err(e) = dpd_client.nat_trigger_update().await {
-            error!(log, "failed to notify dendrite of nat updates"; "error" => ?e);
-        };
-    }
-
-    if let Some(e) = errors.into_iter().next() {
-        return Err(e);
-    }
-
     Ok(())
 }
 

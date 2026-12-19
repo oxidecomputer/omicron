@@ -1612,3 +1612,295 @@ async fn test_multicast_group_member_list_mixed_parents(
 
     cleanup_instances(cptestctx, client, project_name, &[instance_name]).await;
 }
+
+#[nexus_test]
+async fn test_multicast_group_waits_for_first_member(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    use async_bb8_diesel::AsyncRunQueryDsl;
+    use diesel::prelude::*;
+    use nexus_db_model::MulticastGroupState;
+    use nexus_db_schema::schema::multicast_group;
+    use nexus_types::multicast::MulticastGroupCreate;
+
+    let datastore = cptestctx.server.server_context().nexus.datastore();
+    let opctx =
+        OpContext::for_tests(cptestctx.logctx.log.clone(), datastore.clone());
+    create_multicast_ip_pool(&cptestctx.external_client, "mcast-pool").await;
+    ensure_dpd_ready(cptestctx).await;
+
+    let params = MulticastGroupCreate {
+        identity: IdentityMetadataCreateParams {
+            name: "pending-group".parse().unwrap(),
+            description: String::new(),
+        },
+        multicast_ip: Some("224.2.0.5".parse().unwrap()),
+        has_sources: false,
+        ip_version: None,
+    };
+    let group =
+        datastore.multicast_group_create(&opctx, &params).await.unwrap();
+    let group_id = MulticastGroupUuid::from_untyped_uuid(group.id());
+
+    activate_multicast_reconciler(&cptestctx.lockstep_client).await;
+
+    let dpd_group = nexus_test_utils::dpd_client(cptestctx)
+        .multicast_group_get(&group.multicast_ip.ip())
+        .await;
+    assert!(
+        matches!(
+            &dpd_group,
+            Err(dpd_client::Error::ErrorResponse(resp))
+                if resp.status() == StatusCode::NOT_FOUND
+        ),
+        "a group with no members should not reach DPD, Received {dpd_group:?}"
+    );
+
+    let row: Option<(MulticastGroupState, Option<uuid::Uuid>)> =
+        multicast_group::table
+            .filter(multicast_group::id.eq(group_id.into_untyped_uuid()))
+            .select((
+                multicast_group::state,
+                multicast_group::underlay_group_id,
+            ))
+            .first_async(&*datastore.pool_connection_for_tests().await.unwrap())
+            .await
+            .optional()
+            .unwrap();
+    if let Some((state, underlay_group_id)) = row {
+        assert_ne!(state, MulticastGroupState::Active);
+        assert_eq!(underlay_group_id, None);
+    }
+}
+
+/// A probe created with `multicast_groups` joins an implicitly created group
+/// and remains in "Joining" across a reconciler pass. Deleting the probe
+/// empties the group, and then the reconciler removes it.
+#[nexus_test]
+async fn test_probe_multicast_membership_lifecycle(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    use nexus_test_utils::SLED_AGENT_UUID;
+    use nexus_types::external_api::ip_pool::PoolSelector;
+    use nexus_types::external_api::multicast::{
+        MulticastGroupIdentifier, MulticastGroupJoinSpec,
+    };
+    use nexus_types::external_api::probe::ProbeCreate;
+    use omicron_common::api::external::Probe;
+
+    let client = &cptestctx.external_client;
+    let project_name = "probe-mcast-project";
+    let group_ip: IpAddr = "224.32.0.5".parse().unwrap();
+    let group_name = "mcast-224-32-0-5";
+    let ssm_ip: IpAddr = "232.32.0.5".parse().unwrap();
+    let source: IpAddr = "10.0.0.1".parse().unwrap();
+
+    ensure_dpd_ready(cptestctx).await;
+    ops::join4(
+        create_project(&client, project_name),
+        create_default_ip_pools(&client),
+        create_multicast_ip_pool_with_range(
+            &client,
+            "probe-mcast-pool",
+            (224, 32, 0, 1),
+            (224, 32, 0, 10),
+        ),
+        create_multicast_ip_pool_with_range(
+            &client,
+            "probe-ssm-pool",
+            (232, 32, 0, 1),
+            (232, 32, 0, 10),
+        ),
+    )
+    .await;
+
+    let probes_url = format!("/experimental/v1/probes?project={project_name}");
+    let spec = MulticastGroupJoinSpec {
+        group: MulticastGroupIdentifier::Ip(group_ip),
+        source_ips: None,
+        ip_version: None,
+    };
+    let ssm_spec = MulticastGroupJoinSpec {
+        group: MulticastGroupIdentifier::Ip(ssm_ip),
+        source_ips: Some(vec![source]),
+        ip_version: None,
+    };
+    let probe_params = |name: &str, multicast_groups| ProbeCreate {
+        identity: IdentityMetadataCreateParams {
+            name: name.parse().unwrap(),
+            description: String::new(),
+        },
+        sled: SLED_AGENT_UUID.parse().unwrap(),
+        pool_selector: PoolSelector::Auto { ip_version: Some(IpVersion::V4) },
+        multicast_groups,
+    };
+
+    let probe: Probe = object_create(
+        client,
+        &probes_url,
+        &probe_params("mcast-probe", vec![spec.clone(), ssm_spec]),
+    )
+    .await;
+
+    let error = object_create_error(
+        client,
+        &probes_url,
+        &probe_params("dup-probe", vec![spec.clone(), spec]),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_eq!(error.message, "Duplicate multicast group specified in request");
+
+    activate_multicast_reconciler(&cptestctx.lockstep_client).await;
+    wait_for_group_active(client, group_name).await;
+    wait_for_group_active(client, &ssm_ip.to_string()).await;
+    let dpd_group = dpd_client(cptestctx)
+        .multicast_group_get(&ssm_ip)
+        .await
+        .unwrap()
+        .into_inner();
+    let dpd_types::MulticastGroupResponse::External { sources, .. } = dpd_group
+    else {
+        panic!("expected external group for {ssm_ip}");
+    };
+    assert!(matches!(
+        sources.as_deref(),
+        Some([dpd_types::IpSrc::Exact(ip)]) if *ip == source
+    ));
+
+    let groups = list_multicast_groups(client).await;
+    for (ip, sources, any_source) in
+        [(group_ip, vec![], true), (ssm_ip, vec![source], false)]
+    {
+        let group = get_multicast_group(client, &ip.to_string()).await;
+        let listed = groups.iter().find(|g| g.multicast_ip == ip).unwrap();
+        for view in [&group, listed] {
+            assert_eq!(view.source_ips, sources);
+            assert_eq!(view.has_any_source_member, any_source);
+        }
+    }
+
+    let members: ResultsPage<MulticastGroupMember> =
+        object_get(client, &mcast_group_members_url(group_name)).await;
+    let member_id = match members.items.as_slice() {
+        [MulticastGroupMember::Probe(member)] => {
+            assert_eq!(member.probe_id, probe.identity.id);
+            assert_eq!(member.multicast_ip, group_ip);
+            assert_eq!(member.state, "Joining");
+            member.identity.id
+        }
+        items => panic!("expected one 'Probe' member, Received {items:?}"),
+    };
+
+    object_delete(
+        client,
+        &format!("/experimental/v1/probes/mcast-probe?project={project_name}"),
+    )
+    .await;
+
+    let datastore = cptestctx.server.server_context().nexus.datastore();
+    let opctx =
+        OpContext::for_tests(cptestctx.logctx.log.clone(), datastore.clone());
+    let member = datastore
+        .multicast_group_member_get_by_id(&opctx, member_id, false)
+        .await
+        .unwrap();
+    assert!(member.is_none(), "Received {member:?}");
+
+    for name in [group_name, &ssm_ip.to_string()] {
+        wait_for_group_deleted(cptestctx, name).await;
+        object_get_error(client, &mcast_group_url(name), StatusCode::NOT_FOUND)
+            .await;
+    }
+}
+
+#[nexus_test]
+async fn test_last_instance_leaves_group_with_probe(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    use nexus_db_model::MulticastGroupMemberState;
+    use nexus_test_utils::SLED_AGENT_UUID;
+    use nexus_types::external_api::ip_pool::PoolSelector;
+    use nexus_types::external_api::multicast::{
+        MulticastGroupIdentifier, MulticastGroupJoinSpec,
+    };
+    use nexus_types::external_api::probe::ProbeCreate;
+    use omicron_common::api::external::Probe;
+
+    let client = &cptestctx.external_client;
+    let project = "probe-port-test";
+    let group = "224.2.0.5";
+    let ip = group.parse::<IpAddr>().unwrap();
+    let instance_name = "receiver";
+    ensure_multicast_test_ready(cptestctx).await;
+    ops::join3(
+        create_project(client, project),
+        create_default_ip_pools(client),
+        create_multicast_ip_pool(client, "mcast-pool"),
+    )
+    .await;
+    let instance = create_instance(client, project, instance_name).await;
+    multicast_group_attach_with_sources(
+        cptestctx,
+        project,
+        instance_name,
+        group,
+        Some(vec!["10.0.0.1".parse().unwrap()]),
+    )
+    .await;
+    wait_for_member_state(
+        cptestctx,
+        group,
+        instance.identity.id,
+        MulticastGroupMemberState::Joined,
+    )
+    .await;
+
+    let dpd = dpd_client(cptestctx);
+    let dpd_types::MulticastGroupResponse::External {
+        internal_forwarding, ..
+    } = dpd.multicast_group_get(&ip).await.unwrap().into_inner()
+    else {
+        panic!("expected external group for {ip}");
+    };
+    let underlay = internal_forwarding.nat_target.internal_ip;
+    let before = dpd.multicast_group_get_underlay(&underlay).await.unwrap();
+    assert_eq!(before.members.len(), 1);
+
+    let _: Probe = object_create(
+        client,
+        &format!("/experimental/v1/probes?project={project}"),
+        &ProbeCreate {
+            identity: IdentityMetadataCreateParams {
+                name: "probe".parse().unwrap(),
+                description: String::new(),
+            },
+            sled: SLED_AGENT_UUID.parse().unwrap(),
+            pool_selector: PoolSelector::Auto {
+                ip_version: Some(IpVersion::V4),
+            },
+            multicast_groups: vec![MulticastGroupJoinSpec {
+                group: MulticastGroupIdentifier::Ip(ip),
+                source_ips: None,
+                ip_version: None,
+            }],
+        },
+    )
+    .await;
+    multicast_group_detach(client, project, instance_name, group).await;
+    activate_multicast_reconciler(&cptestctx.lockstep_client).await;
+
+    let after = dpd.multicast_group_get_underlay(&underlay).await.unwrap();
+    assert!(after.members.is_empty(), "received {:?}", after.members);
+    assert!(matches!(
+        dpd.multicast_group_get(&ip).await.unwrap().into_inner(),
+        dpd_types::MulticastGroupResponse::External { sources: None, .. }
+    ));
+    object_delete(
+        client,
+        &format!("/experimental/v1/probes/probe?project={project}"),
+    )
+    .await;
+    wait_for_group_deleted(cptestctx, group).await;
+    cleanup_instances(cptestctx, client, project, &[instance_name]).await;
+}

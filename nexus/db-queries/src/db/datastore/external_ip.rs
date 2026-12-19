@@ -61,6 +61,7 @@ use omicron_common::api::external::http_pagination::PaginatedBy;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::InstanceUuid;
 use omicron_uuid_kinds::OmicronZoneUuid;
+use omicron_uuid_kinds::ProbeUuid;
 use omicron_uuid_kinds::ProjectUuid;
 use ref_cast::RefCast;
 use sled_agent_types::inventory::ZoneKind;
@@ -148,34 +149,6 @@ impl DataStore {
             silo_id,
         );
         self.allocate_external_ip(opctx, data, LookupType::ById(pool_id)).await
-    }
-
-    /// Create an Ephemeral IP address for a probe.
-    pub async fn allocate_probe_ephemeral_ip(
-        &self,
-        opctx: &OpContext,
-        ip_id: Uuid,
-        probe_id: Uuid,
-        pool: Option<authz::IpPool>,
-        ip_version: Option<IpVersion>,
-    ) -> CreateResult<ExternalIp> {
-        let (authz_pool, _pool_version) = self
-            .resolve_pool_for_allocation(
-                opctx,
-                pool,
-                IpPoolType::Unicast,
-                ip_version,
-            )
-            .await?;
-        let silo_id = opctx.authn.silo_required()?.id();
-        let pool_lookup = authz_pool.lookup_type().clone();
-        let data = IncompleteExternalIp::for_ephemeral_probe(
-            ip_id,
-            probe_id,
-            authz_pool.id(),
-            silo_id,
-        );
-        self.allocate_external_ip(opctx, data, pool_lookup).await
     }
 
     /// Create an Ephemeral IP address for an instance.
@@ -996,30 +969,6 @@ impl DataStore {
             .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
     }
 
-    /// Delete all external IP addresses associated with the provided probe
-    /// ID.
-    ///
-    /// This method returns the number of records deleted, rather than the usual
-    /// `DeleteResult`. That's mostly useful for tests, but could be important
-    /// if callers have some invariants they'd like to check.
-    pub async fn deallocate_external_ip_by_probe_id(
-        &self,
-        opctx: &OpContext,
-        probe_id: Uuid,
-    ) -> Result<usize, Error> {
-        use nexus_db_schema::schema::external_ip::dsl;
-        let now = Utc::now();
-        diesel::update(dsl::external_ip)
-            .filter(dsl::time_deleted.is_null())
-            .filter(dsl::is_probe.eq(true))
-            .filter(dsl::parent_id.eq(probe_id))
-            .filter(dsl::kind.ne(IpKind::Ephemeral))
-            .set(dsl::time_deleted.eq(now))
-            .execute_async(&*self.pool_connection_authorized(opctx).await?)
-            .await
-            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
-    }
-
     /// Detach an individual Floating IP address from their parent instance.
     ///
     /// As in `deallocate_external_ip_by_instance_id`, this method returns the
@@ -1089,12 +1038,12 @@ impl DataStore {
     pub async fn probe_lookup_external_ips(
         &self,
         opctx: &OpContext,
-        probe_id: Uuid,
+        probe_id: ProbeUuid,
     ) -> LookupResult<Vec<ExternalIp>> {
         use nexus_db_schema::schema::external_ip::dsl;
         dsl::external_ip
             .filter(dsl::is_probe.eq(true))
-            .filter(dsl::parent_id.eq(probe_id))
+            .filter(dsl::parent_id.eq(probe_id.into_untyped_uuid()))
             .filter(dsl::time_deleted.is_null())
             .select(ExternalIp::as_select())
             .get_results_async(&*self.pool_connection_authorized(opctx).await?)

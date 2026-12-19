@@ -389,7 +389,7 @@ impl MulticastGroupMember {
             time_deleted: None,
             external_group_id,
             multicast_ip,
-            parent_id: parent.as_uuid(),
+            parent_id: *parent.as_untyped_uuid(),
             parent_kind: parent.kind(),
             sled_id,
             state: MulticastGroupMemberState::Joining,
@@ -438,10 +438,10 @@ pub enum MemberParentRef {
 
 impl MemberParentRef {
     /// Extract the untyped parent UUID.
-    pub fn as_uuid(&self) -> Uuid {
+    pub fn as_untyped_uuid(&self) -> &Uuid {
         match self {
-            MemberParentRef::Instance(id) => id.into_untyped_uuid(),
-            MemberParentRef::Probe(id) => id.into_untyped_uuid(),
+            MemberParentRef::Instance(id) => id.as_untyped_uuid(),
+            MemberParentRef::Probe(id) => id.as_untyped_uuid(),
         }
     }
 

@@ -29,6 +29,7 @@ use omicron_common::api::external::IdentityMetadata;
 use omicron_uuid_kinds::ExternalIpUuid;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::OmicronZoneUuid;
+use omicron_uuid_kinds::ProbeUuid;
 use omicron_uuid_kinds::ProjectKind;
 use omicron_uuid_kinds::ProjectUuid;
 use omicron_uuid_kinds::SiloKind;
@@ -326,7 +327,7 @@ impl IncompleteExternalIp {
 
     pub fn for_ephemeral_probe(
         id: Uuid,
-        instance_id: Uuid,
+        probe_id: ProbeUuid,
         pool_id: Uuid,
         silo_id: SiloUuid,
     ) -> Self {
@@ -339,7 +340,7 @@ impl IncompleteExternalIp {
             kind: IpKind::Ephemeral,
             target: IpAllocationTarget::Silo { silo_id: silo_id.into() },
             is_probe: true,
-            parent_id: Some(instance_id),
+            parent_id: Some(probe_id.into_untyped_uuid()),
             pool_id,
             project_id: None,
             explicit_ip: None,

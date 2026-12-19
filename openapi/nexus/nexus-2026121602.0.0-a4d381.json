@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "2026121502.0.0"
+    "version": "2026121602.0.0"
   },
   "paths": {
     "/device/auth": {
@@ -28475,6 +28475,14 @@
         "properties": {
           "description": {
             "type": "string"
+          },
+          "multicast_groups": {
+            "description": "Multicast groups this probe should join at creation.\n\nGroups can be specified by name, UUID, or IP address. A group selected by name or IP address is created only if it does not exist, while a group selected by UUID must already exist.\n\nCreating a group by name allocates its address from a multicast pool linked to the silo. Nexus uses ASM pools for groups without sources. If sources are specified, Nexus will attempt SSM pools first (even if the silo's default pool is ASM), and then ASM pools.\n\nWhen the linked pools include both IPv4 and IPv6, `ip_version` selects between them. It only applies when Nexus creates a group by name. An existing group, or one that's selected by UUID or IP address, resolves without it.\n\nCreating a group by IP address requires a linked multicast pool that contains this address.\n\nMemberships are fixed at creation time. Recreate the probe to modify them.",
+            "default": [],
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MulticastGroupJoinSpec"
+            }
           },
           "name": {
             "$ref": "#/components/schemas/Name"

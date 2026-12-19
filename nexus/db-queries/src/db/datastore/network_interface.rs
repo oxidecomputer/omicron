@@ -51,6 +51,8 @@ use omicron_common::api::external::http_pagination::PaginatedBy;
 use omicron_common::api::internal::shared::PrivateIpConfig;
 use omicron_common::api::internal::shared::PrivateIpv4Config;
 use omicron_common::api::internal::shared::PrivateIpv6Config;
+use omicron_uuid_kinds::GenericUuid;
+use omicron_uuid_kinds::ProbeUuid;
 use ref_cast::RefCast;
 use uuid::Uuid;
 
@@ -190,14 +192,6 @@ impl DataStore {
             .await
             .map_err(network_interface::InsertError::External)?;
         self.instance_create_network_interface_raw(&opctx, interface).await
-    }
-
-    pub async fn probe_create_network_interface(
-        &self,
-        opctx: &OpContext,
-        interface: IncompleteNetworkInterface,
-    ) -> Result<NetworkInterface, network_interface::InsertError> {
-        self.create_network_interface_raw(&opctx, interface).await
     }
 
     pub(crate) async fn instance_create_network_interface_raw(
@@ -489,33 +483,6 @@ impl DataStore {
         Ok(())
     }
 
-    /// Delete all network interfaces attached to the given probe.
-    pub async fn probe_delete_all_network_interfaces(
-        &self,
-        opctx: &OpContext,
-        probe_id: Uuid,
-    ) -> DeleteResult {
-        use nexus_db_schema::schema::network_interface::dsl;
-        let now = Utc::now();
-        diesel::update(dsl::network_interface)
-            .filter(dsl::parent_id.eq(probe_id))
-            .filter(dsl::kind.eq(NetworkInterfaceKind::Probe))
-            .filter(dsl::time_deleted.is_null())
-            .set(dsl::time_deleted.eq(now))
-            .execute_async(&*self.pool_connection_authorized(opctx).await?)
-            .await
-            .map_err(|e| {
-                public_error_from_diesel(
-                    e,
-                    ErrorHandler::NotFoundByLookup(
-                        ResourceType::Probe,
-                        LookupType::ById(probe_id),
-                    ),
-                )
-            })?;
-        Ok(())
-    }
-
     /// Delete an `InstanceNetworkInterface` attached to a provided instance.
     ///
     /// Note that the primary interface for an instance cannot be deleted if
@@ -647,22 +614,6 @@ impl DataStore {
         .await
     }
 
-    pub async fn derive_probe_network_interface_info(
-        &self,
-        opctx: &OpContext,
-        probe_id: Uuid,
-    ) -> ListResultVec<sled_agent_types::inventory::NetworkInterface> {
-        use nexus_db_schema::schema::network_interface;
-        self.derive_network_interface_info(
-            opctx,
-            network_interface::table
-                .filter(network_interface::parent_id.eq(probe_id))
-                .filter(network_interface::kind.eq(NetworkInterfaceKind::Probe))
-                .into_boxed(),
-        )
-        .await
-    }
-
     /// Return information about all VNICs connected to a VPC required
     /// for the sled agent to instantiate firewall rules via OPTE.
     pub async fn derive_vpc_network_interface_info(
@@ -762,13 +713,14 @@ impl DataStore {
     pub async fn probe_get_network_interface(
         &self,
         opctx: &OpContext,
-        probe_id: Uuid,
+        probe_id: ProbeUuid,
     ) -> LookupResult<NetworkInterface> {
         use nexus_db_schema::schema::network_interface::dsl;
 
         dsl::network_interface
             .filter(dsl::time_deleted.is_null())
-            .filter(dsl::parent_id.eq(probe_id))
+            .filter(dsl::kind.eq(NetworkInterfaceKind::Probe))
+            .filter(dsl::parent_id.eq(probe_id.into_untyped_uuid()))
             .select(NetworkInterface::as_select())
             .first_async::<NetworkInterface>(
                 &*self.pool_connection_authorized(opctx).await?,

@@ -123,8 +123,13 @@ fn dpd_state_matches_tag(
 /// Source filtering logic per RFC 4607 (mirrors dataplane code):
 /// - SSM (232/8, ff3x::/32): always expect specific sources. API validation
 ///   prevents SSM joins without sources.
-/// - ASM: expect specific sources when all members specify sources,
-///   otherwise `None` to allow any source at the switch level.
+/// - ASM: expect specific sources only when all members in the source filter
+///   specify sources, and `None` (any source) when a member lacks a source list
+///   or when the filter has no sources at all.
+///
+/// The source filter originates from
+/// `DataStore::multicast_groups_source_filter_state`, which decides which
+/// members count.
 fn dpd_state_matches_sources(
     dpd_group: &dpd_client::types::MulticastGroupExternalResponse,
     source_filter: &SourceFilterState,
@@ -135,7 +140,9 @@ fn dpd_state_matches_sources(
     // Expected DPD state based on source filter logic (RFC 4607)
     let expected_sources = if is_ssm_address(group_ip) {
         Some(&source_filter.specific_sources)
-    } else if source_filter.has_any_source_member {
+    } else if source_filter.has_any_source_member
+        || source_filter.specific_sources.is_empty()
+    {
         None
     } else {
         Some(&source_filter.specific_sources)
@@ -529,35 +536,38 @@ impl MulticastGroupReconciler {
         // We only clean up groups that have been in "Creating" for at least
         // ORPHAN_GROUP_MIN_AGE to avoid racing with in-progress member
         // attachment operations.
+        let group_id = MulticastGroupUuid::from_untyped_uuid(group.id());
         let age = Utc::now() - group.time_created();
         if age > ORPHAN_GROUP_MIN_AGE {
-            let group_id = MulticastGroupUuid::from_untyped_uuid(group.id());
-            match self
+            if self
                 .datastore
                 .mark_multicast_group_for_removal_if_no_members(opctx, group_id)
                 .await
+                .context("failed to check for an orphaned group")?
             {
-                Ok(true) => {
-                    info!(
-                        opctx.log,
-                        "cleaned up orphaned multicast group in \"Creating\" state with no members";
-                        "group_id" => %group.id(),
-                        "group_name" => group.name().as_str(),
-                        "age_seconds" => age.num_seconds(),
-                    );
-                    return Ok(StateTransition::NeedsCleanup);
-                }
-                Ok(false) => {
-                    // Group has members, continue with normal processing
-                }
-                Err(e) => {
-                    warn!(
-                        opctx.log,
-                        "failed to check/cleanup orphaned group";
-                        "group_id" => %group.id(),
-                        "error" => ?e,
-                    );
-                }
+                info!(
+                    opctx.log,
+                    "cleaned up orphaned multicast group in \"Creating\" state with no members";
+                    "group_id" => %group.id(),
+                    "group_name" => group.name().as_str(),
+                    "age_seconds" => age.num_seconds(),
+                );
+                return Ok(StateTransition::NeedsCleanup);
+            }
+        } else {
+            let members = self
+                .datastore
+                .multicast_group_members_list(
+                    opctx,
+                    group_id,
+                    &DataPageParams {
+                        limit: std::num::NonZeroU32::MIN,
+                        ..DataPageParams::max_page()
+                    },
+                )
+                .await?;
+            if members.is_empty() {
+                return Ok(StateTransition::NoChange);
             }
         }
 
@@ -629,6 +639,20 @@ impl MulticastGroupReconciler {
         let source_filter =
             filter_state_map.get(&group.id()).cloned().unwrap_or_default();
 
+        let underlay_group = self
+            .datastore
+            .underlay_multicast_group_fetch(opctx, underlay_group_id)
+            .await
+            .context("failed to fetch underlay group for drift correction")?;
+        self.prune_stale_member_ports(
+            opctx,
+            group.id(),
+            &underlay_group,
+            dataplane_client,
+            None,
+        )
+        .await?;
+
         // Check if DPD state matches DB state (read-before-write for drift detection)
         let needs_update = match dataplane_client
             .fetch_external_group_for_drift_check(group.multicast_ip.ip())
@@ -684,15 +708,6 @@ impl MulticastGroupReconciler {
                 "group_id" => %group.id(),
                 "multicast_ip" => %group.multicast_ip
             );
-
-            // Fetch underlay group for the update
-            let underlay_group = self
-                .datastore
-                .underlay_multicast_group_fetch(opctx, underlay_group_id)
-                .await
-                .context(
-                    "failed to fetch underlay group for drift correction",
-                )?;
 
             // Direct dataplane call for drift correction
             // If update fails, we leave existing state and retry on next RPW cycle.
@@ -1047,6 +1062,24 @@ mod tests {
         assert!(dpd_state_matches_sources(&dpd_group, &source_filter, &group));
 
         // DPD has sources (mismatch: should be none)
+        let dpd_group =
+            create_dpd_group(Some(vec![dpd_client::types::IpSrc::Exact(
+                "10.0.0.1".parse().unwrap(),
+            )]));
+        assert!(!dpd_state_matches_sources(&dpd_group, &source_filter, &group));
+    }
+
+    #[test]
+    fn test_dpd_state_matches_sources_asm_without_sources() {
+        let source_filter = SourceFilterState {
+            specific_sources: BTreeSet::new(),
+            has_any_source_member: false,
+        };
+        let group = create_group("224.1.1.1");
+
+        let dpd_group = create_dpd_group(None);
+        assert!(dpd_state_matches_sources(&dpd_group, &source_filter, &group));
+
         let dpd_group =
             create_dpd_group(Some(vec![dpd_client::types::IpSrc::Exact(
                 "10.0.0.1".parse().unwrap(),

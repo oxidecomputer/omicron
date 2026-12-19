@@ -498,7 +498,7 @@ impl DataStore {
             match self.ip_pools_fetch_ssm_multicast(opctx, db_ip_version).await
             {
                 Ok((pool, _)) => Ok(pool),
-                Err(_) => {
+                Err(external::Error::ObjectNotFound { .. }) => {
                     // SSM pool unavailable -> fallback to ASM pool.
                     // Source filtering still works on ASM addresses via IGMPv3/MLDv2,
                     // just without SSM's network-level source guarantees.
@@ -510,6 +510,7 @@ impl DataStore {
                         .await
                         .map(|(pool, _)| pool)
                 }
+                Err(e) => Err(e),
             }
         } else {
             // No sources -> ASM
