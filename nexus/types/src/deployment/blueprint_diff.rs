@@ -32,6 +32,7 @@ use sled_agent_types_versions::latest::disk::CompressionAlgorithm;
 use sled_agent_types_versions::latest::inventory::ZoneKind;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
+use std::net::IpAddr;
 
 use crate::deployment::blueprint_display::BpClickhouseKeepersTableSchema;
 use crate::deployment::{
@@ -558,13 +559,14 @@ impl BpTableData for BpDiffZoneDetails {
 
 /// A modified omicron zone
 ///
-/// A zone is considered modified if its `disposition` and/or its `image_source`
-/// change. All modifications to other fields are considered errors, and will be
-/// recorded as such.
+/// A zone is considered modified if its `disposition`, its `image_source`,
+/// and/or its upstream DNS servers change. All modifications to
+/// other fields are considered errors, and will be recorded as such.
 #[derive(Debug)]
 pub struct ModifiedZone {
     pub prior_disposition: BlueprintZoneDisposition,
     pub prior_image_source: BlueprintZoneImageSource,
+    pub prior_upstream_dns_servers: Option<Vec<IpAddr>>,
     pub zone: BlueprintZoneConfig,
 }
 
@@ -604,7 +606,13 @@ impl ModifiedZone {
             );
             reason.push_str(&msg);
         }
-        if diff.zone_type.before != diff.zone_type.after {
+        // Changing only the upstream DNS servers is allowed.
+        if diff.zone_type.before != diff.zone_type.after
+            && !diff
+                .zone_type
+                .before
+                .differs_only_in_upstream_dns_servers(diff.zone_type.after)
+        {
             let msg = format!(
                 "mismatched zone type: after: {:#?}\n",
                 diff.zone_type.after
@@ -615,6 +623,11 @@ impl ModifiedZone {
             Ok(ModifiedZone {
                 prior_disposition: *diff.disposition.before,
                 prior_image_source: diff.image_source.before.clone(),
+                prior_upstream_dns_servers: diff
+                    .zone_type
+                    .before
+                    .upstream_dns_servers()
+                    .map(|servers| servers.to_vec()),
                 zone: BlueprintZoneConfig {
                     disposition: *diff.disposition.after,
                     id: *diff.id.after,
@@ -2247,6 +2260,33 @@ impl fmt::Display for BlueprintDiffDisplay<'_, '_> {
 
                 self.write_tables(f, sled_id)?;
             }
+        }
+
+        // Write out upstream DNS server changes, which don't fit in the zone
+        // tables above.
+        let upstream_dns_changes: Vec<_> = self
+            .zones
+            .modified
+            .iter()
+            .flat_map(|(sled_id, modified)| {
+                modified.zones.iter().filter_map(move |zone| {
+                    let before = zone.prior_upstream_dns_servers.as_deref()?;
+                    let after = zone.zone.zone_type.upstream_dns_servers()?;
+                    (before != after).then_some((sled_id, zone, before, after))
+                })
+            })
+            .collect();
+        if !upstream_dns_changes.is_empty() {
+            writeln!(f, " UPSTREAM DNS SERVERS:\n")?;
+            for (sled_id, zone, before, after) in upstream_dns_changes {
+                writeln!(
+                    f,
+                    "  sled {sled_id} {} zone {}:\n    {before:?} -> {after:?}",
+                    zone.zone.kind().report_str(),
+                    zone.zone.id,
+                )?;
+            }
+            writeln!(f)?;
         }
 
         // Write out zone errors.
