@@ -73,17 +73,26 @@ impl SyntheticDisk {
             "path" => %path,
         );
 
+        // The vdev is a file, so `zpool import` must be told which directory
+        // to search. The pool is usually already imported from the zpool
+        // cache at boot, but not if the vdev's filesystem wasn't mounted yet.
+        let search_dir = path.parent();
         let zpool_name = sled_hardware::disk::ensure_zpool_exists(
             log,
             raw.variant,
             &path,
             zpool_id,
+            search_dir,
         )
         .await
         .unwrap();
-        sled_hardware::disk::ensure_zpool_imported(log, &zpool_name)
-            .await
-            .unwrap();
+        sled_hardware::disk::ensure_zpool_imported(
+            log,
+            &zpool_name,
+            search_dir,
+        )
+        .await
+        .unwrap();
         sled_hardware::disk::ensure_zpool_failmode_is_continue(
             log,
             &zpool_name,
@@ -518,5 +527,53 @@ mod tests {
             RawSyntheticDisk::load(Utf8Path::new("u2_3.vdev"), 0).unwrap(),
         );
         assert_eq!(disk.location().as_str(), "N3");
+    }
+}
+
+#[cfg(all(test, target_os = "illumos"))]
+mod illumos_tests {
+    use super::*;
+    use camino_tempfile::Utf8TempDir;
+    use illumos_utils::zpool::Zpool;
+    use omicron_test_utils::dev::test_setup_log;
+
+    // A synthetic disk's pool is backed by a file, so `zpool import` only
+    // finds it when told which directory to search. If the pool isn't already
+    // imported when sled-agent starts (for example, the vdev's filesystem was
+    // mounted after the boot-time import from the zpool cache),
+    // `SyntheticDisk::new` must still import it.
+    #[tokio::test]
+    async fn synthetic_disk_imports_exported_pool() {
+        let logctx = test_setup_log("synthetic_disk_imports_exported_pool");
+        let vdev_dir =
+            Utf8TempDir::new_in("/var/tmp").expect("created tempdir");
+        let mount_config = MountConfig {
+            root: vdev_dir.path().join("root"),
+            synthetic_disk_root: vdev_dir.path().to_owned(),
+        };
+        let raw = RawSyntheticDisk::new_with_length(
+            vdev_dir.path().join("u2_0.vdev"),
+            64 * (1 << 20),
+            0,
+        )
+        .expect("created vdev");
+
+        let disk =
+            SyntheticDisk::new(&logctx.log, &mount_config, raw.clone(), None)
+                .await;
+        let zpool = disk.zpool_name;
+        Zpool::export(&zpool).await.expect("exported pool");
+
+        let disk = SyntheticDisk::new(
+            &logctx.log,
+            &mount_config,
+            raw,
+            Some(zpool.id()),
+        )
+        .await;
+        assert_eq!(disk.zpool_name, zpool);
+
+        Zpool::destroy(&zpool).await.expect("destroyed pool");
+        logctx.cleanup_successful();
     }
 }
