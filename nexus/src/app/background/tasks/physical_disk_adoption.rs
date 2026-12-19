@@ -19,13 +19,10 @@ use nexus_db_model::PhysicalDisk;
 use nexus_db_model::Zpool;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
-use nexus_types::identity::Asset;
 use nexus_types::internal_api::background::PhysicalDiskAdoptionStatus;
 use nexus_types::inventory::Collection;
 use omicron_common::api::external;
-use omicron_common::api::external::DataPageParams;
 use omicron_uuid_kinds::CollectionUuid;
-use omicron_uuid_kinds::RackUuid;
 use omicron_uuid_kinds::ZpoolUuid;
 use serde_json::json;
 use slog_error_chain::InlineErrorChain;
@@ -35,7 +32,6 @@ use tokio::sync::watch;
 pub struct PhysicalDiskAdoption {
     datastore: Arc<DataStore>,
     disable: bool,
-    rack_id: RackUuid,
     rx_inventory_collection: watch::Receiver<Option<Arc<Collection>>>,
 }
 
@@ -44,14 +40,8 @@ impl PhysicalDiskAdoption {
         datastore: Arc<DataStore>,
         rx_inventory_collection: watch::Receiver<Option<Arc<Collection>>>,
         disable: bool,
-        rack_id: RackUuid,
     ) -> Self {
-        PhysicalDiskAdoption {
-            datastore,
-            disable,
-            rack_id,
-            rx_inventory_collection,
-        }
+        PhysicalDiskAdoption { datastore, disable, rx_inventory_collection }
     }
 
     /// Insert disks and zpools for any adoptable physical disks
@@ -145,49 +135,6 @@ impl BackgroundTask for PhysicalDiskAdoption {
             if self.disable {
                 status.errors.push("task disabled".to_owned());
                 return json!(status);
-            }
-
-            // Only adopt physical disks after rack handoff has completed.
-            //
-            // This prevents a race condition where the same physical disks
-            // are inserted simultaneously at handoff time and inside this
-            // background task. This is bad because the handoff transaction will
-            // fail if the same disk already exists.
-            //
-            // TODO-multirack: This will only work for clusters smaller than
-            // a page.
-            let result = self
-                .datastore
-                .rack_list_initialized(opctx, &DataPageParams::max_page())
-                .await;
-            match result {
-                Ok(racks) => {
-                    if !racks.iter().any(|r| r.id() == self.rack_id) {
-                        info!(
-                            &opctx.log,
-                            "Physical Disk Adoption: Rack not yet initialized";
-                            "rack_id" => %self.rack_id,
-                        );
-                        let msg = format!(
-                            "rack not yet initialized: {}",
-                            self.rack_id
-                        );
-                        status.errors.push(msg);
-                        return json!(status);
-                    }
-                }
-                Err(err) => {
-                    let err = InlineErrorChain::new(&err);
-                    warn!(
-                        &opctx.log,
-                        "Physical Disk Adoption: \
-                         failed to query for initialized racks";
-                        &err,
-                    );
-                    let err = format!("failed to query database: {err}");
-                    status.errors.push(err);
-                    return json!(status);
-                }
             }
 
             // Grab the most-recently-loaded collection ID. The ID is `Copy`, so

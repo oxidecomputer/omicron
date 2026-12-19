@@ -672,7 +672,6 @@ impl BackgroundTasksInitializer {
                     datastore.clone(),
                     inventory_load_watcher.clone(),
                     config.physical_disk_adoption.disable,
-                    rack_id,
                 ),
             ),
             opctx: opctx.child(BTreeMap::new()),
