@@ -1,0 +1,40 @@
+format_version = 1
+
+[target]
+name = "subnet_pool_utilization"
+description = "Address capacity and allocation for a subnet pool"
+authz_scope = "fleet"
+versions = [
+    { version = 1, fields = [ "nexus_id", "subnet_pool_id", "ip_version" ] },
+]
+
+[fields.nexus_id]
+type = "uuid"
+description = "ID of the Nexus reporting the sample. We emit metrics from each Nexus, so aggregate over Nexus instances by mean or max, but not sum, to avoid double-counting."
+
+[fields.subnet_pool_id]
+type = "uuid"
+description = "ID for the subnet pool"
+
+[fields.ip_version]
+type = "string"
+description = "IP version (v4 or v6)"
+
+[[metrics]]
+name = "capacity"
+description = "Address capacity of the subnet pool"
+units = "count"
+datum_type = "f64"
+versions = [
+    { added_in = 1, fields = [] }
+]
+
+[[metrics]]
+name = "allocated"
+description = "Addresses allocated from the subnet pool"
+units = "count"
+datum_type = "f64"
+versions = [
+    { added_in = 1, fields = [] }
+]
+
