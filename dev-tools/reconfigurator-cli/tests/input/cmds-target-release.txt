@@ -518,6 +518,11 @@ sled-set 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 omicron-config latest
 sled-set d81c6a84-79b8-4958-ae41-ea46c9b19763 omicron-config latest
 inventory-generate
 
+# In a real system, executing the latest blueprint would also create
+# `db_metadata_nexus` records for the new Nexus zones, in the `NotYet` state.
+# The simulator doesn't model that execution, so we do it explicitly here.
+set nexus-zones --from-blueprint
+
 # Planning now should bump the top-level `nexus_generation` to 2, indicating
 # that we want handoff to begin.
 # Note that `blueprint-diff` will show the DNS changes as though the handoff has
@@ -540,7 +545,7 @@ sled-set 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6 omicron-config latest
 inventory-generate
 
 # Bump the set of active Nexus zones; this simulates Nexus handoff.
-set active-nexus-gen 2
+set nexus-zones --from-blueprint
 
 # Planning should now expunge one of the old Nexus zones.
 blueprint-plan latest latest

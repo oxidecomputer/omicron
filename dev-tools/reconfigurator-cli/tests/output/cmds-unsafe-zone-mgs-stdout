@@ -56,8 +56,8 @@ target release (generation 2): 0.0.1 (repo-0.0.1.zip)
     artifact: dcb132105ebbe9bb80c711f12a06acc3377426d317d00b725ef045a33e8a6e8e kind=zone,zone_name=ntp version 0.0.1
     artifact: d704d9f63e858b53b480cee4eb16985a9fcb65018ae05819fd4fd5532122382e kind=zone,zone_name=oximeter version 0.0.1
 active nexus zone generation: 1
-active nexus zones: inferred from generation
-not-yet nexus zones: inferred from generation
+active nexus zones: 0c71b3b2-6ceb-4e8f-b020-b08675e83038, 3eeb8d49-eb1a-43f8-bb64-c2338421c2c6, 466a9f29-62bf-4e63-924a-b9efdb86afec
+not-yet nexus zones: 
 cockroachdb settings:
     state fingerprint::   (none)
     version::::::::::::   (none)

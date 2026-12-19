@@ -18,8 +18,8 @@ external DNS generations: 1
 target number of Nexus instances: default
 target release (generation 1): unset
 active nexus zone generation: 1
-active nexus zones: inferred from generation
-not-yet nexus zones: inferred from generation
+active nexus zones: 6c2a57b0-2de0-4409-a6b9-c9aa5614eefa, a67ac9b3-427b-4ea6-a891-1c76a22720f5, e246f5e3-0650-4afc-860f-ee7114d309c5
+not-yet nexus zones: 
 cockroachdb settings:
     state fingerprint::   (none)
     version::::::::::::   (none)

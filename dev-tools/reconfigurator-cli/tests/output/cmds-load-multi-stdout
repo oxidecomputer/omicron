@@ -45,7 +45,6 @@ result:
   config:
     configured external DNS zone name: oxide.example
     configured silo names: example-silo
-    active Nexus generation: 1
 
 
 > blueprint-list
@@ -77,7 +76,6 @@ result:
   config:
     configured external DNS zone name: oxide.example
     configured silo names: example-silo
-    active Nexus generation: 1
 
 
 > blueprint-list
@@ -108,7 +106,6 @@ result:
   config:
     configured external DNS zone name: oxide.example
     configured silo names: example-silo
-    active Nexus generation: 1
 
 
 > blueprint-list

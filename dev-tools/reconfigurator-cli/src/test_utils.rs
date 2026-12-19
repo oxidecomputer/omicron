@@ -104,8 +104,8 @@ impl ReconfiguratorCliTestState {
     }
 
     /// Assemble the current planning input, using `parent_blueprint` to derive
-    /// information that typically comes from a live system (e.g., the set of
-    /// active Nexus instances).
+    /// information that typically comes from a live system (e.g. the current
+    /// DNS versions, zone external IPs).
     pub fn planning_input(
         &self,
         parent_blueprint: BlueprintId,

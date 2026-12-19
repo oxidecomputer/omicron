@@ -8,7 +8,7 @@ use anyhow::{Context, anyhow, bail, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand};
 use daft::Diffable;
 use gateway_types::rot::RotSlot;
 use iddqd::IdOrdMap;
@@ -20,6 +20,7 @@ use nexus_inventory::CollectionBuilder;
 use nexus_reconfigurator_blippy::Blippy;
 use nexus_reconfigurator_blippy::BlippyReportSortKey;
 use nexus_reconfigurator_planning::blueprint_builder::BlueprintBuilder;
+use nexus_reconfigurator_planning::blueprint_builder::Error as PlanningError;
 use nexus_reconfigurator_planning::blueprint_editor::ExternalNetworkingAllocator;
 use nexus_reconfigurator_planning::example::ExampleSystemBuilder;
 use nexus_reconfigurator_planning::planner::Planner;
@@ -78,7 +79,6 @@ use sled_agent_types::disk::M2Slot;
 use sled_agent_types::inventory::ZoneKind;
 use slog_error_chain::InlineErrorChain;
 use std::borrow::Cow;
-use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::fmt::{self, Write};
 use std::io::IsTerminal;
@@ -182,59 +182,15 @@ impl ReconfiguratorSim {
             }
         }
 
-        // Determine active and not-yet nexus zones (use explicit overrides if available)
-        let active_nexus_zones = if let Some(explicit) =
-            state.config().explicit_active_nexus_zones()
-        {
-            explicit.clone()
-        } else {
-            // Infer from generation
-            let active_nexus_gen =
-                state.config().active_nexus_zone_generation();
-            let mut active_nexus_zones = BTreeSet::new();
-            for (_, zone, nexus) in parent_blueprint.in_service_nexus_zones() {
-                if nexus.nexus_generation == active_nexus_gen {
-                    active_nexus_zones.insert(zone.id);
-                }
-            }
-            active_nexus_zones
-        };
-
-        let not_yet_nexus_zones = if let Some(explicit) =
-            state.config().explicit_not_yet_nexus_zones()
-        {
-            explicit.clone()
-        } else {
-            // Infer from generation
-            let active_nexus_gen =
-                state.config().active_nexus_zone_generation();
-            let mut not_yet_nexus_zones = BTreeSet::new();
-            for (_, zone) in parent_blueprint.in_service_zones() {
-                match &zone.zone_type {
-                    nexus_types::deployment::BlueprintZoneType::Nexus(
-                        nexus,
-                    ) => {
-                        if nexus.nexus_generation > active_nexus_gen {
-                            not_yet_nexus_zones.insert(zone.id);
-                        }
-                    }
-                    _ => (),
-                }
-            }
-            not_yet_nexus_zones
-        };
-
-        if active_nexus_zones.is_empty() {
-            let active_nexus_gen =
-                state.config().active_nexus_zone_generation();
-            bail!(
-                "no Nexus zones found at current active generation \
-                 ({active_nexus_gen})"
-            );
+        // Unlike the DNS versions and external IPs above, we don't derive
+        // nexus zones from the parent blueprint. They're set when a system is
+        // first loaded (see `load` or `load-example`), or explicitly by the
+        // user (see `set nexus-zones`), so the system description should
+        // already contain them. We just do a sanity check here to make sure
+        // there's at least one active zone.
+        if state.system().description().active_nexus_zones().is_empty() {
+            bail!("no active Nexus zones (set them with `set nexus-zones`)");
         }
-
-        builder.set_active_nexus_zones(active_nexus_zones);
-        builder.set_not_yet_nexus_zones(not_yet_nexus_zones);
 
         Ok(builder.build())
     }
@@ -354,7 +310,18 @@ impl ReconfiguratorSim {
         )
         .context("creating planner")?;
 
-        let blueprint = planner.plan().context("generating blueprint")?;
+        let blueprint = planner
+            .plan()
+            .map_err(|error| match error {
+                // The planner can't know that it's being run by a simulator
+                // whose Nexus zones nothing keeps up to date.
+                PlanningError::NoActiveNexusZonesInBlueprint => anyhow!(
+                    "{error} (the simulator's active Nexus zones may be out \
+                     of date; update them with `set nexus-zones`)"
+                ),
+                error => anyhow!(error),
+            })
+            .context("generating blueprint")?;
         let rv = format!(
             "generated blueprint {} based on parent blueprint {}\n\
              blueprint source: {}",
@@ -1573,19 +1540,25 @@ enum SetArgs {
     Seed { seed: String },
     /// target number of Nexus instances (for planning)
     NumNexus { num_nexus: u16 },
-    /// specify the generation of Nexus zones that are considered active when
-    /// running the blueprint planner
-    ActiveNexusGen { r#gen: NexusGeneration },
     /// Control the set of Nexus zones seen as input to the planner
+    #[command(group(
+        ArgGroup::new("zones")
+            .required(true)
+            .multiple(true)
+            .args(["from_blueprint", "active", "not_yet"])
+    ))]
     NexusZones {
-        #[clap(long, conflicts_with = "active")]
-        active_inferred: bool,
-        #[clap(long, num_args = 0.., required_unless_present = "active_inferred")]
-        active: Vec<OmicronZoneUuid>,
-        #[clap(long, conflicts_with = "not_yet")]
-        not_yet_inferred: bool,
-        #[clap(long, num_args = 0.., required_unless_present = "not_yet_inferred")]
-        not_yet: Vec<OmicronZoneUuid>,
+        /// set both the active and not-yet Nexus zones to what they would be
+        /// after the latest blueprint is executed (including the handoff, if
+        /// its Nexus generation has been bumped)
+        #[clap(long, conflicts_with_all = ["active", "not_yet"])]
+        from_blueprint: bool,
+        /// the active Nexus zones (omit to leave them unchanged)
+        #[clap(long, num_args = 0..)]
+        active: Option<Vec<OmicronZoneUuid>>,
+        /// the not-yet Nexus zones (omit to leave them unchanged)
+        #[clap(long, num_args = 0..)]
+        not_yet: Option<Vec<OmicronZoneUuid>>,
     },
     /// system's external DNS zone name (suffix)
     ExternalDnsZoneName { zone_name: String },
@@ -3543,33 +3516,33 @@ fn cmd_show(sim: &mut ReconfiguratorSim) -> anyhow::Result<Option<String>> {
     }
 
     // Show nexus zone state information
+    let description = state.system().description();
+    let active_nexus_zones = description.active_nexus_zones();
+    // The generation isn't stored anywhere. Like the planner, we look the
+    // active zones up in a blueprint to find it.
+    let latest =
+        state.system().resolve_and_get_blueprint(BlueprintId::Latest)?;
+    let active_generation =
+        match latest.find_generation_for_nexus(active_nexus_zones) {
+            Ok(Some(generation)) => generation.to_string(),
+            Ok(None) => {
+                "unknown (no active zones in the latest blueprint)".to_string()
+            }
+            Err(_) => "unknown (active zones have multiple generations in \
+                       the latest blueprint)"
+                .to_string(),
+        };
+    swriteln!(s, "active nexus zone generation: {active_generation}");
     swriteln!(
         s,
-        "active nexus zone generation: {}",
-        state.config().active_nexus_zone_generation()
+        "active nexus zones: {}",
+        active_nexus_zones.iter().join(", ")
     );
-
-    if let Some(zones) = state.config().explicit_active_nexus_zones() {
-        swriteln!(
-            s,
-            "explicit active nexus zones ({}): {}",
-            zones.len(),
-            zones.iter().map(|z| z.to_string()).collect::<Vec<_>>().join(", ")
-        );
-    } else {
-        swriteln!(s, "active nexus zones: inferred from generation");
-    }
-
-    if let Some(zones) = state.config().explicit_not_yet_nexus_zones() {
-        swriteln!(
-            s,
-            "explicit not-yet nexus zones ({}): {}",
-            zones.len(),
-            zones.iter().map(|z| z.to_string()).collect::<Vec<_>>().join(", ")
-        );
-    } else {
-        swriteln!(s, "not-yet nexus zones: inferred from generation");
-    }
+    swriteln!(
+        s,
+        "not-yet nexus zones: {}",
+        description.not_yet_nexus_zones().iter().join(", ")
+    );
 
     swriteln!(s, "cockroachdb settings:");
     swrite!(
@@ -3611,50 +3584,36 @@ fn cmd_set(
                 .set_target_nexus_zone_count(usize::from(num_nexus));
             rv
         }
-        SetArgs::ActiveNexusGen { r#gen } => {
-            let rv =
-                format!("will use active Nexus zones from generation {gen}");
-            state.config_mut().set_active_nexus_zone_generation(r#gen);
-            rv
-        }
-        SetArgs::NexusZones {
-            active_inferred,
-            active,
-            not_yet_inferred,
-            not_yet,
-        } => {
-            use std::collections::BTreeSet;
-            let mut rv = String::new();
-            if active_inferred {
-                rv.push_str("inferring active nexus zones from generation");
-                state.config_mut().set_explicit_active_nexus_zones(None);
+        SetArgs::NexusZones { from_blueprint, active, not_yet } => {
+            let system = state.system_mut();
+            if from_blueprint {
+                let latest = system.resolve_blueprint_id(BlueprintId::Latest);
+                let blueprint = Arc::clone(system.get_blueprint(&latest)?);
+                let description = system.description_mut();
+                description.set_nexus_zones_from_blueprint(&blueprint);
+                format!(
+                    "set Nexus zones from {latest} at generation {}: \
+                     {} active, {} not-yet",
+                    blueprint.nexus_generation,
+                    description.active_nexus_zones().len(),
+                    description.not_yet_nexus_zones().len(),
+                )
             } else {
-                let zone_set: BTreeSet<_> = active.into_iter().collect();
-                let count = zone_set.len();
-                rv.push_str(&format!(
-                    "set {} explicit active Nexus zones",
-                    count
-                ));
-                state
-                    .config_mut()
-                    .set_explicit_active_nexus_zones(Some(zone_set));
+                let description = system.description_mut();
+                if let Some(active) = active {
+                    description
+                        .set_active_nexus_zones(active.into_iter().collect());
+                }
+                if let Some(not_yet) = not_yet {
+                    description
+                        .set_not_yet_nexus_zones(not_yet.into_iter().collect());
+                }
+                format!(
+                    "set Nexus zones: {} active, {} not-yet",
+                    description.active_nexus_zones().len(),
+                    description.not_yet_nexus_zones().len(),
+                )
             }
-            rv.push_str(", ");
-            if not_yet_inferred {
-                rv.push_str("inferring not-yet nexus zones from generation");
-                state.config_mut().set_explicit_not_yet_nexus_zones(None);
-            } else {
-                let zone_set: BTreeSet<_> = not_yet.into_iter().collect();
-                let count = zone_set.len();
-                rv.push_str(&format!(
-                    "set {} explicit not-yet Nexus zones",
-                    count
-                ));
-                state
-                    .config_mut()
-                    .set_explicit_not_yet_nexus_zones(Some(zone_set));
-            }
-            rv
         }
         SetArgs::ExternalDnsZoneName { zone_name } => {
             let rv = format!(
