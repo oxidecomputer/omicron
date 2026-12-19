@@ -479,10 +479,24 @@ pub fn run_analyze(
     log: &slog::Logger,
     input: &Input,
 ) -> (Sitrep, fm::analysis_reports::AnalysisReport) {
+    run_analyze_with_seed(log, input, "disk-analyze")
+}
+
+/// Like [`run_analyze`], but seeds the sitrep's UUID generation with `seed`.
+///
+/// Tests that chain analysis runs, using each run's sitrep as the parent of the
+/// next, should pass a different seed to each run, so that the sitreps (and the
+/// cases and problems in them) get distinct IDs.
+#[track_caller]
+pub fn run_analyze_with_seed(
+    log: &slog::Logger,
+    input: &Input,
+    seed: &str,
+) -> (Sitrep, fm::analysis_reports::AnalysisReport) {
     let mut builder = SitrepBuilder::new_with_rng(
         log,
         input,
-        SitrepBuilderRng::from_seed("disk-analyze"),
+        SitrepBuilderRng::from_seed(seed),
     );
     crate::diagnosis::analyze(&mut builder).expect("analyze ok");
     let (sitrep, report) = builder.build(OmicronZoneUuid::new_v4(), Utc::now());
