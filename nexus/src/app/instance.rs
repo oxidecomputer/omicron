@@ -3321,6 +3321,11 @@ fn check_instance_settings(
     memory: ByteCount,
     cpu_platform: Option<instance::InstanceCpuPlatform>,
 ) -> Result<(), Error> {
+    if ncpus.0 == 0 {
+        return Err(Error::invalid_request(
+            "cannot have fewer than 1 vCPU per instance",
+        ));
+    }
     if ncpus.0 > MAX_VCPU_PER_INSTANCE {
         return Err(Error::invalid_request(&format!(
             "cannot have more than {} vCPUs per instance",
