@@ -92,6 +92,8 @@ pub mod link;
 #[cfg(any(feature = "opte_port", test))]
 pub mod opte_port;
 mod sampler;
+#[cfg(any(feature = "system", test))]
+pub mod system;
 #[cfg(any(feature = "zone", test))]
 pub mod zone;
 
