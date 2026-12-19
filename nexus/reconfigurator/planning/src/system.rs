@@ -26,6 +26,7 @@ use nexus_types::deployment::ExternalServiceNetworkingPolicy;
 use nexus_types::deployment::OximeterReadPolicy;
 use nexus_types::deployment::PlannerConfig;
 use nexus_types::deployment::PlanningInputBuilder;
+use nexus_types::deployment::PlanningInputNexusState;
 use nexus_types::deployment::Policy;
 use nexus_types::deployment::SledDetails;
 use nexus_types::deployment::SledDisk;
@@ -1327,8 +1328,15 @@ impl SystemDescription {
             self.external_dns_version,
             self.cockroachdb_settings.clone(),
         );
-        builder.set_active_nexus_zones(self.active_nexus_zones.clone());
-        builder.set_not_yet_nexus_zones(self.not_yet_nexus_zones.clone());
+        // TODO(#11213): `SystemDescription` should track these as one map.
+        let mut nexus_zone_states = BTreeMap::new();
+        for &zone_id in &self.not_yet_nexus_zones {
+            nexus_zone_states.insert(zone_id, PlanningInputNexusState::NotYet);
+        }
+        for &zone_id in &self.active_nexus_zones {
+            nexus_zone_states.insert(zone_id, PlanningInputNexusState::Active);
+        }
+        builder.set_nexus_zone_states(nexus_zone_states);
         builder.set_ignore_impossible_mgs_updates_since(
             self.ignore_impossible_mgs_updates_since,
         );
