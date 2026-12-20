@@ -877,7 +877,7 @@ impl DataStore {
                 .await
                 .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?
                 .into_iter()
-                .map(|(c, time_resolved)| {
+                .map(|(c, time_deleted, time_resolved)| {
                     let ProblemCausality {
                         cause_id,
                         consequence_revision,
@@ -896,6 +896,7 @@ impl DataStore {
                         reason,
                         revision_added,
                         state,
+                        time_deleted,
                     }
                 })
                 .collect();
@@ -946,7 +947,11 @@ impl DataStore {
         .filter(problem_dsl::time_deleted.is_not_null().or(
             causality_dsl::cause_revision.le(problem_dsl::current_revision),
         ))
-        .select((ProblemCausality::as_select(), rev_dsl::time_resolved));
+        .select((
+            ProblemCausality::as_select(),
+            problem_dsl::time_deleted,
+            rev_dsl::time_resolved,
+        ));
         match filter.state {
             Some(api::ProblemState::Active) => {
                 query.filter(rev_dsl::time_resolved.is_null())
@@ -994,7 +999,7 @@ impl DataStore {
                 .await
                 .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?
                 .into_iter()
-                .map(|(c, time_resolved)| {
+                .map(|(c, time_deleted, time_resolved)| {
                     let ProblemCausality {
                         consequence_id,
                         cause_revision,
@@ -1013,6 +1018,7 @@ impl DataStore {
                         reason,
                         revision_added,
                         state,
+                        time_deleted,
                     }
                 })
                 .collect();
@@ -1059,7 +1065,11 @@ impl DataStore {
                 .eq(problem_dsl::id)
                 .and(rev_dsl::revision.eq(problem_dsl::current_revision))),
         )
-        .select((ProblemCausality::as_select(), rev_dsl::time_resolved));
+        .select((
+            ProblemCausality::as_select(),
+            problem_dsl::time_deleted,
+            rev_dsl::time_resolved,
+        ));
         match filter.state {
             Some(api::ProblemState::Active) => {
                 query.filter(rev_dsl::time_resolved.is_null())
@@ -1075,9 +1085,10 @@ impl DataStore {
 /// A row returned by [`DataStore::problem_causes_list_query`] and
 /// [`DataStore::problem_consequences_list_query`].
 ///
-/// This is the causality record, followed by the `time_resolved` of the
-/// related problem's current revision.
-type RelatedProblemRow = (ProblemCausality, Option<DateTime<Utc>>);
+/// This is the causality record, followed by the related problem's
+/// `time_deleted` and the `time_resolved` of its current revision.
+type RelatedProblemRow =
+    (ProblemCausality, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
 
 /// The outcome of [`DataStore::problem_set_current_revision`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1537,6 +1548,7 @@ mod test {
             .await
             .expect("making a revision current should succeed");
         let consequence_id = authz_consequence.id();
+        let mut expected = Vec::new();
 
         // Listed: an active cause, linked at the consequence's revision 1.
         let active =
@@ -1544,12 +1556,24 @@ mod test {
                 .await
                 .id();
         insert_causality(datastore, active, 1, consequence_id, 1).await;
+        expected.push(ExpectedRelatedProblem {
+            id: active,
+            rev: 1,
+            state: api::ProblemState::Active,
+            deleted: false,
+        });
         // Listed: a resolved cause, linked at the consequence's revision 2.
         let resolved =
             create_published(opctx, datastore, now, resolution.clone())
                 .await
                 .id();
         insert_causality(datastore, resolved, 1, consequence_id, 2).await;
+        expected.push(ExpectedRelatedProblem {
+            id: resolved,
+            rev: 2,
+            state: api::ProblemState::Resolved,
+            deleted: false,
+        });
         // Listed: a soft-deleted cause.
         let soft_deleted =
             create_published(opctx, datastore, now, resolution.clone()).await;
@@ -1559,6 +1583,12 @@ mod test {
             .problem_soft_delete(opctx, &soft_deleted)
             .await
             .expect("deleting a resolved problem should succeed");
+        expected.push(ExpectedRelatedProblem {
+            id: soft_deleted.id(),
+            rev: 1,
+            state: api::ProblemState::Resolved,
+            deleted: true,
+        });
         // Not listed: a hard-deleted cause.
         let hard_deleted =
             create_published(opctx, datastore, now, resolution.clone()).await;
@@ -1603,15 +1633,10 @@ mod test {
                 .id();
         insert_causality(datastore, active, 1, other_consequence, 1).await;
 
-        let mut expected = vec![
-            (active, 1, api::ProblemState::Active),
-            (resolved, 2, api::ProblemState::Resolved),
-            (soft_deleted.id(), 1, api::ProblemState::Resolved),
-        ];
         // Causes are listed in ID order.
-        expected.sort_by_key(|&(id, _, _)| id.into_untyped_uuid());
+        expected.sort_by_key(|e| e.id.into_untyped_uuid());
         if let Some(state) = &state {
-            expected.retain(|(_, _, s)| s == state);
+            expected.retain(|e| &e.state == state);
         }
 
         let consequence = load_problem(datastore, consequence_id).await;
@@ -1625,11 +1650,7 @@ mod test {
             )
             .await
             .expect("listing causes should succeed");
-        let listed: Vec<_> = causes
-            .iter()
-            .map(|c| (c.id, c.revision_added, c.state.clone()))
-            .collect();
-        assert_eq!(listed, expected, "{causes:#?}");
+        assert_eq!(expected, causes);
 
         db.terminate().await;
         logctx.cleanup_successful();
@@ -1741,6 +1762,27 @@ mod test {
         .await;
     }
 
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ExpectedRelatedProblem {
+        id: ProblemUuid,
+        rev: u64,
+        state: api::ProblemState,
+        deleted: bool,
+    }
+
+    /// Compares the fields of a listed problem that the related problem tests
+    /// care about. The `reason` isn't compared, and `time_deleted` is only
+    /// compared by whether it is set.
+    impl PartialEq<api::RelatedProblem> for ExpectedRelatedProblem {
+        fn eq(&self, listed: &api::RelatedProblem) -> bool {
+            let Self { id, rev, state, deleted } = self;
+            *id == listed.id
+                && *rev == listed.revision_added
+                && *state == listed.state
+                && *deleted == listed.time_deleted.is_some()
+        }
+    }
+
     /// Listing a problem's consequences returns only the consequences where
     /// both the cause and consequence revisions have been published.
     /// Soft-deleted consequences are still listed, and are in the resolved
@@ -1769,6 +1811,7 @@ mod test {
             .await
             .expect("making a revision current should succeed");
         let cause_id = authz_cause.id();
+        let mut expected = Vec::new();
 
         // Listed: an active consequence, linked to the cause's revision 1.
         let active =
@@ -1776,12 +1819,24 @@ mod test {
                 .await
                 .id();
         insert_causality(datastore, cause_id, 1, active, 1).await;
+        expected.push(ExpectedRelatedProblem {
+            id: active,
+            rev: 1,
+            state: api::ProblemState::Active,
+            deleted: false,
+        });
         // Listed: a resolved consequence, linked to the cause's revision 2.
         let resolved =
             create_published(opctx, datastore, now, resolution.clone())
                 .await
                 .id();
         insert_causality(datastore, cause_id, 2, resolved, 1).await;
+        expected.push(ExpectedRelatedProblem {
+            id: resolved,
+            rev: 2,
+            state: api::ProblemState::Resolved,
+            deleted: false,
+        });
         // Listed: a soft-deleted consequence.
         let soft_deleted =
             create_published(opctx, datastore, now, resolution.clone()).await;
@@ -1790,6 +1845,12 @@ mod test {
             .problem_soft_delete(opctx, &soft_deleted)
             .await
             .expect("deleting a resolved problem should succeed");
+        expected.push(ExpectedRelatedProblem {
+            id: soft_deleted.id(),
+            rev: 1,
+            state: api::ProblemState::Resolved,
+            deleted: true,
+        });
         // Not listed: a hard-deleted consequence.
         let hard_deleted =
             create_published(opctx, datastore, now, resolution.clone()).await;
@@ -1820,15 +1881,10 @@ mod test {
                 .id();
         insert_causality(datastore, other_cause, 1, active, 1).await;
 
-        let mut expected = vec![
-            (active, 1, api::ProblemState::Active),
-            (resolved, 2, api::ProblemState::Resolved),
-            (soft_deleted.id(), 1, api::ProblemState::Resolved),
-        ];
         // Consequences are listed in ID order.
-        expected.sort_by_key(|&(id, _, _)| id.into_untyped_uuid());
+        expected.sort_by_key(|e| e.id.into_untyped_uuid());
         if let Some(state) = &state {
-            expected.retain(|(_, _, s)| s == state);
+            expected.retain(|e| &e.state == state);
         }
 
         let cause = load_problem(datastore, cause_id).await;
@@ -1842,11 +1898,7 @@ mod test {
             )
             .await
             .expect("listing consequences should succeed");
-        let listed: Vec<_> = consequences
-            .iter()
-            .map(|c| (c.id, c.revision_added, c.state.clone()))
-            .collect();
-        assert_eq!(listed, expected, "{consequences:#?}");
+        assert_eq!(expected, consequences);
 
         db.terminate().await;
         logctx.cleanup_successful();

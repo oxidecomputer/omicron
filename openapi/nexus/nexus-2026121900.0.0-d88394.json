@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "2026121502.0.0"
+    "version": "2026121900.0.0"
   },
   "paths": {
     "/device/auth": {
@@ -29281,6 +29281,12 @@
                 "$ref": "#/components/schemas/ProblemState"
               }
             ]
+          },
+          "time_deleted": {
+            "nullable": true,
+            "description": "If this problem has been deleted, the time at which it was deleted. If it has not been deleted, this will be `null`.\n\nNote that problems may only be deleted if they are in the `\"resolved\"` state, so this field will always be `null` for problems where the `state` field is `\"active\"`.",
+            "type": "string",
+            "format": "date-time"
           }
         },
         "required": [

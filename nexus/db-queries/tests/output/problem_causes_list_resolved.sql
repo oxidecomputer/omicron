@@ -4,6 +4,7 @@ SELECT
   problem_causality.consequence_id,
   problem_causality.consequence_revision,
   problem_causality.reason,
+  problem.time_deleted,
   problem_revision.time_resolved
 FROM
   (problem_causality INNER JOIN problem ON problem.id = problem_causality.cause_id)
