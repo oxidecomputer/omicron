@@ -39,10 +39,11 @@ use omicron_common::api::external::{
     IdentityMetadataCreateParams, IpVersion, ListResultVec, LookupResult,
     LookupType, ResourceType, UpdateResult,
 };
-use omicron_uuid_kinds::{GenericUuid, MulticastGroupUuid};
+use omicron_uuid_kinds::{GenericUuid, MulticastGroupUuid, SiloUuid};
 
 use super::EnsureUnderlayResult;
 use crate::authz;
+use crate::authz::ApiResource;
 use crate::context::OpContext;
 use crate::db::datastore::DataStore;
 use crate::db::model::{
@@ -541,8 +542,6 @@ impl DataStore {
         opctx: &OpContext,
         params: &MulticastGroupAllocationParams,
     ) -> CreateResult<(ExternalMulticastGroup, ExternalMulticastIp)> {
-        let group_id = Uuid::new_v4();
-
         // Pool resolution based on IP allocation method:
         // - Explicit IP: infer pool from address (pools have non-overlapping ranges)
         // - Auto: use default multicast pool based on has_sources preference
@@ -567,7 +566,7 @@ impl DataStore {
                         }
                         other => other,
                     })?;
-                (pool, Some(ip.ip()))
+                (pool, Some(*ip))
             }
             MulticastIpAllocation::Auto { ip_version, has_sources } => {
                 let pool = self
@@ -589,6 +588,22 @@ impl DataStore {
             "pool_id" => %authz_pool.id(),
         );
 
+        self.allocate_external_multicast_group_from_pool(
+            opctx,
+            &authz_pool,
+            &params.identity,
+            explicit_ip,
+        )
+        .await
+    }
+
+    async fn allocate_external_multicast_group_from_pool(
+        &self,
+        opctx: &OpContext,
+        authz_pool: &authz::IpPool,
+        identity: &IdentityMetadataCreateParams,
+        explicit_ip: Option<ExternalMulticastIp>,
+    ) -> CreateResult<(ExternalMulticastGroup, ExternalMulticastIp)> {
         // Fleet-scoped multicast groups always use DEFAULT_MULTICAST_VNI (77).
         // This reserved VNI is below MIN_GUEST_VNI (1024) and provides consistent
         // behavior across all multicast groups. VNI is not derived from VPC since
@@ -598,17 +613,17 @@ impl DataStore {
         // Create the incomplete group
         let data = IncompleteExternalMulticastGroup::new(
             IncompleteExternalMulticastGroupParams {
-                id: group_id,
-                name: Name(params.identity.name.clone()),
-                description: params.identity.description.clone(),
+                id: Uuid::new_v4(),
+                name: Name(identity.name.clone()),
+                description: identity.description.clone(),
                 ip_pool_id: authz_pool.id(),
-                explicit_address: explicit_ip,
+                explicit_address: explicit_ip.map(|ip| ip.ip()),
                 vni,
             },
         );
 
+        let silo_id = opctx.authn.silo_required()?.id();
         let name = data.name.to_string();
-        let explicit_addr = data.explicit_address;
         let err = OptionalError::new();
         let conn = self.pool_connection_authorized(opctx).await?;
 
@@ -618,7 +633,7 @@ impl DataStore {
                 let err = err.clone();
                 async move {
                     Self::allocate_external_multicast_group_in_txn(
-                        &conn, err, data,
+                        &conn, err, data, silo_id, authz_pool,
                     )
                     .await
                 }
@@ -629,7 +644,7 @@ impl DataStore {
                     return err;
                 }
                 match e {
-                    NotFound if explicit_addr.is_some() => {
+                    NotFound if explicit_ip.is_some() => {
                         external::Error::invalid_request(
                             "Requested multicast IP address is not available in the specified pool range",
                         )
@@ -661,10 +676,34 @@ impl DataStore {
         conn: &async_bb8_diesel::Connection<DbConnection>,
         err: OptionalError<external::Error>,
         data: IncompleteExternalMulticastGroup,
+        silo_id: SiloUuid,
+        authz_pool: &authz::IpPool,
     ) -> Result<
         (ExternalMulticastGroup, ExternalMulticastIp),
         diesel::result::Error,
     > {
+        use nexus_db_model::{IpPoolAssignment, IpPoolResourceType};
+        use nexus_db_schema::schema::{ip_pool, ip_pool_resource};
+
+        let linked_pool = ip_pool::table
+            .inner_join(ip_pool_resource::table)
+            .filter(ip_pool::id.eq(data.ip_pool_id))
+            .filter(ip_pool::time_deleted.is_null())
+            .filter(ip_pool::assignment.eq(IpPoolAssignment::Silos))
+            .filter(ip_pool::pool_type.eq(IpPoolType::Multicast))
+            .filter(
+                ip_pool_resource::resource_type.eq(IpPoolResourceType::Silo),
+            )
+            .filter(
+                ip_pool_resource::resource_id.eq(silo_id.into_untyped_uuid()),
+            );
+        let assignable = diesel::select(diesel::dsl::exists(linked_pool))
+            .get_result_async::<bool>(conn)
+            .await?;
+        if !assignable {
+            return Err(err.bail(authz_pool.not_found()));
+        }
+
         let group: ExternalMulticastGroup =
             NextExternalMulticastGroup::new(data)
                 .get_result_async(conn)
@@ -1145,8 +1184,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_multicast_group_allocation_rejects_unvalidated_range() {
-        use crate::db::queries::ALLOW_FULL_TABLE_SCAN_SQL;
-        use async_bb8_diesel::AsyncSimpleConnection;
         use nexus_db_schema::schema::ip_pool_range;
 
         let logctx = dev::test_setup_log(
@@ -1165,38 +1202,36 @@ mod tests {
         )
         .await;
 
+        let pool = datastore
+            .fetch_default_multicast_pool(opctx, true, None)
+            .await
+            .unwrap();
+        assert_eq!(pool.id(), setup.authz_pool.id());
         let ranges = datastore
-            .ip_pool_list_ranges(
-                &opctx,
-                &setup.authz_pool,
-                &DataPageParams::max_page(),
-            )
+            .ip_pool_list_ranges(opctx, &pool, &DataPageParams::max_page())
             .await
             .expect("Should list pool ranges");
         assert_eq!(ranges.len(), 1);
 
         let ssm_null = IpAddr::V4(Ipv4Addr::new(232, 0, 0, 0));
-        let conn = datastore.pool_connection_for_tests().await.unwrap();
         let updated = diesel::update(ip_pool_range::table)
             .filter(ip_pool_range::id.eq(ranges[0].id))
             .set(ip_pool_range::first_address.eq(IpNetwork::from(ssm_null)))
-            .execute_async(&*conn)
+            .execute_async(
+                &*datastore.pool_connection_for_tests().await.unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(updated, 1);
 
-        let params = MulticastGroupAllocationParams {
-            identity: IdentityMetadataCreateParams {
-                name: "unvalidated-range-group".parse().unwrap(),
-                description: "Allocation from an unvalidated range".to_string(),
-            },
-            ip_allocation: MulticastIpAllocation::Auto {
-                ip_version: None,
-                has_sources: true,
-            },
+        let identity = IdentityMetadataCreateParams {
+            name: "unvalidated-range-group".parse().unwrap(),
+            description: "Allocation from an unvalidated range".to_string(),
         };
         let err = datastore
-            .multicast_group_create(&opctx, &params)
+            .allocate_external_multicast_group_from_pool(
+                opctx, &pool, &identity, None,
+            )
             .await
             .expect_err("allocation of 232.0.0.0 should fail validation");
         match err {
@@ -1207,7 +1242,80 @@ mod tests {
             ),
             other => panic!("Received: {other:?}"),
         }
+        assert_no_multicast_groups(datastore).await;
 
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    #[tokio::test]
+    async fn test_multicast_group_allocation_after_pool_unlink() {
+        let logctx = dev::test_setup_log(
+            "test_multicast_group_allocation_after_pool_unlink",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        let setup = multicast::create_test_setup(
+            opctx,
+            datastore,
+            "unlink-pool",
+            "unlink-project",
+        )
+        .await;
+        let ip =
+            ExternalMulticastIp::new("224.10.1.1".parse().unwrap()).unwrap();
+        let explicit_pool = datastore
+            .ip_pool_fetch_containing_address_in_current_silo(
+                opctx,
+                ip.ip(),
+                IpPoolType::Multicast,
+            )
+            .await
+            .unwrap();
+        let auto_pool = datastore
+            .fetch_default_multicast_pool(opctx, false, None)
+            .await
+            .unwrap();
+
+        let silo = opctx.authn.silo_required().unwrap();
+        datastore
+            .ip_pool_unlink_silo(opctx, &setup.authz_pool, &silo)
+            .await
+            .unwrap();
+
+        let identity = IdentityMetadataCreateParams {
+            name: "unlinked-group".parse().unwrap(),
+            description: String::new(),
+        };
+        for (pool, explicit_ip) in
+            [(auto_pool, None), (explicit_pool, Some(ip))]
+        {
+            let err = datastore
+                .allocate_external_multicast_group_from_pool(
+                    opctx, &pool, &identity, explicit_ip,
+                )
+                .await
+                .expect_err("allocation from an unlinked pool succeeded");
+            assert_eq!(
+                err,
+                Error::ObjectNotFound {
+                    type_name: ResourceType::IpPool,
+                    lookup_type: pool.lookup_type().clone(),
+                },
+                "{explicit_ip:?}"
+            );
+        }
+        assert_no_multicast_groups(datastore).await;
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    async fn assert_no_multicast_groups(datastore: &DataStore) {
+        use crate::db::queries::ALLOW_FULL_TABLE_SCAN_SQL;
+        use async_bb8_diesel::AsyncSimpleConnection;
+
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
         let rows: i64 = datastore
             .transaction_non_retry_wrapper("count_multicast_groups")
             .transaction(&conn, |conn| async move {
@@ -1217,9 +1325,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rows, 0, "Received {rows} group rows, deleted included");
-
-        db.terminate().await;
-        logctx.cleanup_successful();
     }
 
     #[tokio::test]
@@ -1334,28 +1439,21 @@ mod tests {
             )
         );
 
-        let allocate = |name: &'static str| {
-            let data = IncompleteExternalMulticastGroup::new(
-                IncompleteExternalMulticastGroupParams {
-                    id: Uuid::new_v4(),
-                    name: Name(name.parse().unwrap()),
-                    description: String::new(),
-                    ip_pool_id: ip_pool.id(),
-                    explicit_address: None,
-                    vni: Vni(external::Vni::DEFAULT_MULTICAST_VNI),
-                },
-            );
-            async move {
-                let conn = datastore.pool_connection_for_tests().await.unwrap();
-                DataStore::allocate_external_multicast_group_in_txn(
-                    &conn,
-                    OptionalError::new(),
-                    data,
+        let allocate = async |name: &str| {
+            let identity = IdentityMetadataCreateParams {
+                name: name.parse().unwrap(),
+                description: String::new(),
+            };
+            datastore
+                .allocate_external_multicast_group_from_pool(
+                    opctx,
+                    &authz_pool,
+                    &identity,
+                    None,
                 )
                 .await
                 .map(|(group, _)| group)
                 .unwrap_or_else(|err| panic!("{name}: {err}"))
-            }
         };
 
         let top_group: ExternalMulticastGroup =
