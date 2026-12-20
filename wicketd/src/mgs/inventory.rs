@@ -738,6 +738,8 @@ async fn sp_fetching_task(
             .clone()
             .expect("RoT cache is populated by the rebuild step above");
 
+        prev_state = Some(state.clone());
+
         let emit = SpFetchResult::Data(Box::new(FetchedSpData {
             state,
             components: components.clone(),
@@ -756,5 +758,140 @@ async fn sp_fetching_task(
             );
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gateway_client::types::SpComponentList;
+    use gateway_types::component::PowerState;
+    use gateway_types::component::SpType;
+    use httpmock::Method::GET;
+    use httpmock::MockServer;
+    use omicron_test_utils::dev::test_setup_log;
+    use tokio_stream::StreamExt;
+
+    fn sp_state() -> SpState {
+        SpState {
+            serial_number: "fake-serial".to_string(),
+            model: "fake-model".to_string(),
+            revision: 0,
+            hubris_archive_id: "fake-archive-id".to_string(),
+            base_mac_address: [0; 6],
+            power_state: PowerState::A0,
+            rot: RotState::V3 {
+                active: RotSlot::A,
+                persistent_boot_preference: RotSlot::A,
+                pending_persistent_boot_preference: None,
+                transient_boot_preference: None,
+                slot_a_fwid: "a".repeat(64),
+                slot_b_fwid: "b".repeat(64),
+                stage0_fwid: "c".repeat(64),
+                stage0next_fwid: "d".repeat(64),
+                slot_a_error: None,
+                slot_b_error: None,
+                stage0_error: None,
+                stage0next_error: None,
+            },
+        }
+    }
+
+    fn caboose() -> SpComponentCaboose {
+        SpComponentCaboose {
+            git_commit: "fake-commit".to_string(),
+            board: "fake-board".to_string(),
+            name: "fake-name".to_string(),
+            version: "fake-version".to_string(),
+            sign: None,
+            epoch: None,
+        }
+    }
+
+    /// Answers a request with `body` as JSON.
+    fn respond<T: serde::Serialize>(then: httpmock::Then, body: &T) {
+        then.status(200)
+            .header("content-type", "application/json")
+            .body(serde_json::to_string(body).unwrap());
+    }
+
+    /// Waits for the task to finish a poll, and checks that the poll read the
+    /// SP's state, component list, and SP cabooses.
+    async fn expect_poll_result(results: &mut ReceiverStream<SpFetchResult>) {
+        let result =
+            tokio::time::timeout(Duration::from_secs(30), results.next())
+                .await
+                .expect("the task sends a result for each poll")
+                .expect("the task is still running");
+        let SpFetchResult::Data(data) = result else {
+            panic!("the poll did not fetch the SP's state");
+        };
+        assert!(data.components.is_read());
+        assert!(data.caboose_active.is_read());
+        assert!(data.caboose_inactive.is_read());
+    }
+
+    /// When an SP's state is the same on two polls, the second poll reads the
+    /// state from MGS and does not read the component list or the cabooses
+    /// again.
+    #[tokio::test]
+    async fn unchanged_sp_state_is_not_refetched() {
+        let logctx = test_setup_log("unchanged_sp_state_is_not_refetched");
+        let mgs = MockServer::start_async().await;
+
+        let state = mgs
+            .mock_async(|when, then| {
+                when.method(GET).path("/sp/sled/0");
+                respond(then, &sp_state());
+            })
+            .await;
+        let components = mgs
+            .mock_async(|when, then| {
+                when.method(GET).path("/sp/sled/0/component");
+                let list = SpComponentList { components: Vec::new() };
+                respond(then, &list);
+            })
+            .await;
+        // One mock for each component. The task reads two slots of each.
+        let mut cabooses = Vec::new();
+        for component in
+            [SpComponent::SP_ITSELF, SpComponent::ROT, SpComponent::STAGE0]
+        {
+            let component = component.const_as_str().to_string();
+            let mock = mgs
+                .mock_async(|when, then| {
+                    when.method(GET).path(format!(
+                        "/sp/sled/0/component/{component}/caboose"
+                    ));
+                    respond(then, &caboose());
+                })
+                .await;
+            cabooses.push((component, mock));
+        }
+
+        let client =
+            gateway_client::Client::new(&mgs.base_url(), logctx.log.clone())
+                .expect("the MGS client is built");
+        let id = SpIdentifier { typ: SpType::Sled, slot: 0 };
+        let (fetcher, mut results) =
+            SpStateFetcher::spawn(id, client, logctx.log.clone());
+
+        // The task polls once when it starts. `fetch_now` makes it poll again
+        // without waiting for its interval.
+        expect_poll_result(&mut results).await;
+        fetcher.fetch_now();
+        expect_poll_result(&mut results).await;
+
+        assert_eq!(state.calls_async().await, 2);
+        assert_eq!(components.calls_async().await, 1);
+        for (component, mock) in &cabooses {
+            assert_eq!(
+                mock.calls_async().await,
+                2,
+                "caboose reads for {component}"
+            );
+        }
+
+        logctx.cleanup_successful();
     }
 }
