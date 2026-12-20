@@ -29,9 +29,18 @@ pub struct RelatedProblem {
     /// If this problem has been deleted, the time at which it was deleted.
     /// If it has not been deleted, this will be `null`.
     ///
-    /// Note that problems may only be deleted if they are in the `"resolved"`
-    /// state, so this field will always be `null` for problems where the
-    /// `state` field is `"active"`.
+    /// Problems may only be deleted if they are in the `"resolved"` state, so
+    /// this field will always be `null` for problems where the `state` field is
+    /// `"active"`. Resolved problems are not deleted automatically, but may be
+    /// manually deleted by an operator.
+    ///
+    /// Note that while the lists of causes and consequences for a problem which
+    /// has not been deleted may contain references to deleted problems, the
+    /// deleted problems themselves no longer exist. Therefore, looking up a
+    /// deleted problem by its ID will return a 404 Not Found error, as data
+    /// describing the problem itself may no longer be available. References to
+    /// them are retained, however, to indicate that there *was* once a cause or
+    /// consequence with that ID.
     pub time_deleted: Option<DateTime<Utc>>,
 }
 
