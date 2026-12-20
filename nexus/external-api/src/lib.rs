@@ -113,6 +113,7 @@ api_versions!([
     // |  date-based version should be at the top of the list.
     // v
     // (next_yyyy_mm_dd_nn, IDENT),
+    (2026_12_19_00, RELATED_PROBLEM_TIME_DELETED),
     (2026_12_15_02, INSTANCE_EXT_DEST_ID),
     (2026_12_15_01, WICKET_SSH_AUTH_RSA_KEYSIZE),
     (2026_12_15_00, INSTANCE_VIRTUAL_PLATFORMS),
@@ -11104,7 +11105,7 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/system/problems/{problem_id}/causes",
         tags = ["system/problems"],
-        versions = VERSION_PROBLEMS..,
+        versions = VERSION_RELATED_PROBLEM_TIME_DELETED..,
     }]
     async fn problem_causes_list(
         rqctx: RequestContext<Self::Context>,
@@ -11115,6 +11116,32 @@ pub trait NexusExternalApi {
         HttpError,
     >;
 
+    #[endpoint {
+        operation_id = "problem_causes_list",
+        method = GET,
+        path = "/v1/system/problems/{problem_id}/causes",
+        tags = ["system/problems"],
+        versions = VERSION_PROBLEMS..VERSION_RELATED_PROBLEM_TIME_DELETED,
+    }]
+    async fn problem_causes_list_v2026_11_05_00(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<v2026_11_05_00::problem::ProblemSelector>,
+        pagination: Query<
+            PaginatedById<v2026_11_05_00::problem::ProblemListParams>,
+        >,
+    ) -> Result<
+        HttpResponseOk<ResultsPage<v2026_11_05_00::problem::RelatedProblem>>,
+        HttpError,
+    > {
+        let resp =
+            Self::problem_causes_list(rqctx, path_params, pagination).await?;
+        let inner = resp.0;
+        Ok(HttpResponseOk(ResultsPage {
+            items: inner.items.into_iter().map(Into::into).collect(),
+            next_page: inner.next_page,
+        }))
+    }
+
     /// List consequences of problem
     ///
     /// Returns any other problems which are caused by the specified problem. If
@@ -11124,7 +11151,7 @@ pub trait NexusExternalApi {
         method = GET,
         path = "/v1/system/problems/{problem_id}/consequences",
         tags = ["system/problems"],
-        versions = VERSION_PROBLEMS..,
+        versions = VERSION_RELATED_PROBLEM_TIME_DELETED..,
     }]
     async fn problem_consequences_list(
         rqctx: RequestContext<Self::Context>,
@@ -11134,6 +11161,33 @@ pub trait NexusExternalApi {
         HttpResponseOk<ResultsPage<latest::problem::RelatedProblem>>,
         HttpError,
     >;
+
+    #[endpoint {
+        operation_id = "problem_consequences_list",
+        method = GET,
+        path = "/v1/system/problems/{problem_id}/consequences",
+        tags = ["system/problems"],
+        versions = VERSION_PROBLEMS..VERSION_RELATED_PROBLEM_TIME_DELETED,
+    }]
+    async fn problem_consequences_list_v2026_11_05_00(
+        rqctx: RequestContext<Self::Context>,
+        path_params: Path<v2026_11_05_00::problem::ProblemSelector>,
+        pagination: Query<
+            PaginatedById<v2026_11_05_00::problem::ProblemListParams>,
+        >,
+    ) -> Result<
+        HttpResponseOk<ResultsPage<v2026_11_05_00::problem::RelatedProblem>>,
+        HttpError,
+    > {
+        let resp =
+            Self::problem_consequences_list(rqctx, path_params, pagination)
+                .await?;
+        let inner = resp.0;
+        Ok(HttpResponseOk(ResultsPage {
+            items: inner.items.into_iter().map(Into::into).collect(),
+            next_page: inner.next_page,
+        }))
+    }
 
     /// List resources impacted by problem
     #[endpoint {
