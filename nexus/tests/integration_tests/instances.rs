@@ -5917,6 +5917,95 @@ async fn expect_instance_reconfigure_err(
         .expect("error response should parse successfully")
 }
 
+#[nexus_test]
+async fn test_invalid_multicast_source_prevents_resize(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    use super::multicast::{mcast_group_url, multicast_group_attach};
+    use nexus_test_utils::resource_helpers::object_get_error;
+    use nexus_types::external_api::multicast::MulticastGroupJoinSpec;
+
+    let client = &cptestctx.external_client;
+    create_project_and_pool(client).await;
+    super::multicast::create_multicast_ip_pool(client, "asm-pool").await;
+    let name = "resize-with-join";
+    let before = create_instance_stopped(client, PROJECT_NAME, name).await;
+    let retained = "224.2.0.1";
+    multicast_group_attach(cptestctx, PROJECT_NAME, name, retained).await;
+    let new_group = "new-asm-group";
+    let update = instance_compute_update(&before, |update| {
+        update.ncpus = InstanceCpuCount(2);
+        update.memory = ByteCount::from_gibibytes_u32(4);
+        update.multicast_groups = Some(vec![
+            MulticastGroupJoinSpec {
+                group: new_group.parse().unwrap(),
+                source_ips: None,
+                ip_version: None,
+            },
+            MulticastGroupJoinSpec {
+                group: retained.parse().unwrap(),
+                source_ips: Some(vec!["240.0.0.1".parse().unwrap()]),
+                ip_version: None,
+            },
+        ]);
+    });
+    let err = expect_instance_reconfigure_err(
+        client,
+        &before.identity.id,
+        update,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert!(err.message.contains("240.0.0.1"), "{}", err.message);
+    object_get_error(
+        client,
+        &mcast_group_url(new_group),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    let after: Instance = object_get(client, &get_instance_url(name)).await;
+    assert_eq!(after.ncpus, before.ncpus);
+    assert_eq!(after.memory, before.memory);
+}
+
+#[nexus_test]
+async fn test_failed_resize_preserves_multicast_membership(
+    cptestctx: &ControlPlaneTestContext,
+) {
+    use super::multicast::{
+        create_multicast_ip_pool, instance_wait_for_running_with_simulation,
+        list_multicast_group_members, multicast_group_attach,
+    };
+
+    let client = &cptestctx.external_client;
+    create_project_and_pool(client).await;
+    create_multicast_ip_pool(client, "asm-pool").await;
+    let name = "resize-with-leave";
+    let instance = create_instance(client, PROJECT_NAME, name).await;
+    let id = InstanceUuid::from_untyped_uuid(instance.identity.id);
+    let running =
+        instance_wait_for_running_with_simulation(cptestctx, id).await;
+    let group = "retained-group";
+    multicast_group_attach(cptestctx, PROJECT_NAME, name, group).await;
+
+    let update = instance_compute_update(&running, |update| {
+        update.ncpus = InstanceCpuCount(2);
+        update.multicast_groups = Some(vec![]);
+    });
+    expect_instance_reconfigure_err(
+        client,
+        &running.identity.id,
+        update,
+        StatusCode::CONFLICT,
+    )
+    .await;
+
+    let members = list_multicast_group_members(client, group).await;
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].instance_id, running.identity.id);
+}
+
 // Test reconfiguring an instance's size in CPUs and memory.
 #[nexus_test]
 async fn test_size_can_be_changed(cptestctx: &ControlPlaneTestContext) {

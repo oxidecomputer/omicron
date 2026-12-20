@@ -653,6 +653,7 @@ impl DataStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::datastore::UnicastRange;
     use crate::db::pub_test_utils::TestDatabase;
     use crate::db::pub_test_utils::helpers::create_service_ip_pool;
     use crate::db::queries::ALLOW_FULL_TABLE_SCAN_SQL;
@@ -885,7 +886,7 @@ mod tests {
                     &opctx,
                     &service_pool.authz_pool,
                     &service_pool.db_pool,
-                    &self.external_ips_range,
+                    &UnicastRange::new(&self.external_ips_range).unwrap(),
                 )
                 .await
                 .expect("failed to expand service IP pool");

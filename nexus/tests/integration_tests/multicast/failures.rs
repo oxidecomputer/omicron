@@ -1095,13 +1095,27 @@ async fn test_multicast_group_underlay_collision_retry(
 
     // Fetch group A (created by attach) from API using IP address as identifier
     let group_a = get_multicast_group(client, group_a_ip).await;
-    let group_a_model = datastore
-        .multicast_group_fetch(
-            &opctx,
-            MulticastGroupUuid::from_untyped_uuid(group_a.identity.id),
-        )
-        .await
-        .expect("Should fetch group A");
+    let group_a_id = MulticastGroupUuid::from_untyped_uuid(group_a.identity.id);
+    let group_a_model = wait_for_condition_with_reconciler(
+        &cptestctx.lockstep_client,
+        || async {
+            let group = datastore
+                .multicast_group_fetch(&opctx, group_a_id)
+                .await
+                .expect("Should fetch group A");
+            if group.underlay_group_id.is_some() {
+                Ok(group)
+            } else {
+                Err(CondCheckError::<()>::NotYet {
+                    status: Some("group A underlay not linked yet".into()),
+                })
+            }
+        },
+        &POLL_INTERVAL,
+        &MULTICAST_OPERATION_TIMEOUT,
+    )
+    .await
+    .expect("group A should link to its own underlay");
 
     // Pre-occupy B's target underlay IP by creating an underlay group with A's tag
     // B's target: ff04::e001:0203 (known mapping for 224.1.2.3 with salt=0)

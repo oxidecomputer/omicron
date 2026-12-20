@@ -1626,6 +1626,7 @@ pub enum ExternalSubnetCompleteOpResult {
 
 #[cfg(test)]
 mod tests {
+    use crate::db::datastore::UnicastRange;
     use crate::db::pub_test_utils::TestDatabase;
     use crate::db::queries::external_subnet::MULTIPLE_LINKED_DEFAULT_POOLS_ERR_MSG;
     use crate::db::queries::external_subnet::NO_LINKED_DEFAULT_POOL_ERR_MSG;
@@ -4321,7 +4322,12 @@ mod tests {
             .unwrap(),
         );
         let _range = datastore
-            .ip_pool_add_range(&opctx, &authz_pool, &pool, &range)
+            .ip_pool_add_range(
+                &opctx,
+                &authz_pool,
+                &pool,
+                &UnicastRange::new(&range).unwrap(),
+            )
             .await
             .expect("should insert IP Pool range");
 

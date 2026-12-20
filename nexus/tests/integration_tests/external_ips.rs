@@ -20,6 +20,7 @@ use http::StatusCode;
 use nexus_auth::authz;
 use nexus_db_model::IpPoolResourceType;
 use nexus_db_queries::context::OpContext;
+use nexus_db_queries::db::datastore::UnicastRange;
 use nexus_db_queries::db::fixed_data::silo::DEFAULT_SILO;
 use nexus_db_queries::db::model::IncompleteIpPoolResource;
 use nexus_test_utils::http_testing::AuthnMode;
@@ -1465,7 +1466,12 @@ async fn test_floating_ip_ip_version_conflict(
         .unwrap(),
     );
     datastore
-        .ip_pool_add_range(&opctx, &authz_pool, &db_pool, &v6_range)
+        .ip_pool_add_range(
+            &opctx,
+            &authz_pool,
+            &db_pool,
+            &UnicastRange::new(&v6_range).unwrap(),
+        )
         .await
         .expect("Should be able to add IPv6 range");
 

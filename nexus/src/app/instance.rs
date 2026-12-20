@@ -13,7 +13,8 @@ use super::MAX_NICS_PER_INSTANCE;
 use super::MAX_SSH_KEYS_PER_INSTANCE;
 use super::MAX_VCPU_PER_INSTANCE;
 use super::MIN_MEMORY_BYTES_PER_INSTANCE;
-use crate::app::multicast::{MulticastJoin, MulticastJoinParams};
+use super::multicast::MulticastJoinRequest;
+use super::multicast::ResolvedMulticastJoin;
 use crate::app::sagas;
 use crate::app::sagas::NexusSaga;
 use crate::db::datastore::Disk;
@@ -106,12 +107,6 @@ use uuid::Uuid;
 
 type SledAgentClientError =
     sled_agent_client::Error<sled_agent_client::types::Error>;
-
-struct MulticastMembershipChanges {
-    instance_id: InstanceUuid,
-    groups_to_leave: Vec<MulticastGroupUuid>,
-    groups_to_join: Vec<MulticastJoin>,
-}
 
 // Newtype wrapper to avoid the orphan type rule.
 #[derive(Debug, thiserror::Error)]
@@ -383,6 +378,16 @@ async fn normalize_anti_affinity_groups(
         .collect::<Vec<NameOrId>>())
 }
 
+/// Multicast membership changes which apply after the instance update succeeds.
+///
+/// To leave a group we only need the instance and group IDs. For joins, we
+/// also keep the source list if it was supplied.
+struct MulticastGroupChanges {
+    instance_id: InstanceUuid,
+    leave: HashSet<MulticastGroupUuid>,
+    join: Vec<ResolvedMulticastJoin>,
+}
+
 impl super::Nexus {
     /// Look up an instance by name or UUID.
     ///
@@ -425,23 +430,23 @@ impl super::Nexus {
         }
     }
 
-    /// Handle multicast group membership changes during instance reconfiguration.
+    /// Resolve multicast memberships before updating the instance.
     ///
     /// Diff is computed against the instance's active memberships only
     /// (i.e., rows with `time_deleted IS NULL`). Removed ("Left") rows are
     /// ignored here and handled by the reconciler.
-    async fn resolve_multicast_membership_changes(
+    async fn resolve_multicast_group_changes(
         &self,
         opctx: &OpContext,
         instance_id: InstanceUuid,
-        multicast_groups: &[MulticastJoinParams],
-    ) -> Result<MulticastMembershipChanges, Error> {
+        requests: Vec<MulticastJoinRequest<'_>>,
+    ) -> Result<MulticastGroupChanges, Error> {
         debug!(
             opctx.log,
             "processing multicast group changes";
             "instance_id" => %instance_id,
-            "requested_groups" => ?multicast_groups,
-            "requested_groups_count" => multicast_groups.len()
+            "requested_groups" => ?requests,
+            "requested_groups_count" => requests.len()
         );
 
         // Get current multicast group memberships (active-only)
@@ -466,109 +471,85 @@ impl super::Nexus {
             "current_group_ids" => ?current_group_ids
         );
 
-        // Existing memberships keep their sources. For new memberships we
-        // resolve or create the group and validate the sources before
-        // attaching.
-        let mut new_group_ids = HashSet::new();
-        let mut groups_to_join = Vec::new();
-        for spec in multicast_groups {
-            let resolved_join = match self
-                .resolve_multicast_group_identifier(opctx, spec.group())
+        // Resolve multicast group identifiers to group IDs.
+        //
+        // For existing memberships (group already in current_group_ids), we just
+        // need the ID - no validation needed since source_ips: None means
+        // "preserve existing sources".
+        //
+        // For new memberships, we resolve (which creates groups if needed) and
+        // validation (address family + SSM) happens inside resolve.
+        let mut requested = HashSet::new();
+        let mut join = Vec::new();
+        for req in requests {
+            // Check if this is an existing membership by looking up the group ID first
+            let group_id = match self
+                .resolve_multicast_group_identifier(opctx, req.group())
                 .await
             {
-                Ok(id) if current_group_ids.contains(&id) => {
-                    new_group_ids.insert(id);
-                    continue;
-                }
+                Ok(id) if current_group_ids.contains(&id) => id,
                 Ok(_) | Err(Error::ObjectNotFound { .. }) => {
-                    self.resolve_multicast_group_identifier_with_sources(
-                        opctx, spec,
-                    )
-                    .await?
+                    let resolved = self
+                        .resolve_multicast_group_identifier_with_sources(
+                            opctx, req,
+                        )
+                        .await?;
+                    let id = resolved.group_id();
+                    if !current_group_ids.contains(&id) {
+                        join.push(resolved);
+                    }
+                    id
                 }
                 Err(e) => return Err(e),
             };
-            let group_id = resolved_join.group_id();
-            new_group_ids.insert(group_id);
-            if !current_group_ids.contains(&group_id) {
-                groups_to_join.push(resolved_join);
+            if !requested.insert(group_id) {
+                return Err(Error::invalid_request(
+                    "Duplicate multicast group specified in request",
+                ));
             }
         }
 
-        // Validate no duplicate groups were specified
-        if new_group_ids.len() != multicast_groups.len() {
-            return Err(Error::invalid_request(
-                "Duplicate multicast group specified in request",
-            ));
-        }
-
-        // Determine which groups to leave and join
-        let groups_to_leave: Vec<_> =
-            current_group_ids.difference(&new_group_ids).copied().collect();
-
-        Ok(MulticastMembershipChanges {
-            instance_id,
-            groups_to_leave,
-            groups_to_join,
-        })
+        let leave = current_group_ids.difference(&requested).copied().collect();
+        Ok(MulticastGroupChanges { instance_id, leave, join })
     }
 
-    async fn apply_multicast_membership_changes(
+    async fn apply_multicast_group_changes(
         &self,
         opctx: &OpContext,
-        changes: MulticastMembershipChanges,
+        changes: MulticastGroupChanges,
     ) -> Result<(), Error> {
-        let MulticastMembershipChanges {
-            instance_id,
-            groups_to_leave,
-            groups_to_join,
-        } = changes;
-
+        let inst = changes.instance_id;
         debug!(
             opctx.log,
             "membership changes";
-            "instance_id" => %instance_id,
-            "groups_to_leave" => ?groups_to_leave,
-            "groups_to_join_count" => groups_to_join.len()
+            "instance_id" => %inst,
+            "groups_to_leave" => ?changes.leave,
+            "groups_to_join_count" => changes.join.len()
         );
 
         // Remove members from groups that are no longer wanted
-        for group_id in groups_to_leave {
+        for group_id in changes.leave {
             debug!(
                 opctx.log,
                 "removing member from group";
-                "instance_id" => %instance_id,
+                "instance_id" => %inst,
                 "group_id" => %group_id
             );
             self.datastore()
                 .multicast_group_member_detach_by_group_and_instance(
-                    opctx,
-                    group_id,
-                    instance_id,
+                    opctx, group_id, inst,
                 )
                 .await?;
         }
 
-        // Add members to new groups with their source_ips.
-        // Validation (address family + SSM) already happened in resolve.
-        for resolved_join in groups_to_join {
-            let source_ips = resolved_join.source_ips();
-
+        for join in changes.join {
             debug!(
                 opctx.log,
                 "adding member to group (reconciler will handle dataplane updates)";
-                "instance_id" => %instance_id,
-                "group_id" => %resolved_join.group_id(),
-                "source_ips" => ?source_ips
+                "instance_id" => %inst,
+                "group_id" => %join.group_id()
             );
-            self.datastore()
-                .multicast_group_member_attach_to_instance(
-                    opctx,
-                    resolved_join.group_id(),
-                    instance_id,
-                    source_ips.as_deref(),
-                )
-                .await?;
+            join.attach(self.datastore(), opctx, inst).await?;
         }
 
         Ok(())
@@ -602,22 +583,22 @@ impl super::Nexus {
             **cpu_platform,
         )?;
 
-        let checked_multicast_groups = multicast_groups
+        let multicast_requests = multicast_groups
             .as_ref()
             .map(|groups| {
                 groups
                     .iter()
-                    .map(MulticastJoinParams::new)
+                    .map(MulticastJoinRequest::from_spec)
                     .collect::<Result<Vec<_>, _>>()
             })
             .transpose()?;
-        let checked_multicast_groups = match checked_multicast_groups {
-            Some(groups) if self.multicast_enabled() => Some(groups),
-            Some(groups) => {
+        let multicast_requests = match multicast_requests {
+            Some(requests) if self.multicast_enabled() => Some(requests),
+            Some(requests) => {
                 debug!(opctx.log,
                        "multicast not enabled, skipping multicast group changes";
                        "instance_id" => %authz_instance.id(),
-                       "requested_groups_count" => groups.len());
+                       "requested_groups_count" => requests.len());
                 None
             }
             None => None,
@@ -672,27 +653,25 @@ impl super::Nexus {
         );
 
         let instance_id = InstanceUuid::from_untyped_uuid(authz_instance.id());
-        let multicast_changes = match &checked_multicast_groups {
-            Some(groups) => Some(
-                self.resolve_multicast_membership_changes(
+        let changes = match multicast_requests {
+            Some(requests) => Some(
+                self.resolve_multicast_group_changes(
                     opctx,
                     instance_id,
-                    groups,
+                    requests,
                 )
                 .await?,
             ),
             None => None,
         };
 
-        // Update the instance configuration
         let instance_result = self
             .datastore()
             .instance_reconfigure(opctx, &authz_instance, update)
             .await?;
 
-        // Handle multicast group updates if specified
-        if let Some(changes) = multicast_changes {
-            self.apply_multicast_membership_changes(opctx, changes).await?;
+        if let Some(changes) = changes {
+            self.apply_multicast_group_changes(opctx, changes).await?;
             self.background_tasks.task_multicast_reconciler.activate();
         }
 
@@ -748,7 +727,7 @@ impl super::Nexus {
         }
 
         for spec in &params.multicast_groups {
-            MulticastJoinParams::new(spec)?;
+            MulticastJoinRequest::from_spec(spec)?;
         }
 
         // Requiring jumbo frames on a new instance requires the fleet-wide

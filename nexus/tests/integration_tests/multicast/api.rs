@@ -1019,7 +1019,10 @@ async fn test_join_by_ip_asm_with_sources_succeeds(
                         status: Some(format!("dpd sources {actual:?}")),
                     }),
                     Err(err) => Err(CondCheckError::NotYet {
-                        status: Some(format!("dpd lookup: {err}")),
+                        status: Some(format!(
+                            "dpd lookup: {}",
+                            slog_error_chain::InlineErrorChain::new(&err)
+                        )),
                     }),
                 }
             },

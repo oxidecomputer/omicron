@@ -74,6 +74,80 @@ use omicron_uuid_kinds::{GenericUuid, InstanceUuid, MulticastGroupUuid};
 
 pub(crate) mod dataplane;
 
+#[derive(Debug)]
+pub(super) struct MulticastJoinRequest<'a> {
+    group: &'a multicast::MulticastGroupIdentifier,
+    sources: Option<Vec<mcast::ExactSource>>,
+    ip_version: Option<external::IpVersion>,
+}
+
+impl<'a> MulticastJoinRequest<'a> {
+    pub(super) fn from_spec(
+        spec: &'a multicast::MulticastGroupJoinSpec,
+    ) -> Result<Self, external::Error> {
+        Self::new(&spec.group, spec.source_ips.as_deref(), spec.ip_version)
+    }
+
+    fn new(
+        group: &'a multicast::MulticastGroupIdentifier,
+        source_ips: Option<&[IpAddr]>,
+        ip_version: Option<external::IpVersion>,
+    ) -> Result<Self, external::Error> {
+        Ok(Self { group, sources: exact_sources(source_ips)?, ip_version })
+    }
+
+    pub(super) fn group(&self) -> &multicast::MulticastGroupIdentifier {
+        self.group
+    }
+}
+
+pub(super) struct ResolvedMulticastJoin {
+    group_id: MulticastGroupUuid,
+    sources: Option<mcast::SourceFilter>,
+}
+
+impl ResolvedMulticastJoin {
+    fn new(
+        group_id: uuid::Uuid,
+        group_ip: mcast::ExternalMulticastIp,
+        sources: Option<&[mcast::ExactSource]>,
+    ) -> Result<Self, external::Error> {
+        Ok(Self {
+            group_id: MulticastGroupUuid::from_untyped_uuid(group_id),
+            sources: check_sources(group_ip, sources)?,
+        })
+    }
+
+    pub(super) fn group_id(&self) -> MulticastGroupUuid {
+        self.group_id
+    }
+
+    fn source_ips(&self) -> Option<Vec<IpAddr>> {
+        self.sources.as_ref().map(|filter| match filter {
+            mcast::SourceFilter::Any => Vec::new(),
+            mcast::SourceFilter::Exact(sources) => {
+                sources.as_slice().iter().map(mcast::ExactSource::ip).collect()
+            }
+        })
+    }
+
+    pub(super) async fn attach(
+        self,
+        datastore: &db::DataStore,
+        opctx: &OpContext,
+        instance_id: InstanceUuid,
+    ) -> CreateResult<db::model::MulticastGroupMember> {
+        datastore
+            .multicast_group_member_attach_to_instance(
+                opctx,
+                self.group_id,
+                instance_id,
+                self.source_ips().as_deref(),
+            )
+            .await
+    }
+}
+
 impl super::Nexus {
     /// Look up a fleet-scoped multicast group by name, ID, or IP address.
     ///
@@ -279,8 +353,9 @@ impl super::Nexus {
     /// - **ID joins**: The group must already exist (returns error otherwise)
     /// - **Source IPs**: Optional for ASM, but required for SSM addresses
     ///   ([`mcast::is_ssm_address`])
-    /// - **IP version**: Required when joining by name if multiple default
-    ///   pools exist
+    /// - **IP version**: Inferred from the sources when creating a group by
+    ///   name. Without sources, specify it if both IPv4 and IPv6 ASM pools
+    ///   are available.
     /// - **Probe parent**: Returns an internal error if the attachment query
     ///   yields a probe member.
     pub(crate) async fn instance_join_multicast_group(
@@ -298,7 +373,8 @@ impl super::Nexus {
             ));
         }
 
-        let sources = exact_sources(source_ips)?;
+        let req =
+            MulticastJoinRequest::new(group_identifier, source_ips, ip_version)?;
 
         // Authorize instance modification upfront
         let (.., authz_instance) =
@@ -328,26 +404,11 @@ impl super::Nexus {
         // Find or create the group based on identifier type.
         // SSM validation happens inside resolve functions.
         let join = self
-            .resolve_multicast_group_identifier_with_sources(
-                opctx,
-                &MulticastJoinParams {
-                    group: group_identifier.clone(),
-                    sources,
-                    ip_version,
-                },
-            )
+            .resolve_multicast_group_identifier_with_sources(opctx, req)
             .await?;
 
         // Attach the member with its source IPs
-        let member = self
-            .db_datastore
-            .multicast_group_member_attach_to_instance(
-                opctx,
-                join.group_id(),
-                instance_id,
-                join.source_ips().as_deref(),
-            )
-            .await?;
+        let member = join.attach(self.datastore(), opctx, instance_id).await?;
 
         // Activate reconciler to process the new member
         self.background_tasks.task_multicast_reconciler.activate();
@@ -366,7 +427,7 @@ impl super::Nexus {
         opctx: &OpContext,
         group_ip: mcast::ExternalMulticastIp,
         sources: Option<&[mcast::ExactSource]>,
-    ) -> Result<MulticastJoin, external::Error> {
+    ) -> Result<ResolvedMulticastJoin, external::Error> {
         let ip = group_ip.ip();
         // SSM groups always require sources when joining
         let sources = check_sources(group_ip, sources)?;
@@ -381,7 +442,7 @@ impl super::Nexus {
                     external::LookupType::ById(existing.identity.id),
                 );
                 opctx.authorize(authz::Action::Read, &authz_group).await?;
-                return Ok(MulticastJoin {
+                return Ok(ResolvedMulticastJoin {
                     group_id: MulticastGroupUuid::from_untyped_uuid(
                         existing.identity.id,
                     ),
@@ -406,7 +467,7 @@ impl super::Nexus {
 
         // Create the group; on conflict -> re-lookup
         match self.multicast_group_create(opctx, &create_params).await {
-            Ok((created, _)) => Ok(MulticastJoin {
+            Ok((created, _)) => Ok(ResolvedMulticastJoin {
                 group_id: MulticastGroupUuid::from_untyped_uuid(
                     created.identity.id,
                 ),
@@ -425,7 +486,7 @@ impl super::Nexus {
                     external::LookupType::ById(group.identity.id),
                 );
                 opctx.authorize(authz::Action::Read, &authz_group).await?;
-                Ok(MulticastJoin {
+                Ok(ResolvedMulticastJoin {
                     group_id: MulticastGroupUuid::from_untyped_uuid(
                         group.identity.id,
                     ),
@@ -447,20 +508,18 @@ impl super::Nexus {
     ///
     /// - Existing group: validates immediately (address family + SSM).
     ///   `ip_version` is ignored because the group's address sets the family.
-    /// - New group: validates after pool allocation. Pool selection and
-    ///   allocation are separate queries, and an operator can change the
-    ///   pool's ranges in-between them. A source-free join can then receive an
-    ///   SSM address. On a validation failure, the group is marked for
-    ///   removal if it contains empty membership.
-    ///   Note: a concurrent join may already have attached a member, causing
-    ///   a failed marking to just log.
+    /// - New group: pool selection and allocation are separate queries.
+    ///   If the ranges change between queries, a source-free join may
+    ///   receive an SSM address. On failure, we try to mark the group for
+    ///   removal. If a concurrent join has already attached a member, we
+    ///   leave the group in place.
     async fn resolve_or_create_group_by_name(
         &self,
         opctx: &OpContext,
         name: Name,
         sources: Option<&[mcast::ExactSource]>,
         ip_version: Option<external::IpVersion>,
-    ) -> Result<MulticastJoin, external::Error> {
+    ) -> Result<ResolvedMulticastJoin, external::Error> {
         let selector = multicast::MulticastGroupSelector {
             multicast_group: multicast::MulticastGroupIdentifier::Name(
                 name.clone().into(),
@@ -475,7 +534,7 @@ impl super::Nexus {
                 let group_ip = db_group
                     .dpd_multicast_ip()
                     .map_err(invalid_stored_address)?;
-                return MulticastJoin::new(
+                return ResolvedMulticastJoin::new(
                     db_group.identity.id,
                     group_ip,
                     sources,
@@ -542,8 +601,11 @@ impl super::Nexus {
                 // The pool's ranges may have been modified since pool selection.
                 // On failure, mark the group for removal unless a concurrent
                 // join has already attached a member.
-                match MulticastJoin::new(created.identity.id, group_ip, sources)
-                {
+                match ResolvedMulticastJoin::new(
+                    created.identity.id,
+                    group_ip,
+                    sources,
+                ) {
                     Ok(join) => Ok(join),
                     Err(e) => {
                         if let Err(rollback_err) = self
@@ -581,7 +643,11 @@ impl super::Nexus {
                 let group_ip = db_group
                     .dpd_multicast_ip()
                     .map_err(invalid_stored_address)?;
-                MulticastJoin::new(db_group.identity.id, group_ip, sources)
+                ResolvedMulticastJoin::new(
+                    db_group.identity.id,
+                    group_ip,
+                    sources,
+                )
             }
             Err(e) => Err(e),
         }
@@ -593,7 +659,7 @@ impl super::Nexus {
         opctx: &OpContext,
         id: uuid::Uuid,
         sources: Option<&[mcast::ExactSource]>,
-    ) -> Result<MulticastJoin, external::Error> {
+    ) -> Result<ResolvedMulticastJoin, external::Error> {
         let selector = multicast::MulticastGroupSelector {
             multicast_group: multicast::MulticastGroupIdentifier::Id(id),
         };
@@ -607,7 +673,7 @@ impl super::Nexus {
         // Validate source IPs: address family + SSM requirements
         let group_ip =
             db_group.dpd_multicast_ip().map_err(invalid_stored_address)?;
-        MulticastJoin::new(db_group.identity.id, group_ip, sources)
+        ResolvedMulticastJoin::new(db_group.identity.id, group_ip, sources)
     }
 
     /// Resolve a multicast group identifier to a UUID (lookup only).
@@ -633,7 +699,7 @@ impl super::Nexus {
         Ok(MulticastGroupUuid::from_untyped_uuid(db_group.identity.id))
     }
 
-    /// Resolve a multicast group identifier to a UUID, with source IP support.
+    /// Resolve a multicast group and validate the sources for this membership.
     ///
     /// This is the preferred method for resolving multicast group identifiers
     /// when source IPs may be provided (from `MulticastGroupJoinSpec`).
@@ -664,13 +730,14 @@ impl super::Nexus {
     /// - Address family mismatch between group and source IPs
     /// - SSM address without sources (any identifier type)
     /// - Multiple default pools with different IP versions without `ip_version`
-    pub(crate) async fn resolve_multicast_group_identifier_with_sources(
+    pub(super) async fn resolve_multicast_group_identifier_with_sources(
         &self,
         opctx: &OpContext,
-        params: &MulticastJoinParams,
-    ) -> Result<MulticastJoin, external::Error> {
-        let sources = params.sources.as_deref();
-        match &params.group {
+        req: MulticastJoinRequest<'_>,
+    ) -> Result<ResolvedMulticastJoin, external::Error> {
+        let MulticastJoinRequest { group, sources, ip_version } = req;
+        let sources = sources.as_deref();
+        match group {
             multicast::MulticastGroupIdentifier::Ip(ip) => {
                 self.resolve_or_create_group_by_ip(opctx, *ip, sources).await
             }
@@ -680,7 +747,7 @@ impl super::Nexus {
                     opctx,
                     name.clone().into(),
                     sources,
-                    params.ip_version,
+                    ip_version,
                 )
                 .await
             }
@@ -831,34 +898,6 @@ pub(crate) fn invalid_stored_address(
     external::Error::internal_error(InlineErrorChain::new(&err).to_string())
 }
 
-/// Join parameters with each source IP and any explicit group IP already
-/// validated.
-///
-/// Address-family matching and SSM requirements are checked once the group
-/// IP is known.
-#[derive(Debug)]
-pub(crate) struct MulticastJoinParams {
-    group: multicast::MulticastGroupIdentifier,
-    sources: Option<Vec<mcast::ExactSource>>,
-    ip_version: Option<external::IpVersion>,
-}
-
-impl MulticastJoinParams {
-    pub(crate) fn new(
-        spec: &multicast::MulticastGroupJoinSpec,
-    ) -> Result<Self, external::Error> {
-        Ok(Self {
-            group: spec.group.clone(),
-            sources: exact_sources(spec.source_ips.as_deref())?,
-            ip_version: spec.ip_version,
-        })
-    }
-
-    pub(crate) fn group(&self) -> &multicast::MulticastGroupIdentifier {
-        &self.group
-    }
-}
-
 fn instance_multicast_member(
     member: db::model::MulticastGroupMember,
 ) -> Result<multicast::InstanceMulticastMember, external::Error> {
@@ -911,38 +950,6 @@ fn check_sources(
                 )
             })?;
     Ok(sources.map(|_| filter))
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct MulticastJoin {
-    group_id: MulticastGroupUuid,
-    sources: Option<mcast::SourceFilter>,
-}
-
-impl MulticastJoin {
-    fn new(
-        group_id: uuid::Uuid,
-        group_ip: mcast::ExternalMulticastIp,
-        sources: Option<&[mcast::ExactSource]>,
-    ) -> Result<Self, external::Error> {
-        Ok(Self {
-            group_id: MulticastGroupUuid::from_untyped_uuid(group_id),
-            sources: check_sources(group_ip, sources)?,
-        })
-    }
-
-    pub(crate) fn group_id(&self) -> MulticastGroupUuid {
-        self.group_id
-    }
-
-    pub(crate) fn source_ips(&self) -> Option<Vec<IpAddr>> {
-        self.sources.as_ref().map(|filter| match filter {
-            mcast::SourceFilter::Any => Vec::new(),
-            mcast::SourceFilter::Exact(sources) => {
-                sources.as_slice().iter().map(mcast::ExactSource::ip).collect()
-            }
-        })
-    }
 }
 
 /// Generate a group name from an IP address (e.g., "mcast-224-1-2-3").
@@ -1053,7 +1060,7 @@ mod tests {
         for source_ips in [None, Some(Vec::new()), Some(vec![source])] {
             let sources =
                 exact_sources(source_ips.as_deref()).expect("valid sources");
-            let join = MulticastJoin::new(
+            let join = ResolvedMulticastJoin::new(
                 group_id.into_untyped_uuid(),
                 group_ip,
                 sources.as_deref(),

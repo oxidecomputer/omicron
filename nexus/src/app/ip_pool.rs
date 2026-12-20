@@ -16,11 +16,12 @@ use nexus_db_queries::authz;
 use nexus_db_queries::authz::ApiResource;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db;
+use nexus_db_queries::db::datastore::UnicastRange;
+use nexus_db_queries::db::datastore::UnicastRangeError;
 use nexus_db_queries::db::datastore::multicast::range::MulticastRange;
 use nexus_db_queries::db::model::Name;
 use nexus_types::external_api::ip_pool;
 use nexus_types::identity::Resource;
-use omicron_common::address::IPV4_MULTICAST_RANGE;
 use omicron_common::api::external::CreateResult;
 use omicron_common::api::external::DataPageParams;
 use omicron_common::api::external::DeleteResult;
@@ -53,10 +54,7 @@ fn validate_multicast_range(
     range: &ip_pool::IpRange,
 ) -> Result<MulticastRange, Error> {
     MulticastRange::new(range).map_err(|err| {
-        Error::invalid_request(format!(
-            "Cannot add multicast range to IP pool: {}",
-            InlineErrorChain::new(&err)
-        ))
+        Error::invalid_request(InlineErrorChain::new(&err).to_string())
     })
 }
 
@@ -339,29 +337,8 @@ impl super::Nexus {
         db_pool: &IpPool,
         range: &ip_pool::IpRange,
     ) -> UpdateResult<db::model::IpPoolRange> {
-        let first_is_multicast = range.first_address().is_multicast();
-        let last_is_multicast = range.last_address().is_multicast();
-        // A unicast IPv4 range can enclose all of 224.0.0.0/4 while both
-        // endpoints sit outside of it. IPv6 avoids this because ff00::/8 is the
-        // top of the address space.
-        let encloses_ipv4_multicast = matches!(
-            range,
-            ip_pool::IpRange::V4(range)
-                if range.first_address() < IPV4_MULTICAST_RANGE.first_addr()
-                    && range.last_address() > IPV4_MULTICAST_RANGE.last_addr()
-        );
-
-        if first_is_multicast != last_is_multicast || encloses_ipv4_multicast {
-            return Err(Error::invalid_request(format!(
-                "IP range {}-{} cannot span multicast and unicast address \
-                 spaces",
-                range.first_address(),
-                range.last_address(),
-            )));
-        }
-
-        match (db_pool.pool_type, first_is_multicast) {
-            (IpPoolType::Multicast, true) => {
+        match db_pool.pool_type {
+            IpPoolType::Multicast => {
                 let range = validate_multicast_range(range)?;
                 self.db_datastore
                     .ip_pool_add_multicast_range(
@@ -369,28 +346,26 @@ impl super::Nexus {
                     )
                     .await
             }
-            (IpPoolType::Unicast, false) => {
+            IpPoolType::Unicast => {
+                let range =
+                    UnicastRange::new(range).map_err(|err| match err {
+                        UnicastRangeError::Multicast { first, last } => {
+                            Error::invalid_request(format!(
+                                "Cannot add multicast address range \
+                             {first}-{last} to unicast IP pool \"{}\"",
+                                db_pool.name(),
+                            ))
+                        }
+                        UnicastRangeError::Mixed { .. }
+                        | UnicastRangeError::Reversed { .. } => {
+                            Error::invalid_request(
+                                InlineErrorChain::new(&err).to_string(),
+                            )
+                        }
+                    })?;
                 self.db_datastore
-                    .ip_pool_add_range(opctx, authz_pool, db_pool, range)
+                    .ip_pool_add_range(opctx, authz_pool, db_pool, &range)
                     .await
-            }
-            (IpPoolType::Multicast, false) => {
-                Err(Error::invalid_request(format!(
-                    "Cannot add unicast address range {}-{} to multicast IP \
-                     pool \"{}\"",
-                    range.first_address(),
-                    range.last_address(),
-                    db_pool.name(),
-                )))
-            }
-            (IpPoolType::Unicast, true) => {
-                Err(Error::invalid_request(format!(
-                    "Cannot add multicast address range {}-{} to unicast IP pool \
-                 \"{}\"",
-                    range.first_address(),
-                    range.last_address(),
-                    db_pool.name(),
-                )))
             }
         }
     }

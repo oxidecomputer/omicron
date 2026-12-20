@@ -185,6 +185,8 @@ pub use instance::{InstanceAndActiveVmm, InstanceGestalt};
 pub use inventory::DataStoreInventoryTest;
 pub use ip_pool::ServiceIpPool;
 pub use ip_pool::ServiceIpPools;
+pub use ip_pool::UnicastRange;
+pub use ip_pool::UnicastRangeError;
 use nexus_db_model::AllSchemaVersions;
 use nexus_types::internal_api::views::HeldDbClaimInfo;
 pub use oximeter::CollectorReassignment;

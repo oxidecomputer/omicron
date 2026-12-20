@@ -60,7 +60,7 @@ pub(crate) enum MulticastRangeKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MulticastRangeError {
-    #[error(transparent)]
+    #[error("IP range contains an invalid address")]
     Address(#[from] ExternalMulticastIpError),
     #[error(
         "IP range cannot span both ASM and SSM address spaces \
@@ -110,12 +110,10 @@ fn multicast_ipv4_range_kind(
 ) -> Result<MulticastRangeKind, MulticastRangeError> {
     validate_external_multicast_ipv4(first)?;
     validate_external_multicast_ipv4(last)?;
-    let ssm_null = IPV4_SSM_SUBNET.first_addr();
-    if first <= ssm_null && ssm_null <= last {
-        validate_external_multicast_ipv4(ssm_null)?;
+    let ssm_first = IPV4_SSM_SUBNET.first_addr();
+    if first < ssm_first && ssm_first <= last {
+        return Err(MulticastRangeError::Mixed { at: ssm_first.into() });
     }
-    // An ASM-to-SSM range contains 232.0.0.0 and fails above, so a mixed
-    // range here runs from SSM into ASM and first differs at 233.0.0.0.
     let after_ssm = Ipv4Addr::from(u32::from(IPV4_SSM_SUBNET.last_addr()) + 1);
     MulticastRangeKind::of(first.into())
         .combine(MulticastRangeKind::of(last.into()))
@@ -143,6 +141,18 @@ fn multicast_ipv6_range_kind(
         segments[prefix_segments..].fill(u16::MAX);
         (fst, Ipv6Addr::from(segments).min(last))
     };
+    // Each chunk after the first starts with zeros past the fixed prefix. We
+    // reject its first address if the embedded RP flag is set (zero RP prefix)
+    // or if all flag bits are zero (reserved base address `ff0X::`).
+    // In either case, we check at most two chunks.
+    //
+    // If the range starts in SSM and spans multiple chunks, the prefix length
+    // goes from 0 (SSM) to 1 (ASM) within the first chunk. We return `Mixed`
+    // unless the range includes the null address for the starting `/32`.
+    //
+    // For other ASM ranges, we check at most 14 chunks, one per scope
+    // accepted by `dpd-types` (3 through 0xf) and the chunk we reject
+    // when the scope wraps around to 0.
     std::iter::successors(Some(chunk(first)), |&(_, end)| {
         (end < last).then(|| chunk(Ipv6Addr::from(u128::from(end) + 1)))
     })
@@ -175,11 +185,10 @@ fn multicast_ipv6_embedded_rp_chunk_kind(
 }
 
 fn multicast_ipv6_ssm_prefix_chunk_kind(
-    range_kind: MulticastRangeKind,
+    expected_range_kind: MulticastRangeKind,
     first: Ipv6Addr,
     last: Ipv6Addr,
 ) -> Result<MulticastRangeKind, MulticastRangeError> {
-    // Check the null group for each second segment with plen zero.
     let [flags_and_scope, first_segment, ..] = first.segments();
     let last_segment = last.segments()[1];
     let segment_step = IPV6_PREFIX_BASED_PLEN_MASK + 1;
@@ -190,23 +199,24 @@ fn multicast_ipv6_ssm_prefix_chunk_kind(
         return Ok(MulticastRangeKind::Asm);
     };
 
-    let [group_id_high, group_id_low] = IPV6_SSM_NULL_GROUP_ID;
-    (first_ssm_segment..=last_segment)
-        .step_by(usize::from(segment_step))
-        .map(|segment| {
-            Ipv6Addr::from([
-                flags_and_scope,
-                segment,
-                0,
-                0,
-                0,
-                0,
-                group_id_high,
-                group_id_low,
-            ])
-        })
-        .filter(|candidate| first <= *candidate && *candidate <= last)
-        .try_for_each(validate_external_multicast_ipv6)?;
+    if expected_range_kind == MulticastRangeKind::Ssm
+        && first_ssm_segment == first_segment
+    {
+        let [group_id_high, group_id_low] = IPV6_SSM_NULL_GROUP_ID;
+        let ssm_null = Ipv6Addr::from([
+            flags_and_scope,
+            first_segment,
+            0,
+            0,
+            0,
+            0,
+            group_id_high,
+            group_id_low,
+        ]);
+        if first <= ssm_null && ssm_null <= last {
+            validate_external_multicast_ipv6(ssm_null)?;
+        }
+    }
 
     if first_segment == last_segment {
         return Ok(MulticastRangeKind::Ssm);
@@ -216,7 +226,7 @@ fn multicast_ipv6_ssm_prefix_chunk_kind(
     } else {
         first_ssm_segment
     };
-    let at = if MulticastRangeKind::of(first.into()) == range_kind {
+    let at = if MulticastRangeKind::of(first.into()) == expected_range_kind {
         Ipv6Addr::from([flags_and_scope, boundary, 0, 0, 0, 0, 0, 0])
     } else {
         first
@@ -225,7 +235,7 @@ fn multicast_ipv6_ssm_prefix_chunk_kind(
 }
 
 fn multicast_ipv6_chunk_kind(
-    range_kind: MulticastRangeKind,
+    expected_range_kind: MulticastRangeKind,
     first: Ipv6Addr,
     last: Ipv6Addr,
 ) -> Result<MulticastRangeKind, MulticastRangeError> {
@@ -237,7 +247,7 @@ fn multicast_ipv6_chunk_kind(
     if flags_and_scope & (IPV6_FLAG_EMBEDDED_RP << IPV6_FLAGS_SHIFT) != 0 {
         multicast_ipv6_embedded_rp_chunk_kind(first, last)
     } else if is_ssm_address(ssm_probe.into()) {
-        multicast_ipv6_ssm_prefix_chunk_kind(range_kind, first, last)
+        multicast_ipv6_ssm_prefix_chunk_kind(expected_range_kind, first, last)
     } else {
         Ok(MulticastRangeKind::Asm)
     }
@@ -357,8 +367,8 @@ mod tests {
     /// For the `Address` variant, some address must fail
     /// `ExternalMulticastIp::new` with the same error. For the `Mixed`
     /// variant, `at` must be the first address whose kind differs from the
-    /// first address in `addrs`, and every address up to and including `at`
-    /// must be valid.
+    /// first address in `addrs`, and all addresses before `at` must be valid.
+    /// `at` itself may be invalid (e.g., `232.0.0.0`).
     fn error_matches_addresses(
         error: &MulticastRangeError,
         mut addrs: impl Iterator<Item = IpAddr>,
@@ -368,15 +378,22 @@ mod tests {
                 ExternalMulticastIp::new(addr).err().as_ref() == Some(expected)
             }),
             MulticastRangeError::Mixed { at } => {
-                let is_ssm = |addr| {
-                    ExternalMulticastIp::new(addr).ok().map(|g| g.is_ssm())
-                };
-                let mut kinds = addrs.map(|addr| (addr, is_ssm(addr)));
-                let Some((_, Some(first_kind))) = kinds.next() else {
+                let Some(first) = addrs.next() else {
                     return false;
                 };
-                kinds.find(|(_, kind)| *kind != Some(first_kind))
-                    == Some((*at, Some(!first_kind)))
+                if ExternalMulticastIp::new(first).is_err() {
+                    return false;
+                }
+                let first_kind = MulticastRangeKind::of(first);
+                addrs
+                    .find(|addr| {
+                        ExternalMulticastIp::new(*addr).is_err()
+                            || MulticastRangeKind::of(*addr) != first_kind
+                    })
+                    .is_some_and(|addr| {
+                        addr == *at
+                            && MulticastRangeKind::of(addr) != first_kind
+                    })
             }
             MulticastRangeError::Reversed { .. } => false,
         }
@@ -587,7 +604,7 @@ mod tests {
             proptest::sample::select(vec![0xff70u16, 0xfff0]);
 
         let ssm_null = (
-            ssm_flags.clone(),
+            ssm_flags,
             usable_scope_strategy(),
             any::<u8>(),
             256u16..=u16::MAX,
@@ -598,39 +615,6 @@ mod tests {
                     let segs0 = flags | u16::from(scope);
                     let segs1 = u16::from(reserved) << 8;
                     around([segs0, segs1, 0, 0, 0, 0, 0x4000, 0], before, after)
-                },
-            );
-
-        // The range starts past the null group of one SSM prefix and ends
-        // past the null group of the next one.
-        let ssm_null_next_prefix = (
-            ssm_flags,
-            usable_scope_strategy(),
-            1u8..=u8::MAX,
-            any::<u64>(),
-            256u64..=u64::MAX,
-        )
-            .prop_map(
-                move |(flags, scope, reserved, offset, after)| {
-                    let segs0 = flags | u16::from(scope);
-                    let prior = u16::from(reserved - 1) << 8;
-                    let first = bits([segs0, prior, 0, 0, 0, 0, 0x4000, 1])
-                        + u128::from(offset);
-                    let (_, invalid, last) = around(
-                        [
-                            segs0,
-                            u16::from(reserved) << 8,
-                            0,
-                            0,
-                            0,
-                            0,
-                            0x4000,
-                            0,
-                        ],
-                        0,
-                        after,
-                    );
-                    (first, invalid, last)
                 },
             );
 
@@ -653,6 +637,49 @@ mod tests {
                     + u128::from(after);
                 (invalid - u128::from(before), invalid, last)
             });
+
+        let scope_wrap = (
+            proptest::sample::select(vec![0x1u16, 0x9]),
+            usable_scope_strategy(),
+            usable_scope_strategy(),
+            1u64..=u64::MAX,
+            1u16..=u16::MAX,
+        )
+            .prop_map(
+                move |(flags, first_scope, last_scope, low, group)| {
+                    let first = bits([
+                        0xff00 | (flags << 4) | u16::from(first_scope),
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ]) + u128::from(low);
+                    let invalid = bits([
+                        0xff00 | ((flags + 1) << 4),
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ]);
+                    let last = bits([
+                        0xff00 | ((flags + 2) << 4) | u16::from(last_scope),
+                        1,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        group,
+                    ]);
+                    (first, invalid, last)
+                },
+            );
 
         // The derived RP crosses fe80::/10. A plen of at least 10 keeps
         // fe7f and fec0 usable on either side.
@@ -700,9 +727,9 @@ mod tests {
 
         prop_oneof![
             ssm_null,
-            ssm_null_next_prefix,
             reserved_base,
             reserved_scope,
+            scope_wrap,
             rp_link_local,
             rp_zero_prefix,
         ]
@@ -858,10 +885,10 @@ mod tests {
         );
     }
 
-    // ASM ranges below 232/8 that end in or past it must contain the SSM
-    // null address 232.0.0.0.
+    // With valid endpoints, a range that starts below 232/8 and ends in
+    // or beyond it is `Mixed` at 232.0.0.0, the SSM null address.
     #[proptest]
-    fn prop_wide_v4_ranges_reject_contained_ssm_null(
+    fn prop_wide_v4_ranges_into_ssm_are_mixed(
         #[strategy(ipv4_asm_group_strategy().prop_filter(
             "below 232/8",
             |addr| *addr < IPV4_SSM_SUBNET.first_addr(),
@@ -876,13 +903,11 @@ mod tests {
         ])]
         last: Ipv4Addr,
     ) {
-        let ssm_null = IpAddr::V4(IPV4_SSM_SUBNET.first_addr());
-        let expected = ExternalMulticastIp::new(ssm_null)
-            .expect_err("the SSM null address should be rejected");
+        let ssm_first = IpAddr::V4(IPV4_SSM_SUBNET.first_addr());
         let range = IpRange::V4(Ipv4Range::new(first, last).unwrap());
         prop_assert_eq!(
             MulticastRange::new(&range).err(),
-            Some(MulticastRangeError::Address(expected)),
+            Some(MulticastRangeError::Mixed { at: ssm_first }),
             "{} through {}",
             first,
             last,
