@@ -90,7 +90,7 @@ async fn test_multicast_ip_pool_range_validation(
     )
     .await;
 
-    let ipv4_range_containing_ssm_null = IpRange::V4(
+    let ipv4_range_asm_into_ssm = IpRange::V4(
         Ipv4Range::new(
             Ipv4Addr::new(231, 255, 255, 255),
             Ipv4Addr::new(233, 0, 0, 1),
@@ -100,14 +100,12 @@ async fn test_multicast_ip_pool_range_validation(
     let err = object_create_error(
         client,
         range_url,
-        &ipv4_range_containing_ssm_null,
+        &ipv4_range_asm_into_ssm,
         StatusCode::BAD_REQUEST,
     )
     .await;
     assert!(
-        err.message.starts_with(
-            "Cannot add multicast range to IP pool: Address 232.0.0.0 "
-        ),
+        err.message.contains("range starts in ASM space, but 232.0.0.0 is SSM"),
         "Received: {}",
         err.message
     );
@@ -128,7 +126,8 @@ async fn test_multicast_ip_pool_range_validation(
     .await;
     assert!(
         err.message.starts_with(
-            "Cannot add multicast range to IP pool: Address 232.0.0.0 "
+            "IP range contains an invalid address: Address 232.0.0.0 is the \
+             reserved SSM null address"
         ),
         "Received: {}",
         err.message
@@ -194,9 +193,7 @@ async fn test_multicast_ip_pool_range_validation(
     )
     .await;
     assert!(
-        err.message.starts_with(
-            "Cannot add multicast range to IP pool: Address ff0e:: "
-        ),
+        err.message.contains("Address ff0e:: is reserved"),
         "Received: {}",
         err.message
     );
@@ -245,11 +242,7 @@ async fn test_multicast_admin_local_pool_allocation(
         StatusCode::BAD_REQUEST,
     )
     .await;
-    assert!(
-        err.message.starts_with("Cannot add multicast range to IP pool"),
-        "Received: {}",
-        err.message
-    );
+    assert!(err.message.contains("ff04::1"), "Received: {}", err.message);
 
     let first: Ipv6Addr = "ff04:0:0:1::1".parse().unwrap();
     let last: Ipv6Addr = "ff04:0:0:1::2".parse().unwrap();

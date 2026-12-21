@@ -6,7 +6,7 @@
 
 use super::DataStore;
 use super::dns::DnsVersionUpdateBuilder;
-use super::ip_pool::IpPoolRangeKind;
+use super::ip_pool::UnicastRange;
 use super::rendezvous_sled_bp_availability::SledBpAvailabilityWriteError;
 use crate::authz;
 use crate::context::OpContext;
@@ -940,14 +940,23 @@ impl DataStore {
                                 DieselError::RollbackTransaction
                             })?;
                         for range in pool_config.ranges() {
-                            Self::ip_pool_add_range_on_connection(
-                                &conn,
-                                &authz_pool,
-                                &db_pool,
-                                IpPoolRangeKind::Unicast(&range),
-                            )
-                            .await
-                            .map_err(|e| {
+                            let added = match UnicastRange::new(&range) {
+                                Ok(range) => {
+                                    Self::ip_pool_add_unicast_range_on_connection(
+                                        &conn,
+                                        &authz_pool,
+                                        &db_pool,
+                                        &range,
+                                    )
+                                    .await
+                                }
+                                Err(e) => Err(TransactionError::CustomError(
+                                    Error::invalid_request(
+                                        InlineErrorChain::new(&e).to_string(),
+                                    ),
+                                )),
+                            };
+                            added.map_err(|e| {
                                 let e = e.into_public_ignore_retries();
                                 error!(
                                     log,

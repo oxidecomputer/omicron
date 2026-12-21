@@ -8,6 +8,7 @@ use super::NexusSaga;
 use super::SagaInitError;
 use super::subsaga_append;
 use crate::app::MAX_DISKS_PER_INSTANCE;
+use crate::app::multicast::MulticastJoinRequest;
 use crate::app::sagas::declare_saga_actions;
 use crate::app::sagas::disk_create::{self, SagaDiskCreate};
 use nexus_db_lookup::LookupPath;
@@ -1097,38 +1098,16 @@ async fn sic_join_instance_multicast_group(
         return Ok(Some(()));
     }
 
-    // Resolve the multicast group identifier to a group ID.
-    // a) For IP-based identifiers, this implicitly auto-creates the group if it
-    //    doesn't exist.
-    // b) For name/ID identifiers, the group must already exist.
-    // Validation (address family + SSM) happens inside resolve.
-    let group_id = osagactx
+    let req = MulticastJoinRequest::from_spec(&join_spec)
+        .map_err(saga_action_failed)?;
+    let join = osagactx
         .nexus()
-        .resolve_multicast_group_identifier_with_sources(
-            &opctx,
-            &join_spec.group,
-            join_spec.source_ips.as_deref(),
-            join_spec.ip_version,
-        )
+        .resolve_multicast_group_identifier_with_sources(&opctx, req)
         .await
         .map_err(saga_action_failed)?;
 
-    // Add the instance as a member of the multicast group in "Joining" state.
-    //
-    // We use `multicast_group_member_attach_to_instance` (same as explicit join API) which
-    // doesn't require the group to be in "Active" state. This supports
-    // auto-created groups (which start in "Creating" state)
-    //
-    // The RPW reconciler handles transitioning both group and member to active states.
-    if let Err(e) = datastore
-        .multicast_group_member_attach_to_instance(
-            &opctx,
-            group_id,
-            instance_id,
-            join_spec.source_ips.as_deref(),
-        )
-        .await
-    {
+    let group_id = join.group_id();
+    if let Err(e) = join.attach(datastore, &opctx, instance_id).await {
         match e {
             Error::ObjectAlreadyExists { .. } => {
                 debug!(
