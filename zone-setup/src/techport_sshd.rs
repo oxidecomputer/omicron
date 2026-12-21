@@ -15,6 +15,7 @@ use anyhow::{Context, bail};
 use atomicwrites::{AtomicFile, OverwriteBehavior};
 use camino::Utf8Path;
 use illumos_utils::svcadm::Svcadm;
+use oxnet::Ipv6Net;
 use slog::{Logger, error, info, warn};
 use slog_error_chain::InlineErrorChain;
 use std::collections::BTreeSet;
@@ -45,6 +46,8 @@ const SSHD: &str = "/usr/sbin/sshd";
 
 /// How often we attempt to reconcile the sshd listening configuration.
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
+
+const MAX_TECHPORT_LISTEN_ADDRS: usize = 15;
 
 /// Technician port listen addresses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -184,9 +187,41 @@ async fn apply(addrs: &BTreeSet<TechportListenAddr>) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub struct ListenAddrSelection {
+    pub selected: BTreeSet<TechportListenAddr>,
+    pub dropped: Vec<TechportListenAddr>,
+}
+
+pub fn select_listen_addrs(
+    addrs: BTreeSet<TechportListenAddr>,
+    prefixes: &[Ipv6Net],
+) -> ListenAddrSelection {
+    let (mut selected, rest): (BTreeSet<_>, BTreeSet<_>) =
+        addrs.into_iter().partition(|a| match a {
+            TechportListenAddr::LinkLocal { .. } => true,
+            TechportListenAddr::Regular { addr } => {
+                prefixes.iter().any(|p| p.contains(*addr))
+            }
+        });
+    let room = MAX_TECHPORT_LISTEN_ADDRS.saturating_sub(selected.len());
+    let mut dropped = Vec::new();
+    for (i, addr) in rest.into_iter().enumerate() {
+        if i < room {
+            selected.insert(addr);
+        } else {
+            dropped.push(addr);
+        }
+    }
+    ListenAddrSelection { selected, dropped }
+}
+
 /// The reconciler entry point.
-pub async fn run(log: &Logger) -> anyhow::Result<()> {
-    info!(log, "reconciling sshd listen addresses"; "techports" => ?TECHPORTS);
+pub async fn run(log: &Logger, prefixes: &[Ipv6Net]) -> anyhow::Result<()> {
+    info!(
+        log, "reconciling sshd listen addresses";
+        "techports" => ?TECHPORTS,
+        "prefixes" => ?prefixes,
+    );
 
     // The set of addresses sshd is currently running with.
     let mut applied: Option<BTreeSet<TechportListenAddr>> = None;
@@ -198,16 +233,17 @@ pub async fn run(log: &Logger) -> anyhow::Result<()> {
         interval.tick().await;
 
         // Get the current set of techport addresses
-        let desired = match current_tp_listen_addrs() {
-            Ok(desired) => desired,
-            Err(e) => {
-                warn!(
-                    log, "failed to read techport addresses";
-                    InlineErrorChain::new(e.as_ref()),
-                );
-                continue;
-            }
-        };
+        let ListenAddrSelection { selected: desired, dropped } =
+            match current_tp_listen_addrs() {
+                Ok(current) => select_listen_addrs(current, prefixes),
+                Err(e) => {
+                    warn!(
+                        log, "failed to read techport addresses";
+                        InlineErrorChain::new(e.as_ref()),
+                    );
+                    continue;
+                }
+            };
 
         // Only apply changes when a delta exists
         if applied.as_ref() == Some(&desired) {
@@ -216,6 +252,15 @@ pub async fn run(log: &Logger) -> anyhow::Result<()> {
 
         let addrs: Vec<String> =
             desired.iter().map(|a| a.to_string()).collect();
+
+        if !dropped.is_empty() {
+            let dropped: Vec<String> =
+                dropped.iter().map(|a| a.to_string()).collect();
+            warn!(
+                log, "too many techport addresses, not listening on some";
+                "dropped" => ?dropped,
+            );
+        }
 
         // Attempt to apply the updated ssh listening config.
         match apply(&desired).await {
@@ -299,5 +344,31 @@ mod tests {
                 "ListenAddress fdb1:1122:3344:5566::1",
             ]
         );
+    }
+
+    #[test]
+    fn caps_non_prefix_addrs() {
+        let prefix: Ipv6Net = "fdb1:a840:2504:195::/64".parse().unwrap();
+        let mut addrs = BTreeSet::from([
+            ll("fe80::1", "techport0"),
+            ll("fe80::2", "techport1"),
+            TechportListenAddr::Regular {
+                addr: "fdb1:a840:2504:195::1".parse().unwrap(),
+            },
+        ]);
+        for i in 0..20u16 {
+            addrs.insert(TechportListenAddr::Regular {
+                addr: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, i),
+            });
+        }
+        let ListenAddrSelection { selected, dropped } =
+            select_listen_addrs(addrs, &[prefix]);
+        assert_eq!(selected.len(), MAX_TECHPORT_LISTEN_ADDRS);
+        assert_eq!(dropped.len(), 8);
+        assert!(selected.contains(&ll("fe80::1", "techport0")));
+        assert!(selected.contains(&ll("fe80::2", "techport1")));
+        assert!(selected.contains(&TechportListenAddr::Regular {
+            addr: "fdb1:a840:2504:195::1".parse().unwrap(),
+        }));
     }
 }
