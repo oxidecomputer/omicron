@@ -9292,6 +9292,7 @@ impl NexusExternalApi for NexusExternalApiImpl {
                 nexus.problem_lookup(&opctx, path_params.into_inner())?;
             let causes = nexus
                 .problem_causes_list(
+                    &opctx,
                     &problem_lookup,
                     &scan_params.selector,
                     &pag_params,
@@ -9330,6 +9331,7 @@ impl NexusExternalApi for NexusExternalApiImpl {
                 nexus.problem_lookup(&opctx, path_params.into_inner())?;
             let consequences = nexus
                 .problem_consequences_list(
+                    &opctx,
                     &problem_lookup,
                     &scan_params.selector,
                     &pag_params,
