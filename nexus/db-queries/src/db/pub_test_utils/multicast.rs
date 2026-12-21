@@ -6,17 +6,12 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-/// Empty source IPs slice for passing to functions that take `Option<&[IpAddr]>`.
-///
-/// Use `Some(NO_SOURCE_IPS)` to explicitly clear source IPs (switch to ASM),
-/// vs `None` which preserves existing source IPs on reactivation.
-pub const NO_SOURCE_IPS: &[IpAddr] = &[];
-
+use dpd_types::mcast::{ExactSource, ExternalMulticastIp};
 use uuid::Uuid;
 
 use nexus_db_model::{
-    IncompleteIpPoolResource, IncompleteVpc, IpPool, IpPoolAssignment,
-    IpPoolResourceType, IpVersion,
+    ExternalMulticastGroup, IncompleteIpPoolResource, IncompleteVpc, IpPool,
+    IpPoolAssignment, IpPoolResourceType, IpVersion,
 };
 use nexus_types::external_api::vpc;
 use nexus_types::identity::Resource;
@@ -27,6 +22,9 @@ use omicron_uuid_kinds::{GenericUuid, MulticastGroupUuid, SledUuid};
 use crate::authz;
 use crate::context::OpContext;
 use crate::db::DataStore;
+use crate::db::datastore::multicast::members::{
+    MulticastJoinByIp, ResolvedMulticastJoin,
+};
 use crate::db::datastore::multicast::range::MulticastRange;
 use crate::db::datastore::multicast::{
     MulticastGroupAllocationParams, MulticastIpAllocation,
@@ -35,6 +33,38 @@ use crate::db::pub_test_utils::helpers::{
     SledUpdateBuilder, create_project, sled_upsert_expect_written,
 };
 use omicron_uuid_kinds::ProjectUuid;
+
+pub fn asm_join(
+    group: &ExternalMulticastGroup,
+    source_ips: Option<&[IpAddr]>,
+) -> ResolvedMulticastJoin {
+    let ip = group.dpd_multicast_ip().unwrap();
+    assert!(!ip.is_ssm(), "{ip} is SSM");
+    join(group, ip, source_ips)
+}
+
+pub fn ssm_join(
+    group: &ExternalMulticastGroup,
+    source_ips: &[IpAddr],
+) -> ResolvedMulticastJoin {
+    let ip = group.dpd_multicast_ip().unwrap();
+    assert!(ip.is_ssm(), "{ip} is ASM");
+    join(group, ip, Some(source_ips))
+}
+
+fn join(
+    group: &ExternalMulticastGroup,
+    ip: ExternalMulticastIp,
+    source_ips: Option<&[IpAddr]>,
+) -> ResolvedMulticastJoin {
+    let sources = source_ips.map(|ips| {
+        ips.iter().map(|ip| ExactSource::new(*ip).unwrap()).collect::<Vec<_>>()
+    });
+    MulticastJoinByIp::new(ip, sources.as_deref())
+        .unwrap()
+        .resolve(group)
+        .unwrap()
+}
 
 /// Common test setup for multicast datastore tests.
 pub struct TestSetup {

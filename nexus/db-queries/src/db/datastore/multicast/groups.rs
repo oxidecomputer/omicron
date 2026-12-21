@@ -708,16 +708,10 @@ impl DataStore {
             NextExternalMulticastGroup::new(data)
                 .get_result_async(conn)
                 .await?;
-        // The allocation query selects the address for auto-allocation.
-        // Validate the result before the transaction commits.
-        //
-        // Note (2026-12-14): Range add checks addresses via
-        // `MulticastRange::new`. Ranges stored before that check are not
-        // re-validated. Shipped racks can hold such ranges, but joins were
-        // gated off by `multicast.enabled`, without addresses ever allocated
-        // from them. An address that fails here *would* come from one of these
-        // ranges, but allocation does not skip it, as multicast was not run
-        // on the rack.
+        // For auto-allocation, we check the ranges via `MulticastRange::new`
+        // when selecting the pool. Given that the ranges can change between
+        // pool selection and allocation, we check that the allocated address
+        // is a valid external multicast address before committing.
         match group.dpd_multicast_ip() {
             Ok(multicast_ip) => Ok((group, multicast_ip)),
             Err(e) => Err(err.bail(external::Error::internal_error(&format!(
@@ -1277,22 +1271,56 @@ mod tests {
             .await
             .unwrap();
 
+        let identity = IdentityMetadataCreateParams {
+            name: "unlinked-group".parse().unwrap(),
+            description: String::new(),
+        };
+
+        let other_silo_opctx =
+            opctx.child_with_authn(crate::authn::Context::for_test_user(
+                omicron_uuid_kinds::SiloUserUuid::new_v4(),
+                SiloUuid::new_v4(),
+                crate::authn::SiloAuthnPolicy::try_from(
+                    &*nexus_db_fixed_data::silo::DEFAULT_SILO,
+                )
+                .unwrap(),
+            ));
+        for (pool, explicit_ip) in
+            [(&auto_pool, None), (&explicit_pool, Some(ip))]
+        {
+            let err = datastore
+                .allocate_external_multicast_group_from_pool(
+                    &other_silo_opctx,
+                    pool,
+                    &identity,
+                    explicit_ip,
+                )
+                .await
+                .expect_err("allocation from another silo's pool succeeded");
+            assert_eq!(
+                err,
+                Error::ObjectNotFound {
+                    type_name: ResourceType::IpPool,
+                    lookup_type: pool.lookup_type().clone(),
+                },
+                "{explicit_ip:?}"
+            );
+        }
+
         let silo = opctx.authn.silo_required().unwrap();
         datastore
             .ip_pool_unlink_silo(opctx, &setup.authz_pool, &silo)
             .await
             .unwrap();
-
-        let identity = IdentityMetadataCreateParams {
-            name: "unlinked-group".parse().unwrap(),
-            description: String::new(),
-        };
         for (pool, explicit_ip) in
             [(auto_pool, None), (explicit_pool, Some(ip))]
         {
             let err = datastore
                 .allocate_external_multicast_group_from_pool(
-                    opctx, &pool, &identity, explicit_ip,
+                    opctx,
+                    &pool,
+                    &identity,
+                    explicit_ip,
                 )
                 .await
                 .expect_err("allocation from an unlinked pool succeeded");
@@ -2524,9 +2552,8 @@ mod tests {
         datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                group_id,
+                multicast::asm_join(&group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(*instance.as_untyped_uuid()),
-                Some(&[] as &[IpAddr]),
             )
             .await
             .expect("Should add member");

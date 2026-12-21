@@ -13,9 +13,11 @@ use std::net::IpAddr;
 use async_bb8_diesel::AsyncRunQueryDsl;
 use chrono::Utc;
 use diesel::prelude::*;
+use dpd_types::mcast;
 use ipnetwork::IpNetwork;
 use serde::{Deserialize, Serialize};
 use slog::debug;
+use slog_error_chain::InlineErrorChain;
 use uuid::Uuid;
 
 use nexus_db_errors::{ErrorHandler, public_error_from_diesel};
@@ -31,10 +33,72 @@ use crate::context::OpContext;
 use crate::db::datastore::DataStore;
 use crate::db::datastore::multicast::ops;
 use crate::db::model::{
-    DbTypedUuid, MulticastGroupMember, MulticastGroupMemberParentKind,
-    MulticastGroupMemberState,
+    DbTypedUuid, ExternalMulticastGroup, MulticastGroupMember,
+    MulticastGroupMemberParentKind, MulticastGroupMemberState,
 };
 use crate::db::pagination::paginated;
+
+/// A multicast address with its validated source filter.
+///
+/// Given joins by IP, we can validate the sources before creating the group.
+pub struct MulticastJoinByIp {
+    group_ip: mcast::ExternalMulticastIp,
+    sources: Option<mcast::SourceFilter>,
+}
+
+impl MulticastJoinByIp {
+    pub fn new(
+        group_ip: mcast::ExternalMulticastIp,
+        sources: Option<&[mcast::ExactSource]>,
+    ) -> Result<Self, external::Error> {
+        let entries = sources.map(|sources| {
+            sources
+                .iter()
+                .copied()
+                .map(mcast::SourceEntry::Exact)
+                .collect::<Vec<_>>()
+        });
+        let filter =
+            mcast::SourceFilter::from_entries(group_ip, entries.as_deref())
+                .map_err(|err| {
+                    external::Error::invalid_request(
+                        InlineErrorChain::new(&err).to_string(),
+                    )
+                })?;
+        Ok(Self { group_ip, sources: sources.map(|_| filter) })
+    }
+
+    pub fn resolve(
+        self,
+        group: &ExternalMulticastGroup,
+    ) -> Result<ResolvedMulticastJoin, external::Error> {
+        let group_id = MulticastGroupUuid::from_untyped_uuid(group.identity.id);
+        if group.multicast_ip.ip() != self.group_ip.ip() {
+            return Err(external::Error::internal_error(format!(
+                "multicast group {group_id} has address {}, but the join \
+                 was validated against {}",
+                group.multicast_ip.ip(),
+                self.group_ip,
+            )));
+        }
+        Ok(ResolvedMulticastJoin { group_id, sources: self.sources })
+    }
+}
+
+/// A multicast join with the group resolved to a UUID and any supplied
+/// sources validated against the group's multicast address.
+pub struct ResolvedMulticastJoin {
+    group_id: MulticastGroupUuid,
+    // On reactivation, an omitted list preserves the previous sources
+    // and an empty list clears them.
+    sources: Option<mcast::SourceFilter>,
+}
+
+impl ResolvedMulticastJoin {
+    pub fn group_id(&self) -> MulticastGroupUuid {
+        self.group_id
+    }
+}
 
 /// Aggregated source filtering state for a multicast group.
 ///
@@ -97,30 +161,29 @@ impl DataStore {
     ///
     /// Handles reactivation of "Left" members and preserves "Joined" state for
     /// idempotency.
-    ///
-    /// Source IPs handling on reactivation:
-    /// - `None` → preserve existing `source_ips` (rejoin without changes)
-    /// - `Some([])` → clear `source_ips` (switch to ASM)
-    /// - `Some([a,b])` → replace with new `source_ips` (update sources)
     pub async fn multicast_group_member_attach_to_instance(
         &self,
         opctx: &OpContext,
-        group_id: MulticastGroupUuid,
+        join: ResolvedMulticastJoin,
         instance_id: InstanceUuid,
-        source_ips: Option<&[IpAddr]>,
     ) -> CreateResult<MulticastGroupMember> {
         let conn = self.pool_connection_authorized(opctx).await?;
 
-        // Convert IpAddr to IpNetwork for storage
-        let source_networks: Option<Vec<IpNetwork>> = source_ips
-            .map(|ips| ips.iter().copied().map(IpNetwork::from).collect());
+        let source_networks = join.sources.map(|filter| match filter {
+            mcast::SourceFilter::Any => Vec::new(),
+            mcast::SourceFilter::Exact(sources) => sources
+                .as_slice()
+                .iter()
+                .map(|source| IpNetwork::from(source.ip()))
+                .collect(),
+        });
 
         // Execute atomic CTE that validates group (not "Deleting"), validates
         // instance, gets `sled_id`, performs upsert, and returns full member
         // record
         let attach_result =
             ops::member_attach::AttachMemberToGroupStatement::new(
-                group_id,
+                join.group_id,
                 instance_id,
                 Uuid::new_v4(),
                 source_networks,
@@ -923,8 +986,15 @@ mod tests {
         create_stopped_instance_record, create_vmm_for_instance,
         sled_upsert_expect_written,
     };
-    use crate::db::pub_test_utils::multicast::NO_SOURCE_IPS;
+    use crate::db::pub_test_utils::multicast::{asm_join, ssm_join};
     use crate::db::pub_test_utils::{TestDatabase, multicast};
+
+    fn join_for_missing_group() -> ResolvedMulticastJoin {
+        ResolvedMulticastJoin {
+            group_id: MulticastGroupUuid::new_v4(),
+            sources: Some(mcast::SourceFilter::Any),
+        }
+    }
 
     // Note: These are datastore-level tests. They validate database state
     // transitions, validations, and query behavior for multicast members.
@@ -1265,9 +1335,8 @@ mod tests {
         let err = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, None),
                 instance,
-                None,
             )
             .await
             .expect_err("attach should not reactivate the probe row");
@@ -1344,9 +1413,8 @@ mod tests {
         let creating_member = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(creating_group.id()),
+                asm_join(&creating_group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should attach to 'Creating' group");
@@ -1356,9 +1424,8 @@ mod tests {
         let member = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(active_group.id()),
+                asm_join(&active_group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should attach instance to active group");
@@ -1380,9 +1447,8 @@ mod tests {
         let member2 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(active_group.id()),
+                asm_join(&active_group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should handle duplicate attach to 'Joining' member");
@@ -1418,9 +1484,8 @@ mod tests {
         let member3 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(active_group.id()),
+                asm_join(&active_group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should handle attach to 'Joined' member");
@@ -1468,9 +1533,8 @@ mod tests {
         let reactivated_member = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(active_group.id()),
+                asm_join(&active_group, Some(&reactivation_sources)),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(reactivation_sources.as_slice()),
             )
             .await
             .expect("Should reactivate 'Left' member");
@@ -1590,9 +1654,8 @@ mod tests {
         let member1_1 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group1.id()),
+                asm_join(&group1, Some(&[])),
                 InstanceUuid::from_untyped_uuid(*instance1_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should add instance1 to group1");
@@ -1600,9 +1663,8 @@ mod tests {
         let member1_2 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group2.id()),
+                asm_join(&group2, Some(&[])),
                 InstanceUuid::from_untyped_uuid(*instance1_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should add instance1 to group2");
@@ -1610,9 +1672,8 @@ mod tests {
         let member2_1 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group1.id()),
+                asm_join(&group1, Some(&[])),
                 InstanceUuid::from_untyped_uuid(*instance2_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should add instance2 to group1");
@@ -1756,9 +1817,8 @@ mod tests {
         let member = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(*instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should add instance as member");
@@ -1845,9 +1905,8 @@ mod tests {
         let member1 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 instance_id,
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should add instance as member first time");
@@ -1856,9 +1915,8 @@ mod tests {
         let member2 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 instance_id,
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should handle duplicate add idempotently");
@@ -1917,9 +1975,8 @@ mod tests {
         let member = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(test_instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should create member record");
@@ -2050,9 +2107,8 @@ mod tests {
         datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(test_instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should create member record");
@@ -2379,15 +2435,15 @@ mod tests {
         let instance_id = *instance.as_untyped_uuid();
 
         // Operations on non-existent groups should return appropriate errors
-        let fake_group_id = Uuid::new_v4();
+        let join = join_for_missing_group();
+        let fake_group_id = join.group_id();
 
         // Try to add member to non-existent group
         let result = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(fake_group_id),
+                join,
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await;
         assert!(result.is_err(), "Attach to non-existent group should fail");
@@ -2396,7 +2452,7 @@ mod tests {
         let result = datastore
             .multicast_group_member_set_state(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(fake_group_id),
+                fake_group_id,
                 InstanceUuid::from_untyped_uuid(instance_id),
                 MulticastGroupMemberState::Joined,
             )
@@ -2410,7 +2466,7 @@ mod tests {
         let result = datastore
             .multicast_group_member_get_by_group_and_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(fake_group_id),
+                fake_group_id,
                 InstanceUuid::from_untyped_uuid(instance_id),
             )
             .await
@@ -2432,9 +2488,8 @@ mod tests {
         let result = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(fake_instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await;
         assert!(result.is_err(), "Attach non-existent instance should fail");
@@ -2443,9 +2498,8 @@ mod tests {
         datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should create member");
@@ -2549,9 +2603,8 @@ mod tests {
         let member = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 instance_id,
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should add member");
@@ -2758,9 +2811,8 @@ mod tests {
         let member1_1 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group1.id()),
+                asm_join(&group1, Some(&[])),
                 instance1_id,
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should add instance1 to group1");
@@ -2768,9 +2820,8 @@ mod tests {
         let member1_2 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group2.id()),
+                asm_join(&group2, Some(&[])),
                 instance1_id,
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should add instance1 to group2");
@@ -2779,9 +2830,8 @@ mod tests {
         let member2_1 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group1.id()),
+                asm_join(&group1, Some(&[])),
                 instance2_id,
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should add instance2 to group1");
@@ -2932,9 +2982,8 @@ mod tests {
         let member1_1 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group1.id()),
+                asm_join(&group1, Some(&[])),
                 instance1_id,
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should add instance1 to group1");
@@ -2942,9 +2991,8 @@ mod tests {
         let member1_2 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group1.id()),
+                asm_join(&group1, Some(&[])),
                 instance2_id,
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should add instance2 to group1");
@@ -2953,9 +3001,8 @@ mod tests {
         let member2_1 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group2.id()),
+                asm_join(&group2, Some(&[])),
                 instance1_id,
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should add instance1 to group2");
@@ -2963,9 +3010,8 @@ mod tests {
         let member2_2 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group2.id()),
+                asm_join(&group2, Some(&[])),
                 instance3_id,
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should add instance3 to group2");
@@ -3123,7 +3169,8 @@ mod tests {
         let instance_id = *instance.as_untyped_uuid();
 
         // Simulate two Nexus instances concurrently attaching the same member
-        let group_id = group.id();
+        let join1 = asm_join(&group, Some(&[]));
+        let join2 = asm_join(&group, Some(&[]));
         let datastore1 = datastore.clone();
         let datastore2 = datastore.clone();
         let opctx1 = opctx.child(std::collections::BTreeMap::new());
@@ -3133,9 +3180,8 @@ mod tests {
             datastore1
                 .multicast_group_member_attach_to_instance(
                     &opctx1,
-                    MulticastGroupUuid::from_untyped_uuid(group_id),
+                    join1,
                     InstanceUuid::from_untyped_uuid(instance_id),
-                    Some(NO_SOURCE_IPS),
                 )
                 .await
         });
@@ -3144,9 +3190,8 @@ mod tests {
             datastore2
                 .multicast_group_member_attach_to_instance(
                     &opctx2,
-                    MulticastGroupUuid::from_untyped_uuid(group_id),
+                    join2,
                     InstanceUuid::from_untyped_uuid(instance_id),
-                    Some(NO_SOURCE_IPS),
                 )
                 .await
         });
@@ -3194,13 +3239,11 @@ mod tests {
         let instance_id = *instance.as_untyped_uuid();
 
         // Attach to non-existent group
-        let fake_group_id = Uuid::new_v4();
         let result = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(fake_group_id),
+                join_for_missing_group(),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await;
 
@@ -3224,9 +3267,8 @@ mod tests {
         let result = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(fake_instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await;
 
@@ -3281,9 +3323,8 @@ mod tests {
         let member = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(creating_group.id()),
+                asm_join(&creating_group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should allow attach to 'Creating' group");
@@ -3315,14 +3356,72 @@ mod tests {
         let res = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(deleting_group.id()),
+                asm_join(&deleting_group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await;
         assert!(res.is_err(), "Should reject attach to 'Deleting' group");
         let err = res.unwrap_err();
         assert!(matches!(err, external::Error::InvalidRequest { .. }));
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    #[tokio::test]
+    async fn test_member_attach_ssm() {
+        let logctx = dev::test_setup_log("test_member_attach_ssm");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        let setup = multicast::create_test_setup_with_range(
+            opctx,
+            datastore,
+            "ssm-pool",
+            "ssm-project",
+            (232, 10, 1, 1),
+            (232, 10, 1, 10),
+        )
+        .await;
+        let group = multicast::create_test_group(
+            opctx,
+            datastore,
+            "ssm-group",
+            "232.10.1.1",
+        )
+        .await;
+        let asm_ip = "224.10.1.1".parse().unwrap();
+        let asm = MulticastJoinByIp::new(asm_ip, None).unwrap();
+        assert!(matches!(
+            asm.resolve(&group),
+            Err(external::Error::InternalError { .. })
+        ));
+        let other_ssm_ip = "232.10.1.2".parse().unwrap();
+        let other_source =
+            mcast::ExactSource::new(IpAddr::from([10, 0, 0, 1])).unwrap();
+        let other_ssm =
+            MulticastJoinByIp::new(other_ssm_ip, Some(&[other_source]))
+                .unwrap();
+        assert!(matches!(
+            other_ssm.resolve(&group),
+            Err(external::Error::InternalError { .. })
+        ));
+
+        let instance = create_stopped_instance_record(
+            opctx,
+            datastore,
+            &setup.authz_project,
+            "ssm-instance",
+        )
+        .await;
+
+        let source = IpAddr::from([10, 0, 0, 1]);
+        let join = ssm_join(&group, &[source]);
+        assert_eq!(join.group_id().into_untyped_uuid(), group.id());
+        let member = datastore
+            .multicast_group_member_attach_to_instance(opctx, join, instance)
+            .await
+            .unwrap();
+        assert_eq!(member.source_ips, vec![IpNetwork::from(source)]);
 
         db.terminate().await;
         logctx.cleanup_successful();
@@ -3368,9 +3467,8 @@ mod tests {
         let member1 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&initial_sources)),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(initial_sources.as_slice()),
             )
             .await
             .expect("First attach should succeed");
@@ -3380,9 +3478,8 @@ mod tests {
         let member2 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, None), // None preserves existing sources
                 InstanceUuid::from_untyped_uuid(instance_id),
-                None, // None preserves existing sources
             )
             .await
             .expect("Second attach should succeed");
@@ -3414,9 +3511,8 @@ mod tests {
         let member3 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Third attach should succeed");
@@ -3464,7 +3560,6 @@ mod tests {
             true,
         )
         .await;
-        let group_id = MulticastGroupUuid::from_untyped_uuid(group.id());
 
         // Preserve sources: None keeps existing source_ips
         {
@@ -3481,9 +3576,8 @@ mod tests {
             let member = datastore
                 .multicast_group_member_attach_to_instance(
                     &opctx,
-                    group_id,
+                    asm_join(&group, Some(&original_sources)),
                     instance,
-                    Some(original_sources.as_slice()),
                 )
                 .await
                 .expect("Should attach");
@@ -3495,8 +3589,9 @@ mod tests {
 
             let reactivated = datastore
                 .multicast_group_member_attach_to_instance(
-                    &opctx, group_id, instance,
-                    None, // Preserve existing sources
+                    &opctx,
+                    asm_join(&group, None), // Preserve existing sources
+                    instance,
                 )
                 .await
                 .expect("Reactivation should succeed");
@@ -3529,9 +3624,8 @@ mod tests {
             let member = datastore
                 .multicast_group_member_attach_to_instance(
                     &opctx,
-                    group_id,
+                    asm_join(&group, Some(&original_sources)),
                     instance,
-                    Some(original_sources.as_slice()),
                 )
                 .await
                 .expect("Should attach");
@@ -3546,9 +3640,8 @@ mod tests {
             let reactivated = datastore
                 .multicast_group_member_attach_to_instance(
                     &opctx,
-                    group_id,
+                    asm_join(&group, Some(&replacement_sources)),
                     instance,
-                    Some(replacement_sources.as_slice()),
                 )
                 .await
                 .expect("Reactivation should succeed");
@@ -3581,9 +3674,8 @@ mod tests {
             let member = datastore
                 .multicast_group_member_attach_to_instance(
                     &opctx,
-                    group_id,
+                    asm_join(&group, Some(&original_sources)),
                     instance,
-                    Some(original_sources.as_slice()),
                 )
                 .await
                 .expect("Should attach");
@@ -3596,9 +3688,8 @@ mod tests {
             let reactivated = datastore
                 .multicast_group_member_attach_to_instance(
                     &opctx,
-                    group_id,
+                    asm_join(&group, Some(&[])), // Clear sources
                     instance,
-                    Some(NO_SOURCE_IPS), // Clear sources
                 )
                 .await
                 .expect("Reactivation should succeed");
@@ -3659,9 +3750,8 @@ mod tests {
         let member1 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Attach should succeed");
@@ -3694,9 +3784,8 @@ mod tests {
         let member2 = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should allow reattach of Left member");
@@ -3741,16 +3830,12 @@ mod tests {
         let db = TestDatabase::new_with_datastore(&logctx.log).await;
         let (opctx, datastore) = (db.opctx(), db.datastore());
 
-        let fake_group_id = Uuid::new_v4();
-        let fake_instance_id = Uuid::new_v4();
-
         // Attempt to attach non-existent instance to non-existent group
         let result = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(fake_group_id),
-                InstanceUuid::from_untyped_uuid(fake_instance_id),
-                Some(NO_SOURCE_IPS),
+                join_for_missing_group(),
+                InstanceUuid::new_v4(),
             )
             .await;
 
@@ -3804,9 +3889,8 @@ mod tests {
         let attached_member = datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 instance_id,
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should attach stopped instance");
@@ -3881,9 +3965,8 @@ mod tests {
         datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                group_id,
+                asm_join(&group, Some(&member1_sources)),
                 instance1,
-                Some(member1_sources.as_slice()),
             )
             .await
             .expect("Should add member1");
@@ -3922,9 +4005,8 @@ mod tests {
         datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                group_id,
+                asm_join(&group, Some(&member2_sources)),
                 instance2,
-                Some(member2_sources.as_slice()),
             )
             .await
             .expect("Should add member2");
@@ -3954,9 +4036,8 @@ mod tests {
         datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                group_id,
+                asm_join(&group, Some(&[])),
                 instance3,
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should add ASM member");

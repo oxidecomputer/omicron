@@ -14,7 +14,6 @@ use super::MAX_SSH_KEYS_PER_INSTANCE;
 use super::MAX_VCPU_PER_INSTANCE;
 use super::MIN_MEMORY_BYTES_PER_INSTANCE;
 use super::multicast::MulticastJoinRequest;
-use super::multicast::ResolvedMulticastJoin;
 use crate::app::sagas;
 use crate::app::sagas::NexusSaga;
 use crate::db::datastore::Disk;
@@ -41,6 +40,7 @@ use nexus_db_queries::db;
 use nexus_db_queries::db::DataStore;
 use nexus_db_queries::db::datastore::InstanceAndActiveVmm;
 use nexus_db_queries::db::datastore::VmmStateUpdateResult;
+use nexus_db_queries::db::datastore::multicast::members::ResolvedMulticastJoin;
 use nexus_db_queries::db::identity::Resource;
 use nexus_db_queries::db::model::InstanceStateComputer;
 use nexus_types::external_api::disk;
@@ -549,7 +549,9 @@ impl super::Nexus {
                 "instance_id" => %inst,
                 "group_id" => %join.group_id()
             );
-            join.attach(self.datastore(), opctx, inst).await?;
+            self.datastore()
+                .multicast_group_member_attach_to_instance(opctx, join, inst)
+                .await?;
         }
 
         Ok(())

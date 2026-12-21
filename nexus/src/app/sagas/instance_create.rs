@@ -1107,7 +1107,10 @@ async fn sic_join_instance_multicast_group(
         .map_err(saga_action_failed)?;
 
     let group_id = join.group_id();
-    if let Err(e) = join.attach(datastore, &opctx, instance_id).await {
+    if let Err(e) = datastore
+        .multicast_group_member_attach_to_instance(&opctx, join, instance_id)
+        .await
+    {
         match e {
             Error::ObjectAlreadyExists { .. } => {
                 debug!(

@@ -243,7 +243,7 @@ mod tests {
     use crate::db::pub_test_utils::helpers::{
         SledUpdateBuilder, create_instance_with_vmm, sled_upsert_expect_written,
     };
-    use crate::db::pub_test_utils::multicast::NO_SOURCE_IPS;
+    use crate::db::pub_test_utils::multicast::asm_join;
     use crate::db::pub_test_utils::{TestDatabase, multicast};
 
     #[tokio::test]
@@ -284,9 +284,8 @@ mod tests {
         datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should attach instance");
@@ -369,9 +368,8 @@ mod tests {
         datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should attach instance");
@@ -457,9 +455,8 @@ mod tests {
         datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should attach instance");
@@ -605,9 +602,8 @@ mod tests {
         datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should attach instance");
@@ -702,9 +698,8 @@ mod tests {
         datastore
             .multicast_group_member_attach_to_instance(
                 &opctx,
-                MulticastGroupUuid::from_untyped_uuid(group.id()),
+                asm_join(&group, Some(&[])),
                 InstanceUuid::from_untyped_uuid(instance_id),
-                Some(NO_SOURCE_IPS),
             )
             .await
             .expect("Should attach instance");
