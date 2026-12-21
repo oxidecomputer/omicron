@@ -50,13 +50,19 @@ const RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_TECHPORT_LISTEN_ADDRS: usize = 15;
 
 /// Technician port listen addresses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TechportListenAddr {
     // Link local addresses require an interface specifier.
     LinkLocal { addr: Ipv6Addr, interface: &'static str },
 
     // Regular addresses are standalone.
     Regular { addr: Ipv6Addr },
+}
+
+impl fmt::Debug for TechportListenAddr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
 }
 
 impl fmt::Display for TechportListenAddr {
@@ -187,32 +193,34 @@ async fn apply(addrs: &BTreeSet<TechportListenAddr>) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub struct ListenAddrSelection {
-    pub selected: BTreeSet<TechportListenAddr>,
-    pub dropped: Vec<TechportListenAddr>,
+struct ListenAddrSelection {
+    selected: BTreeSet<TechportListenAddr>,
+    dropped: Vec<TechportListenAddr>,
 }
 
-pub fn select_listen_addrs(
-    addrs: BTreeSet<TechportListenAddr>,
-    prefixes: &[Ipv6Net],
-) -> ListenAddrSelection {
-    let (mut selected, rest): (BTreeSet<_>, BTreeSet<_>) =
-        addrs.into_iter().partition(|a| match a {
-            TechportListenAddr::LinkLocal { .. } => true,
-            TechportListenAddr::Regular { addr } => {
-                prefixes.iter().any(|p| p.contains(*addr))
+impl ListenAddrSelection {
+    fn from_addrs_and_prefixes(
+        addrs: BTreeSet<TechportListenAddr>,
+        prefixes: &[Ipv6Net],
+    ) -> Self {
+        let (mut selected, rest): (BTreeSet<_>, BTreeSet<_>) =
+            addrs.into_iter().partition(|a| match a {
+                TechportListenAddr::LinkLocal { .. } => true,
+                TechportListenAddr::Regular { addr } => {
+                    prefixes.iter().any(|p| p.contains(*addr))
+                }
+            });
+        let room = MAX_TECHPORT_LISTEN_ADDRS.saturating_sub(selected.len());
+        let mut dropped = Vec::new();
+        for (i, addr) in rest.into_iter().enumerate() {
+            if i < room {
+                selected.insert(addr);
+            } else {
+                dropped.push(addr);
             }
-        });
-    let room = MAX_TECHPORT_LISTEN_ADDRS.saturating_sub(selected.len());
-    let mut dropped = Vec::new();
-    for (i, addr) in rest.into_iter().enumerate() {
-        if i < room {
-            selected.insert(addr);
-        } else {
-            dropped.push(addr);
         }
+        ListenAddrSelection { selected, dropped }
     }
-    ListenAddrSelection { selected, dropped }
 }
 
 /// The reconciler entry point.
@@ -235,7 +243,9 @@ pub async fn run(log: &Logger, prefixes: &[Ipv6Net]) -> anyhow::Result<()> {
         // Get the current set of techport addresses
         let ListenAddrSelection { selected: desired, dropped } =
             match current_tp_listen_addrs() {
-                Ok(current) => select_listen_addrs(current, prefixes),
+                Ok(current) => ListenAddrSelection::from_addrs_and_prefixes(
+                    current, prefixes,
+                ),
                 Err(e) => {
                     warn!(
                         log, "failed to read techport addresses";
@@ -254,8 +264,6 @@ pub async fn run(log: &Logger, prefixes: &[Ipv6Net]) -> anyhow::Result<()> {
             desired.iter().map(|a| a.to_string()).collect();
 
         if !dropped.is_empty() {
-            let dropped: Vec<String> =
-                dropped.iter().map(|a| a.to_string()).collect();
             warn!(
                 log, "too many techport addresses, not listening on some";
                 "dropped" => ?dropped,
@@ -362,7 +370,7 @@ mod tests {
             });
         }
         let ListenAddrSelection { selected, dropped } =
-            select_listen_addrs(addrs, &[prefix]);
+            ListenAddrSelection::from_addrs_and_prefixes(addrs, &[prefix]);
         assert_eq!(selected.len(), MAX_TECHPORT_LISTEN_ADDRS);
         assert_eq!(dropped.len(), 8);
         assert!(selected.contains(&ll("fe80::1", "techport0")));
