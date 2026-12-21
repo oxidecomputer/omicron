@@ -203,22 +203,16 @@ impl ListenAddrSelection {
         addrs: BTreeSet<TechportListenAddr>,
         prefixes: &[Ipv6Net],
     ) -> Self {
-        let (mut selected, rest): (BTreeSet<_>, BTreeSet<_>) =
+        let (preferred, rest): (BTreeSet<_>, BTreeSet<_>) =
             addrs.into_iter().partition(|a| match a {
                 TechportListenAddr::LinkLocal { .. } => true,
                 TechportListenAddr::Regular { addr } => {
                     prefixes.iter().any(|p| p.contains(*addr))
                 }
             });
-        let room = MAX_TECHPORT_LISTEN_ADDRS.saturating_sub(selected.len());
-        let mut dropped = Vec::new();
-        for (i, addr) in rest.into_iter().enumerate() {
-            if i < room {
-                selected.insert(addr);
-            } else {
-                dropped.push(addr);
-            }
-        }
+        let mut addrs = preferred.into_iter().chain(rest);
+        let selected = addrs.by_ref().take(MAX_TECHPORT_LISTEN_ADDRS).collect();
+        let dropped = addrs.collect();
         ListenAddrSelection { selected, dropped }
     }
 }
@@ -233,6 +227,8 @@ pub async fn run(log: &Logger, prefixes: &[Ipv6Net]) -> anyhow::Result<()> {
 
     // The set of addresses sshd is currently running with.
     let mut applied: Option<BTreeSet<TechportListenAddr>> = None;
+
+    let mut last_dropped = Vec::new();
 
     let mut interval = tokio::time::interval(RECONCILE_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -255,6 +251,14 @@ pub async fn run(log: &Logger, prefixes: &[Ipv6Net]) -> anyhow::Result<()> {
                 }
             };
 
+        if !dropped.is_empty() && dropped != last_dropped {
+            warn!(
+                log, "too many techport addresses, not listening on some";
+                "dropped" => ?dropped,
+            );
+        }
+        last_dropped = dropped;
+
         // Only apply changes when a delta exists
         if applied.as_ref() == Some(&desired) {
             continue;
@@ -262,13 +266,6 @@ pub async fn run(log: &Logger, prefixes: &[Ipv6Net]) -> anyhow::Result<()> {
 
         let addrs: Vec<String> =
             desired.iter().map(|a| a.to_string()).collect();
-
-        if !dropped.is_empty() {
-            warn!(
-                log, "too many techport addresses, not listening on some";
-                "dropped" => ?dropped,
-            );
-        }
 
         // Attempt to apply the updated ssh listening config.
         match apply(&desired).await {
