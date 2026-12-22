@@ -3789,6 +3789,18 @@ allow_tables_to_appear_in_same_query!(problem, problem_causality);
 allow_tables_to_appear_in_same_query!(problem_causality, problem_revision);
 
 table! {
+    fm_problem_causality (sitrep_id, cause_id, consequence_id) {
+        sitrep_id -> Uuid,
+        linked_sitrep_id -> Uuid,
+        cause_id -> Uuid,
+        cause_revision -> Int8,
+        consequence_id -> Uuid,
+        consequence_revision -> Int8,
+        reason -> Text,
+    }
+}
+
+table! {
     trust_quorum_configuration (rack_id, epoch) {
         rack_id -> Uuid,
         epoch -> Int8,

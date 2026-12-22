@@ -149,6 +149,7 @@ sitrep_child_tables! {
     ProblemRevisionRequest => { table: "fm_problem_revision_request" },
     ProblemAlert => { table: "fm_problem_alert" },
     ProblemSupportBundle => { table: "fm_problem_support_bundle" },
+    ProblemCausality => { table: "fm_problem_causality" },
     CaseProblem => { table: "fm_case_problem" },
     Case => { table: "fm_case" },
     FmFactPhysicalDisk => { table: "fm_fact_physical_disk" },
