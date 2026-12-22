@@ -6,6 +6,7 @@
 
 use crate::app::CONTROL_PLANE_STORAGE_BUFFER;
 use crate::internal_api::params::RackInitializationRequest;
+use dropshot::PaginationOrder::Descending;
 use internal_dns_types::names::DNS_ZONE;
 use ipnetwork::{IpNetwork, Ipv6Network};
 use nexus_db_lookup::LookupPath;
@@ -14,11 +15,14 @@ use nexus_db_model::INFRA_LOT;
 use nexus_db_model::InitialDnsGroup;
 use nexus_db_model::Rack;
 use nexus_db_model::RackIdentity;
+use nexus_db_model::Sled;
 use nexus_db_queries::authz;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db;
 use nexus_db_queries::db::datastore::DnsVersionUpdateBuilder;
 use nexus_db_queries::db::datastore::RackInit;
+use nexus_db_queries::db::datastore::SQL_BATCH_SIZE;
+use nexus_db_queries::db::pagination::Paginator;
 use nexus_types::deployment::CockroachDbClusterVersion;
 use nexus_types::deployment::SledFilter;
 use nexus_types::external_api::certificate;
@@ -27,6 +31,7 @@ use nexus_types::external_api::multirack::UnadoptedRack;
 use nexus_types::external_api::networking;
 use nexus_types::external_api::policy;
 use nexus_types::external_api::silo;
+use nexus_types::identity::Asset;
 use nexus_types::inventory::SpType;
 use nexus_types::silo::silo_dns_name;
 use omicron_common::address::{
@@ -51,7 +56,6 @@ use sled_agent_types::early_networking::LldpAdminStatus;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
-use std::num::NonZeroU32;
 use std::str::FromStr;
 use uuid::Uuid;
 
@@ -847,8 +851,6 @@ impl super::Nexus {
 
     /// Return the list of sleds that are inserted into an initialized rack
     /// but not yet initialized as part of a rack.
-    //
-    // TODO-multirack: We currently limit sleds to a single rack.
     pub(crate) async fn sled_list_uninitialized(
         &self,
         opctx: &OpContext,
@@ -864,18 +866,20 @@ impl super::Nexus {
             return Ok(vec![]);
         };
 
-        let pagparams = DataPageParams {
-            marker: None,
-            direction: dropshot::PaginationOrder::Descending,
-            // TODO: This limit is only suitable for a single sled cluster
-            limit: NonZeroU32::new(32).unwrap(),
-        };
+        let mut sled_baseboards = BTreeSet::new();
+        let mut paginator = Paginator::new(SQL_BATCH_SIZE, Descending);
 
         debug!(self.log, "Listing sleds");
-        let sleds = self
-            .db_datastore
-            .sled_list(opctx, &pagparams, SledFilter::InService)
-            .await?;
+        while let Some(p) = paginator.next() {
+            let sleds = self
+                .db_datastore
+                .sled_list(opctx, &p.current_pagparams(), SledFilter::InService)
+                .await?;
+
+            paginator =
+                p.found_batch(&sleds, &|s: &Sled| s.id().into_untyped_uuid());
+            sled_baseboards.extend(sleds.into_iter().map(Sled::into_baseboard));
+        }
 
         let mut uninitialized_sleds: Vec<hardware::UninitializedSled> =
             collection
@@ -897,9 +901,6 @@ impl super::Nexus {
                     }
                 })
                 .collect();
-
-        let sled_baseboards: BTreeSet<hardware::Baseboard> =
-            sleds.into_iter().map(db::model::Sled::into_baseboard).collect();
 
         // Retain all sleds that exist but are not in the sled table
         uninitialized_sleds.retain(|s| !sled_baseboards.contains(&s.baseboard));
