@@ -5,7 +5,6 @@
 //! Facilities for working with the Omicron database
 
 pub(crate) mod check_if_limit_reached;
-mod claim_trace;
 // This is not intended to be public, but this is necessary to use it from
 // doctests
 pub mod collection_attach;
@@ -14,6 +13,7 @@ pub mod collection_detach_many;
 pub mod collection_insert;
 mod column_walker;
 mod config;
+mod connection_trace;
 mod cte_utils;
 // This is marked public for use by the integration tests
 pub mod datastore;

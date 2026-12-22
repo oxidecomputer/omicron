@@ -6,7 +6,7 @@
 // TODO-design Need TLS support (the types below hardcode NoTls).
 
 use super::Config as DbConfig;
-use super::claim_trace::ClaimTrace;
+use super::connection_trace::ConnectionTrace;
 use crate::db::pool_connection::{DieselPgConnector, DieselPgConnectorArgs};
 
 use async_bb8_diesel::AsyncConnection as _;
@@ -17,6 +17,7 @@ use internal_dns_types::names::ServiceName;
 use nexus_db_lookup::{AsyncConnection, DataStoreConnection};
 use nexus_types::internal_api::views::HeldDbClaimInfo;
 use omicron_common::api::external::Error;
+use omicron_otel::in_span;
 use qorb::backend;
 use qorb::policy::Policy;
 use qorb::resolver::{AllBackends, Resolver};
@@ -309,19 +310,11 @@ impl Pool {
         // before creating this object because that would leak the reference and
         // prevent Nexus from quiescing.
         let claim_releaser = ClaimReleaser::new(id, self.quiesce.clone());
-        let trace = ClaimTrace::start();
-        self.inner
-            .claim()
+        let trace = ConnectionTrace::start();
+        in_span(trace.claim_span(), self.inner.claim())
             .await
             .inspect(|qorb_claim| {
-                if let Some(trace) = &trace {
-                    trace.claimed(&mut qorb_claim.as_sync_conn());
-                }
-            })
-            .inspect_err(|_| {
-                if let Some(trace) = &trace {
-                    trace.failed();
-                }
+                trace.trace_queries(&mut qorb_claim.as_sync_conn());
             })
             .map(|qorb_claim| {
                 DataStoreConnection::new(
@@ -466,6 +459,8 @@ mod test {
     #[cfg(target_os = "illumos")]
     use camino::Utf8Path;
     use diesel::sql_types::Text;
+    use nexus_db_model::VmmState;
+    use nexus_db_schema::enums::VmmStateEnum;
     use omicron_otel::opentelemetry::KeyValue;
     use omicron_test_utils::dev;
     use opentelemetry_sdk::trace::InMemorySpanExporter;
@@ -496,8 +491,8 @@ mod test {
     }
 
     #[tokio::test]
-    async fn test_trace_claims() {
-        let logctx = dev::test_setup_log("test_trace_claims");
+    async fn test_trace_connections() {
+        let logctx = dev::test_setup_log("test_trace_connections");
         let mut db = crdb::test_setup_database(&logctx.log).await;
         let cfg = crate::db::Config { url: db.pg_config().clone() };
         let pool = Pool::new_single_host(
@@ -514,7 +509,12 @@ mod test {
         .unwrap();
         let query = async || {
             let conn = pool.claim().await.unwrap();
-            conn.batch_execute_async("SELECT 1").await.unwrap();
+            // Diesel looks up the enum's type while it binds the value.
+            diesel::sql_query("SELECT $1")
+                .bind::<VmmStateEnum, _>(VmmState::Running)
+                .execute_async(&*conn)
+                .await
+                .unwrap();
             diesel::sql_query("SELECT pg_sleep(0.05), $1")
                 .bind::<Text, _>("hunter2")
                 .execute_async(&*conn)
@@ -534,15 +534,23 @@ mod test {
         query().await;
 
         let spans = exporter.get_finished_spans().unwrap();
-        let [bound, raw, claim, root] = &spans[..] else {
-            panic!("expected four spans, found {spans:?}");
+        let [claim, lookup, typed, bound, raw, connection, root] = &spans[..]
+        else {
+            panic!("expected seven spans, found {spans:?}");
         };
+        assert_eq!(connection.name, "db connection");
+        assert_eq!(connection.parent_span_id, root.span_context.span_id());
         assert_eq!(claim.name, "db claim");
-        assert_eq!(claim.parent_span_id, root.span_context.span_id());
-        assert!(claim.attributes.contains(&KeyValue::new("queries", 3)));
-        for query in [bound, raw] {
+        let mut previous = claim;
+        for query in [lookup, typed, bound, raw] {
             assert_eq!(query.name, "db query");
-            assert_eq!(query.parent_span_id, claim.span_context.span_id());
+            assert!(query.start_time >= previous.end_time);
+            previous = query;
+        }
+        assert!(connection.start_time <= claim.start_time);
+        assert!(connection.end_time >= raw.end_time);
+        for child in [claim, lookup, typed, bound, raw] {
+            assert_eq!(child.parent_span_id, connection.span_context.span_id());
         }
         assert_eq!(
             bound.attributes,

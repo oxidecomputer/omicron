@@ -32,12 +32,10 @@ use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use scopeguard::ScopeGuard;
 use std::borrow::Cow;
-use std::time::Duration;
 use std::time::SystemTime;
 use tracing::Instrument;
 use tracing::Span;
 use tracing::subscriber::SetGlobalDefaultError;
-use tracing_opentelemetry::OpenTelemetrySpanExt;
 use tracing_subscriber::Layer;
 use tracing_subscriber::Registry;
 use tracing_subscriber::filter::dynamic_filter_fn;
@@ -47,6 +45,7 @@ pub mod exporter;
 pub mod log;
 
 pub use opentelemetry;
+pub use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 const SCOPE: &str = "omicron";
 const CANCELLED: &str = "cancelled";
@@ -102,7 +101,7 @@ pub fn record_span(
     parent: &Context,
     name: impl Into<Cow<'static, str>>,
     start: SystemTime,
-    duration: Duration,
+    end: SystemTime,
     ok: bool,
     attributes: Vec<KeyValue>,
 ) {
@@ -115,7 +114,7 @@ pub fn record_span(
     if !ok {
         span.set_status(Status::error(""));
     }
-    span.end_with_timestamp(start + duration);
+    span.end_with_timestamp(end);
 }
 
 /// Returns a context that identifies the active span without keeping it open
