@@ -46,7 +46,7 @@ enum ZoneSetupCommand {
     /// Sets up switch zone configuration
     SwitchZone(SwitchZoneArgs),
     /// Manages technician port sshd listeners in switch zone
-    TechportSshd,
+    TechportSshd(TechportSshdArgs),
 }
 
 // Some of our `String` cli arguments may be set to the literal "unknown" if
@@ -170,6 +170,12 @@ struct SwitchZoneArgs {
     link_local_links: Vec<String>,
 }
 
+#[derive(Debug, Args)]
+struct TechportSshdArgs {
+    #[arg(short, long, num_args = 0..)]
+    prefix: Vec<Ipv6Net>,
+}
+
 const HOSTS_FILE: &str = "/etc/inet/hosts";
 const CHRONY_CONFIG_FILE: &str = "/etc/inet/chrony.conf";
 const LOGADM_CONFIG_FILE: &str = "/etc/logadm.d/chrony.logadm.conf";
@@ -204,8 +210,8 @@ async fn do_run() -> anyhow::Result<()> {
         ZoneSetupCommand::SwitchZone(args) => {
             switch_zone_setup(args, &log).await
         }
-        ZoneSetupCommand::TechportSshd => {
-            zone_setup::techport_sshd::run(&log).await
+        ZoneSetupCommand::TechportSshd(args) => {
+            zone_setup::techport_sshd::run(&log, &args.prefix).await
         }
     }
 }

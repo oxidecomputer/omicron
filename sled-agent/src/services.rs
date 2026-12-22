@@ -2442,8 +2442,8 @@ impl ServiceManager {
         let mut mg_ddm_service = ServiceBuilder::new("oxide/mg-ddm");
         let mut uplink_service = ServiceBuilder::new("oxide/uplink");
         let mut sush_proxy_service = ServiceBuilder::new("oxide/sush-proxy");
-        let techport_sshd_service = ServiceBuilder::new("oxide/techport-sshd")
-            .add_instance(ServiceInstanceBuilder::new("default"));
+        let mut techport_sshd_service =
+            ServiceBuilder::new("oxide/techport-sshd");
 
         let mut switch_zone_setup_config = PropertyGroupBuilder::new("config")
             .add_property(
@@ -2454,6 +2454,8 @@ impl ServiceManager {
                     self.inner.global_zone_bootstrap_link_local_address
                 ),
             );
+
+        let mut techport_sshd_config = PropertyGroupBuilder::new("config");
 
         for (link, needs_link_local) in
             installed_zone.links().iter().zip(links_need_link_local)
@@ -2475,6 +2477,16 @@ impl ServiceManager {
                     &format!("{bootstrap_address}"),
                 )
                 .add_property("bootstrap_vnic", "astring", bootstrap_name);
+
+            for prefix in
+                Self::bootstrap_addr_to_techport_prefixes(bootstrap_address)
+            {
+                techport_sshd_config = techport_sshd_config.add_property(
+                    "prefix",
+                    "astring",
+                    prefix.net().to_string(),
+                );
+            }
         }
 
         // Set properties for each service
@@ -3103,6 +3115,11 @@ impl ServiceManager {
         switch_zone_setup_service = switch_zone_setup_service.add_instance(
             ServiceInstanceBuilder::new("default")
                 .add_property_group(switch_zone_setup_config),
+        );
+
+        techport_sshd_service = techport_sshd_service.add_instance(
+            ServiceInstanceBuilder::new("default")
+                .add_property_group(techport_sshd_config),
         );
 
         let mut profile = ProfileBuilder::new("omicron")
