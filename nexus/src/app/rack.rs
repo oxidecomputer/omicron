@@ -56,6 +56,7 @@ use sled_agent_types::early_networking::LldpAdminStatus;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 use uuid::Uuid;
 
@@ -855,6 +856,17 @@ impl super::Nexus {
         &self,
         opctx: &OpContext,
     ) -> ListResultVec<hardware::UninitializedSled> {
+        self.sled_list_uninitialized_batched(opctx, SQL_BATCH_SIZE).await
+    }
+
+    /// Internal implementation of [`sled_list_uninitialized`], factored out to
+    /// allow tests to pass in custom batch sizes to be used for the queries we
+    /// make to the `sled` table.
+    async fn sled_list_uninitialized_batched(
+        &self,
+        opctx: &OpContext,
+        batch_size: NonZeroU32,
+    ) -> ListResultVec<hardware::UninitializedSled> {
         debug!(self.log, "Getting latest collection");
         // Grab the SPs from the last collection
         let collection =
@@ -867,7 +879,7 @@ impl super::Nexus {
         };
 
         let mut sled_baseboards = BTreeSet::new();
-        let mut paginator = Paginator::new(SQL_BATCH_SIZE, Descending);
+        let mut paginator = Paginator::new(batch_size, Descending);
 
         debug!(self.log, "Listing sleds");
         while let Some(p) = paginator.next() {
