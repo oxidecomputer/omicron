@@ -33,6 +33,9 @@ use omicron_common::api::internal::shared::{
 use omicron_common::backoff;
 use omicron_common::backoff::BackoffError;
 use omicron_common::zpool_name::ZpoolName;
+use omicron_otel::opentelemetry::Context;
+use omicron_otel::opentelemetry::trace::FutureExt;
+use omicron_otel::trace_step;
 use omicron_uuid_kinds::{
     GenericUuid, InstanceUuid, OmicronZoneUuid, PropolisUuid,
 };
@@ -51,6 +54,7 @@ use sled_agent_types::instance::*;
 use sled_agent_types::inventory::NetworkInterface;
 use slog::Logger;
 use slog_error_chain::InlineErrorChain;
+use std::convert::Infallible;
 use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::ops::ControlFlow;
@@ -276,6 +280,7 @@ enum InstanceRequest {
     },
     PutState {
         state: VmmStateRequested,
+        trace_context: Context,
         tx: oneshot::Sender<Result<VmmPutStateResponse, ManagerError>>,
     },
     IssueSnapshotRequest {
@@ -701,6 +706,8 @@ struct InstanceRunner {
     rx_monitor: mpsc::Receiver<InstanceMonitorMessage>,
     monitor_handle: Option<tokio::task::JoinHandle<()>>,
 
+    trace_context: Context,
+
     // Properties visible to Propolis
     properties: propolis_client::instance_spec::InstanceProperties,
 
@@ -905,6 +912,7 @@ impl InstanceRunner {
             tx_monitor,
             rx_monitor,
             monitor_handle: None,
+            trace_context: Context::new(),
             properties: propolis_client::instance_spec::InstanceProperties {
                 id: id.into_untyped_uuid(),
                 name: hostname.to_string(),
@@ -1041,7 +1049,7 @@ impl InstanceRunner {
                                 tx.send(Ok(self.current_state()))
                                     .map_err(|_| Error::FailedSendClientClosed)
                             },
-                            PutState { state, tx } => {
+                            PutState { state, trace_context, tx } => {
                                 // If we're going to stop the instance, start
                                 // the timeout after which we will forcefully
                                 // terminate the VMM.
@@ -1049,8 +1057,10 @@ impl InstanceRunner {
                                     force_stop_timer.update(method);
                                 }
 
+                                self.trace_context = trace_context.clone();
                                 let propolis_result = self
                                     .put_state(state)
+                                    .with_context(trace_context)
                                     .await;
 
                                 // If we receive a reboot request while a stop
@@ -1317,7 +1327,23 @@ impl InstanceRunner {
                 // update and resume normal operation. Otherwise, go through the
                 // Propolis teardown sequence.
                 if !self.state.vmm_is_halted() {
-                    self.publish_state_to_nexus().await;
+                    let trace_context = self.trace_context.clone();
+                    trace_step(
+                        format!(
+                            "publish_vmm_state {:?}",
+                            self.state.vmm().state
+                        ),
+                        async {
+                            self.publish_state_to_nexus().await;
+                            Ok::<_, Infallible>(())
+                        },
+                    )
+                    .with_context(trace_context)
+                    .await
+                    .unwrap();
+                    if self.state.vmm().state == VmmState::Running {
+                        self.trace_context = Context::new();
+                    }
                     ControlFlow::Continue(())
                 } else {
                     self.terminate().await;
@@ -1403,15 +1429,15 @@ impl InstanceRunner {
         &self,
         request: propolis_client::types::InstanceStateRequested,
     ) -> Result<(), PropolisClientError> {
-        let res = self
+        let put = self
             .running_state
             .as_ref()
             .expect("Propolis client should be initialized before usage")
             .client
             .instance_state_put()
             .body(request)
-            .send()
-            .await;
+            .send();
+        let res = trace_step("propolis instance_state_put", put).await;
 
         if let Err(e) = &res {
             error!(self.log, "Error from Propolis client: {:?}", e;
@@ -1516,7 +1542,11 @@ impl InstanceRunner {
         };
 
         debug!(self.log, "Sending ensure request to propolis: {:?}", request);
-        let result = client.instance_ensure().body(request).send().await;
+        let result = trace_step(
+            "propolis instance_ensure",
+            client.instance_ensure().body(request).send(),
+        )
+        .await;
         info!(self.log, "result of instance_ensure call is {:?}", result);
         result?;
         Ok(())
@@ -2247,7 +2277,11 @@ impl Instance {
         state: VmmStateRequested,
     ) -> Result<(), Error> {
         self.tx
-            .try_send(InstanceRequest::PutState { state, tx })
+            .try_send(InstanceRequest::PutState {
+                state,
+                trace_context: omicron_otel::current_context(),
+                tx,
+            })
             .or_else(InstanceRequest::fail_try_send)
     }
 
@@ -2637,7 +2671,7 @@ impl InstanceRunner {
         let mut opte_ports = Vec::with_capacity(self.requested_nics.len());
         let mut opte_port_names = Vec::with_capacity(self.requested_nics.len());
         for nic in self.requested_nics.iter() {
-            let port =
+            let port = trace_step("create_opte_port", async {
                 self.port_manager.create_port(Self::port_create_params(
                     nic,
                     &self.external_ips,
@@ -2645,7 +2679,9 @@ impl InstanceRunner {
                     &self.dhcp_config,
                     &self.attached_subnets,
                     self.primary_nic_mtu,
-                ))?;
+                ))
+            })
+            .await?;
             opte_port_names.push(port.name().to_string());
             opte_ports.push(port);
         }
@@ -2681,13 +2717,14 @@ impl InstanceRunner {
             .ok_or_else(|| Error::U2NotFound)?;
         let filesystem_zpool = zone_root_path.pool();
 
-        let installed_zone = self
+        let file_source = ramdisk_file_source("propolis-server");
+        let install = self
             .zone_builder_factory
             .builder()
             .with_log(self.log.clone())
             .with_underlay_vnic_allocator(&self.vnic_allocator)
             .with_zone_root_path(zone_root_path.into_path())
-            .with_file_source(&ramdisk_file_source("propolis-server"))
+            .with_file_source(&file_source)
             .with_zone_type("propolis-server")
             .with_unique_name(OmicronZoneUuid::from_untyped_uuid(
                 self.propolis_id.into_untyped_uuid(),
@@ -2699,8 +2736,8 @@ impl InstanceRunner {
             .with_opte_ports(opte_ports)
             .with_links(vec![])
             .with_limit_priv(vec![])
-            .install()
-            .await?;
+            .install();
+        let installed_zone = trace_step("install_zone", install).await?;
 
         let gateway = self.port_manager.underlay_ip();
         let config = PropertyGroupBuilder::new("config")
@@ -2730,7 +2767,11 @@ impl InstanceRunner {
                     .add_property_group(config),
             ),
         );
-        profile.add_to_zone(&self.log, &installed_zone).await?;
+        trace_step(
+            "add_smf_profile",
+            profile.add_to_zone(&self.log, &installed_zone),
+        )
+        .await?;
 
         let running_zone = RunningZone::boot(installed_zone).await?;
         info!(self.log, "Started propolis in zone: {}", zname);
@@ -2784,10 +2825,15 @@ impl InstanceRunner {
         // but it helps distinguish "online in SMF" from "responding to HTTP
         // requests".
         let fmri = fmri_name();
-        self.zone_builder_factory
-            .zones_api()
-            .wait_for_service(Some(&zname), &fmri, self.log.clone())
-            .await?;
+        trace_step(
+            "wait_for_propolis_service",
+            self.zone_builder_factory.zones_api().wait_for_service(
+                Some(&zname),
+                &fmri,
+                self.log.clone(),
+            ),
+        )
+        .await?;
         info!(self.log, "Propolis SMF service is online");
 
         // Notify the metrics task about the instance zone's datalinks.
@@ -2809,7 +2855,11 @@ impl InstanceRunner {
         // Although the instance is online, the HTTP server may not be running
         // yet. Wait for it to respond to requests, so users of the instance
         // don't need to worry about initialization races.
-        wait_for_http_server(&self.log, &client).await?;
+        trace_step(
+            "wait_for_propolis_http",
+            wait_for_http_server(&self.log, &client),
+        )
+        .await?;
         info!(self.log, "Propolis HTTP server online");
 
         Ok(())
@@ -3177,8 +3227,11 @@ mod tests {
     };
     use omicron_generation_kinds::Generation;
 
+    use omicron_otel::trace_root;
     use omicron_test_utils::dev::poll::{CondCheckError, wait_for_condition};
     use omicron_uuid_kinds::ExternalZpoolUuid;
+    use opentelemetry_sdk::trace::InMemorySpanExporter;
+    use opentelemetry_sdk::trace::SdkTracerProvider;
     use propolis_client::ClientInfo;
     use propolis_client::types::{
         InstanceMigrateStatusResponse, InstanceStateMonitorResponse,
@@ -3776,6 +3829,85 @@ mod tests {
                 );
             }
         });
+
+        logctx.cleanup_successful();
+    }
+
+    #[tokio::test]
+    async fn test_instance_start_trace() {
+        let logctx = omicron_test_utils::dev::test_setup_log(
+            "test_instance_start_trace",
+        );
+        let log = logctx.log.new(o!(FileKv));
+        let exporter = InMemorySpanExporter::default();
+        omicron_otel::install(
+            SdkTracerProvider::builder()
+                .with_simple_exporter(exporter.clone())
+                .build(),
+        )
+        .unwrap();
+
+        let test_objects = InstanceTestObjects::new(&log).await;
+        let (propolis_server, _propolis_client) =
+            propolis_mock_server(&logctx.log);
+        let propolis_id = PropolisUuid::from_untyped_uuid(PROPOLIS_ID);
+        let (ensure_body, sled_identifiers) = fake_instance_ensure_body(
+            InstanceUuid::new_v4(),
+            propolis_server.local_addr(),
+        );
+        let manager = &test_objects.instance_manager;
+        manager
+            .ensure_registered(propolis_id, ensure_body, sled_identifiers)
+            .await
+            .unwrap();
+        trace_root("root", async {
+            manager
+                .ensure_state(propolis_id, VmmStateRequested::Running)
+                .await
+                .unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        let running = "publish_vmm_state Running";
+        wait_for_condition(
+            || async {
+                let spans = exporter.get_finished_spans().unwrap();
+                if spans.iter().any(|span| span.name == running) {
+                    Ok(())
+                } else {
+                    Err(CondCheckError::<()>::NotYet { status: None })
+                }
+            },
+            &Duration::from_millis(10),
+            &TIMEOUT_DURATION,
+        )
+        .await
+        .unwrap();
+
+        let spans = exporter.get_finished_spans().unwrap();
+        let find = |name| {
+            spans
+                .iter()
+                .find(|span| span.name == name)
+                .unwrap_or_else(|| panic!("missing span {name:?}"))
+        };
+        for (name, parent) in [
+            ("install_zone", "root"),
+            ("boot_zone", "root"),
+            ("zoneadm boot", "boot_zone"),
+            ("wait_for_single_user", "boot_zone"),
+            ("wait_for_propolis_http", "root"),
+            ("propolis instance_ensure", "root"),
+            ("propolis instance_state_put", "root"),
+            (running, "root"),
+        ] {
+            assert_eq!(
+                find(name).parent_span_id,
+                find(parent).span_context.span_id()
+            );
+        }
 
         logctx.cleanup_successful();
     }

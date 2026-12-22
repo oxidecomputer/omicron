@@ -14,7 +14,6 @@ mod context; // Public for documentation examples
 pub mod external_api; // Public for testing
 mod internal_api;
 mod lockstep_api;
-mod otel;
 mod populate;
 mod saga_interface;
 
@@ -734,9 +733,10 @@ pub async fn run_server(
     let internal_server =
         InternalServer::start(config, &log, debug_dropbox).await?;
     let server = Server::start(internal_server).await?;
-    otel::init(
+    omicron_otel::exporter::init(
+        "nexus",
+        config.deployment.id.to_string(),
         server.apictx.context.nexus.resolver().clone(),
-        config.deployment.id,
         &log,
     )?;
     server.wait_for_finish().await

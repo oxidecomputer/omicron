@@ -62,7 +62,10 @@ async fn do_run() -> Result<(), CmdError> {
             .context("initializing logger")
             .map_err(CmdError::Failure)?,
     );
-    let log = slog::Logger::root(drain.fuse(), slog::o!(FileKv));
+    let log = slog::Logger::root(
+        omicron_otel::log::TraceIds(drain.fuse()),
+        slog::o!(FileKv),
+    );
     if let slog_dtrace::ProbeRegistration::Failed(e) = registration {
         let msg = format!("failed to register DTrace probes: {}", e);
         error!(log, "{}", msg);

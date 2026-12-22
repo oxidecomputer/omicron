@@ -165,9 +165,6 @@ omicron-git-version.workspace = true
 omicron-otel.workspace = true
 omicron-passwords.workspace = true
 opentelemetry.workspace = true
-opentelemetry-http.workspace = true
-opentelemetry-otlp.workspace = true
-opentelemetry_sdk.workspace = true
 oxide-tokio-rt.workspace = true
 oximeter.workspace = true
 oximeter-instruments = { workspace = true, features = ["http-instruments"] }

@@ -5,6 +5,7 @@
 //! Facilities for working with the Omicron database
 
 pub(crate) mod check_if_limit_reached;
+mod claim_trace;
 // This is not intended to be public, but this is necessary to use it from
 // doctests
 pub mod collection_attach;

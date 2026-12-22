@@ -61,6 +61,13 @@ impl Server {
             .map_err(|e| e.to_string())?,
         );
 
+        omicron_otel::exporter::init(
+            "sled-agent",
+            request.body.id.to_string(),
+            Resolver::clone(&resolver),
+            &log,
+        )?;
+
         let nexus_client = make_nexus_client(&log, resolver);
 
         let sush = long_running_tasks_handles.sush.clone();

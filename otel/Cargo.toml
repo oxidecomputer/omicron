@@ -8,5 +8,33 @@ license = "MPL-2.0"
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+dropshot.workspace = true
+http.workspace = true
+internal-dns-resolver.workspace = true
+internal-dns-types.workspace = true
+omicron-common.workspace = true
 omicron-workspace-hack.workspace = true
 opentelemetry.workspace = true
+opentelemetry-http.workspace = true
+opentelemetry-otlp.workspace = true
+opentelemetry_sdk.workspace = true
+reqwest.workspace = true
+scopeguard.workspace = true
+slog.workspace = true
+slog-error-chain.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-opentelemetry.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+httptest.workspace = true
+omicron-test-utils.workspace = true
+omicron-uuid-kinds.workspace = true
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
+serde_json.workspace = true
+slog-bunyan.workspace = true
+transient-dns-server.workspace = true

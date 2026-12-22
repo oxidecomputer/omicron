@@ -5850,6 +5850,7 @@ dependencies = [
  "macaddr",
  "nix 0.31.2",
  "omicron-common",
+ "omicron-otel",
  "omicron-test-utils",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
@@ -5873,6 +5874,7 @@ dependencies = [
  "tofino",
  "tokio",
  "toml 0.8.23",
+ "tracing",
  "uuid",
  "whoami 1.6.1",
  "zone",
@@ -7817,6 +7819,7 @@ dependencies = [
  "omicron-common",
  "omicron-generation-kinds",
  "omicron-git-version-types",
+ "omicron-otel",
  "omicron-passwords",
  "omicron-rpaths",
  "omicron-sled-agent",
@@ -7825,6 +7828,7 @@ dependencies = [
  "omicron-workspace-hack",
  "once_cell",
  "openapiv3",
+ "opentelemetry_sdk",
  "oso",
  "oximeter",
  "oxnet",
@@ -7862,6 +7866,7 @@ dependencies = [
  "term 0.7.0",
  "thiserror 2.0.18",
  "tokio",
+ "tracing",
  "trust-quorum-protocol",
  "trust-quorum-types",
  "tufaceous-artifact 0.2.0",
@@ -9856,8 +9861,6 @@ dependencies = [
  "openapiv3",
  "openssl",
  "opentelemetry",
- "opentelemetry-http",
- "opentelemetry-otlp",
  "opentelemetry_sdk",
  "oxide-client",
  "oxide-tokio-rt",
@@ -10091,8 +10094,33 @@ dependencies = [
 name = "omicron-otel"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "bytes",
+ "chrono",
+ "dropshot",
+ "http",
+ "httptest",
+ "internal-dns-resolver",
+ "internal-dns-types",
+ "omicron-common",
+ "omicron-test-utils",
+ "omicron-uuid-kinds",
  "omicron-workspace-hack",
  "opentelemetry",
+ "opentelemetry-http",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "reqwest",
+ "scopeguard",
+ "serde_json",
+ "slog",
+ "slog-bunyan",
+ "slog-error-chain 0.1.0 (git+https://github.com/oxidecomputer/slog-error-chain?branch=main)",
+ "tokio",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+ "transient-dns-server",
 ]
 
 [[package]]
@@ -10350,11 +10378,13 @@ dependencies = [
  "omicron-ddm-admin-client",
  "omicron-generation-kinds",
  "omicron-ledger",
+ "omicron-otel",
  "omicron-rpaths",
  "omicron-sush-proxy",
  "omicron-test-utils",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
+ "opentelemetry_sdk",
  "opte-ioctl",
  "oxide-rot",
  "oxide-tokio-rt",
@@ -10717,7 +10747,6 @@ dependencies = [
  "syn 2.0.117",
  "syn 3.0.10",
  "textwrap 0.16.4",
- "thiserror 2.0.18",
  "time",
  "time-macros",
  "tinystr",
@@ -14946,6 +14975,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharded-slab"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
+dependencies = [
+ "lazy_static",
+]
+
+[[package]]
 name = "shell-words"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -17661,6 +17699,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+ "valuable",
+]
+
+[[package]]
+name = "tracing-opentelemetry"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a904802a1b902f43638b677ff2a650847e3b4404101b6c586d648e8c1e3e8fe"
+dependencies = [
+ "js-sys",
+ "opentelemetry",
+ "tracing",
+ "tracing-core",
+ "tracing-subscriber",
+ "web-time",
+]
+
+[[package]]
+name = "tracing-subscriber"
+version = "0.3.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
+dependencies = [
+ "sharded-slab",
+ "thread_local",
+ "tracing-core",
 ]
 
 [[package]]
@@ -18533,6 +18597,12 @@ dependencies = [
  "libc",
  "log",
 ]
+
+[[package]]
+name = "valuable"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vcpkg"

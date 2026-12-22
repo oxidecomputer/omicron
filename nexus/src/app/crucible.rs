@@ -28,6 +28,9 @@ use nexus_db_queries::db::identity::Asset;
 use omicron_common::api::external::Error;
 use omicron_common::backoff::backon_retry_policy_internal_service;
 use omicron_common::backoff::{self, BackoffError};
+use omicron_otel::opentelemetry::KeyValue;
+use omicron_otel::opentelemetry::trace::SpanKind;
+use omicron_otel::trace_child;
 use omicron_uuid_kinds::DatasetUuid;
 use progenitor_extras::retry::GoneCheckResult;
 use progenitor_extras::retry::IndefiniteRetryOperationWhileError;
@@ -194,8 +197,14 @@ impl super::Nexus {
         };
 
         let create_region = || async {
-            let create_region_operation =
-                || async { client.region_create(&region_request).await };
+            let create_region_operation = || {
+                trace_child(
+                    "crucible-agent region_create",
+                    SpanKind::Client,
+                    vec![KeyValue::new("region.id", region_id.to_string())],
+                    client.region_create(&region_request),
+                )
+            };
 
             let gone_check =
                 || async { self.crucible_agent_gone_check(dataset_id).await };

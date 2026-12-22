@@ -168,7 +168,10 @@ fn build_logger(config: &Config) -> Result<Logger, StartError> {
     let (drain, registration) = slog_dtrace::with_drain(
         config.log.to_logger("SledAgent").map_err(StartError::InitLogger)?,
     );
-    let log = slog::Logger::root(drain.fuse(), slog::o!(FileKv));
+    let log = slog::Logger::root(
+        omicron_otel::log::TraceIds(drain.fuse()),
+        slog::o!(FileKv),
+    );
 
     match registration {
         slog_dtrace::ProbeRegistration::Success => {

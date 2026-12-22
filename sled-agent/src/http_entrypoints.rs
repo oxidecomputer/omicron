@@ -22,6 +22,7 @@ use omicron_common::api::internal::shared::{
     ExternalIpGatewayMap, ResolvedVpcRouteSet, ResolvedVpcRouteState,
     SledIdentifiers, VirtualNetworkInterfaceHost,
 };
+use omicron_otel::trace_remote;
 use range_requests::PotentialRange;
 use sled_agent_api::*;
 use sled_agent_types::artifact::{
@@ -618,14 +619,14 @@ impl SledAgentApi for SledAgentImpl {
         let sa = rqctx.context();
         let propolis_id = path_params.into_inner().propolis_id;
         let body_args = body.into_inner();
-        sa.latencies()
-            .instrument_dropshot_handler(&rqctx, async {
+        let handler =
+            sa.latencies().instrument_dropshot_handler(&rqctx, async {
                 Ok(HttpResponseOk(
                     sa.instance_ensure_registered(propolis_id, body_args)
                         .await?,
                 ))
-            })
-            .await
+            });
+        trace_remote(rqctx.request.headers(), "vmm_register", handler).await
     }
 
     async fn vmm_unregister(
@@ -649,13 +650,13 @@ impl SledAgentApi for SledAgentImpl {
         let sa = rqctx.context();
         let id = path_params.into_inner().propolis_id;
         let body_args = body.into_inner();
-        sa.latencies()
-            .instrument_dropshot_handler(&rqctx, async {
+        let handler =
+            sa.latencies().instrument_dropshot_handler(&rqctx, async {
                 Ok(HttpResponseOk(
                     sa.instance_ensure_state(id, body_args.state).await?,
                 ))
-            })
-            .await
+            });
+        trace_remote(rqctx.request.headers(), "vmm_put_state", handler).await
     }
 
     async fn vmm_get_state(

@@ -70,6 +70,7 @@ use omicron_common::api::external::LookupResult;
 use omicron_common::api::external::NameOrId;
 use omicron_common::api::external::UpdateResult;
 use omicron_common::api::external::http_pagination::PaginatedBy;
+use omicron_otel::trace_step;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::InstanceUuid;
 use omicron_uuid_kinds::MulticastGroupUuid;
@@ -1903,25 +1904,29 @@ impl super::Nexus {
         // so we fetch it via the first interface's VNI. (It doesn't
         // matter which one we use because all NICs must be in the
         // same VPC; see the check in project_create_instance.)
-        let firewall_rules = if let Some(nic) = nics.first() {
-            let vni = nic.vni;
-            let vpc = self
-                .db_datastore
-                .resolve_vni_to_vpc(opctx, db::model::Vni(vni))
-                .await?;
-            let (.., authz_vpc) = LookupPath::new(opctx, &self.db_datastore)
-                .vpc_id(vpc.id())
-                .lookup_for(authz::Action::Read)
-                .await?;
-            let rules = self
-                .db_datastore
-                .vpc_list_firewall_rules(opctx, &authz_vpc)
-                .await?;
-            self.resolve_firewall_rules_for_sled_agent(opctx, &vpc, &rules)
-                .await?
-        } else {
-            vec![]
-        };
+        let firewall_rules = trace_step("resolve_firewall_rules", async {
+            if let Some(nic) = nics.first() {
+                let vni = nic.vni;
+                let vpc = self
+                    .db_datastore
+                    .resolve_vni_to_vpc(opctx, db::model::Vni(vni))
+                    .await?;
+                let (.., authz_vpc) =
+                    LookupPath::new(opctx, &self.db_datastore)
+                        .vpc_id(vpc.id())
+                        .lookup_for(authz::Action::Read)
+                        .await?;
+                let rules = self
+                    .db_datastore
+                    .vpc_list_firewall_rules(opctx, &authz_vpc)
+                    .await?;
+                self.resolve_firewall_rules_for_sled_agent(opctx, &vpc, &rules)
+                    .await
+            } else {
+                Ok(vec![])
+            }
+        })
+        .await?;
 
         let ssh_keys = self
             .db_datastore
@@ -1937,16 +1942,18 @@ impl super::Nexus {
             )
             .await?;
 
-        let vmm_spec = self
-            .generate_vmm_spec(
+        let vmm_spec = trace_step(
+            "generate_vmm_spec",
+            self.generate_vmm_spec(
                 &operation,
                 db_instance,
                 initial_vmm,
                 &disks,
                 &nics,
                 &ssh_keys,
-            )
-            .await?;
+            ),
+        )
+        .await?;
 
         let metadata = sled_agent_client::types::InstanceMetadata {
             silo_id: authz_silo.id().into_untyped_uuid(),
@@ -2113,8 +2120,11 @@ impl super::Nexus {
 
         // Attempt to write the state received from the sled-agent to the
         // database.
-        let update_result =
-            self.notify_vmm_updated(opctx, *propolis_id, &sled_state).await?;
+        let update_result = trace_step(
+            "notify_vmm_updated",
+            self.notify_vmm_updated(opctx, *propolis_id, &sled_state),
+        )
+        .await?;
         let db_vmm = update_result.vmm;
         let db_runtime = db_vmm.runtime();
         let sled_runtime = sled_state.vmm_state;

@@ -56,6 +56,7 @@ strum.workspace = true
 swrite.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["full"] }
+tracing.workspace = true
 tufaceous-artifact.workspace = true
 trust-quorum-protocol.workspace = true
 url.workspace = true
@@ -79,6 +80,7 @@ trust-quorum-types.workspace = true
 omicron-cockroach-metrics.workspace = true
 omicron-common.workspace = true
 omicron-git-version-types.workspace = true
+omicron-otel.workspace = true
 omicron-passwords.workspace = true
 omicron-uuid-kinds.workspace = true
 oximeter.workspace = true
@@ -121,6 +123,7 @@ nexus-test-utils.workspace = true
 once_cell.workspace = true
 omicron-sled-agent.workspace = true
 omicron-test-utils.workspace = true
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 openapiv3.workspace = true
 oso.workspace = true
 pem.workspace = true

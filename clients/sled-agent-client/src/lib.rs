@@ -178,7 +178,7 @@ impl ClientHooks<slog::Logger> for Client {
 
     async fn exec(
         &self,
-        request: reqwest::Request,
+        mut request: reqwest::Request,
         info: &OperationInfo,
     ) -> reqwest::Result<reqwest::Response> {
         omicron_otel::trace_child(
@@ -192,6 +192,7 @@ impl ClientHooks<slog::Logger> for Client {
                 KeyValue::new("server.address", self.baseurl().to_string()),
             ],
             async {
+                omicron_otel::inject_context(request.headers_mut());
                 let response = self.client().execute(request).await?;
                 omicron_otel::record_http_status(response.status().as_u16());
                 Ok(response)

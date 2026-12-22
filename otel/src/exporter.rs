@@ -2,16 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Export of trace spans to the control plane's OpenTelemetry collector
+//! Export of trace spans to the service's log and, if the control plane has an
+//! OpenTelemetry collector, to the collector
 
+use crate::install;
+use crate::log::SpanLogger;
 use async_trait::async_trait;
 use bytes::Bytes;
+use internal_dns_resolver::ResolveError;
 use internal_dns_resolver::Resolver;
 use internal_dns_types::names::ServiceName;
 use omicron_common::http_client::internal_http_client_builder;
-use omicron_uuid_kinds::OmicronZoneUuid;
 use opentelemetry::KeyValue;
-use opentelemetry::global;
 use opentelemetry_http::HttpClient;
 use opentelemetry_http::HttpError;
 use opentelemetry_otlp::SpanExporter;
@@ -74,7 +76,9 @@ impl HttpClient for CollectorClient {
         request: http::Request<Bytes>,
     ) -> Result<http::Response<Bytes>, HttpError> {
         let result = self.runtime.spawn(self.clone().send(request)).await?;
-        if let Err(error) = &result {
+        if let Err(error) = &result
+            && !matches!(error.downcast_ref(), Some(ResolveError::NotFound(_)))
+        {
             warn!(
                 self.log,
                 "failed to export trace spans";
@@ -85,21 +89,30 @@ impl HttpClient for CollectorClient {
     }
 }
 
-/// Begin exporting this process's trace spans to the collector
-pub(crate) fn init(
+/// Begin exporting this process's trace spans
+pub fn init(
+    service_name: &'static str,
+    instance_id: String,
     resolver: Resolver,
-    nexus_id: OmicronZoneUuid,
     log: &Logger,
 ) -> Result<(), String> {
-    global::set_tracer_provider(tracer_provider(resolver, nexus_id, log)?);
-    Ok(())
+    install(tracer_provider(service_name, instance_id, resolver, log)?).map_err(
+        |error| {
+            format!(
+                "installing trace subscriber: {}",
+                InlineErrorChain::new(&error)
+            )
+        },
+    )
 }
 
 fn tracer_provider(
+    service_name: &'static str,
+    instance_id: String,
     resolver: Resolver,
-    nexus_id: OmicronZoneUuid,
     log: &Logger,
 ) -> Result<SdkTracerProvider, String> {
+    let spans = SpanLogger(log.clone());
     let log = log.new(o!("component" => "TraceExporter"));
     let client = internal_http_client_builder()
         .connect_timeout(EXPORT_TIMEOUT)
@@ -131,13 +144,14 @@ fn tracer_provider(
     Ok(SdkTracerProvider::builder()
         .with_resource(
             Resource::builder()
-                .with_service_name("nexus")
+                .with_service_name(service_name)
                 .with_attribute(KeyValue::new(
                     "service.instance.id",
-                    nexus_id.to_string(),
+                    instance_id,
                 ))
                 .build(),
         )
+        .with_span_processor(spans)
         .with_batch_exporter(exporter)
         .build())
 }
@@ -150,6 +164,7 @@ mod test {
     use httptest::responders::status_code;
     use internal_dns_types::config::DnsConfigBuilder;
     use omicron_test_utils::dev::test_setup_log;
+    use omicron_uuid_kinds::OmicronZoneUuid;
     use opentelemetry::trace::Span;
     use opentelemetry::trace::Tracer;
     use opentelemetry::trace::TracerProvider;
@@ -196,7 +211,7 @@ mod test {
         .unwrap();
 
         let provider =
-            tracer_provider(resolver, OmicronZoneUuid::new_v4(), &logctx.log)
+            tracer_provider("test", "test".to_string(), resolver, &logctx.log)
                 .unwrap();
         provider.tracer("test").start("span").end();
         tokio::task::spawn_blocking(move || provider.force_flush())

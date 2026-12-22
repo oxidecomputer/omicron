@@ -6,8 +6,10 @@
 // TODO-design Need TLS support (the types below hardcode NoTls).
 
 use super::Config as DbConfig;
+use super::claim_trace::ClaimTrace;
 use crate::db::pool_connection::{DieselPgConnector, DieselPgConnectorArgs};
 
+use async_bb8_diesel::AsyncConnection as _;
 use chrono::Utc;
 use iddqd::IdOrdMap;
 use internal_dns_resolver::QorbResolver;
@@ -307,11 +309,25 @@ impl Pool {
         // before creating this object because that would leak the reference and
         // prevent Nexus from quiescing.
         let claim_releaser = ClaimReleaser::new(id, self.quiesce.clone());
+        let trace = ClaimTrace::start();
         self.inner
             .claim()
             .await
+            .inspect(|qorb_claim| {
+                if let Some(trace) = &trace {
+                    trace.claimed(&mut qorb_claim.as_sync_conn());
+                }
+            })
+            .inspect_err(|_| {
+                if let Some(trace) = &trace {
+                    trace.failed();
+                }
+            })
             .map(|qorb_claim| {
-                DataStoreConnection::new(qorb_claim, Box::new(claim_releaser))
+                DataStoreConnection::new(
+                    qorb_claim,
+                    Box::new((claim_releaser, trace)),
+                )
             })
             .map_err(|err| {
                 Error::unavail(&format!(
@@ -445,9 +461,15 @@ impl Drop for ClaimReleaser {
 mod test {
     use super::*;
     use crate::db::pub_test_utils::crdb;
+    use async_bb8_diesel::AsyncRunQueryDsl;
+    use async_bb8_diesel::AsyncSimpleConnection;
     #[cfg(target_os = "illumos")]
     use camino::Utf8Path;
+    use diesel::sql_types::Text;
+    use omicron_otel::opentelemetry::KeyValue;
     use omicron_test_utils::dev;
+    use opentelemetry_sdk::trace::InMemorySpanExporter;
+    use opentelemetry_sdk::trace::SdkTracerProvider;
     #[cfg(target_os = "illumos")]
     use socket2::Socket;
     #[cfg(target_os = "illumos")]
@@ -469,6 +491,66 @@ mod test {
             );
             pool.terminate().await;
         }
+        db.cleanup().await.unwrap();
+        logctx.cleanup_successful();
+    }
+
+    #[tokio::test]
+    async fn test_trace_claims() {
+        let logctx = dev::test_setup_log("test_trace_claims");
+        let mut db = crdb::test_setup_database(&logctx.log).await;
+        let cfg = crate::db::Config { url: db.pg_config().clone() };
+        let pool = Pool::new_single_host(
+            &logctx.log,
+            &cfg,
+            ClaimBacktraceSetting::Skip,
+        );
+        let exporter = InMemorySpanExporter::default();
+        omicron_otel::install(
+            SdkTracerProvider::builder()
+                .with_simple_exporter(exporter.clone())
+                .build(),
+        )
+        .unwrap();
+        let query = async || {
+            let conn = pool.claim().await.unwrap();
+            conn.batch_execute_async("SELECT 1").await.unwrap();
+            diesel::sql_query("SELECT pg_sleep(0.05), $1")
+                .bind::<Text, _>("hunter2")
+                .execute_async(&*conn)
+                .await
+                .unwrap();
+            conn.batch_execute_async("SELECT pg_sleep(0.05), 'hunter2'")
+                .await
+                .unwrap();
+        };
+
+        omicron_otel::trace_root("root", async {
+            query().await;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        query().await;
+
+        let spans = exporter.get_finished_spans().unwrap();
+        let [bound, raw, claim, root] = &spans[..] else {
+            panic!("expected four spans, found {spans:?}");
+        };
+        assert_eq!(claim.name, "db claim");
+        assert_eq!(claim.parent_span_id, root.span_context.span_id());
+        assert!(claim.attributes.contains(&KeyValue::new("queries", 3)));
+        for query in [bound, raw] {
+            assert_eq!(query.name, "db query");
+            assert_eq!(query.parent_span_id, claim.span_context.span_id());
+        }
+        assert_eq!(
+            bound.attributes,
+            [KeyValue::new("db.query.text", "SELECT pg_sleep(0.05), $1")]
+        );
+        assert_eq!(raw.attributes, []);
+
+        pool.terminate().await;
         db.cleanup().await.unwrap();
         logctx.cleanup_successful();
     }

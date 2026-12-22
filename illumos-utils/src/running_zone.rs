@@ -21,6 +21,7 @@ use debug_ignore::DebugIgnore;
 use ipnetwork::IpNetwork;
 use omicron_common::address::{AZ_PREFIX_LENGTH, Ipv6Subnet};
 use omicron_common::resolvable_files::ResolvableFileSource;
+use omicron_otel::in_span;
 use omicron_uuid_kinds::OmicronZoneUuid;
 pub use oxlog::is_oxide_smf_log_file;
 use slog::{Logger, error, info, o, warn};
@@ -31,6 +32,7 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 #[cfg(target_os = "illumos")]
 use std::thread;
+use tracing::info_span;
 
 /// Errors returned from methods for fetching SMF services and log files
 #[derive(thiserror::Error, Debug)]
@@ -280,12 +282,23 @@ impl RunningZone {
     ///
     /// If booting the zone fails, this function attempts to remove the zone
     /// corresponding to the `InstalledZone` immediately.
-    pub async fn boot(mut zone: InstalledZone) -> Result<Self, BootError> {
+    pub async fn boot(zone: InstalledZone) -> Result<Self, BootError> {
+        let span = info_span!("boot_zone", zone = %zone.name);
+        in_span(span, Self::boot_installed(zone)).await
+    }
+
+    async fn boot_installed(
+        mut zone: InstalledZone,
+    ) -> Result<Self, BootError> {
         // Boot the zone.
         info!(zone.log, "Booting {} zone", zone.name);
 
         let id = async {
-            zone.zones_api.boot(&zone.name).await?;
+            in_span(
+                info_span!("zoneadm boot"),
+                zone.zones_api.boot(&zone.name),
+            )
+            .await?;
 
             // Wait until the zone reaches the 'single-user' SMF milestone.
             // At this point, we know that the dependent
@@ -294,9 +307,15 @@ impl RunningZone {
             // services are up, so future requests to create network addresses
             // or manipulate services will work.
             let fmri = "svc:/milestone/single-user:default";
-            zone.zones_api
-                .wait_for_service(Some(&zone.name), fmri, zone.log.clone())
-                .await?;
+            in_span(
+                info_span!("wait_for_single_user"),
+                zone.zones_api.wait_for_service(
+                    Some(&zone.name),
+                    fmri,
+                    zone.log.clone(),
+                ),
+            )
+            .await?;
 
             zone.zones_api
                 .id(&zone.name)

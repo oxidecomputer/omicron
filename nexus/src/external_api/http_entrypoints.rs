@@ -2682,7 +2682,7 @@ impl NexusExternalApi for NexusExternalApiImpl {
         query_params: Query<project::ProjectSelector>,
         new_disk: TypedBody<disk::DiskCreate>,
     ) -> Result<HttpResponseCreated<Disk>, HttpError> {
-        audit_and_time(&rqctx, |opctx, nexus| async move {
+        let handler = audit_and_time(&rqctx, |opctx, nexus| async move {
             let query = query_params.into_inner();
             let params = new_disk.into_inner();
             let project_lookup = nexus.project_lookup(&opctx, query)?;
@@ -2690,8 +2690,8 @@ impl NexusExternalApi for NexusExternalApiImpl {
                 .project_create_disk(&opctx, &project_lookup, &params)
                 .await?;
             Ok(HttpResponseCreated(disk.into()))
-        })
-        .await
+        });
+        trace_root("disk_create", handler).await
     }
 
     async fn disk_view(
@@ -3002,7 +3002,7 @@ impl NexusExternalApi for NexusExternalApiImpl {
             project: query.project,
             instance: path.instance,
         };
-        audit_and_time(&rqctx, |opctx, nexus| async move {
+        let handler = audit_and_time(&rqctx, |opctx, nexus| async move {
             let instance_lookup =
                 nexus.instance_lookup(&opctx, instance_selector)?;
             let instance = nexus
@@ -3013,8 +3013,8 @@ impl NexusExternalApi for NexusExternalApiImpl {
                 )
                 .await?;
             Ok(HttpResponseAccepted(instance.try_into()?))
-        })
-        .await
+        });
+        trace_root("instance_start", handler).await
     }
 
     async fn instance_stop(

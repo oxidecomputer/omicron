@@ -17,6 +17,7 @@ use illumos_utils::opte::PortManager;
 use illumos_utils::running_zone::ZoneBuilderFactory;
 use omicron_common::api::external::ByteCount;
 use omicron_common::api::internal::shared::SledIdentifiers;
+use omicron_otel::opentelemetry::Context;
 use omicron_uuid_kinds::PropolisUuid;
 use oxnet::IpNet;
 use sled_agent_config_reconciler::AvailableDatasetsReceiver;
@@ -288,6 +289,7 @@ impl InstanceManager {
             .send(InstanceManagerRequest::EnsureState {
                 propolis_id,
                 target,
+                trace_context: omicron_otel::current_context(),
                 tx,
             })
             .await
@@ -538,6 +540,7 @@ enum InstanceManagerRequest {
     EnsureState {
         propolis_id: PropolisUuid,
         target: VmmStateRequested,
+        trace_context: Context,
         tx: oneshot::Sender<Result<VmmPutStateResponse, Error>>,
     },
 
@@ -702,7 +705,8 @@ impl InstanceManagerRunner {
                         Some(EnsureUnregistered { propolis_id, tx }) => {
                             self.ensure_unregistered(tx, propolis_id)
                         },
-                        Some(EnsureState { propolis_id, target, tx }) => {
+                        Some(EnsureState { propolis_id, target, trace_context, tx }) => {
+                            let _guard = trace_context.attach();
                             self.ensure_state(tx, propolis_id, target)
                         },
                         Some(IssueDiskSnapshot { propolis_id, disk_id, snapshot_id, tx }) => {
