@@ -51,6 +51,8 @@ use nexus_types::external_api::problem as api;
 use nexus_types::fm::problem::AlertLink;
 use nexus_types::fm::problem::ProblemCode;
 use nexus_types::fm::problem::ProblemState;
+use nexus_types::fm::problem::Resolution;
+use nexus_types::fm::problem::SitrepRevision;
 use nexus_types::fm::problem::SupportBundleLink;
 use nexus_types::identity::Asset;
 use omicron_common::api::external::Error;
@@ -116,6 +118,43 @@ pub struct ProblemRevision {
     /// This is `Some` if *and only* if `time_resolved` is `Some`, which is
     /// enforced in the database by a `CHECK` constraint.
     pub resolution: Option<String>,
+}
+
+impl ProblemRevision {
+    /// Constructs the `problem_revision` record that should be created
+    /// for a sitrep revision request for `problem_id`.
+    pub fn from_sitrep(
+        problem_id: ProblemUuid,
+        revision: &SitrepRevision,
+        time_created: DateTime<Utc>,
+    ) -> Self {
+        let SitrepRevision {
+            number,
+            requested_sitrep_id: _,
+            state,
+            code,
+            summary,
+            description,
+            action_required,
+        } = revision;
+        let (time_resolved, resolution) = match state {
+            ProblemState::Active => (None, None),
+            ProblemState::Resolved(Resolution { time_resolved, message }) => {
+                (Some(*time_resolved), Some(message.clone()))
+            }
+        };
+        Self {
+            problem_id: problem_id.into(),
+            revision: (*number).into(),
+            time_created,
+            time_resolved,
+            resolution,
+            code: SqlU32::new((*code).into()),
+            summary: summary.clone(),
+            description: description.clone(),
+            action_required: action_required.clone(),
+        }
+    }
 }
 
 /// An alert attached to a problem.
