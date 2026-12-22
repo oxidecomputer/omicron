@@ -65,27 +65,43 @@ impl Nexus {
     /// Lists the problems which cause the requested problem.
     pub async fn problem_causes_list(
         &self,
+        opctx: &OpContext,
         problem_lookup: &lookup::Problem<'_>,
-        _selector: &api::ProblemListParams,
-        _pagparams: &DataPageParams<'_, Uuid>,
+        selector: &api::ProblemListParams,
+        pagparams: &DataPageParams<'_, Uuid>,
     ) -> ListResultVec<api::RelatedProblem> {
-        let (.., _authz_problem) =
-            problem_lookup.lookup_for(authz::Action::ListChildren).await?;
-        // TODO(eliza): finish this part
-        Ok(Vec::new())
+        let (.., authz_problem, problem) =
+            problem_lookup.fetch_for(authz::Action::ListChildren).await?;
+        self.db_datastore
+            .problem_causes_list(
+                opctx,
+                &authz_problem,
+                &problem,
+                selector,
+                pagparams,
+            )
+            .await
     }
 
     /// Lists the problems caused by the requested problem.
     pub async fn problem_consequences_list(
         &self,
+        opctx: &OpContext,
         problem_lookup: &lookup::Problem<'_>,
-        _selector: &api::ProblemListParams,
-        _pagparams: &DataPageParams<'_, Uuid>,
+        selector: &api::ProblemListParams,
+        pagparams: &DataPageParams<'_, Uuid>,
     ) -> ListResultVec<api::RelatedProblem> {
-        let (.., _authz_problem) =
-            problem_lookup.lookup_for(authz::Action::ListChildren).await?;
-        // TODO(eliza): finish this part
-        Ok(Vec::new())
+        let (.., authz_problem, problem) =
+            problem_lookup.fetch_for(authz::Action::ListChildren).await?;
+        self.db_datastore
+            .problem_consequences_list(
+                opctx,
+                &authz_problem,
+                &problem,
+                selector,
+                pagparams,
+            )
+            .await
     }
 
     /// Lists the resources impacted by the requested problem.

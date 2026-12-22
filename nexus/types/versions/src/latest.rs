@@ -400,10 +400,11 @@ pub mod problem {
     pub use crate::v2026_11_05_00::problem::ProblemListParams;
     pub use crate::v2026_11_05_00::problem::ProblemSelector;
     pub use crate::v2026_11_05_00::problem::ProblemState;
-    pub use crate::v2026_11_05_00::problem::RelatedProblem;
 
     pub use crate::v2026_12_14_00::problem::Problem;
     pub use crate::v2026_12_14_00::problem::ProblemStatus;
+
+    pub use crate::v2026_12_19_00::problem::RelatedProblem;
 }
 
 pub mod project {

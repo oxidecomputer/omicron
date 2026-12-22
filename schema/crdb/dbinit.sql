@@ -10244,6 +10244,46 @@ CREATE TABLE IF NOT EXISTS omicron.public.problem_support_bundle (
     PRIMARY KEY (problem_id, support_bundle_id)
 );
 
+-- Causal relationships between cause and consequence problems (see RFD 699).
+--
+-- A causal link is part of a revision of its consequence, and is created
+-- along with that revision's other records. It refers to an existing revision
+-- of its cause, but is not part of that revision, so links may be added to a
+-- cause (such as a resolved one) without creating a new revision of it. Links
+-- may be created before the cause exists, and are only visible once both the
+-- consequence's and the cause's referenced revisions have been published.
+CREATE TABLE IF NOT EXISTS omicron.public.problem_causality (
+    -- The ID of the causing problem (foreign key into `omicron.public.problem`)
+    cause_id UUID NOT NULL,
+    -- The revision of the causing problem that this link refers to. This
+    -- revision may have been published long before the link was created.
+    cause_revision INT8 NOT NULL,
+    -- The ID of the caused problem (foreign key into `omicron.public.problem`)
+    consequence_id UUID NOT NULL,
+    -- The revision of the consequence problem at which this link was created.
+    consequence_revision INT8 NOT NULL,
+    -- A human-readable description of how the cause and consequence problems
+    -- are related.
+    reason TEXT NOT NULL,
+
+    -- The revisions of both problems must be greater than zero.
+    CONSTRAINT cause_revision_is_non_zero CHECK (cause_revision > 0),
+    CONSTRAINT consequence_revision_is_non_zero CHECK (
+        consequence_revision > 0
+    ),
+    CONSTRAINT reason_is_non_empty CHECK (reason <> ''),
+    -- The cause and consequence IDs must reference different problems.
+    CONSTRAINT problems_cant_cause_themselves CHECK (
+        cause_id <> consequence_id
+    ),
+
+    PRIMARY KEY (cause_id, consequence_id)
+);
+
+-- Lists the causes of a consequence problem, ordered by cause ID.
+CREATE INDEX IF NOT EXISTS lookup_problem_causes
+    ON omicron.public.problem_causality (consequence_id, cause_id);
+
 -- A request from a fault management diagnosis engine that an active problem be
 -- created if it does not already exist.
 --
@@ -10743,7 +10783,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '341.0.0', NULL)
+    (TRUE, NOW(), NOW(), '342.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;

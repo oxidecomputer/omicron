@@ -137,9 +137,60 @@
 //! sitrep's problem generation indicates no more requests for that problem
 //! exist (see `fm_rendezvous_gc`).
 //!
+//! ## Causality
+//!
+//! Records in the [`ProblemCausality`] table represent relationships where one
+//! problem causes another, as discussed in [§4.2 RFD 699]. We refer to a
+//! problem caused by another problem as a _consequence_ of that problem.
+//!
+//! These link records are (at time of writing) the only entity in our data
+//! model which connect two distinct problems. Because of this, the rules
+//! governing the visibility and lifetime of the `ProblemCausality` records are
+//! a bit complex and potentially unintuitive. Hopefully, the design here will
+//! make somewhat more sense if we begin with the user experience we hope to
+//! provide for operators and work backwards:
+//!
+//! - As we described [above](#problem-lifecycle), references to the IDs of
+//!   problems which have not yet been made visible in the external API should
+//!   not be visible until the problems themselves are.
+//!
+//! - However, if a cause or consequence of a problem is resolved and then
+//!   manually deleted by an operator, we *do* still wish to show a reference
+//!   to the deleted problem when listing the non-deleted problem's causes or
+//!   consequences. When something is explicitly deleted, it feels preferable to
+//!   still say "hi yes this was caused by another thing, which you have
+//!   since deleted", rather than silently memory-holing the fact that the
+//!   relationship ever existed, even if the referenced problem ID will now 404.
+//!
+//! - Adding a cause to a problem is logically "mutating" that problem, so it
+//!   should create or be part of a new revision of that problem. The link
+//!   should therefore only become visible once the revision at which it was
+//!   added is visible.
+//!
+//! - However, it is reasonable to want to communicate that a problem which has
+//!   since been resolved is the cause of another problem which is still active,
+//!   *even if this is only determined AFTER the cause has been resolved*. Thus,
+//!   adding a causal relationship cannot create a new revision of the *cause*,
+//!   since a resolved problem can no longer be revised.
+//!
+//!   The simplest way to navigate this is to say that adding a causal
+//!   relationship creates a revision of the *consequence*, but not the *cause*.
+//!   This seems a bit weird but maybe kinda makes sense if you squint hard
+//!   enough: we could argue that "our understanding of" (imagine me doing air
+//!   quotes) the consequence is what has changed when we decide that another
+//!   problem is its cause. On the cause's side, the list of consequences does
+//!   not substantially change our "understanding" of that problem, and is
+//!   instead more of a thing that's provided for navigational purposes. I will
+//!   be the first to admit that I am standing on somewhat shaky ground with
+//!   this argument, but, well, I really couldn't think of anything better
+//!   within the constraints of the rules that the entire data model now rely
+//!   on...
+//!
+//!
 //! [`problem`]: crate::db::model::Problem
 //! [`problem_revision`]: crate::db::model::ProblemRevision
 //! [`collection_insert`]: crate::db::collection_insert
+//! [§4.2 RFD 699]: https://rfd.shared.oxide.computer/rfd/0699#causality
 use super::DataStore;
 use super::RunnableQuery;
 use crate::authz;
@@ -147,9 +198,11 @@ use crate::authz::ApiResource;
 use crate::context::OpContext;
 use crate::db::model::DbTypedGeneration;
 use crate::db::model::Problem;
+use crate::db::model::ProblemCausality;
 use crate::db::model::ProblemIdentity;
 use crate::db::model::ProblemRevision;
 use crate::db::model::ProblemView;
+use crate::db::pagination::paginated;
 use crate::db::pagination::paginated_multicolumn;
 use crate::db::sitrep_guard::SitrepGuardedInsert;
 use crate::db::sitrep_guard::SitrepGuardedInsertOutcome;
@@ -174,6 +227,7 @@ use nexus_db_errors::ErrorHandler;
 use nexus_db_errors::public_error_from_diesel;
 use nexus_db_lookup::DbConnection;
 use nexus_db_schema::schema::problem::dsl as problem_dsl;
+use nexus_db_schema::schema::problem_causality::dsl as causality_dsl;
 use nexus_db_schema::schema::problem_revision::dsl as rev_dsl;
 use nexus_types::external_api::problem as api;
 use nexus_types::fm::problem::ProblemExistence;
@@ -786,7 +840,255 @@ impl DataStore {
         }
         Ok(existence)
     }
+
+    /// Lists any problems that are considered to have caused the provided
+    /// `problem` as of the provided revision.
+    ///
+    /// Causes are added to a problem at a particular revision of the problem,
+    /// and are created along with other records for that revision, so they may
+    /// appear after that revision is published. The causing problem is
+    /// referenced as of a revision of *that* problem, but that revision may
+    /// have existed prior to the system recording the link between that problem
+    /// and this one. Such relationships only become visible in this list once
+    /// both problems have reached the revisions that are referenced by the
+    /// causal link. See the module level documentation for details.
+    ///
+    /// The state of any returned causes are determined as of the current
+    /// revision of those problems. Causes which have been soft-deleted are
+    /// still included in this list, and are always considered `resolved` (as
+    /// they must be resolved before they can be deleted). Looking up any
+    /// deleted causes by ID will nonetheless return a not-found error.
+    ///
+    /// If the provided `filter` specifies a state, only causes in that state
+    /// are included.
+    pub async fn problem_causes_list(
+        &self,
+        opctx: &OpContext,
+        authz_problem: &authz::Problem,
+        problem: &Problem,
+        filter: &api::ProblemListParams,
+        pagparams: &DataPageParams<'_, Uuid>,
+    ) -> ListResultVec<api::RelatedProblem> {
+        opctx.authorize(authz::Action::ListChildren, authz_problem).await?;
+        let conn = self.pool_connection_authorized(opctx).await?;
+        let causes =
+            Self::problem_causes_list_query(problem, filter, pagparams)
+                .load_async(&*conn)
+                .await
+                .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?
+                .into_iter()
+                .map(|(c, time_deleted, time_resolved)| {
+                    let ProblemCausality {
+                        cause_id,
+                        consequence_revision,
+                        reason,
+                        ..
+                    } = c;
+                    let state = if time_resolved.is_some() {
+                        api::ProblemState::Resolved
+                    } else {
+                        api::ProblemState::Active
+                    };
+                    let revision_added =
+                        ProblemRevNum::from(consequence_revision).as_u64();
+                    api::RelatedProblem {
+                        id: cause_id.into(),
+                        reason,
+                        revision_added,
+                        state,
+                        time_deleted,
+                    }
+                })
+                .collect();
+        Ok(causes)
+    }
+
+    /// Returns the query for [`DataStore::problem_causes_list`].
+    fn problem_causes_list_query(
+        problem: &Problem,
+        filter: &api::ProblemListParams,
+        pagparams: &DataPageParams<'_, Uuid>,
+    ) -> impl RunnableQuery<RelatedProblemRow> + use<> {
+        let consequence_id = problem.id().into_untyped_uuid();
+        let consequence_current_revision = problem.current_revision;
+
+        // Since we are listing causes
+        let query = paginated(
+            causality_dsl::problem_causality,
+            causality_dsl::cause_id,
+            pagparams,
+        )
+        .filter(causality_dsl::consequence_id.eq(consequence_id))
+        // The link must have been added at or before the consequence's
+        // current revision.
+        .filter(
+            causality_dsl::consequence_revision
+                .le(consequence_current_revision),
+        )
+        // Causes with no `problem` record aren't listed, since the record may
+        // not have been created yet.
+        .inner_join(
+            problem_dsl::problem
+                .on(problem_dsl::id.eq(causality_dsl::cause_id)),
+        )
+        // The cause's state is determined by its current revision. Every cause
+        // that passes the filter below has a non-zero current revision: a
+        // live cause's is at least the link's `cause_revision`, which is never
+        // zero, and a soft-deleted cause's resolves it. So, this record
+        // exists.
+        .inner_join(
+            rev_dsl::problem_revision.on(rev_dsl::problem_id
+                .eq(problem_dsl::id)
+                .and(rev_dsl::revision.eq(problem_dsl::current_revision))),
+        )
+        // The cause's revision that the link refers to must have been
+        // published, unless the cause has been soft-deleted, in which case
+        // every revision of it is considered published.
+        .filter(problem_dsl::time_deleted.is_not_null().or(
+            causality_dsl::cause_revision.le(problem_dsl::current_revision),
+        ))
+        .select((
+            ProblemCausality::as_select(),
+            problem_dsl::time_deleted,
+            rev_dsl::time_resolved,
+        ));
+        match filter.state {
+            Some(api::ProblemState::Active) => {
+                query.filter(rev_dsl::time_resolved.is_null())
+            }
+            Some(api::ProblemState::Resolved) => {
+                query.filter(rev_dsl::time_resolved.is_not_null())
+            }
+            None => query,
+        }
+    }
+
+    /// Lists any problems that are considered to be caused by the provided
+    /// `problem` as of the provided revision.
+    ///
+    /// Note that other problems may become consequences of this one without
+    /// creating new revisions of this problem, so this list is not guaranteed
+    /// to always have the same contents at a particular revision. However, the
+    /// relationship between this problem and its consequences will only become
+    /// visible in this list once both problems have reached the revisions that
+    /// are referenced by the causal link. See the module-level documentation
+    /// for details.
+    ///
+    /// The state of any returned consequences of this problem are determined as
+    /// of the current revision of those problems. Consequences which have been
+    /// soft-deleted are still included in this list, and are always considered
+    /// `resolved` (as they must be resolved before they can be deleted).
+    /// Looking up any deleted causes by ID will nonetheless return a not-found
+    /// error.
+    ///
+    /// If the provided `filter` specifies a state, only causes in that state
+    /// are included.
+    pub async fn problem_consequences_list(
+        &self,
+        opctx: &OpContext,
+        authz_problem: &authz::Problem,
+        problem: &Problem,
+        filter: &api::ProblemListParams,
+        pagparams: &DataPageParams<'_, Uuid>,
+    ) -> ListResultVec<api::RelatedProblem> {
+        opctx.authorize(authz::Action::ListChildren, authz_problem).await?;
+        let conn = self.pool_connection_authorized(opctx).await?;
+        let consequences =
+            Self::problem_consequences_list_query(problem, filter, pagparams)
+                .load_async(&*conn)
+                .await
+                .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?
+                .into_iter()
+                .map(|(c, time_deleted, time_resolved)| {
+                    let ProblemCausality {
+                        consequence_id,
+                        cause_revision,
+                        reason,
+                        ..
+                    } = c;
+                    let state = if time_resolved.is_some() {
+                        api::ProblemState::Resolved
+                    } else {
+                        api::ProblemState::Active
+                    };
+                    let revision_added =
+                        ProblemRevNum::from(cause_revision).as_u64();
+                    api::RelatedProblem {
+                        id: consequence_id.into(),
+                        reason,
+                        revision_added,
+                        state,
+                        time_deleted,
+                    }
+                })
+                .collect();
+        Ok(consequences)
+    }
+
+    /// Returns the query for [`Self::problem_consequences_list`].
+    fn problem_consequences_list_query(
+        problem: &Problem,
+        filter: &api::ProblemListParams,
+        pagparams: &DataPageParams<'_, Uuid>,
+    ) -> impl RunnableQuery<RelatedProblemRow> + use<> {
+        let cause_id = problem.id().into_untyped_uuid();
+        let cause_current_revision = problem.current_revision;
+        let query = paginated(
+            causality_dsl::problem_causality,
+            causality_dsl::consequence_id,
+            pagparams,
+        )
+        .filter(causality_dsl::cause_id.eq(cause_id))
+        // The cause's revision that the link refers to must have been
+        // published.
+        .filter(causality_dsl::cause_revision.le(cause_current_revision))
+        // Consequences with no `problem` record aren't listed, since the record
+        // may not have been created yet.
+        .inner_join(
+            problem_dsl::problem
+                .on(problem_dsl::id.eq(causality_dsl::consequence_id)),
+        )
+        // The consequence must have published the revision that added the
+        // link. Unlike the cause side of `problem_causes_list_query`, this
+        // needs no exception for soft-deleted problems: a problem is only
+        // deleted once its final revision is current, and every link the
+        // consequence added was added at or before that revision.
+        .filter(
+            causality_dsl::consequence_revision
+                .le(problem_dsl::current_revision),
+        )
+        // The consequence's state is determined by its current revision. Its
+        // current revision is at least the link's `consequence_revision`,
+        // which is never zero, so this record exists.
+        .inner_join(
+            rev_dsl::problem_revision.on(rev_dsl::problem_id
+                .eq(problem_dsl::id)
+                .and(rev_dsl::revision.eq(problem_dsl::current_revision))),
+        )
+        .select((
+            ProblemCausality::as_select(),
+            problem_dsl::time_deleted,
+            rev_dsl::time_resolved,
+        ));
+        match filter.state {
+            Some(api::ProblemState::Active) => {
+                query.filter(rev_dsl::time_resolved.is_null())
+            }
+            Some(api::ProblemState::Resolved) => {
+                query.filter(rev_dsl::time_resolved.is_not_null())
+            }
+            None => query,
+        }
+    }
 }
+
+/// A row returned by [`DataStore::problem_causes_list_query`] and
+/// [`DataStore::problem_consequences_list_query`].
+///
+/// This is the causality record, followed by the related problem's
+/// `time_deleted` and the `time_resolved` of its current revision.
+type RelatedProblemRow =
+    (ProblemCausality, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
 
 /// The outcome of [`DataStore::problem_set_current_revision`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1048,6 +1350,558 @@ mod test {
             "tests/output/problem_set_current_revision.sql",
         )
         .await;
+    }
+
+    /// Returns a live problem record at revision 2, for tests that need a
+    /// fetched `Problem` but don't run queries against it.
+    fn example_problem() -> Problem {
+        let id: ProblemUuid =
+            "e2c7ba5e-2b1d-4c62-9d0b-6a2f8f4c1e01".parse().unwrap();
+        Problem {
+            identity: ProblemIdentity {
+                id: id.into(),
+                time_created: DateTime::UNIX_EPOCH,
+                time_modified: DateTime::UNIX_EPOCH,
+            },
+            time_deleted: None,
+            current_revision: rev(2).into(),
+        }
+    }
+
+    fn first_page() -> DataPageParams<'static, Uuid> {
+        DataPageParams {
+            marker: None,
+            direction: PaginationOrder::Ascending,
+            limit: NonZeroU32::new(100).unwrap(),
+        }
+    }
+
+    /// Checks the SQL for listing causes with the given `state` filter
+    /// against the contents of `path`.
+    async fn expectorate_causes_list(
+        state: Option<api::ProblemState>,
+        path: &str,
+    ) {
+        let query = DataStore::problem_causes_list_query(
+            &example_problem(),
+            &api::ProblemListParams { state },
+            &first_page(),
+        );
+        expectorate_query_contents(&query, path).await;
+    }
+
+    #[tokio::test]
+    async fn expectorate_problem_causes_list() {
+        expectorate_causes_list(None, "tests/output/problem_causes_list.sql")
+            .await;
+    }
+
+    #[tokio::test]
+    async fn expectorate_problem_causes_list_active() {
+        expectorate_causes_list(
+            Some(api::ProblemState::Active),
+            "tests/output/problem_causes_list_active.sql",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn expectorate_problem_causes_list_resolved() {
+        expectorate_causes_list(
+            Some(api::ProblemState::Resolved),
+            "tests/output/problem_causes_list_resolved.sql",
+        )
+        .await;
+    }
+
+    /// Asserts that `EXPLAIN`ing `query` finds no full table scans.
+    async fn assert_no_full_scan(
+        test_name: &str,
+        query: impl RunnableQuery<RelatedProblemRow> + Send + 'static,
+    ) {
+        use crate::db::explain::ExplainableAsync;
+
+        let logctx = dev::test_setup_log(test_name);
+        let db = TestDatabase::new_with_pool(&logctx.log).await;
+        let conn = db.pool().claim().await.unwrap();
+        let explanation = query
+            .explain_async(&conn)
+            .await
+            .expect("Failed to explain query - is it valid SQL?");
+        eprintln!("--- explanation: {explanation}");
+        assert!(
+            !explanation.contains("FULL SCAN"),
+            "Found an unexpected FULL SCAN: {explanation}",
+        );
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// Explains the query for listing causes with the given `state` filter.
+    async fn explain_causes_list(
+        test_name: &str,
+        state: Option<api::ProblemState>,
+    ) {
+        let query = DataStore::problem_causes_list_query(
+            &example_problem(),
+            &api::ProblemListParams { state },
+            &first_page(),
+        );
+        assert_no_full_scan(test_name, query).await;
+    }
+
+    #[tokio::test]
+    async fn explain_problem_causes_list() {
+        explain_causes_list("explain_problem_causes_list", None).await;
+    }
+
+    #[tokio::test]
+    async fn explain_problem_causes_list_active() {
+        explain_causes_list(
+            "explain_problem_causes_list_active",
+            Some(api::ProblemState::Active),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn explain_problem_causes_list_resolved() {
+        explain_causes_list(
+            "explain_problem_causes_list_resolved",
+            Some(api::ProblemState::Resolved),
+        )
+        .await;
+    }
+
+    /// Inserts a `problem_causality` record directly, since nothing in the
+    /// datastore creates them yet.
+    async fn insert_causality(
+        datastore: &DataStore,
+        cause_id: ProblemUuid,
+        cause_revision: u32,
+        consequence_id: ProblemUuid,
+        consequence_revision: u32,
+    ) {
+        use nexus_db_schema::schema::problem_causality::dsl;
+        let conn = datastore.pool_connection_for_tests().await.unwrap();
+        diesel::insert_into(dsl::problem_causality)
+            .values(ProblemCausality {
+                cause_id: cause_id.into(),
+                cause_revision: rev(cause_revision).into(),
+                consequence_id: consequence_id.into(),
+                consequence_revision: rev(consequence_revision).into(),
+                reason: format!("{cause_id} caused {consequence_id}"),
+            })
+            .execute_async(&*conn)
+            .await
+            .expect("inserting a causality record should succeed");
+    }
+
+    #[tokio::test]
+    async fn test_problem_causes_list() {
+        run_problem_causes_list_test("test_problem_causes_list", None).await;
+    }
+
+    #[tokio::test]
+    async fn test_problem_causes_list_active() {
+        run_problem_causes_list_test(
+            "test_problem_causes_list_active",
+            Some(api::ProblemState::Active),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_problem_causes_list_resolved() {
+        run_problem_causes_list_test(
+            "test_problem_causes_list_resolved",
+            Some(api::ProblemState::Resolved),
+        )
+        .await;
+    }
+
+    /// Listing a problem's causes returns only the causes where both the cause
+    /// and consequence revisions have been published. Soft-deleted causes are
+    /// still listed as resolved, but causes with no `problem` record (not yet
+    /// created, or hard-deleted) are not. If `state` is `Some`, this test
+    /// asserts that only the problems in the requested state are listed.
+    async fn run_problem_causes_list_test(
+        test_name: &str,
+        state: Option<api::ProblemState>,
+    ) {
+        let logctx = dev::test_setup_log(test_name);
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        insert_current_sitrep(opctx, datastore, SitrepProblemGeneration::new())
+            .await;
+        let now = omicron_common::now_db_precision();
+        let resolution = Resolution {
+            time_resolved: now,
+            message: "the zpool is healthy again".to_string(),
+        };
+
+        // The consequence is at revision 2.
+        let (authz_consequence, _) =
+            create_with_revisions(opctx, datastore, 2).await;
+        datastore
+            .problem_set_current_revision(opctx, &authz_consequence, rev(2))
+            .await
+            .expect("making a revision current should succeed");
+        let consequence_id = authz_consequence.id();
+        let mut expected = Vec::new();
+
+        // Listed: an active cause, linked at the consequence's revision 1.
+        let active =
+            create_published(opctx, datastore, now, ProblemState::Active)
+                .await
+                .id();
+        insert_causality(datastore, active, 1, consequence_id, 1).await;
+        expected.push(ExpectedRelatedProblem {
+            id: active,
+            rev: 1,
+            state: api::ProblemState::Active,
+            deleted: false,
+        });
+        // Listed: a resolved cause, linked at the consequence's revision 2.
+        let resolved =
+            create_published(opctx, datastore, now, resolution.clone())
+                .await
+                .id();
+        insert_causality(datastore, resolved, 1, consequence_id, 2).await;
+        expected.push(ExpectedRelatedProblem {
+            id: resolved,
+            rev: 2,
+            state: api::ProblemState::Resolved,
+            deleted: false,
+        });
+        // Listed: a soft-deleted cause.
+        let soft_deleted =
+            create_published(opctx, datastore, now, resolution.clone()).await;
+        insert_causality(datastore, soft_deleted.id(), 1, consequence_id, 1)
+            .await;
+        datastore
+            .problem_soft_delete(opctx, &soft_deleted)
+            .await
+            .expect("deleting a resolved problem should succeed");
+        expected.push(ExpectedRelatedProblem {
+            id: soft_deleted.id(),
+            rev: 1,
+            state: api::ProblemState::Resolved,
+            deleted: true,
+        });
+        // Not listed: a hard-deleted cause.
+        let hard_deleted =
+            create_published(opctx, datastore, now, resolution.clone()).await;
+        insert_causality(datastore, hard_deleted.id(), 1, consequence_id, 1)
+            .await;
+        hard_delete(datastore, &hard_deleted).await;
+        // Not listed: the link was added at a revision of the consequence
+        // that hasn't been published.
+        let consequence_unpublished =
+            create_published(opctx, datastore, now, ProblemState::Active)
+                .await
+                .id();
+        insert_causality(
+            datastore,
+            consequence_unpublished,
+            1,
+            consequence_id,
+            3,
+        )
+        .await;
+        // Not listed: the link was added at a revision of the cause that
+        // hasn't been published.
+        let cause_unpublished =
+            create_published(opctx, datastore, now, ProblemState::Active)
+                .await
+                .id();
+        insert_causality(datastore, cause_unpublished, 2, consequence_id, 1)
+            .await;
+        // Not listed: a cause that hasn't been created yet.
+        insert_causality(
+            datastore,
+            ProblemUuid::new_v4(),
+            1,
+            consequence_id,
+            1,
+        )
+        .await;
+        // Not listed: a cause of some other problem.
+        let other_consequence =
+            create_published(opctx, datastore, now, ProblemState::Active)
+                .await
+                .id();
+        insert_causality(datastore, active, 1, other_consequence, 1).await;
+
+        // Causes are listed in ID order.
+        expected.sort_by_key(|e| e.id.into_untyped_uuid());
+        if let Some(state) = &state {
+            expected.retain(|e| &e.state == state);
+        }
+
+        let consequence = load_problem(datastore, consequence_id).await;
+        let causes = datastore
+            .problem_causes_list(
+                opctx,
+                &authz_consequence,
+                &consequence,
+                &api::ProblemListParams { state },
+                &first_page(),
+            )
+            .await
+            .expect("listing causes should succeed");
+        assert_eq!(expected, causes);
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// Checks the SQL for listing consequences with the given `state` filter
+    /// against the contents of `path`.
+    async fn expectorate_consequences_list(
+        state: Option<api::ProblemState>,
+        path: &str,
+    ) {
+        let query = DataStore::problem_consequences_list_query(
+            &example_problem(),
+            &api::ProblemListParams { state },
+            &first_page(),
+        );
+        expectorate_query_contents(&query, path).await;
+    }
+
+    #[tokio::test]
+    async fn expectorate_problem_consequences_list() {
+        expectorate_consequences_list(
+            None,
+            "tests/output/problem_consequences_list.sql",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn expectorate_problem_consequences_list_active() {
+        expectorate_consequences_list(
+            Some(api::ProblemState::Active),
+            "tests/output/problem_consequences_list_active.sql",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn expectorate_problem_consequences_list_resolved() {
+        expectorate_consequences_list(
+            Some(api::ProblemState::Resolved),
+            "tests/output/problem_consequences_list_resolved.sql",
+        )
+        .await;
+    }
+
+    /// Explains the query for listing consequences with the given `state`
+    /// filter.
+    async fn explain_consequences_list(
+        test_name: &str,
+        state: Option<api::ProblemState>,
+    ) {
+        let query = DataStore::problem_consequences_list_query(
+            &example_problem(),
+            &api::ProblemListParams { state },
+            &first_page(),
+        );
+        assert_no_full_scan(test_name, query).await;
+    }
+
+    #[tokio::test]
+    async fn explain_problem_consequences_list() {
+        explain_consequences_list("explain_problem_consequences_list", None)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn explain_problem_consequences_list_active() {
+        explain_consequences_list(
+            "explain_problem_consequences_list_active",
+            Some(api::ProblemState::Active),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn explain_problem_consequences_list_resolved() {
+        explain_consequences_list(
+            "explain_problem_consequences_list_resolved",
+            Some(api::ProblemState::Resolved),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_problem_consequences_list() {
+        run_problem_consequences_list_test(
+            "test_problem_consequences_list",
+            None,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_problem_consequences_list_active() {
+        run_problem_consequences_list_test(
+            "test_problem_consequences_list_active",
+            Some(api::ProblemState::Active),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_problem_consequences_list_resolved() {
+        run_problem_consequences_list_test(
+            "test_problem_consequences_list_resolved",
+            Some(api::ProblemState::Resolved),
+        )
+        .await;
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ExpectedRelatedProblem {
+        id: ProblemUuid,
+        rev: u64,
+        state: api::ProblemState,
+        deleted: bool,
+    }
+
+    /// Compares the fields of a listed problem that the related problem tests
+    /// care about. The `reason` isn't compared, and `time_deleted` is only
+    /// compared by whether it is set.
+    impl PartialEq<api::RelatedProblem> for ExpectedRelatedProblem {
+        fn eq(&self, listed: &api::RelatedProblem) -> bool {
+            let Self { id, rev, state, deleted } = self;
+            *id == listed.id
+                && *rev == listed.revision_added
+                && *state == listed.state
+                && *deleted == listed.time_deleted.is_some()
+        }
+    }
+
+    /// Listing a problem's consequences returns only the consequences where
+    /// both the cause and consequence revisions have been published.
+    /// Soft-deleted consequences are still listed, and are in the resolved
+    /// state, while consequences with no `problem` record (not yet created, or
+    /// hard-deleted) are not. If `state` is `Some`, this test asserts that only
+    /// the problems in the requested state are listed.
+    async fn run_problem_consequences_list_test(
+        test_name: &str,
+        state: Option<api::ProblemState>,
+    ) {
+        let logctx = dev::test_setup_log(test_name);
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        insert_current_sitrep(opctx, datastore, SitrepProblemGeneration::new())
+            .await;
+        let now = omicron_common::now_db_precision();
+        let resolution = Resolution {
+            time_resolved: now,
+            message: "the zpool is healthy again".to_string(),
+        };
+
+        // The cause is at revision 2.
+        let (authz_cause, _) = create_with_revisions(opctx, datastore, 2).await;
+        datastore
+            .problem_set_current_revision(opctx, &authz_cause, rev(2))
+            .await
+            .expect("making a revision current should succeed");
+        let cause_id = authz_cause.id();
+        let mut expected = Vec::new();
+
+        // Listed: an active consequence, linked to the cause's revision 1.
+        let active =
+            create_published(opctx, datastore, now, ProblemState::Active)
+                .await
+                .id();
+        insert_causality(datastore, cause_id, 1, active, 1).await;
+        expected.push(ExpectedRelatedProblem {
+            id: active,
+            rev: 1,
+            state: api::ProblemState::Active,
+            deleted: false,
+        });
+        // Listed: a resolved consequence, linked to the cause's revision 2.
+        let resolved =
+            create_published(opctx, datastore, now, resolution.clone())
+                .await
+                .id();
+        insert_causality(datastore, cause_id, 2, resolved, 1).await;
+        expected.push(ExpectedRelatedProblem {
+            id: resolved,
+            rev: 2,
+            state: api::ProblemState::Resolved,
+            deleted: false,
+        });
+        // Listed: a soft-deleted consequence.
+        let soft_deleted =
+            create_published(opctx, datastore, now, resolution.clone()).await;
+        insert_causality(datastore, cause_id, 1, soft_deleted.id(), 1).await;
+        datastore
+            .problem_soft_delete(opctx, &soft_deleted)
+            .await
+            .expect("deleting a resolved problem should succeed");
+        expected.push(ExpectedRelatedProblem {
+            id: soft_deleted.id(),
+            rev: 1,
+            state: api::ProblemState::Resolved,
+            deleted: true,
+        });
+        // Not listed: a hard-deleted consequence.
+        let hard_deleted =
+            create_published(opctx, datastore, now, resolution.clone()).await;
+        insert_causality(datastore, cause_id, 1, hard_deleted.id(), 1).await;
+        hard_delete(datastore, &hard_deleted).await;
+        // Not listed: a consequence that hasn't been created.
+        insert_causality(datastore, cause_id, 1, ProblemUuid::new_v4(), 1)
+            .await;
+        // Not listed: the link refers to a revision of the cause that hasn't
+        // been published.
+        let cause_unpublished =
+            create_published(opctx, datastore, now, ProblemState::Active)
+                .await
+                .id();
+        insert_causality(datastore, cause_id, 3, cause_unpublished, 1).await;
+        // Not listed: the link was added at a revision of the consequence
+        // that hasn't been published.
+        let consequence_unpublished =
+            create_published(opctx, datastore, now, ProblemState::Active)
+                .await
+                .id();
+        insert_causality(datastore, cause_id, 1, consequence_unpublished, 2)
+            .await;
+        // Not listed: a consequence of some other problem.
+        let other_cause =
+            create_published(opctx, datastore, now, ProblemState::Active)
+                .await
+                .id();
+        insert_causality(datastore, other_cause, 1, active, 1).await;
+
+        // Consequences are listed in ID order.
+        expected.sort_by_key(|e| e.id.into_untyped_uuid());
+        if let Some(state) = &state {
+            expected.retain(|e| &e.state == state);
+        }
+
+        let cause = load_problem(datastore, cause_id).await;
+        let consequences = datastore
+            .problem_consequences_list(
+                opctx,
+                &authz_cause,
+                &cause,
+                &api::ProblemListParams { state },
+                &first_page(),
+            )
+            .await
+            .expect("listing consequences should succeed");
+        assert_eq!(expected, consequences);
+
+        db.terminate().await;
+        logctx.cleanup_successful();
     }
 
     /// Creating a problem is idempotent, and a problem with no current
