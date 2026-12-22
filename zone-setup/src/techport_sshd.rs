@@ -53,7 +53,7 @@ const MAX_TECHPORT_LISTEN_ADDRS: usize = 15;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TechportListenAddr {
     // Link local addresses require an interface specifier.
-    LinkLocal { addr: Ipv6Addr, interface: &'static str },
+    LinkLocal { addr: Ipv6Addr, scope: u32 },
 
     // Regular addresses are standalone.
     Regular { addr: Ipv6Addr },
@@ -68,8 +68,8 @@ impl fmt::Debug for TechportListenAddr {
 impl fmt::Display for TechportListenAddr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TechportListenAddr::LinkLocal { addr, interface } => {
-                write!(f, "{addr}%{interface}")
+            TechportListenAddr::LinkLocal { addr, scope } => {
+                write!(f, "{addr}%{scope}")
             }
             TechportListenAddr::Regular { addr } => write!(f, "{addr}"),
         }
@@ -77,7 +77,7 @@ impl fmt::Display for TechportListenAddr {
 }
 
 impl TechportListenAddr {
-    pub fn new(interface: &str, addr: Ipv6Addr) -> Option<Self> {
+    pub fn new(interface: &str, addr: Ipv6Addr, scope: u32) -> Option<Self> {
         // When links have multiple addresses `getifaddrs` will report them as
         //   link0
         //   link0:1
@@ -87,11 +87,11 @@ impl TechportListenAddr {
         let link = interface.split(':').next().unwrap_or(interface);
 
         // Determine if this is a techport interface.
-        let interface = TECHPORTS.into_iter().find(|t| *t == link)?;
+        TECHPORTS.into_iter().find(|t| *t == link)?;
 
         // Map onto the listening address type.
         if addr.is_unicast_link_local() {
-            Some(TechportListenAddr::LinkLocal { addr, interface })
+            Some(TechportListenAddr::LinkLocal { addr, scope })
         } else {
             Some(TechportListenAddr::Regular { addr })
         }
@@ -118,11 +118,16 @@ fn current_tp_listen_addrs() -> anyhow::Result<BTreeSet<TechportListenAddr>> {
     let ifaddrs = nix::ifaddrs::getifaddrs().context("getifaddrs")?;
     Ok(ifaddrs
         .filter_map(|ifa| {
-            let addr = ifa.address?.as_sockaddr_in6()?.ip();
+            let sa = *ifa.address?.as_sockaddr_in6()?;
+            let addr = sa.ip();
             if addr.is_unspecified() {
                 None
             } else {
-                TechportListenAddr::new(&ifa.interface_name, addr)
+                TechportListenAddr::new(
+                    &ifa.interface_name,
+                    addr,
+                    sa.scope_id(),
+                )
             }
         })
         .collect())
@@ -289,23 +294,27 @@ pub async fn run(log: &Logger, prefixes: &[Ipv6Net]) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    fn ll(addr: &str, interface: &'static str) -> TechportListenAddr {
-        TechportListenAddr::LinkLocal { addr: addr.parse().unwrap(), interface }
+    fn ll(addr: &str, scope: u32) -> TechportListenAddr {
+        TechportListenAddr::LinkLocal { addr: addr.parse().unwrap(), scope }
     }
 
     #[test]
     fn accepts_only_techport_interfaces() {
         let addr: Ipv6Addr = "fe80::aa40:25ff:fe04:392".parse().unwrap();
         assert_eq!(
-            TechportListenAddr::new("techport0", addr),
-            Some(ll("fe80::aa40:25ff:fe04:392", "techport0")),
+            TechportListenAddr::new("techport0", addr, 3),
+            Some(ll("fe80::aa40:25ff:fe04:392", 3)),
         );
         assert_eq!(
-            TechportListenAddr::new("techport1", addr),
-            Some(ll("fe80::aa40:25ff:fe04:392", "techport1")),
+            TechportListenAddr::new("techport1", addr, 4),
+            Some(ll("fe80::aa40:25ff:fe04:392", 4)),
         );
         for other in ["qsfp0", "techport10", "techport", "tfportint0_0", ""] {
-            assert_eq!(TechportListenAddr::new(other, addr), None, "{other}");
+            assert_eq!(
+                TechportListenAddr::new(other, addr, 3),
+                None,
+                "{other}"
+            );
         }
     }
 
@@ -313,11 +322,11 @@ mod tests {
     fn strips_logical_interface_suffix() {
         let addr: Ipv6Addr = "fdb1:1122:3344:5566::1".parse().unwrap();
         assert_eq!(
-            TechportListenAddr::new("techport0:1", addr),
+            TechportListenAddr::new("techport0:1", addr, 3),
             Some(TechportListenAddr::Regular { addr }),
         );
-        assert_eq!(TechportListenAddr::new("qsfp0:1", addr), None);
-        assert_eq!(TechportListenAddr::new("techport10:1", addr), None);
+        assert_eq!(TechportListenAddr::new("qsfp0:1", addr, 3), None);
+        assert_eq!(TechportListenAddr::new("techport10:1", addr, 3), None);
     }
 
     #[test]
@@ -331,8 +340,8 @@ mod tests {
     #[test]
     fn renders_scoped_link_locals() {
         let addrs = BTreeSet::from([
-            ll("fe80::1", "techport1"),
-            ll("fe80::1", "techport0"),
+            ll("fe80::1", 4),
+            ll("fe80::1", 3),
             TechportListenAddr::Regular {
                 addr: "fdb1:1122:3344:5566::1".parse().unwrap(),
             },
@@ -344,8 +353,8 @@ mod tests {
             listens,
             [
                 "ListenAddress ::1",
-                "ListenAddress fe80::1%techport0",
-                "ListenAddress fe80::1%techport1",
+                "ListenAddress fe80::1%3",
+                "ListenAddress fe80::1%4",
                 "ListenAddress fdb1:1122:3344:5566::1",
             ]
         );
@@ -355,8 +364,8 @@ mod tests {
     fn caps_non_prefix_addrs() {
         let prefix: Ipv6Net = "fdb1:a840:2504:195::/64".parse().unwrap();
         let mut addrs = BTreeSet::from([
-            ll("fe80::1", "techport0"),
-            ll("fe80::2", "techport1"),
+            ll("fe80::1", 3),
+            ll("fe80::2", 4),
             TechportListenAddr::Regular {
                 addr: "fdb1:a840:2504:195::1".parse().unwrap(),
             },
@@ -370,8 +379,8 @@ mod tests {
             ListenAddrSelection::from_addrs_and_prefixes(addrs, &[prefix]);
         assert_eq!(selected.len(), MAX_TECHPORT_LISTEN_ADDRS);
         assert_eq!(dropped.len(), 8);
-        assert!(selected.contains(&ll("fe80::1", "techport0")));
-        assert!(selected.contains(&ll("fe80::2", "techport1")));
+        assert!(selected.contains(&ll("fe80::1", 3)));
+        assert!(selected.contains(&ll("fe80::2", 4)));
         assert!(selected.contains(&TechportListenAddr::Regular {
             addr: "fdb1:a840:2504:195::1".parse().unwrap(),
         }));
