@@ -10543,6 +10543,47 @@ CREATE TABLE IF NOT EXISTS omicron.public.fm_problem_support_bundle (
     PRIMARY KEY (sitrep_id, problem_id, support_bundle_id)
 );
 
+-- A causal link between two problems requested in a fault management sitrep.
+--
+-- This is the sitrep's representation of a `problem_causality` record (see
+-- above), and links a _cause_ problem to a _consequence_ problem. Like the
+-- alert and support bundle links, a causal link is part of a revision of the
+-- consequence problem (the `consequence_revision` column). Causal links
+-- reference the cause as of a revision given by `cause_revision`.
+--
+-- Records in this table request that FM rendezvous create corresponding records
+-- in the `problem_causality` table. Once the consequence problem is no longer
+-- part of the sitrep, and rendezvous has created the externally-visible link
+-- record, this record need not be carried forward into subsequent sitreps.
+CREATE TABLE IF NOT EXISTS omicron.public.fm_problem_causality (
+    -- The ID of the current sitrep in which this link exists.
+    sitrep_id UUID NOT NULL,
+    -- The ID of the *first* sitrep in which this link was created.
+    linked_sitrep_id UUID NOT NULL,
+    -- The ID of the causing problem.
+    cause_id UUID NOT NULL,
+    -- The revision of the causing problem that this link refers to.
+    cause_revision INT8 NOT NULL,
+    -- The ID of the caused problem.
+    consequence_id UUID NOT NULL,
+    -- The revision of the consequence problem at which this link was created.
+    consequence_revision INT8 NOT NULL,
+    -- A human-readable description of how the cause and consequence problems
+    -- are related.
+    reason TEXT NOT NULL,
+
+    CONSTRAINT cause_revision_is_non_zero CHECK (cause_revision > 0),
+    CONSTRAINT consequence_revision_is_non_zero CHECK (
+        consequence_revision > 0
+    ),
+    CONSTRAINT reason_is_non_empty CHECK (reason <> ''),
+    CONSTRAINT problems_cant_cause_themselves CHECK (
+        cause_id <> consequence_id
+    ),
+
+    PRIMARY KEY (sitrep_id, cause_id, consequence_id)
+);
+
 -- Top-level table for operator-controlled wicket SSH auth settings (see RFD
 -- 785). Generation 1 is always "unauthenticated" and is inserted by Nexus when
 -- it populates its builtin data; all subsequent generations are created in
@@ -10783,7 +10824,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '342.0.0', NULL)
+    (TRUE, NOW(), NOW(), '343.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;
