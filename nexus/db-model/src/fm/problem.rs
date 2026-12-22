@@ -13,6 +13,7 @@ use crate::DbTypedUuid;
 use crate::SqlU32;
 use chrono::{DateTime, Utc};
 use nexus_db_schema::schema::fm_problem_alert;
+use nexus_db_schema::schema::fm_problem_causality;
 use nexus_db_schema::schema::fm_problem_request;
 use nexus_db_schema::schema::fm_problem_revision_request;
 use nexus_db_schema::schema::fm_problem_support_bundle;
@@ -204,6 +205,45 @@ pub struct FmProblemSupportBundle {
     /// A human-readable comment explaining why the support bundle is linked
     /// to the problem, for debugging purposes.
     pub comment: String,
+}
+
+/// A causal link between two problems requested in a fault management sitrep.
+///
+/// This is the sitrep's representation of a [`crate::ProblemCausality`] record,
+/// and links a _cause_ problem to a _consequence_ problem. The link is part of
+/// the `consequence_revision` of the consequence problem, and references the
+/// cause at `cause_revision`.
+///
+/// The existence of this record does not create an external-API-visible link.
+/// Instead, the link will be created by FM rendezvous when executing a sitrep
+/// containing this request.
+///
+/// Once the consequence problem is no longer part of the sitrep *and*
+/// rendezvous has created the link, this record need not be carried forward
+/// into subsequent sitreps.
+///
+/// This corresponds to a record in the `fm_problem_causality` table.
+#[derive(Queryable, Insertable, Clone, Debug, PartialEq, Selectable)]
+#[diesel(table_name = fm_problem_causality)]
+pub struct FmProblemCausality {
+    /// The sitrep that this record is part of.
+    ///
+    /// Note that this is *not* the sitrep in which the link was first created;
+    /// see [`Self::linked_sitrep_id`].
+    pub sitrep_id: DbTypedUuid<SitrepKind>,
+    /// The sitrep in which this link was first created.
+    pub linked_sitrep_id: DbTypedUuid<SitrepKind>,
+    pub cause_id: DbTypedUuid<ProblemKind>,
+    /// The revision of the cause that this link refers to. Must be greater
+    /// than zero.
+    pub cause_revision: DbTypedGeneration<ProblemRevKind>,
+    pub consequence_id: DbTypedUuid<ProblemKind>,
+    /// The revision of the consequence of which this link is part. Must be
+    /// greater than zero.
+    pub consequence_revision: DbTypedGeneration<ProblemRevKind>,
+    /// A human-readable description of how the problems are related. Must be
+    /// non-empty.
+    pub reason: String,
 }
 
 impl FmProblemRequest {
