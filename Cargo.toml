@@ -141,6 +141,7 @@ members = [
     "ntp-admin/api",
     "ntp-admin/types",
     "ntp-admin/types/versions",
+    "otel",
     "oximeter/api",
     "oximeter/collector",
     "oximeter/db",
@@ -352,6 +353,7 @@ default-members = [
     "ntp-admin/api",
     "ntp-admin/types",
     "ntp-admin/types/versions",
+    "otel",
     "oximeter/api",
     "oximeter/collector",
     "oximeter/db",
@@ -736,6 +738,7 @@ omicron-git-version-types = { path = "git-version/types" }
 omicron-nexus = { path = "nexus" }
 omicron-ntp-admin = { path = "ntp-admin" }
 omicron-omdb = { path = "dev-tools/omdb" }
+omicron-otel = { path = "otel" }
 omicron-package = { path = "package" }
 omicron-passwords = { path = "passwords" }
 omicron-pins = { path = "dev-tools/pins" }
@@ -762,6 +765,10 @@ openapiv3 = "2.2.0"
 # must match samael's crate!
 openssl = "0.10"
 openssl-sys = "0.9"
+opentelemetry = "0.33"
+opentelemetry-http = "0.33"
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "trace"] }
+opentelemetry_sdk = { version = "0.33", features = ["trace"] }
 opte-ioctl = { git = "https://github.com/oxidecomputer/opte", rev = "9af527f4c2a8911ebef419fbfa3dcbfe37906034" }
 oso = "0.27"
 owo-colors = "4.2.2"

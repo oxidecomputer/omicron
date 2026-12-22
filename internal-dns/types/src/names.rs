@@ -14,6 +14,12 @@ use strum::{EnumIter, IntoEnumIterator};
 /// at this name for it to find the boundary NTP zones.
 pub const BOUNDARY_NTP_DNS_NAME: &str = "boundary-ntp";
 
+/// Name for the special OpenTelemetry collector DNS name
+///
+/// CockroachDB does not support SRV records for its trace collector address.
+/// This name resolves to AAAA records for each collector zone.
+pub const OTEL_COLLECTOR_DNS_NAME: &str = "otel-collector";
+
 /// Name for the control plane DNS zone
 pub const DNS_ZONE: &str = "control-plane.oxide.internal";
 
@@ -62,6 +68,8 @@ pub enum ServiceName {
     ExternalDns,
     Nexus,
     NexusLockstep,
+    /// The OTLP/HTTP interface to an OpenTelemetry collector.
+    OtelCollector,
     Oximeter,
     /// Determines whether to read from a replicated cluster or single-node
     /// ClickHouse installation.
@@ -106,6 +114,7 @@ impl ServiceName {
             ServiceName::InternalDns => "nameservice",
             ServiceName::Nexus => "nexus",
             ServiceName::NexusLockstep => "nexus-lockstep",
+            ServiceName::OtelCollector => "otel-collector",
             ServiceName::Oximeter => "oximeter",
             ServiceName::OximeterReader => "oximeter-reader",
             ServiceName::ManagementGatewayService => "mgs",
@@ -138,6 +147,7 @@ impl ServiceName {
             | ServiceName::ExternalDns
             | ServiceName::Nexus
             | ServiceName::NexusLockstep
+            | ServiceName::OtelCollector
             | ServiceName::Oximeter
             | ServiceName::OximeterReader
             | ServiceName::ManagementGatewayService

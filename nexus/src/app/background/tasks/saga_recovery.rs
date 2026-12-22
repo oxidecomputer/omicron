@@ -602,7 +602,7 @@ impl MakeSagaContext for Arc<Nexus> {
         // expects (in `sec_client.saga_resume()`) that the user-defined context
         // will be wrapped in an `Arc`.  But we already use `Arc<SagaContext>`
         // for our type.  Hence we need two Arcs.
-        Arc::new(Arc::new(SagaContext::new(self.clone(), log)))
+        Arc::new(Arc::new(SagaContext::new(self.clone(), log, None)))
     }
 
     fn make_saga_log(&self, id: SagaId, name: &str) -> slog::Logger {

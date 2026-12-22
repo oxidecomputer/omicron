@@ -145,5 +145,7 @@ pub mod v69;
 pub mod v7;
 #[path = "propolis_ext_dest_id/mod.rs"]
 pub mod v70;
+#[path = "add_otel_collector_zone/mod.rs"]
+pub mod v71;
 #[path = "delegate_zvol_to_propolis/mod.rs"]
 pub mod v9;

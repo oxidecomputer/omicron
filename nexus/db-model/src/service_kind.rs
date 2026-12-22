@@ -25,6 +25,7 @@ impl_enum_type!(
     ExternalDns => b"external_dns"
     InternalDns => b"internal_dns"
     Nexus => b"nexus"
+    OtelCollector => b"otel_collector"
     Oximeter => b"oximeter"
     Tfport => b"tfport"
     Ntp => b"ntp"

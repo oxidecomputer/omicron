@@ -157,6 +157,26 @@ source.paths = [
 output.type = "zone"
 output.intermediate_only = true
 
+[package.otel-collector]
+service_name = "otel_collector"
+only_for_targets.image = "standard"
+source.type = "composite"
+source.packages = [ "otelcol.tar.gz", "zone-setup.tar.gz", "zone-network-install.tar.gz" ]
+output.type = "zone"
+
+[package.otelcol]
+service_name = "otelcol"
+only_for_targets.image = "standard"
+source.type = "local"
+source.paths = [
+  { from = "out/otelcol/otelcol", to = "/opt/oxide/otelcol/bin/otelcol" },
+  { from = "smf/otel-collector/config.yaml", to = "/var/svc/manifest/site/otel_collector/config.yaml" },
+  { from = "smf/otel-collector/manifest.xml", to = "/var/svc/manifest/site/otel_collector/manifest.xml" },
+]
+output.type = "zone"
+output.intermediate_only = true
+setup_hint = "Run `./tools/build_otelcol.sh` to build the collector"
+
 [package.clickhouse]
 # This service runs a single-node ClickHouse server
 # and a small administrative Dropshot server.

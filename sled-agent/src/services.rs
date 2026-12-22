@@ -62,6 +62,8 @@ use omicron_common::address::LLDP_PORT;
 use omicron_common::address::MGD_PORT;
 use omicron_common::address::MGS_PORT;
 use omicron_common::address::NTP_ADMIN_PORT;
+use omicron_common::address::OTLP_GRPC_PORT;
+use omicron_common::address::OTLP_HTTP_PORT;
 use omicron_common::address::RACK_PREFIX_LENGTH;
 use omicron_common::address::SLED_PREFIX_LENGTH;
 use omicron_common::address::SUSH_PROXY_PORT;
@@ -101,7 +103,7 @@ use sled_hardware::underlay;
 use sled_hardware_types::Baseboard;
 use slog::Logger;
 use slog_error_chain::InlineErrorChain;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -1802,6 +1804,63 @@ impl ServiceManager {
                     .add_to_zone(&self.inner.log, &installed_zone)
                     .await
                     .map_err(|err| Error::io("crucible pantry profile", err))?;
+                RunningZone::boot(installed_zone).await?
+            }
+            OmicronZoneConfig {
+                zone_type: OmicronZoneType::OtelCollector { address },
+                ..
+            } => {
+                let Some(info) = self.inner.sled_info.get() else {
+                    return Err(Error::SledAgentNotReady);
+                };
+
+                let nw_setup_service = Self::zone_network_setup_install(
+                    Some(&info.underlay_address),
+                    &installed_zone,
+                    &[*address.ip()],
+                )?;
+
+                let grpc_address =
+                    SocketAddrV6::new(*address.ip(), OTLP_GRPC_PORT, 0, 0);
+                let export_address = SocketAddrV6::new(
+                    info.underlay_address,
+                    OTLP_HTTP_PORT,
+                    0,
+                    0,
+                );
+                let collector_config = PropertyGroupBuilder::new("config")
+                    .add_property(
+                        "http_address",
+                        "astring",
+                        address.to_string(),
+                    )
+                    .add_property(
+                        "grpc_address",
+                        "astring",
+                        grpc_address.to_string(),
+                    )
+                    .add_property(
+                        "export_endpoint",
+                        "astring",
+                        format!("http://{export_address}"),
+                    );
+                let collector_service =
+                    ServiceBuilder::new("oxide/otel_collector").add_instance(
+                        ServiceInstanceBuilder::new("default")
+                            .add_property_group(collector_config),
+                    );
+
+                let profile = ProfileBuilder::new("omicron")
+                    .add_service(nw_setup_service)
+                    .add_service(disabled_ssh_service)
+                    .add_service(collector_service)
+                    .add_service(disabled_dns_client_service);
+                profile
+                    .add_to_zone(&self.inner.log, &installed_zone)
+                    .await
+                    .map_err(|err| {
+                        Error::io("Failed to setup OTel collector profile", err)
+                    })?;
                 RunningZone::boot(installed_zone).await?
             }
             OmicronZoneConfig {

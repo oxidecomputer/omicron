@@ -119,6 +119,9 @@ pub fn blueprint_internal_dns_config(
             BlueprintZoneType::CruciblePantry(
                 blueprint_zone_type::CruciblePantry { address },
             ) => (ServiceName::CruciblePantry, address),
+            BlueprintZoneType::OtelCollector(
+                blueprint_zone_type::OtelCollector { address },
+            ) => (ServiceName::OtelCollector, address),
             BlueprintZoneType::Oximeter(blueprint_zone_type::Oximeter {
                 address,
             }) => (ServiceName::Oximeter, address),

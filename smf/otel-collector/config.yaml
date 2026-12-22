@@ -1,0 +1,33 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: ${env:OTLP_GRPC_ADDRESS}
+      http:
+        endpoint: ${env:OTLP_HTTP_ADDRESS}
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+  batch:
+    timeout: 1s
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+
+exporters:
+  otlphttp:
+    endpoint: ${env:OTLP_EXPORT_ENDPOINT}
+    timeout: 10s
+    retry_on_failure:
+      max_elapsed_time: 60s
+    sending_queue:
+      queue_size: 256
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp]

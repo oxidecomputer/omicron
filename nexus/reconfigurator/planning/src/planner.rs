@@ -1171,6 +1171,7 @@ impl<'a> Planner<'a> {
             DiscretionaryOmicronZone::CruciblePantry,
             DiscretionaryOmicronZone::InternalDns,
             DiscretionaryOmicronZone::ExternalDns,
+            DiscretionaryOmicronZone::OtelCollector,
             DiscretionaryOmicronZone::Oximeter,
             // Nexus only wants placement if no other zones are pending - leave
             // it last in this list so it has visibility into the placement of
@@ -1380,6 +1381,9 @@ impl<'a> Planner<'a> {
             DiscretionaryOmicronZone::Nexus => {
                 self.input.target_nexus_zone_count()
             }
+            DiscretionaryOmicronZone::OtelCollector => {
+                self.input.target_otel_collector_zone_count()
+            }
             DiscretionaryOmicronZone::Oximeter => {
                 self.input.target_oximeter_zone_count()
             }
@@ -1506,6 +1510,9 @@ impl<'a> Planner<'a> {
                             .operator_nexus_config(),
                     )?
                 }
+                DiscretionaryOmicronZone::OtelCollector => self
+                    .blueprint
+                    .sled_add_zone_otel_collector(sled_id, image)?,
                 DiscretionaryOmicronZone::Oximeter => {
                     self.blueprint.sled_add_zone_oximeter(sled_id, image)?
                 }
@@ -1888,6 +1895,7 @@ impl<'a> Planner<'a> {
             | ZoneKind::InternalDns
             | ZoneKind::InternalNtp
             | ZoneKind::Nexus
+            | ZoneKind::OtelCollector
             | ZoneKind::Oximeter => {
                 self.blueprint.comment(format!(
                     "expunge {:?} zone {} for update",

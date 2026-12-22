@@ -38,6 +38,7 @@ pub enum BlueprintZoneType {
     InternalDns(blueprint_zone_type::InternalDns),
     InternalNtp(blueprint_zone_type::InternalNtp),
     Nexus(blueprint_zone_type::Nexus),
+    OtelCollector(blueprint_zone_type::OtelCollector),
     Oximeter(blueprint_zone_type::Oximeter),
 }
 
@@ -82,6 +83,9 @@ impl BlueprintZoneType {
                 internal_address: address,
                 ..
             })
+            | BlueprintZoneType::OtelCollector(
+                blueprint_zone_type::OtelCollector { address },
+            )
             | BlueprintZoneType::Oximeter(blueprint_zone_type::Oximeter {
                 address,
             }) => *address.ip(),
@@ -154,6 +158,7 @@ impl BlueprintZoneType {
             | BlueprintZoneType::CruciblePantry(_)
             | BlueprintZoneType::InternalDns(_)
             | BlueprintZoneType::InternalNtp(_)
+            | BlueprintZoneType::OtelCollector(_)
             | BlueprintZoneType::Oximeter(_) => None,
         }
     }
@@ -252,6 +257,7 @@ impl BlueprintZoneType {
             | BlueprintZoneType::CruciblePantry(_)
             | BlueprintZoneType::InternalNtp(_)
             | BlueprintZoneType::Nexus(_)
+            | BlueprintZoneType::OtelCollector(_)
             | BlueprintZoneType::Oximeter(_) => return None,
         };
 
@@ -356,6 +362,9 @@ impl From<BlueprintZoneType> for OmicronZoneType {
                 external_tls: zone.external_tls,
                 external_dns_servers: zone.external_dns_servers,
             },
+            BlueprintZoneType::OtelCollector(zone) => {
+                Self::OtelCollector { address: zone.address }
+            }
             BlueprintZoneType::Oximeter(zone) => {
                 Self::Oximeter { address: zone.address }
             }
@@ -378,6 +387,7 @@ impl BlueprintZoneType {
             Self::InternalDns(_) => ZoneKind::InternalDns,
             Self::InternalNtp(_) => ZoneKind::InternalNtp,
             Self::Nexus(_) => ZoneKind::Nexus,
+            Self::OtelCollector(_) => ZoneKind::OtelCollector,
             Self::Oximeter(_) => ZoneKind::Oximeter,
         }
     }
@@ -610,6 +620,20 @@ pub mod blueprint_zone_type {
                 0,
             )
         }
+    }
+
+    #[derive(
+        Debug,
+        Clone,
+        Eq,
+        PartialEq,
+        JsonSchema,
+        Deserialize,
+        Serialize,
+        Diffable,
+    )]
+    pub struct OtelCollector {
+        pub address: SocketAddrV6,
     }
 
     #[derive(

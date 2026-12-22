@@ -7,7 +7,7 @@
       "url": "https://oxide.computer",
       "email": "api@oxide.computer"
     },
-    "version": "70.0.0"
+    "version": "71.0.0"
   },
   "paths": {
     "/artifacts": {
@@ -8548,6 +8548,25 @@
               "external_tls",
               "internal_address",
               "nic",
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "address": {
+                "description": "The address at which the collector receives OTLP over HTTP.",
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "otel_collector"
+                ]
+              }
+            },
+            "required": [
+              "address",
               "type"
             ]
           },

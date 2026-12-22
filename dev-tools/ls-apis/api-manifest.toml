@@ -122,6 +122,10 @@ name = "NTP"
 packages = [ "omicron-ntp-admin" ]
 
 [[deployment_units]]
+name = "OtelCollector"
+packages = []
+
+[[deployment_units]]
 name = "Oximeter"
 packages = [ "oximeter-collector" ]
 

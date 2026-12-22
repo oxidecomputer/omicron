@@ -10,13 +10,21 @@
 // easier it will be to test, version, and update in deployed systems.
 
 use crate::saga_interface::SagaContext;
+use crate::saga_interface::SagaTrace;
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use nexus_db_queries::context::OpContext;
 use nexus_db_queries::db::DataStore;
 use omicron_common::api::external::Error;
+use omicron_otel::trace_child;
 use omicron_uuid_kinds::SledUuid;
 use omicron_uuid_kinds::ZpoolUuid;
+use opentelemetry::KeyValue;
+use opentelemetry::trace::FutureExt as _;
+use opentelemetry::trace::SpanKind;
 use progenitor_extras::retry::GoneCheckResult;
 use serde::Serialize;
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use steno::ActionContext;
@@ -26,6 +34,7 @@ use steno::Node;
 use steno::SagaDag;
 use steno::SagaName;
 use steno::SagaType;
+use steno::UndoResult;
 use steno::new_action_noop_undo;
 use thiserror::Error;
 use uuid::Uuid;
@@ -147,7 +156,10 @@ impl From<SagaInitError> for omicron_common::api::external::Error {
 
 pub(super) static ACTION_GENERATE_ID: LazyLock<NexusAction> =
     LazyLock::new(|| {
-        new_action_noop_undo("common.uuid_generate", saga_generate_uuid)
+        new_action_noop_undo(
+            "common.uuid_generate",
+            traced_action("common.uuid_generate", saga_generate_uuid),
+        )
     });
 pub(crate) static ACTION_REGISTRY: LazyLock<Arc<ActionRegistry>> =
     LazyLock::new(|| Arc::new(make_action_registry()));
@@ -211,6 +223,57 @@ pub(super) async fn saga_generate_uuid<UserType: SagaType>(
     _: ActionContext<UserType>,
 ) -> Result<Uuid, ActionError> {
     Ok(Uuid::new_v4())
+}
+
+/// Wraps a saga action so that it runs in its own span if the saga is traced
+pub(crate) fn traced_action<F, Fut, T>(
+    name: &'static str,
+    action: F,
+) -> impl Fn(NexusActionContext) -> BoxFuture<'static, Result<T, ActionError>>
++ Send
++ Sync
++ 'static
+where
+    F: Fn(NexusActionContext) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<T, ActionError>> + Send + 'static,
+    T: 'static,
+{
+    move |sagactx| {
+        let trace = sagactx.user_data().trace().cloned();
+        trace_step(name, trace, action(sagactx))
+    }
+}
+
+/// Wraps an undo action like [`traced_action`], naming the span "undo ..."
+pub(crate) fn traced_undo_action<F, Fut>(
+    name: &'static str,
+    action: F,
+) -> impl Fn(NexusActionContext) -> BoxFuture<'static, UndoResult>
++ Send
++ Sync
++ 'static
+where
+    F: Fn(NexusActionContext) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = UndoResult> + Send + 'static,
+{
+    move |sagactx| {
+        let trace = sagactx.user_data().trace().cloned();
+        trace_step(format!("undo {name}"), trace, action(sagactx))
+    }
+}
+
+fn trace_step<T: 'static, E: 'static>(
+    name: impl Into<Cow<'static, str>> + Send + 'static,
+    trace: Option<SagaTrace>,
+    step: impl Future<Output = Result<T, E>> + Send + 'static,
+) -> BoxFuture<'static, Result<T, E>> {
+    let Some(SagaTrace { saga_id, parent }) = trace else {
+        return step.boxed();
+    };
+    let attributes = vec![KeyValue::new("saga.id", saga_id.to_string())];
+    trace_child(name, SpanKind::Internal, attributes, step)
+        .with_context(parent)
+        .boxed()
 }
 
 macro_rules! __stringify_ident {
@@ -309,7 +372,13 @@ macro_rules! declare_saga_actions {
         static $node: ::std::sync::LazyLock<crate::app::sagas::NexusAction> =
             ::std::sync::LazyLock::new(|| {
                 ::steno::ActionFunc::new_action(
-                    crate::app::sagas::__action_name!($saga, $node), $a, $u,
+                    crate::app::sagas::__action_name!($saga, $node),
+                    crate::app::sagas::traced_action(
+                        crate::app::sagas::__action_name!($saga, $node), $a,
+                    ),
+                    crate::app::sagas::traced_undo_action(
+                        crate::app::sagas::__action_name!($saga, $node), $u,
+                    ),
                 )
             });
         crate::app::sagas::__emit_action!($node, $out);
@@ -320,7 +389,10 @@ macro_rules! declare_saga_actions {
         static $node: ::std::sync::LazyLock<crate::app::sagas::NexusAction> =
             ::std::sync::LazyLock::new(|| {
                 ::steno::new_action_noop_undo(
-                    crate::app::sagas::__action_name!($saga, $node), $a,
+                    crate::app::sagas::__action_name!($saga, $node),
+                    crate::app::sagas::traced_action(
+                        crate::app::sagas::__action_name!($saga, $node), $a,
+                    ),
                 )
             });
         crate::app::sagas::__emit_action!($node, $out);
@@ -426,7 +498,13 @@ macro_rules! declare_saga_actions {
                             $saga,
                             [<$node _ $repeat>]
                         ),
-                        [<$a _ $repeat>]
+                        crate::app::sagas::traced_action(
+                            crate::app::sagas::__action_name!(
+                                $saga,
+                                [<$node _ $repeat>]
+                            ),
+                            [<$a _ $repeat>],
+                        )
                     )
                 });
 
@@ -458,7 +536,13 @@ macro_rules! declare_saga_actions {
                             $saga,
                             [<$node _ $repeat>]
                         ),
-                        [<$a _ $repeat>]
+                        crate::app::sagas::traced_action(
+                            crate::app::sagas::__action_name!(
+                                $saga,
+                                [<$node _ $repeat>]
+                            ),
+                            [<$a _ $repeat>],
+                        )
                     )
                 });
 

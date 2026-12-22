@@ -3649,6 +3649,24 @@
               "type": {
                 "type": "string",
                 "enum": [
+                  "otel_collector"
+                ]
+              }
+            },
+            "required": [
+              "address",
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "address": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
                   "oximeter"
                 ]
               }
@@ -7425,6 +7443,25 @@
               "external_tls",
               "internal_address",
               "nic",
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "address": {
+                "description": "The address at which the collector receives OTLP over HTTP.",
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "otel_collector"
+                ]
+              }
+            },
+            "required": [
+              "address",
               "type"
             ]
           },
@@ -11396,6 +11433,7 @@
           "internal_dns",
           "internal_ntp",
           "nexus",
+          "otel_collector",
           "oximeter"
         ]
       },

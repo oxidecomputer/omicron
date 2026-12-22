@@ -564,6 +564,7 @@ impl DataStore {
             | ZoneKind::CruciblePantry
             | ZoneKind::InternalDns
             | ZoneKind::InternalNtp
+            | ZoneKind::OtelCollector
             | ZoneKind::Oximeter => {
                 return Err(Error::invalid_request(format!(
                     "no VPC subnet available for {} zone",

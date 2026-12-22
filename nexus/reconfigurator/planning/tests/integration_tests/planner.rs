@@ -3605,6 +3605,7 @@ fn create_artifacts_for_version(which: WhichVersion) -> ArtifactSet {
         fake_zone_artifact!(InternalDns, version.clone(), zone_hash),
         fake_zone_artifact!(InternalNtp, version.clone(), zone_hash),
         fake_zone_artifact!(Nexus, version.clone(), zone_hash),
+        fake_zone_artifact!(OtelCollector, version.clone(), zone_hash),
         fake_zone_artifact!(Oximeter, version.clone(), zone_hash),
         Artifact {
             version: version.clone(),
@@ -5554,6 +5555,7 @@ fn zone_kind_to_deployment_unit(kind: ZoneKind) -> DeploymentUnitName {
         ZoneKind::CruciblePantry => "Crucible Pantry",
         ZoneKind::ExternalDns | ZoneKind::InternalDns => "DNS Server",
         ZoneKind::Nexus => "Nexus",
+        ZoneKind::OtelCollector => "OtelCollector",
         ZoneKind::Oximeter => "Oximeter",
     };
     DeploymentUnitName::from(s)

@@ -1875,6 +1875,31 @@ impl<'a> BlueprintBuilder<'a> {
         self.sled_add_zone(sled_id, zone)
     }
 
+    pub fn sled_add_zone_otel_collector(
+        &mut self,
+        sled_id: SledUuid,
+        image_source: BlueprintZoneImageSource,
+    ) -> Result<(), Error> {
+        let collector_id = self.rng.sled_rng(sled_id).next_zone();
+        let ip = self.sled_alloc_ip(sled_id)?;
+        let port = omicron_common::address::OTLP_HTTP_PORT;
+        let address = SocketAddrV6::new(ip, port, 0, 0);
+        let zone_type = BlueprintZoneType::OtelCollector(
+            blueprint_zone_type::OtelCollector { address },
+        );
+        let filesystem_pool =
+            self.sled_select_zpool(sled_id, zone_type.kind())?;
+
+        let zone = BlueprintZoneConfig {
+            disposition: BlueprintZoneDisposition::InService,
+            id: collector_id,
+            filesystem_pool,
+            zone_type,
+            image_source,
+        };
+        self.sled_add_zone(sled_id, zone)
+    }
+
     pub fn sled_add_zone_crucible_pantry(
         &mut self,
         sled_id: SledUuid,

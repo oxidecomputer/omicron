@@ -997,6 +997,12 @@ impl BpOmicronZone {
                 bp_omicron_zone.nexus_generation =
                     Some((*nexus_generation).into());
             }
+            BlueprintZoneType::OtelCollector(
+                blueprint_zone_type::OtelCollector { address },
+            ) => {
+                // Set the common fields
+                bp_omicron_zone.set_primary_service_ip_and_port(address);
+            }
             BlueprintZoneType::Oximeter(blueprint_zone_type::Oximeter {
                 address,
             }) => {
@@ -1189,6 +1195,9 @@ impl BpOmicronZone {
                         .into(),
                 })
             }
+            ZoneType::OtelCollector => BlueprintZoneType::OtelCollector(
+                blueprint_zone_type::OtelCollector { address: primary_address },
+            ),
             ZoneType::Oximeter => {
                 BlueprintZoneType::Oximeter(blueprint_zone_type::Oximeter {
                     address: primary_address,
@@ -1313,6 +1322,7 @@ impl BpOmicronZoneExternalIp {
             | BlueprintZoneType::CruciblePantry(_)
             | BlueprintZoneType::InternalDns(_)
             | BlueprintZoneType::InternalNtp(_)
+            | BlueprintZoneType::OtelCollector(_)
             | BlueprintZoneType::Oximeter(_) => vec![],
         }
     }

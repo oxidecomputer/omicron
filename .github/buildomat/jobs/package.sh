@@ -29,6 +29,16 @@ pfexec mkdir -p $WORK && pfexec chown $USER $WORK
 ptime -m ./tools/install_builder_prerequisites.sh -yp
 ptime -m cargo xtask download softnpu
 
+rc=0
+pfexec pkg install -q ooce/developer/go-126 || rc=$?
+case $rc in
+    # `man pkg` notes that exit code 4 means no changes were made because
+    # there is nothing to do; that's fine. Any other exit code is an error.
+    0 | 4) ;;
+    *) exit $rc ;;
+esac
+PATH=/opt/ooce/go-1.26/bin:$PATH ptime -m ./tools/build_otelcol.sh
+
 # Build the test target
 export CARGO_INCREMENTAL=0
 ptime -m cargo run --locked --release --bin omicron-package -- \

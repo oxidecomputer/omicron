@@ -23,6 +23,7 @@ pub(crate) enum DiscretionaryOmicronZone {
     InternalDns,
     ExternalDns,
     Nexus,
+    OtelCollector,
     Oximeter,
 }
 
@@ -44,6 +45,7 @@ impl DiscretionaryOmicronZone {
             BlueprintZoneType::InternalDns(_) => Some(Self::InternalDns),
             BlueprintZoneType::ExternalDns(_) => Some(Self::ExternalDns),
             BlueprintZoneType::Nexus(_) => Some(Self::Nexus),
+            BlueprintZoneType::OtelCollector(_) => Some(Self::OtelCollector),
             BlueprintZoneType::Oximeter(_) => Some(Self::Oximeter),
             // Zones that get special handling for placement (all sleds get
             // them, although internal NTP has some interactions with boundary
@@ -70,6 +72,7 @@ impl From<DiscretionaryOmicronZone> for ZoneKind {
             DiscretionaryOmicronZone::InternalDns => Self::InternalDns,
             DiscretionaryOmicronZone::ExternalDns => Self::ExternalDns,
             DiscretionaryOmicronZone::Nexus => Self::Nexus,
+            DiscretionaryOmicronZone::OtelCollector => Self::OtelCollector,
             DiscretionaryOmicronZone::Oximeter => Self::Oximeter,
         }
     }

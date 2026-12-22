@@ -60,7 +60,9 @@
 //!
 //! This module provides types used to assemble that configuration.
 
-use crate::names::{BOUNDARY_NTP_DNS_NAME, DNS_ZONE, ServiceName};
+use crate::names::{
+    BOUNDARY_NTP_DNS_NAME, DNS_ZONE, OTEL_COLLECTOR_DNS_NAME, ServiceName,
+};
 use anyhow::{anyhow, ensure};
 use core::fmt;
 use omicron_common::address::{CLICKHOUSE_ADMIN_PORT, CLICKHOUSE_TCP_PORT};
@@ -649,6 +651,22 @@ impl DnsConfigBuilder {
                 (BOUNDARY_NTP_DNS_NAME.to_string(), records)
             });
 
+        let otel_collector_records = self
+            .service_instances_zones
+            .get(&ServiceName::OtelCollector)
+            .map(|zone2port| {
+                let records = zone2port
+                    .keys()
+                    .map(|zone| {
+                        let zone_ip = self.zones.get(&zone).expect(
+                            "service_backend_zone() ensures zones are defined",
+                        );
+                        DnsRecord::Aaaa(*zone_ip)
+                    })
+                    .collect::<Vec<DnsRecord>>();
+                (OTEL_COLLECTOR_DNS_NAME.to_string(), records)
+            });
+
         // Assemble the set of AAAA records for zones.
         let zone_records = self.zones.into_iter().map(|(zone, zone_ip)| {
             (zone.dns_name(), vec![DnsRecord::Aaaa(zone_ip)])
@@ -722,6 +740,7 @@ impl DnsConfigBuilder {
         let all_records = sled_records
             .chain(zone_records)
             .chain(boundary_ntp_records)
+            .chain(otel_collector_records)
             .chain(internal_dns_records)
             .chain(srv_records_sleds)
             .chain(srv_records_zones)

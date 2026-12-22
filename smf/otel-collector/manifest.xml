@@ -1,0 +1,48 @@
+<?xml version="1.0"?>
+<!DOCTYPE service_bundle SYSTEM "/usr/share/lib/xml/dtd/service_bundle.dtd.1">
+
+<service_bundle type='manifest' name='otel_collector'>
+
+<service name='oxide/otel_collector' type='service' version='1'>
+  <create_default_instance enabled='true' />
+
+  <dependency name='multi_user' grouping='require_all' restart_on='none'
+    type='service'>
+  <service_fmri value='svc:/milestone/multi-user:default' />
+  </dependency>
+
+  <dependency name='zone_network_setup' grouping='require_all' restart_on='none'
+    type='service'>
+  <service_fmri value='svc:/oxide/zone-network-setup:default' />
+  </dependency>
+
+  <exec_method type='method' name='start'
+    exec='ctrun -l child -o noorphan,regent env OTLP_HTTP_ADDRESS=%{config/http_address} OTLP_GRPC_ADDRESS=%{config/grpc_address} OTLP_EXPORT_ENDPOINT=%{config/export_endpoint} /opt/oxide/otelcol/bin/otelcol --config=/var/svc/manifest/site/otel_collector/config.yaml &amp;'
+    timeout_seconds='0'>
+  </exec_method>
+
+  <exec_method type='method' name='stop' exec=':kill' timeout_seconds='0' />
+
+  <property_group name='config' type='application'>
+    <propval name='http_address' type='astring' value='unknown' />
+    <propval name='grpc_address' type='astring' value='unknown' />
+    <propval name='export_endpoint' type='astring' value='unknown' />
+  </property_group>
+
+  <property_group name='startd' type='framework'>
+    <propval name='duration' type='astring' value='contract' />
+  </property_group>
+
+  <stability value='Unstable' />
+
+  <template>
+    <common_name>
+      <loctext xml:lang='C'>OpenTelemetry Collector</loctext>
+    </common_name>
+    <description>
+      <loctext xml:lang='C'>Collects traces from the Oxide control plane</loctext>
+    </description>
+  </template>
+</service>
+
+</service_bundle>

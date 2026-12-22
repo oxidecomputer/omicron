@@ -49,6 +49,7 @@ use omicron_common::address::Ipv4Range;
 use omicron_common::policy::COCKROACHDB_REDUNDANCY;
 use omicron_common::policy::CRUCIBLE_PANTRY_REDUNDANCY;
 use omicron_common::policy::INTERNAL_DNS_REDUNDANCY;
+use omicron_common::policy::OTEL_COLLECTOR_REDUNDANCY;
 use omicron_common::policy::OXIMETER_REDUNDANCY;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::SledKind;
@@ -57,6 +58,7 @@ use semver::Version;
 use sled_agent_types::inventory::SledRole;
 use sled_agent_types::inventory::ZoneKind;
 use tufaceous::edit::ArtifactSetExt;
+use tufaceous_artifact::Artifact;
 use tufaceous_artifact::ArtifactHash;
 use tufaceous_artifact::ArtifactSet;
 use tufaceous_artifact::ArtifactVersion;
@@ -67,6 +69,7 @@ use tufaceous_artifact::OsPhase2Tags;
 use tufaceous_artifact::OsVariant;
 use tufaceous_artifact::RotSlot;
 use tufaceous_artifact::RotTags;
+use tufaceous_artifact::ZoneTags;
 use typed_rng::TypedUuidRng;
 
 /// Stateful PRNG for generating simulated systems.
@@ -230,6 +233,7 @@ pub struct ExampleSystemBuilder {
     internal_dns_count: ZoneCount,
     external_dns_count: ZoneCount,
     crucible_pantry_count: ZoneCount,
+    otel_collector_count: ZoneCount,
     oximeter_count: ZoneCount,
     cockroachdb_count: ZoneCount,
     boundary_ntp_count: ZoneCount,
@@ -273,6 +277,7 @@ impl ExampleSystemBuilder {
             internal_dns_count: ZoneCount(INTERNAL_DNS_REDUNDANCY),
             external_dns_count: ZoneCount(Self::DEFAULT_EXTERNAL_DNS_COUNT),
             crucible_pantry_count: ZoneCount(CRUCIBLE_PANTRY_REDUNDANCY),
+            otel_collector_count: ZoneCount(0),
             oximeter_count: ZoneCount(0),
             cockroachdb_count: ZoneCount(0),
             boundary_ntp_count: ZoneCount(0),
@@ -396,6 +401,16 @@ impl ExampleSystemBuilder {
         self
     }
 
+    /// Set the number of OpenTelemetry collector instances in the example system.
+    ///
+    /// The default value is 0. A value of 0 is permitted.
+    ///
+    /// If [`Self::create_zones`] is set to `false`, this is ignored.
+    pub fn otel_collector_count(mut self, otel_collector_count: usize) -> Self {
+        self.otel_collector_count = ZoneCount(otel_collector_count);
+        self
+    }
+
     /// Set the number of Oximeter instances in the example system.
     ///
     /// The default value is 0. A value of 0 is permitted.
@@ -447,6 +462,7 @@ impl ExampleSystemBuilder {
     pub fn all_zone_types(self) -> anyhow::Result<Self> {
         Ok(self
             .nsleds(5)
+            .otel_collector_count(OTEL_COLLECTOR_REDUNDANCY)
             .oximeter_count(OXIMETER_REDUNDANCY)
             .cockroachdb_count(COCKROACHDB_REDUNDANCY)
             .boundary_ntp_count(2)
@@ -531,10 +547,22 @@ impl ExampleSystemBuilder {
     pub fn with_target_release_0_0_1(mut self) -> anyhow::Result<Self> {
         const VERSION: Version = Version::new(0, 0, 1);
 
+        let version = ArtifactVersion::new(VERSION.to_string())?;
+        let mut artifacts = ArtifactSet::fake(version.clone())?;
+        artifacts.insert(Artifact {
+            version,
+            tags: KnownArtifactTags::Zone(ZoneTags {
+                zone_name: ZoneKind::OtelCollector
+                    .artifact_id_name()
+                    .to_string(),
+            })
+            .to_tags()?,
+            hash: ArtifactHash([1; 32]),
+            length: 0,
+        });
+
         let repo = TufRepoDescription {
-            artifacts: ArtifactSet::fake(ArtifactVersion::new(
-                VERSION.to_string(),
-            )?)?,
+            artifacts,
             metadata: BTreeMap::new(),
             system_version: VERSION,
             hash: ArtifactHash([0; 32]),
@@ -610,6 +638,7 @@ impl ExampleSystemBuilder {
             "internal_dns_count" => self.internal_dns_count.0,
             "external_dns_count" => self.external_dns_count.0,
             "crucible_pantry_count" => self.crucible_pantry_count.0,
+            "otel_collector_count" => self.otel_collector_count.0,
             "oximeter_count" => self.oximeter_count.0,
             "cockroachdb_count" => self.cockroachdb_count.0,
             "boundary_ntp_count" => self.boundary_ntp_count.0,
@@ -637,6 +666,7 @@ impl ExampleSystemBuilder {
             .set_target_nexus_zone_count(nexus_count.0)
             .set_target_internal_dns_zone_count(self.internal_dns_count.0)
             .set_target_crucible_pantry_zone_count(self.crucible_pantry_count.0)
+            .set_target_otel_collector_zone_count(self.otel_collector_count.0)
             .set_target_oximeter_zone_count(self.oximeter_count.0)
             .set_target_cockroachdb_zone_count(self.cockroachdb_count.0)
             .set_target_boundary_ntp_zone_count(self.boundary_ntp_count.0);
@@ -909,6 +939,19 @@ impl ExampleSystemBuilder {
                                 )?,
                             )
                             .context("failed to add CruciblePantry zone")?;
+                    }
+                    for _ in 0..self
+                        .otel_collector_count
+                        .on(discretionary_ix, discretionary_sled_count)
+                    {
+                        builder
+                            .sled_add_zone_otel_collector(
+                                sled_id,
+                                self.target_release.zone_image_source(
+                                    ZoneKind::OtelCollector,
+                                )?,
+                            )
+                            .context("failed to add OtelCollector zone")?;
                     }
                     for _ in 0..self
                         .oximeter_count
@@ -1661,6 +1704,7 @@ mod tests {
                 .nexus_count(6)
                 .cockroachdb_count(5)
                 .boundary_ntp_count(2)
+                .otel_collector_count(1)
                 .oximeter_count(1)
                 .external_dns_count(5)
                 .expect("expected to be able to set external_dns_count")
@@ -1895,6 +1939,7 @@ mod tests {
                 | ServiceName::InternalDns
                 | ServiceName::Nexus
                 | ServiceName::NexusLockstep
+                | ServiceName::OtelCollector
                 | ServiceName::Oximeter
                 | ServiceName::OximeterReader
                 | ServiceName::RepoDepot

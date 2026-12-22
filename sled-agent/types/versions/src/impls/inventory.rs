@@ -57,6 +57,7 @@ impl ZoneKind {
             ZoneKind::ExternalDns => "external_dns",
             ZoneKind::InternalDns => "internal_dns",
             ZoneKind::Nexus => "nexus",
+            ZoneKind::OtelCollector => "otel_collector",
             ZoneKind::Oximeter => "oximeter",
         }
     }
@@ -79,6 +80,7 @@ impl ZoneKind {
             ZoneKind::ExternalDns => "external_dns.tar.gz",
             ZoneKind::InternalDns => "internal_dns.tar.gz",
             ZoneKind::Nexus => "nexus.tar.gz",
+            ZoneKind::OtelCollector => "otel_collector.tar.gz",
             ZoneKind::Oximeter => "oximeter.tar.gz",
         }
     }
@@ -97,6 +99,7 @@ impl ZoneKind {
             ZoneKind::ExternalDns => "external_dns",
             ZoneKind::InternalDns => "internal_dns",
             ZoneKind::Nexus => "nexus",
+            ZoneKind::OtelCollector => "otel_collector",
             ZoneKind::Oximeter => "oximeter",
         }
     }
@@ -117,6 +120,7 @@ impl ZoneKind {
             ZoneKind::ExternalDns => "external-dns",
             ZoneKind::InternalDns => "internal-dns",
             ZoneKind::Nexus => "nexus",
+            ZoneKind::OtelCollector => "otel-collector",
             ZoneKind::Oximeter => "oximeter",
         }
     }
@@ -138,6 +142,7 @@ impl ZoneKind {
             ZoneKind::InternalDns => "internal_dns",
             ZoneKind::InternalNtp => "internal_ntp",
             ZoneKind::Nexus => "nexus",
+            ZoneKind::OtelCollector => "otel_collector",
             ZoneKind::Oximeter => "oximeter",
         }
     }
@@ -162,6 +167,7 @@ impl ZoneKind {
             ZoneKind::InternalDns => "internal-dns",
             ZoneKind::InternalNtp => "ntp",
             ZoneKind::Nexus => "nexus",
+            ZoneKind::OtelCollector => "otel-collector",
             ZoneKind::Oximeter => "oximeter",
         }
     }
@@ -187,6 +193,7 @@ impl ZoneKind {
             "external-dns" => ZoneKind::ExternalDns,
             "internal-dns" => ZoneKind::InternalDns,
             "nexus" => ZoneKind::Nexus,
+            "otel-collector" => ZoneKind::OtelCollector,
             "oximeter" => ZoneKind::Oximeter,
             _ => return None,
         };
@@ -213,6 +220,7 @@ impl OmicronZoneType {
             OmicronZoneType::InternalDns { .. } => ZoneKind::InternalDns,
             OmicronZoneType::InternalNtp { .. } => ZoneKind::InternalNtp,
             OmicronZoneType::Nexus { .. } => ZoneKind::Nexus,
+            OmicronZoneType::OtelCollector { .. } => ZoneKind::OtelCollector,
             OmicronZoneType::Oximeter { .. } => ZoneKind::Oximeter,
         }
     }
@@ -248,6 +256,7 @@ impl OmicronZoneType {
             | OmicronZoneType::ExternalDns { http_address: address, .. }
             | OmicronZoneType::InternalNtp { address }
             | OmicronZoneType::Nexus { internal_address: address, .. }
+            | OmicronZoneType::OtelCollector { address }
             | OmicronZoneType::Oximeter { address } => *address.ip(),
             OmicronZoneType::InternalDns {
                 http_address: address,
@@ -301,6 +310,7 @@ impl OmicronZoneType {
             OmicronZoneType::BoundaryNtp { .. }
             | OmicronZoneType::InternalNtp { .. }
             | OmicronZoneType::Nexus { .. }
+            | OmicronZoneType::OtelCollector { .. }
             | OmicronZoneType::Oximeter { .. }
             | OmicronZoneType::CruciblePantry { .. } => None,
             OmicronZoneType::Clickhouse { dataset, .. } => {

@@ -5,7 +5,11 @@
 //! Interface for making API requests to a Sled Agent
 
 use async_trait::async_trait;
+use omicron_otel::opentelemetry::KeyValue;
+use omicron_otel::opentelemetry::trace::SpanKind;
 use omicron_uuid_kinds::PropolisUuid;
+use progenitor_extras::slog_hooks::log_request;
+use progenitor_extras::slog_hooks::log_response;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
@@ -153,7 +157,49 @@ progenitor::generate_api!(
     }
 );
 
-progenitor_extras::slog_hooks::impl_slog_client_hooks!(Client);
+impl ClientHooks<slog::Logger> for Client {
+    async fn pre<E>(
+        &self,
+        request: &mut reqwest::Request,
+        info: &OperationInfo,
+    ) -> Result<(), Error<E>> {
+        log_request!(self.inner(), request, info);
+        Ok(())
+    }
+
+    async fn post<E>(
+        &self,
+        result: &reqwest::Result<reqwest::Response>,
+        info: &OperationInfo,
+    ) -> Result<(), Error<E>> {
+        log_response!(self.inner(), result, info);
+        Ok(())
+    }
+
+    async fn exec(
+        &self,
+        request: reqwest::Request,
+        info: &OperationInfo,
+    ) -> reqwest::Result<reqwest::Response> {
+        omicron_otel::trace_child(
+            format!("sled-agent {}", info.operation_id),
+            SpanKind::Client,
+            vec![
+                KeyValue::new(
+                    "http.request.method",
+                    request.method().to_string(),
+                ),
+                KeyValue::new("server.address", self.baseurl().to_string()),
+            ],
+            async {
+                let response = self.client().execute(request).await?;
+                omicron_otel::record_http_status(response.status().as_u16());
+                Ok(response)
+            },
+        )
+        .await
+    }
+}
 
 impl omicron_common::api::external::ClientError for types::Error {
     fn message(&self) -> String {

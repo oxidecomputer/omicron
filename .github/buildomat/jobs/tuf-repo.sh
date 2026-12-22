@@ -86,6 +86,16 @@ case $rc in
     *) exit $rc ;;
 esac
 
+rc=0
+pfexec pkg install -q ooce/developer/go-126 || rc=$?
+case $rc in
+    # `man pkg` notes that exit code 4 means no changes were made because
+    # there is nothing to do; that's fine. Any other exit code is an error.
+    0 | 4) ;;
+    *) exit $rc ;;
+esac
+PATH=/opt/ooce/go-1.26/bin:$PATH ptime -m ./tools/build_otelcol.sh
+
 pfexec zfs create -p "rpool/images/$USER/host"
 pfexec zfs create -p "rpool/images/$USER/recovery"
 

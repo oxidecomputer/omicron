@@ -162,7 +162,12 @@ nexus-types-versions.workspace = true
 omicron-certificates.workspace = true
 omicron-common.workspace = true
 omicron-git-version.workspace = true
+omicron-otel.workspace = true
 omicron-passwords.workspace = true
+opentelemetry.workspace = true
+opentelemetry-http.workspace = true
+opentelemetry-otlp.workspace = true
+opentelemetry_sdk.workspace = true
 oxide-tokio-rt.workspace = true
 oximeter.workspace = true
 oximeter-instruments = { workspace = true, features = ["http-instruments"] }
@@ -210,6 +215,7 @@ omicron-sled-agent.workspace = true
 omicron-test-utils.workspace = true
 openapi-lint.workspace = true
 openapiv3.workspace = true
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 oxide-client.workspace = true
 oximeter-collector.workspace = true
 pem.workspace = true

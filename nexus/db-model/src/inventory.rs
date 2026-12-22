@@ -3255,6 +3255,7 @@ impl_enum_type!(
     InternalDns => b"internal_dns"
     InternalNtp => b"internal_ntp"
     Nexus => b"nexus"
+    OtelCollector => b"otel_collector"
     Oximeter => b"oximeter"
 );
 
@@ -3271,6 +3272,7 @@ impl From<ZoneType> for ServiceKind {
             ZoneType::ExternalDns => Self::ExternalDns,
             ZoneType::InternalDns => Self::InternalDns,
             ZoneType::Nexus => Self::Nexus,
+            ZoneType::OtelCollector => Self::OtelCollector,
             ZoneType::Oximeter => Self::Oximeter,
         }
     }
@@ -3292,6 +3294,7 @@ impl From<ZoneType> for sled_agent_types::inventory::ZoneKind {
             ZoneType::InternalDns => InternalDns,
             ZoneType::InternalNtp => InternalNtp,
             ZoneType::Nexus => Nexus,
+            ZoneType::OtelCollector => OtelCollector,
             ZoneType::Oximeter => Oximeter,
         }
     }
@@ -3313,6 +3316,7 @@ impl From<sled_agent_types::inventory::ZoneKind> for ZoneType {
             InternalDns => ZoneType::InternalDns,
             InternalNtp => ZoneType::InternalNtp,
             Nexus => ZoneType::Nexus,
+            OtelCollector => ZoneType::OtelCollector,
             Oximeter => ZoneType::Oximeter,
         }
     }
@@ -3638,6 +3642,10 @@ impl InvOmicronSledConfigZone {
                 inv_omicron_zone.nexus_lockstep_port =
                     Some(SqlU16::from(*lockstep_port));
             }
+            OmicronZoneType::OtelCollector { address } => {
+                // Set the common fields
+                inv_omicron_zone.set_primary_service_ip_and_port(address);
+            }
             OmicronZoneType::Oximeter { address } => {
                 // Set the common fields
                 inv_omicron_zone.set_primary_service_ip_and_port(address);
@@ -3857,6 +3865,9 @@ impl InvOmicronSledConfigZone {
                         .map(|i| i.ip())
                         .collect(),
                 }
+            }
+            ZoneType::OtelCollector => {
+                OmicronZoneType::OtelCollector { address: primary_address }
             }
             ZoneType::Oximeter => {
                 OmicronZoneType::Oximeter { address: primary_address }

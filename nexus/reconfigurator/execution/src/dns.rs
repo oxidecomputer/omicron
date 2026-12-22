@@ -612,6 +612,11 @@ mod test {
                     nexus_generation: NexusGeneration::new(),
                 })
             }
+            OmicronZoneType::OtelCollector { address } => {
+                BlueprintZoneType::OtelCollector(
+                    blueprint_zone_type::OtelCollector { address },
+                )
+            }
             OmicronZoneType::Oximeter { address } => {
                 BlueprintZoneType::Oximeter(blueprint_zone_type::Oximeter {
                     address,

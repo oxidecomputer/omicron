@@ -65,6 +65,7 @@ mod subnet_pools;
 mod support_bundles;
 mod switch_port;
 mod target_release;
+mod tracing;
 mod unauthorized;
 mod unauthorized_coverage;
 mod updates;

@@ -78,7 +78,7 @@ const RECOVERY_IMAGE_PACKAGES: [(&PackageName, InstallMethod); 2] = [
     (&PackageName::new_const("installinator"), InstallMethod::Install),
     (&PackageName::new_const("mg-ddm-gz"), InstallMethod::Install),
 ];
-const TUF_PACKAGES: [&PackageName; 12] = [
+const TUF_PACKAGES: [&PackageName; 13] = [
     &PackageName::new_const("clickhouse_keeper"),
     &PackageName::new_const("clickhouse_server"),
     &PackageName::new_const("clickhouse"),
@@ -89,6 +89,7 @@ const TUF_PACKAGES: [&PackageName; 12] = [
     &PackageName::new_const("internal-dns"),
     &PackageName::new_const("nexus"),
     &PackageName::new_const("ntp"),
+    &PackageName::new_const("otel-collector"),
     &PackageName::new_const("oximeter"),
     &PackageName::new_const("probe"),
 ];

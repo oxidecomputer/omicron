@@ -1,0 +1,21 @@
+dist:
+  module: github.com/oxidecomputer/omicron/otelcol
+  name: otelcol
+  description: OpenTelemetry Collector for the Oxide control plane
+  version: 0.139.0
+  output_path: ./out/otelcol
+  build_tags: "grpcnotrace"
+
+receivers:
+  - gomod: go.opentelemetry.io/collector/receiver/otlpreceiver v0.139.0
+
+processors:
+  - gomod: go.opentelemetry.io/collector/processor/batchprocessor v0.139.0
+  - gomod: go.opentelemetry.io/collector/processor/memorylimiterprocessor v0.139.0
+
+exporters:
+  - gomod: go.opentelemetry.io/collector/exporter/otlphttpexporter v0.139.0
+
+providers:
+  - gomod: go.opentelemetry.io/collector/confmap/provider/envprovider v1.45.0
+  - gomod: go.opentelemetry.io/collector/confmap/provider/fileprovider v1.45.0

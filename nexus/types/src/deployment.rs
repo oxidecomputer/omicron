@@ -471,6 +471,7 @@ impl Blueprint {
                     | BlueprintZoneType::CruciblePantry(_)
                     | BlueprintZoneType::InternalDns(_)
                     | BlueprintZoneType::InternalNtp(_)
+                    | BlueprintZoneType::OtelCollector(_)
                     | BlueprintZoneType::Oximeter(_) => return None,
                 };
 

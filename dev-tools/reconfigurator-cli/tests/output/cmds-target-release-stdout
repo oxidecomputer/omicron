@@ -49,7 +49,7 @@ internal DNS generations: 1
 external DNS generations: 1
 target number of Nexus instances: default
 target release (generation 2): 0.0.1 (repo-0.0.1.zip)
-    artifact: 2f8b4d6e35886a8e17fbbb30c6c6ee13c4f7becd9387d6f8529529317adbc824 kind=installinator_document version 0.0.1
+    artifact: 2ce2b1463695e239199204f4a41461427d9a184390468eb31319f5be24106f76 kind=installinator_document version 0.0.1
     artifact: b0db8f64463a377a302082c5752056ee191adf904daa625d38a2094059f55248 kind=measurement_corpus version 0.0.1
     artifact: dbea4039b6ed82dbdd8d794d398a5c647ffa6991bd7d063702c2acbc7a0b90c7 kind=measurement_corpus version 0.0.1
     artifact: 812d8e99d0fd6138c76be04c43e6b696eb08d5b93e7e8c2dfefc959e89bc5aff kind=os_phase1,os_board=cosmo,os_variant=host version 0.0.1
@@ -75,6 +75,7 @@ target release (generation 2): 0.0.1 (repo-0.0.1.zip)
     artifact: c114fd7044f42f82e51d97a56cb9d492941292e1922d01160ed9d53229b8111d kind=zone,zone_name=internal-dns version 0.0.1
     artifact: c562f60324e6c312445d89aae05bdefc3b70ab5145277c0fafd27e6bd95a5110 kind=zone,zone_name=nexus version 0.0.1
     artifact: dcb132105ebbe9bb80c711f12a06acc3377426d317d00b725ef045a33e8a6e8e kind=zone,zone_name=ntp version 0.0.1
+    artifact: e0f524482d204b227ba01813f43cf4c03fcf7aa88387687ed534c7eca2d8b130 kind=zone,zone_name=otel-collector version 0.0.1
     artifact: d704d9f63e858b53b480cee4eb16985a9fcb65018ae05819fd4fd5532122382e kind=zone,zone_name=oximeter version 0.0.1
 active nexus zone generation: 1
 active nexus zones: inferred from generation
@@ -697,6 +698,7 @@ LEDGERED SLED CONFIG
                   - internal_dns.tar.gz (expected 142 bytes with hash c114fd7044f42f82e51d97a56cb9d492941292e1922d01160ed9d53229b8111d): ok
                   - nexus.tar.gz (expected 136 bytes with hash c562f60324e6c312445d89aae05bdefc3b70ab5145277c0fafd27e6bd95a5110): ok
                   - ntp.tar.gz (expected 135 bytes with hash dcb132105ebbe9bb80c711f12a06acc3377426d317d00b725ef045a33e8a6e8e): ok
+                  - otel_collector.tar.gz (expected 144 bytes with hash e0f524482d204b227ba01813f43cf4c03fcf7aa88387687ed534c7eca2d8b130): ok
                   - oximeter.tar.gz (expected 138 bytes with hash d704d9f63e858b53b480cee4eb16985a9fcb65018ae05819fd4fd5532122382e): ok
             no non-boot disks
         measurement manifest:
@@ -899,6 +901,7 @@ LEDGERED SLED CONFIG
                   - internal_dns.tar.gz (expected 142 bytes with hash c114fd7044f42f82e51d97a56cb9d492941292e1922d01160ed9d53229b8111d): ok
                   - nexus.tar.gz (expected 136 bytes with hash c562f60324e6c312445d89aae05bdefc3b70ab5145277c0fafd27e6bd95a5110): ok
                   - ntp.tar.gz (expected 135 bytes with hash dcb132105ebbe9bb80c711f12a06acc3377426d317d00b725ef045a33e8a6e8e): ok
+                  - otel_collector.tar.gz (expected 144 bytes with hash e0f524482d204b227ba01813f43cf4c03fcf7aa88387687ed534c7eca2d8b130): ok
                   - oximeter.tar.gz (expected 138 bytes with hash d704d9f63e858b53b480cee4eb16985a9fcb65018ae05819fd4fd5532122382e): ok
             no non-boot disks
         measurement manifest:
@@ -1101,6 +1104,7 @@ LEDGERED SLED CONFIG
                   - internal_dns.tar.gz (expected 142 bytes with hash c114fd7044f42f82e51d97a56cb9d492941292e1922d01160ed9d53229b8111d): ok
                   - nexus.tar.gz (expected 136 bytes with hash c562f60324e6c312445d89aae05bdefc3b70ab5145277c0fafd27e6bd95a5110): ok
                   - ntp.tar.gz (expected 135 bytes with hash dcb132105ebbe9bb80c711f12a06acc3377426d317d00b725ef045a33e8a6e8e): ok
+                  - otel_collector.tar.gz (expected 144 bytes with hash e0f524482d204b227ba01813f43cf4c03fcf7aa88387687ed534c7eca2d8b130): ok
                   - oximeter.tar.gz (expected 138 bytes with hash d704d9f63e858b53b480cee4eb16985a9fcb65018ae05819fd4fd5532122382e): ok
             no non-boot disks
         measurement manifest:
@@ -1179,7 +1183,7 @@ internal DNS generations: 1
 external DNS generations: 1
 target number of Nexus instances: default
 target release (generation 3): 1.0.0 (repo-1.0.0.zip)
-    artifact: 6d4e4a64aaa5b94273845c63cd8b26dd2dbd6f37a68a4d253e43ca05a8222fa8 kind=installinator_document version 1.0.0
+    artifact: 3906ad918fb30dee00718822a9009811992ee0660b128ae7a0824439689cbc4c kind=installinator_document version 1.0.0
     artifact: 9830767c45f2a02210a177fabafafe2c84501039289483f72cec299b0c78dbcb kind=measurement_corpus version 1.0.0
     artifact: ae9279e9135de75e4e137c6da7f939b5a2eae6d931a7f2205df930e37cd58096 kind=measurement_corpus version 1.0.0
     artifact: 6086843f554e75aefb3f08c7e89b57ed72d69dc88bb1326977689826bb16a9da kind=os_phase1,os_board=cosmo,os_variant=host version 1.0.0
@@ -1205,6 +1209,7 @@ target release (generation 3): 1.0.0 (repo-1.0.0.zip)
     artifact: 4ff68308ffa11980380de9036697cd11f94dace9e1d0afae95116541f7f5ffd2 kind=zone,zone_name=internal-dns version 1.0.0
     artifact: 7033ac7186a9e1f01a1a9e46d4e8756f3c953cf3cc30e333ceaa0a6bc0d55961 kind=zone,zone_name=nexus version 1.0.0
     artifact: 2c7a661d288567335a1cabbbb96ec43c648bdfa1323b9c7c4e8de7ff23edeed0 kind=zone,zone_name=ntp version 1.0.0
+    artifact: 43546310deec7ec0ec004413aa226b7faf938ac182262d8222c4dbdd7dcd25bd kind=zone,zone_name=otel-collector version 1.0.0
     artifact: cb41cb81f67ffabf0f832927162245fbd79fa2be82430ad6dd03132a34bafefb kind=zone,zone_name=oximeter version 1.0.0
 active nexus zone generation: 1
 active nexus zones: inferred from generation
@@ -1273,7 +1278,7 @@ internal DNS generations: 1
 external DNS generations: 1
 target number of Nexus instances: default
 target release (generation 3): 1.0.0 (repo-1.0.0.zip)
-    artifact: 6d4e4a64aaa5b94273845c63cd8b26dd2dbd6f37a68a4d253e43ca05a8222fa8 kind=installinator_document version 1.0.0
+    artifact: 3906ad918fb30dee00718822a9009811992ee0660b128ae7a0824439689cbc4c kind=installinator_document version 1.0.0
     artifact: 9830767c45f2a02210a177fabafafe2c84501039289483f72cec299b0c78dbcb kind=measurement_corpus version 1.0.0
     artifact: ae9279e9135de75e4e137c6da7f939b5a2eae6d931a7f2205df930e37cd58096 kind=measurement_corpus version 1.0.0
     artifact: 6086843f554e75aefb3f08c7e89b57ed72d69dc88bb1326977689826bb16a9da kind=os_phase1,os_board=cosmo,os_variant=host version 1.0.0
@@ -1299,6 +1304,7 @@ target release (generation 3): 1.0.0 (repo-1.0.0.zip)
     artifact: 4ff68308ffa11980380de9036697cd11f94dace9e1d0afae95116541f7f5ffd2 kind=zone,zone_name=internal-dns version 1.0.0
     artifact: 7033ac7186a9e1f01a1a9e46d4e8756f3c953cf3cc30e333ceaa0a6bc0d55961 kind=zone,zone_name=nexus version 1.0.0
     artifact: 2c7a661d288567335a1cabbbb96ec43c648bdfa1323b9c7c4e8de7ff23edeed0 kind=zone,zone_name=ntp version 1.0.0
+    artifact: 43546310deec7ec0ec004413aa226b7faf938ac182262d8222c4dbdd7dcd25bd kind=zone,zone_name=otel-collector version 1.0.0
     artifact: cb41cb81f67ffabf0f832927162245fbd79fa2be82430ad6dd03132a34bafefb kind=zone,zone_name=oximeter version 1.0.0
 active nexus zone generation: 1
 active nexus zones: inferred from generation

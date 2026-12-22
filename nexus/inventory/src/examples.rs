@@ -102,6 +102,7 @@ use sled_agent_types_versions::v4::inventory::OmicronZonesConfig as OmicronZones
 use sled_agent_types_versions::v10::inventory::OmicronZonesConfig as OmicronZonesConfigV10;
 use sled_agent_types_versions::v11::inventory::OmicronZonesConfig as OmicronZonesConfigV11;
 use sled_agent_types_versions::v51::inventory::OmicronZonesConfig as OmicronZonesConfigV51;
+use sled_agent_types_versions::v55::inventory::OmicronZonesConfig as OmicronZonesConfigV55;
 use sled_hardware_types::BaseboardId;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -460,6 +461,7 @@ pub fn representative() -> Representative {
         OmicronZonesConfigV10::try_from(as_v4)
             .and_then(OmicronZonesConfigV11::try_from)
             .map(OmicronZonesConfigV51::from)
+            .map(OmicronZonesConfigV55::from)
             .map(OmicronZonesConfig::from)
     };
     let sled14 = extract_current_omicron_zones_config(sled14_data).unwrap();

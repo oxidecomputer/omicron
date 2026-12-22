@@ -191,7 +191,6 @@ pub mod inventory {
     pub use crate::v51::inventory::ExternalDnsAddrs;
     pub use crate::v51::inventory::MAX_ZONE_EXTERNAL_IPS;
     pub use crate::v51::inventory::NexusExternalIps;
-    pub use crate::v51::inventory::OmicronZoneType;
     pub use crate::v51::inventory::ZoneExternalAddrsError;
     pub use crate::v51::inventory::ZoneSnatConfig;
     pub use crate::v51::inventory::check_external_ip_count;
@@ -207,22 +206,24 @@ pub mod inventory {
     pub use crate::v55::inventory::ManifestInventory;
     pub use crate::v55::inventory::OmicronFileSourceResolverInventory;
     pub use crate::v55::inventory::OmicronSingleMeasurement;
-    pub use crate::v55::inventory::OmicronZoneConfig;
     pub use crate::v55::inventory::OmicronZoneImageSource;
-    pub use crate::v55::inventory::OmicronZonesConfig;
     pub use crate::v55::inventory::ZoneArtifactInventory;
 
     pub use crate::v62::inventory::SledRegistrationInfo;
 
     pub use crate::v65::inventory::InventoryDisk;
 
-    pub use crate::v67::inventory::ConfigReconcilerInventory;
-    pub use crate::v67::inventory::ConfigReconcilerInventoryStatus;
-    pub use crate::v67::inventory::Inventory;
-    pub use crate::v67::inventory::OmicronSledConfig;
     pub use crate::v67::inventory::WicketSshAuth;
     pub use crate::v67::inventory::WicketSshAuthKind;
     pub use crate::v67::inventory::WicketSshAuthStatus;
+
+    pub use crate::v71::inventory::ConfigReconcilerInventory;
+    pub use crate::v71::inventory::ConfigReconcilerInventoryStatus;
+    pub use crate::v71::inventory::Inventory;
+    pub use crate::v71::inventory::OmicronSledConfig;
+    pub use crate::v71::inventory::OmicronZoneConfig;
+    pub use crate::v71::inventory::OmicronZoneType;
+    pub use crate::v71::inventory::OmicronZonesConfig;
 
     pub use crate::impls::inventory::FmdHostCaseDisplay;
     pub use crate::impls::inventory::FmdInventoryDisplay;

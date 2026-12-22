@@ -9845,6 +9845,7 @@ dependencies = [
  "omicron-debug-dropbox",
  "omicron-generation-kinds",
  "omicron-git-version",
+ "omicron-otel",
  "omicron-passwords",
  "omicron-rpaths",
  "omicron-sled-agent",
@@ -9854,6 +9855,10 @@ dependencies = [
  "openapi-lint",
  "openapiv3",
  "openssl",
+ "opentelemetry",
+ "opentelemetry-http",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
  "oxide-client",
  "oxide-tokio-rt",
  "oxide-update-engine",
@@ -10080,6 +10085,14 @@ dependencies = [
  "url",
  "uuid",
  "zip 4.6.1",
+]
+
+[[package]]
+name = "omicron-otel"
+version = "0.1.0"
+dependencies = [
+ "omicron-workspace-hack",
+ "opentelemetry",
 ]
 
 [[package]]
@@ -10579,6 +10592,7 @@ dependencies = [
  "fs-err 3.3.0",
  "futures-channel",
  "futures-core",
+ "futures-executor",
  "futures-sink",
  "futures-task",
  "futures-util",
@@ -10633,6 +10647,8 @@ dependencies = [
  "object 0.37.3",
  "once_cell",
  "openapiv3",
+ "opentelemetry",
+ "opentelemetry_sdk",
  "p256 0.14.0",
  "p384 0.14.0",
  "p521 0.14.0",
@@ -10701,6 +10717,7 @@ dependencies = [
  "syn 2.0.117",
  "syn 3.0.10",
  "textwrap 0.16.4",
+ "thiserror 2.0.18",
  "time",
  "time-macros",
  "tinystr",
@@ -10717,6 +10734,7 @@ dependencies = [
  "toml_parser",
  "tough 0.24.0",
  "tracing",
+ "tracing-core",
  "tufaceous-artifact 0.2.0",
  "typenum",
  "url",
@@ -10869,6 +10887,76 @@ dependencies = [
  "libc",
  "pkg-config",
  "vcpkg",
+]
+
+[[package]]
+name = "opentelemetry"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c1f1a6ac9c875a4941e4c7c085b61e8f4daa326de03b4701768c3491a6ad9ee"
+dependencies = [
+ "futures-core",
+ "futures-sink",
+ "js-sys",
+ "pin-project-lite",
+ "thiserror 2.0.18",
+ "tracing",
+]
+
+[[package]]
+name = "opentelemetry-http"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "302249bd8ee804789faaa7b5b2cbf79bc61cb864714079c644e3828af5b7e811"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "http",
+ "opentelemetry",
+]
+
+[[package]]
+name = "opentelemetry-otlp"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0756af24841e367128ef31c831999937b8b5c5197d47914590d8f4e2e88c2e1a"
+dependencies = [
+ "http",
+ "httpdate",
+ "opentelemetry",
+ "opentelemetry-http",
+ "opentelemetry-proto",
+ "opentelemetry_sdk",
+ "prost",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "opentelemetry-proto"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d576f5dddc3299341bcd85a04be17b2564844c0c9563214f02d85f2524d1afae"
+dependencies = [
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "prost",
+]
+
+[[package]]
+name = "opentelemetry_sdk"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "372a912db2974d1990207006fd0e3aa0ef3fd4ad3be43c65cfaadf2206866061"
+dependencies = [
+ "futures-channel",
+ "futures-executor",
+ "futures-util",
+ "opentelemetry",
+ "percent-encoding",
+ "portable-atomic",
+ "rand 0.9.2",
+ "thiserror 2.0.18",
+ "tokio",
 ]
 
 [[package]]
@@ -12846,6 +12934,29 @@ dependencies = [
  "rusty-fork",
  "tempfile",
  "unarray",
+]
+
+[[package]]
+name = "prost"
+version = "0.14.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ef0b569d1d907ab3a28596aee62cf1f61dacb0529a4bedcd8e7460e2d5228b4"
+dependencies = [
+ "bytes",
+ "prost-derive",
+]
+
+[[package]]
+name = "prost-derive"
+version = "0.14.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
+dependencies = [
+ "anyhow",
+ "itertools 0.15.0",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -15078,6 +15189,7 @@ dependencies = [
  "iddqd",
  "omicron-common",
  "omicron-generation-kinds",
+ "omicron-otel",
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
  "oxnet",
@@ -18027,7 +18139,7 @@ version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 dependencies = [
- "rand 0.9.2",
+ "rand 0.10.4",
 ]
 
 [[package]]

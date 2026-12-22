@@ -1100,6 +1100,7 @@ mod test {
                 | ZoneKind::ExternalDns
                 | ZoneKind::InternalDns
                 | ZoneKind::Nexus
+                | ZoneKind::OtelCollector
                 | ZoneKind::Oximeter => true,
             };
             if replaceable {

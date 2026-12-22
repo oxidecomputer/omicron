@@ -723,6 +723,7 @@ impl DataStore {
             | BlueprintZoneType::Crucible(_)
             | BlueprintZoneType::CruciblePantry(_)
             | BlueprintZoneType::InternalDns(_)
+            | BlueprintZoneType::OtelCollector(_)
             | BlueprintZoneType::Oximeter(_) => None,
         };
         let Some((external_ips, db_nic)) = service_ip_nic else {

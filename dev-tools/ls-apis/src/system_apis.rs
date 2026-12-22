@@ -785,7 +785,9 @@ impl SystemApis {
         }
 
         let units_without_server_side_apis = self
+            .api_metadata
             .deployment_units()
+            .map(|u| &u.name)
             .filter(|u| !units_in_dag.contains(*u))
             .cloned()
             .collect();

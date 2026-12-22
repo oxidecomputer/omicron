@@ -50,8 +50,8 @@ use omicron_common::http_client::internal_http_client_builder;
 use omicron_common::policy::{
     BOUNDARY_NTP_REDUNDANCY, COCKROACHDB_REDUNDANCY,
     CRUCIBLE_PANTRY_REDUNDANCY, INTERNAL_DNS_REDUNDANCY, NEXUS_REDUNDANCY,
-    OXIMETER_REDUNDANCY, RESERVED_INTERNAL_DNS_REDUNDANCY,
-    SINGLE_NODE_CLICKHOUSE_REDUNDANCY,
+    OTEL_COLLECTOR_REDUNDANCY, OXIMETER_REDUNDANCY,
+    RESERVED_INTERNAL_DNS_REDUNDANCY, SINGLE_NODE_CLICKHOUSE_REDUNDANCY,
 };
 use omicron_generation_kinds::{
     Generation, NexusGeneration, SledConfigGeneration, TargetReleaseGeneration,
@@ -644,6 +644,43 @@ impl ServicePlan {
                     id,
                     zone_type: BlueprintZoneType::Oximeter(
                         blueprint_zone_type::Oximeter { address },
+                    ),
+                    filesystem_pool,
+                    image_source: BlueprintZoneImageSource::InstallDataset,
+                })
+                .expect("freshly generated zone IDs are unique");
+        }
+
+        // Provision OpenTelemetry collector zones, continuing to stripe across sleds.
+        // TODO(https://github.com/oxidecomputer/omicron/issues/732): Remove
+        for _ in 0..OTEL_COLLECTOR_REDUNDANCY {
+            let sled = {
+                let which_sled =
+                    sled_allocator.next().ok_or(PlanError::NotEnoughSleds)?;
+                &mut sled_info[which_sled]
+            };
+            let id = OmicronZoneUuid::new_v4();
+            let ip = sled.addr_alloc.next(log, "OtelCollector");
+            let address = SocketAddrV6::new(
+                ip,
+                omicron_common::address::OTLP_HTTP_PORT,
+                0,
+                0,
+            );
+            dns_builder
+                .host_zone_with_one_backend(
+                    id,
+                    ServiceName::OtelCollector,
+                    address,
+                )
+                .unwrap();
+            let filesystem_pool = sled.alloc_zpool_from_u2s()?;
+            sled.request
+                .add_zone_and_datasets(BlueprintZoneConfig {
+                    disposition: BlueprintZoneDisposition::InService,
+                    id,
+                    zone_type: BlueprintZoneType::OtelCollector(
+                        blueprint_zone_type::OtelCollector { address },
                     ),
                     filesystem_pool,
                     image_source: BlueprintZoneImageSource::InstallDataset,
@@ -1751,6 +1788,7 @@ mod tests {
             + COCKROACHDB_REDUNDANCY
             + dns_ips.len()
             + NEXUS_REDUNDANCY
+            + OTEL_COLLECTOR_REDUNDANCY
             + OXIMETER_REDUNDANCY
             + SINGLE_NODE_CLICKHOUSE_REDUNDANCY
             + CRUCIBLE_PANTRY_REDUNDANCY

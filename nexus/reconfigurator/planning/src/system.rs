@@ -130,6 +130,7 @@ pub struct SystemDescription {
     target_nexus_zone_count: usize,
     target_internal_dns_zone_count: usize,
     target_oximeter_zone_count: usize,
+    target_otel_collector_zone_count: usize,
     target_cockroachdb_zone_count: usize,
     target_cockroachdb_cluster_version: CockroachDbClusterVersion,
     target_crucible_pantry_zone_count: usize,
@@ -205,6 +206,7 @@ impl SystemDescription {
         let target_boundary_ntp_zone_count = 0;
         let target_cockroachdb_zone_count = 0;
         let target_oximeter_zone_count = 0;
+        let target_otel_collector_zone_count = 0;
 
         let target_cockroachdb_cluster_version =
             CockroachDbClusterVersion::POLICY;
@@ -248,6 +250,7 @@ impl SystemDescription {
             target_nexus_zone_count,
             target_internal_dns_zone_count,
             target_oximeter_zone_count,
+            target_otel_collector_zone_count,
             target_cockroachdb_zone_count,
             target_cockroachdb_cluster_version,
             target_crucible_pantry_zone_count,
@@ -345,6 +348,18 @@ impl SystemDescription {
 
     pub fn target_oximeter_zone_count(&self) -> usize {
         self.target_oximeter_zone_count
+    }
+
+    pub fn set_target_otel_collector_zone_count(
+        &mut self,
+        count: usize,
+    ) -> &mut Self {
+        self.target_otel_collector_zone_count = count;
+        self
+    }
+
+    pub fn target_otel_collector_zone_count(&self) -> usize {
+        self.target_otel_collector_zone_count
     }
 
     pub fn external_service_networking_policy(
@@ -1308,6 +1323,8 @@ impl SystemDescription {
             target_nexus_zone_count: self.target_nexus_zone_count,
             target_internal_dns_zone_count: self.target_internal_dns_zone_count,
             target_oximeter_zone_count: self.target_oximeter_zone_count,
+            target_otel_collector_zone_count: self
+                .target_otel_collector_zone_count,
             target_cockroachdb_zone_count: self.target_cockroachdb_zone_count,
             target_cockroachdb_cluster_version: self
                 .target_cockroachdb_cluster_version,

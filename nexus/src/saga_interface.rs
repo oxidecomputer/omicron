@@ -6,9 +6,11 @@
 
 use crate::Nexus;
 use nexus_db_queries::{authz, db};
+use opentelemetry::Context;
 use slog::Logger;
 use std::fmt;
 use std::sync::Arc;
+use steno::SagaId;
 
 // TODO-design Should this be the same thing as ServerContext?  It's
 // very analogous, but maybe there's utility in having separate views for the
@@ -16,6 +18,14 @@ use std::sync::Arc;
 pub struct SagaContext {
     nexus: Arc<Nexus>,
     log: Logger,
+    trace: Option<SagaTrace>,
+}
+
+/// Identifies a traced saga and the span that its steps belong to
+#[derive(Clone)]
+pub(crate) struct SagaTrace {
+    pub(crate) saga_id: SagaId,
+    pub(crate) parent: Context,
 }
 
 impl fmt::Debug for SagaContext {
@@ -25,12 +35,20 @@ impl fmt::Debug for SagaContext {
 }
 
 impl SagaContext {
-    pub(crate) fn new(nexus: Arc<Nexus>, log: Logger) -> SagaContext {
-        SagaContext { nexus, log }
+    pub(crate) fn new(
+        nexus: Arc<Nexus>,
+        log: Logger,
+        trace: Option<SagaTrace>,
+    ) -> SagaContext {
+        SagaContext { nexus, log, trace }
     }
 
     pub(crate) fn log(&self) -> &Logger {
         &self.log
+    }
+
+    pub(crate) fn trace(&self) -> Option<&SagaTrace> {
+        self.trace.as_ref()
     }
 
     pub(crate) fn authz(&self) -> &Arc<authz::Authz> {

@@ -192,6 +192,10 @@ impl PlanningInput {
         self.policy.target_oximeter_zone_count
     }
 
+    pub fn target_otel_collector_zone_count(&self) -> usize {
+        self.policy.target_otel_collector_zone_count
+    }
+
     pub fn target_cockroachdb_zone_count(&self) -> usize {
         self.policy.target_cockroachdb_zone_count
     }
@@ -1141,6 +1145,9 @@ pub struct Policy {
 
     /// desired total number of deployed Oximeter zones
     pub target_oximeter_zone_count: usize,
+
+    /// desired total number of deployed OpenTelemetry collector zones
+    pub target_otel_collector_zone_count: usize,
 
     /// desired total number of deployed CockroachDB zones
     pub target_cockroachdb_zone_count: usize,

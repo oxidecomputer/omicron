@@ -446,6 +446,7 @@ CREATE TYPE IF NOT EXISTS omicron.public.service_kind AS ENUM (
   'internal_dns',
   'nexus',
   'ntp',
+  'otel_collector',
   'oximeter',
   'tfport',
   'mgd'
@@ -5353,6 +5354,7 @@ CREATE TYPE IF NOT EXISTS omicron.public.zone_type AS ENUM (
   'internal_dns',
   'internal_ntp',
   'nexus',
+  'otel_collector',
   'oximeter'
 );
 
@@ -10743,7 +10745,7 @@ INSERT INTO omicron.public.db_metadata (
     version,
     target_version
 ) VALUES
-    (TRUE, NOW(), NOW(), '341.0.0', NULL)
+    (TRUE, NOW(), NOW(), '342.0.0', NULL)
 ON CONFLICT DO NOTHING;
 
 COMMIT;

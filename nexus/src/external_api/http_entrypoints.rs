@@ -112,6 +112,7 @@ use omicron_common::api::external::http_pagination::marker_for_name;
 use omicron_common::api::external::http_pagination::marker_for_name_or_id;
 use omicron_common::api::external::http_pagination::name_or_id_pagination;
 use omicron_common::bail_unless;
+use omicron_otel::trace_root;
 use omicron_uuid_kinds::*;
 use propolis_client::support::WebSocketStream;
 use propolis_client::support::tungstenite::protocol::frame::coding::CloseCode;
@@ -2866,7 +2867,7 @@ impl NexusExternalApi for NexusExternalApiImpl {
         query_params: Query<project::ProjectSelector>,
         new_instance: TypedBody<instance::InstanceCreate>,
     ) -> Result<HttpResponseCreated<instance::Instance>, HttpError> {
-        audit_and_time(&rqctx, |opctx, nexus| async move {
+        let handler = audit_and_time(&rqctx, |opctx, nexus| async move {
             let project_selector = query_params.into_inner();
             let new_instance_params = new_instance.into_inner();
             let project_lookup =
@@ -2879,8 +2880,8 @@ impl NexusExternalApi for NexusExternalApiImpl {
                 )
                 .await?;
             Ok(HttpResponseCreated(instance.try_into()?))
-        })
-        .await
+        });
+        trace_root("instance_create", handler).await
     }
 
     async fn instance_view(

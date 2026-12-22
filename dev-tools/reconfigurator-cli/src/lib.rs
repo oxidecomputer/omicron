@@ -3827,6 +3827,10 @@ fn cmd_generate_fake_repo(
             format!("repo-{}.zip", args.version).into()
         });
         RepositoryEditor::fake(args.version.clone())?
+            .add_fake_zone_image(
+                "otel-collector".into(),
+                "otel_collector.tar.gz".into(),
+            )?
             .finish()
             .await?
             .generate_root()

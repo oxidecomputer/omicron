@@ -28,7 +28,7 @@ internal DNS generations: 1
 external DNS generations: 1
 target number of Nexus instances: default
 target release (generation 2): 0.0.1 (repo-0.0.1.zip)
-    artifact: 2f8b4d6e35886a8e17fbbb30c6c6ee13c4f7becd9387d6f8529529317adbc824 kind=installinator_document version 0.0.1
+    artifact: 2ce2b1463695e239199204f4a41461427d9a184390468eb31319f5be24106f76 kind=installinator_document version 0.0.1
     artifact: b0db8f64463a377a302082c5752056ee191adf904daa625d38a2094059f55248 kind=measurement_corpus version 0.0.1
     artifact: dbea4039b6ed82dbdd8d794d398a5c647ffa6991bd7d063702c2acbc7a0b90c7 kind=measurement_corpus version 0.0.1
     artifact: 812d8e99d0fd6138c76be04c43e6b696eb08d5b93e7e8c2dfefc959e89bc5aff kind=os_phase1,os_board=cosmo,os_variant=host version 0.0.1
@@ -54,6 +54,7 @@ target release (generation 2): 0.0.1 (repo-0.0.1.zip)
     artifact: c114fd7044f42f82e51d97a56cb9d492941292e1922d01160ed9d53229b8111d kind=zone,zone_name=internal-dns version 0.0.1
     artifact: c562f60324e6c312445d89aae05bdefc3b70ab5145277c0fafd27e6bd95a5110 kind=zone,zone_name=nexus version 0.0.1
     artifact: dcb132105ebbe9bb80c711f12a06acc3377426d317d00b725ef045a33e8a6e8e kind=zone,zone_name=ntp version 0.0.1
+    artifact: e0f524482d204b227ba01813f43cf4c03fcf7aa88387687ed534c7eca2d8b130 kind=zone,zone_name=otel-collector version 0.0.1
     artifact: d704d9f63e858b53b480cee4eb16985a9fcb65018ae05819fd4fd5532122382e kind=zone,zone_name=oximeter version 0.0.1
 active nexus zone generation: 1
 active nexus zones: inferred from generation
@@ -751,6 +752,7 @@ LEDGERED SLED CONFIG
                   - internal_dns.tar.gz (expected 142 bytes with hash c114fd7044f42f82e51d97a56cb9d492941292e1922d01160ed9d53229b8111d): ok
                   - nexus.tar.gz (expected 136 bytes with hash c562f60324e6c312445d89aae05bdefc3b70ab5145277c0fafd27e6bd95a5110): ok
                   - ntp.tar.gz (expected 135 bytes with hash dcb132105ebbe9bb80c711f12a06acc3377426d317d00b725ef045a33e8a6e8e): ok
+                  - otel_collector.tar.gz (expected 144 bytes with hash e0f524482d204b227ba01813f43cf4c03fcf7aa88387687ed534c7eca2d8b130): ok
                   - oximeter.tar.gz (expected 138 bytes with hash d704d9f63e858b53b480cee4eb16985a9fcb65018ae05819fd4fd5532122382e): ok
             no non-boot disks
         measurement manifest:
@@ -953,6 +955,7 @@ LEDGERED SLED CONFIG
                   - internal_dns.tar.gz (expected 142 bytes with hash c114fd7044f42f82e51d97a56cb9d492941292e1922d01160ed9d53229b8111d): ok
                   - nexus.tar.gz (expected 136 bytes with hash c562f60324e6c312445d89aae05bdefc3b70ab5145277c0fafd27e6bd95a5110): ok
                   - ntp.tar.gz (expected 135 bytes with hash dcb132105ebbe9bb80c711f12a06acc3377426d317d00b725ef045a33e8a6e8e): ok
+                  - otel_collector.tar.gz (expected 144 bytes with hash e0f524482d204b227ba01813f43cf4c03fcf7aa88387687ed534c7eca2d8b130): ok
                   - oximeter.tar.gz (expected 138 bytes with hash d704d9f63e858b53b480cee4eb16985a9fcb65018ae05819fd4fd5532122382e): ok
             no non-boot disks
         measurement manifest:
@@ -1155,6 +1158,7 @@ LEDGERED SLED CONFIG
                   - internal_dns.tar.gz (expected 142 bytes with hash c114fd7044f42f82e51d97a56cb9d492941292e1922d01160ed9d53229b8111d): ok
                   - nexus.tar.gz (expected 136 bytes with hash c562f60324e6c312445d89aae05bdefc3b70ab5145277c0fafd27e6bd95a5110): ok
                   - ntp.tar.gz (expected 135 bytes with hash dcb132105ebbe9bb80c711f12a06acc3377426d317d00b725ef045a33e8a6e8e): ok
+                  - otel_collector.tar.gz (expected 144 bytes with hash e0f524482d204b227ba01813f43cf4c03fcf7aa88387687ed534c7eca2d8b130): ok
                   - oximeter.tar.gz (expected 138 bytes with hash d704d9f63e858b53b480cee4eb16985a9fcb65018ae05819fd4fd5532122382e): ok
             no non-boot disks
         measurement manifest:

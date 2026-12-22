@@ -53,6 +53,7 @@ use omicron_common::policy::COCKROACHDB_REDUNDANCY;
 use omicron_common::policy::CRUCIBLE_PANTRY_REDUNDANCY;
 use omicron_common::policy::INTERNAL_DNS_REDUNDANCY;
 use omicron_common::policy::NEXUS_REDUNDANCY;
+use omicron_common::policy::OTEL_COLLECTOR_REDUNDANCY;
 use omicron_common::policy::OXIMETER_REDUNDANCY;
 use omicron_uuid_kinds::BlueprintUuid;
 use omicron_uuid_kinds::GenericUuid;
@@ -84,6 +85,7 @@ pub struct PlanningInputFromDb<'a> {
     pub target_nexus_zone_count: usize,
     pub target_internal_dns_zone_count: usize,
     pub target_oximeter_zone_count: usize,
+    pub target_otel_collector_zone_count: usize,
     pub target_cockroachdb_zone_count: usize,
     pub target_cockroachdb_cluster_version: CockroachDbClusterVersion,
     pub target_crucible_pantry_zone_count: usize,
@@ -296,6 +298,7 @@ impl PlanningInputFromDb<'_> {
             target_nexus_zone_count: NEXUS_REDUNDANCY,
             target_internal_dns_zone_count: INTERNAL_DNS_REDUNDANCY,
             target_oximeter_zone_count: OXIMETER_REDUNDANCY,
+            target_otel_collector_zone_count: OTEL_COLLECTOR_REDUNDANCY,
             target_cockroachdb_zone_count: COCKROACHDB_REDUNDANCY,
             target_cockroachdb_cluster_version:
                 CockroachDbClusterVersion::POLICY,
@@ -375,6 +378,8 @@ impl PlanningInputFromDb<'_> {
             target_nexus_zone_count: self.target_nexus_zone_count,
             target_internal_dns_zone_count: self.target_internal_dns_zone_count,
             target_oximeter_zone_count: self.target_oximeter_zone_count,
+            target_otel_collector_zone_count: self
+                .target_otel_collector_zone_count,
             target_cockroachdb_zone_count: self.target_cockroachdb_zone_count,
             target_cockroachdb_cluster_version: self
                 .target_cockroachdb_cluster_version,

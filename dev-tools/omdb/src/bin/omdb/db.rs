@@ -1823,6 +1823,7 @@ async fn lookup_service_info(
         BlueprintZoneType::ExternalDns(_) => ServiceKind::ExternalDns,
         BlueprintZoneType::InternalDns(_) => ServiceKind::InternalDns,
         BlueprintZoneType::Nexus(_) => ServiceKind::Nexus,
+        BlueprintZoneType::OtelCollector(_) => ServiceKind::OtelCollector,
         BlueprintZoneType::Oximeter(_) => ServiceKind::Oximeter,
     };
 

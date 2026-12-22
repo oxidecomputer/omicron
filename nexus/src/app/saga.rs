@@ -52,6 +52,7 @@ use super::sagas::ACTION_REGISTRY;
 use super::sagas::NexusSaga;
 use crate::Nexus;
 use crate::saga_interface::SagaContext;
+use crate::saga_interface::SagaTrace;
 use anyhow::Context;
 use futures::FutureExt;
 use futures::StreamExt;
@@ -262,9 +263,20 @@ impl SagaExecutor {
             "saga_name" => saga_name.to_string(),
             "saga_id" => saga_id.to_string()
         ));
+        let (saga_logger, trace) = match omicron_otel::current_trace_id() {
+            Some(id) => (
+                saga_logger.new(o!("trace_id" => id.to_string())),
+                Some(SagaTrace {
+                    saga_id,
+                    parent: omicron_otel::current_context(),
+                }),
+            ),
+            None => (saga_logger, None),
+        };
         let saga_context = Arc::new(Arc::new(SagaContext::new(
             nexus.clone(),
             saga_logger.clone(),
+            trace,
         )));
 
         // Tell the recovery task about this.  It's critical that we send this

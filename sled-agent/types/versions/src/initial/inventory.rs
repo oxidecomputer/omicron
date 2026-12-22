@@ -688,6 +688,7 @@ pub enum ZoneKind {
     InternalDns,
     InternalNtp,
     Nexus,
+    OtelCollector,
     Oximeter,
 }
 

@@ -238,6 +238,7 @@ impl<'a> ZoneSafetyChecksBuilder<'a> {
             | ZoneKind::ExternalDns
             | ZoneKind::InternalNtp
             | ZoneKind::Nexus
+            | ZoneKind::OtelCollector
             | ZoneKind::Oximeter => None,
         }
     }

@@ -19,7 +19,7 @@ use omicron_common::api::internal::shared::{
 use sled_agent_types_versions::{
     latest, v1, v11, v14, v15, v18, v19, v20, v22, v24, v25, v26, v28, v29,
     v30, v31, v32, v33, v34, v37, v39, v40, v41, v42, v43, v44, v46, v47, v48,
-    v49, v50, v51, v52, v53, v55, v57, v59, v61, v65, v68,
+    v49, v50, v51, v52, v53, v55, v57, v59, v61, v65, v67, v68,
 };
 use sled_diagnostics::SledDiagnosticsQueryOutput;
 use slog_error_chain::InlineErrorChain;
@@ -36,6 +36,7 @@ api_versions!([
     // |  example for the next person.
     // v
     // (next_int, IDENT),
+    (71, ADD_OTEL_COLLECTOR_ZONE),
     (70, PROPOLIS_EXT_DEST_ID),
     (69, ADD_HELIOS_ROT),
     (68, PROPOLIS_CPU_TOPOLOGY),
@@ -395,12 +396,25 @@ pub trait SledAgentApi {
     #[endpoint {
         method = PUT,
         path = "/omicron-config",
-        versions = VERSION_WICKET_SSH_AUTH..,
+        versions = VERSION_ADD_OTEL_COLLECTOR_ZONE..,
     }]
     async fn omicron_config_put(
         rqctx: RequestContext<Self::Context>,
         body: TypedBody<latest::inventory::OmicronSledConfig>,
     ) -> Result<HttpResponseUpdatedNoContent, HttpError>;
+
+    #[endpoint {
+        operation_id = "omicron_config_put",
+        method = PUT,
+        path = "/omicron-config",
+        versions = VERSION_WICKET_SSH_AUTH..VERSION_ADD_OTEL_COLLECTOR_ZONE,
+    }]
+    async fn omicron_config_put_v67(
+        rqctx: RequestContext<Self::Context>,
+        body: TypedBody<v67::inventory::OmicronSledConfig>,
+    ) -> Result<HttpResponseUpdatedNoContent, HttpError> {
+        Self::omicron_config_put(rqctx, body.map(Into::into)).await
+    }
 
     #[endpoint {
         method = PUT,
@@ -411,7 +425,7 @@ pub trait SledAgentApi {
         rqctx: RequestContext<Self::Context>,
         body: TypedBody<v55::inventory::OmicronSledConfig>,
     ) -> Result<HttpResponseUpdatedNoContent, HttpError> {
-        Self::omicron_config_put(rqctx, body.map(Into::into)).await
+        Self::omicron_config_put_v67(rqctx, body.map(Into::into)).await
     }
 
     #[endpoint {
@@ -1193,11 +1207,27 @@ pub trait SledAgentApi {
     #[endpoint {
         method = GET,
         path = "/inventory",
-        versions = VERSION_WICKET_SSH_AUTH..,
+        versions = VERSION_ADD_OTEL_COLLECTOR_ZONE..,
     }]
     async fn inventory(
         rqctx: RequestContext<Self::Context>,
     ) -> Result<HttpResponseOk<latest::inventory::Inventory>, HttpError>;
+
+    /// Fetch basic information about this sled
+    #[endpoint {
+        operation_id = "inventory",
+        method = GET,
+        path = "/inventory",
+        versions = VERSION_WICKET_SSH_AUTH..VERSION_ADD_OTEL_COLLECTOR_ZONE,
+    }]
+    async fn inventory_v67(
+        rqctx: RequestContext<Self::Context>,
+    ) -> Result<HttpResponseOk<v67::inventory::Inventory>, HttpError> {
+        let HttpResponseOk(inv) = Self::inventory(rqctx).await?;
+        v67::inventory::Inventory::try_from(inv)
+            .map(HttpResponseOk)
+            .map_err(HttpError::from)
+    }
 
     /// Fetch basic information about this sled
     #[endpoint {
@@ -1209,7 +1239,7 @@ pub trait SledAgentApi {
     async fn inventory_v65(
         rqctx: RequestContext<Self::Context>,
     ) -> Result<HttpResponseOk<v65::inventory::Inventory>, HttpError> {
-        Self::inventory(rqctx).await.map(|HttpResponseOk(inv)| {
+        Self::inventory_v67(rqctx).await.map(|HttpResponseOk(inv)| {
             HttpResponseOk(v65::inventory::Inventory::from(inv))
         })
     }
