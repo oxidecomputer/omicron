@@ -1003,6 +1003,7 @@ pub fn rack_subnet(
 
 #[cfg(test)]
 mod test {
+    use std::iter::once;
     use std::net::SocketAddrV6;
 
     use crate::Nexus;
@@ -1012,6 +1013,7 @@ mod test {
     use nexus_db_model::SledUpdate;
     use nexus_db_queries::db::pub_test_utils::helpers::SledSystemHardwareBuilder;
     use nexus_db_queries::db::pub_test_utils::helpers::sled_upsert_expect_written;
+    use nexus_inventory::CollectionBuilder;
     use nexus_inventory::examples::representative;
     use nexus_inventory::examples::sp_state;
     use nexus_types::external_api::hardware::UninitializedSled;
@@ -1162,6 +1164,90 @@ mod test {
         .await;
         expected.retain(|s| *s != added);
         assert_eq!(uninitialized_sleds(&nexus, &opctx).await, expected);
+
+        cptestctx.teardown().await;
+    }
+
+    // Similar to the `test_sled_list_uninitialized_impl` test, but more focused
+    // on specifically testing the internal pagination code by testing different
+    // page sizes on the same data set.
+    #[tokio::test]
+    async fn test_sled_list_uninitialized_batch_sizes() {
+        let cptestctx = nexus_test_utils::ControlPlaneBuilder::new(
+            "test_sled_list_uninitialized_batch_sizes",
+        )
+        .customize_nexus_config(&|config| {
+            // Don't race with automatic inventory collection
+            config.pkg.background_tasks.inventory.disable_collect = true;
+        })
+        .start::<crate::Server>()
+        .await;
+        let nexus = &cptestctx.server.server_context().nexus;
+        let datastore = nexus.datastore();
+        let opctx = OpContext::for_tests(
+            cptestctx.logctx.log.clone(),
+            datastore.clone(),
+        );
+
+        // Set up our initial inventory
+        let rack_id = RackUuid::new_v4();
+        let mut builder = CollectionBuilder::new("test");
+        let mut sleds: Vec<_> = (0..10)
+            .map(|cubby| {
+                let unique = cubby.to_string();
+                make_test_sled(
+                    &format!("serial{unique}"),
+                    &format!("model{unique}"),
+                    0,
+                    rack_id,
+                    cubby,
+                )
+            })
+            .collect();
+
+        for cubby in sleds.iter().map(|s| s.cubby) {
+            builder
+                .found_sp_state(
+                    "test",
+                    rack_id,
+                    SpType::Sled,
+                    cubby,
+                    sp_state(&cubby.to_string()),
+                )
+                .expect("adding test SP should succeed");
+        }
+
+        datastore
+            .inventory_insert_collection(&opctx, &builder.build())
+            .await
+            .expect("updating test inventory should succeed");
+
+        // Insert `sled` records so that most sleds are seen as initialized,
+        // but leave a few uninitialized:
+        let mut expected_uninit = sleds.split_off(7);
+        expected_uninit.sort();
+        for (i, sled) in sleds.iter().enumerate() {
+            let address =
+                format!("[fd00:1122:3344:{:x}::1]:8080", 0x100 + i).parse();
+            insert_sled(datastore, sled, address.unwrap()).await;
+        }
+
+        // Test every batch size from 1 through 12, plus the size used in prod:
+        for batch_size in (1..=12)
+            .map(NonZeroU32::new)
+            .map(Option::unwrap)
+            .chain(once(SQL_BATCH_SIZE))
+        {
+            let mut found = nexus
+                .sled_list_uninitialized_batched(&opctx, batch_size)
+                .await
+                .expect("listing uninitialized sleds should succeed");
+            found.sort();
+            assert_eq!(
+                found, expected_uninit,
+                "wrong uninitialized sleds with batch size {batch_size}"
+            );
+        }
 
         cptestctx.teardown().await;
     }
