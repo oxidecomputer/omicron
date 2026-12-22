@@ -1003,6 +1003,8 @@ pub fn rack_subnet(
 
 #[cfg(test)]
 mod test {
+    use std::net::SocketAddrV6;
+
     use crate::Nexus;
 
     use super::*;
@@ -1046,6 +1048,32 @@ mod test {
             rack_id: rack_id.into_untyped_uuid(),
             cubby,
         }
+    }
+
+    /// Test helper for adding an uninitialized test sled to the `sled` table so
+    /// that it's considered initialized.
+    async fn insert_sled(
+        datastore: &db::DataStore,
+        sled: &UninitializedSled,
+        address: SocketAddrV6,
+    ) {
+        sled_upsert_expect_written(
+            datastore,
+            SledUpdate::new(
+                SledUuid::new_v4(),
+                address,
+                8081,
+                SledBaseboard {
+                    serial_number: sled.baseboard.serial.clone(),
+                    part_number: sled.baseboard.part.clone(),
+                    revision: sled.baseboard.revision,
+                },
+                SledSystemHardwareBuilder::new().build(),
+                RackUuid::from_untyped_uuid(sled.rack_id),
+                SledRegistrationGeneration::new(),
+            ),
+        )
+        .await;
     }
 
     // The `_impl` suffix is to distinguish this test from the integration test
@@ -1126,21 +1154,10 @@ mod test {
 
         // Once a sled is in the `sled` table, it's no longer uninitialized.
         let added = make_test_sled("seriala", "modela", 0, other_rack_id1, 3);
-        sled_upsert_expect_written(
+        insert_sled(
             datastore,
-            SledUpdate::new(
-                SledUuid::new_v4(),
-                "[fd00:1122:3344:0100::1]:8080".parse().unwrap(),
-                8081,
-                SledBaseboard {
-                    serial_number: added.baseboard.serial.clone(),
-                    part_number: added.baseboard.part.clone(),
-                    revision: added.baseboard.revision,
-                },
-                SledSystemHardwareBuilder::new().build(),
-                other_rack_id1,
-                SledRegistrationGeneration::new(),
-            ),
+            &added,
+            "[fd00:1122:3344:0100::1]:8080".parse().unwrap(),
         )
         .await;
         expected.retain(|s| *s != added);
