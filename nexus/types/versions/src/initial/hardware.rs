@@ -20,6 +20,7 @@ use uuid::Uuid;
     Ord,
     PartialEq,
     Eq,
+    Hash,
 )]
 pub struct Baseboard {
     pub serial: String,

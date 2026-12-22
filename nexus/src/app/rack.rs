@@ -56,6 +56,7 @@ use sled_agent_types::early_networking::LldpAdminStatus;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::str::FromStr;
 use uuid::Uuid;
@@ -878,7 +879,7 @@ impl super::Nexus {
             return Ok(vec![]);
         };
 
-        let mut sled_baseboards = BTreeSet::new();
+        let mut sled_baseboards = HashSet::new();
         let mut paginator = Paginator::new(batch_size, Descending);
 
         debug!(self.log, "Listing sleds");
