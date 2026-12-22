@@ -408,7 +408,7 @@ impl MultirackJoinServiceTask {
 
         let config = SystemNetworkingConfig {
             rack_network_config: input.request.rack_network_config,
-            blueprint_external_networking_config: None,
+            service_zone_nat_entries: None,
         };
 
         info!(

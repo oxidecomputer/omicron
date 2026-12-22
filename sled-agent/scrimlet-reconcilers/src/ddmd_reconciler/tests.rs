@@ -62,7 +62,7 @@ fn test_reconciler(server: &MockServer, log: &Logger) -> DdmdReconciler {
 fn networking_config(config: RackNetworkConfig) -> SystemNetworkingConfig {
     SystemNetworkingConfig {
         rack_network_config: config,
-        blueprint_external_networking_config: None,
+        service_zone_nat_entries: None,
     }
 }
 

@@ -25,7 +25,6 @@ use nexus_types::internal_api::background::SwitchPortSettingsManagerStatus;
 use omicron_common::api::external::DataPageParams;
 use serde_json::json;
 use sled_agent_types::early_networking::EarlyNetworkConfigEnvelope;
-use sled_agent_types::system_networking::BlueprintExternalNetworkingConfig;
 use sled_agent_types::system_networking::SystemNetworkingConfig;
 use sled_agent_types::system_networking::WriteNetworkConfigRequest;
 use slog_error_chain::InlineErrorChain;
@@ -185,13 +184,7 @@ impl BackgroundTask for SwitchPortSettingsManager {
 
                 let desired_config = SystemNetworkingConfig {
                     rack_network_config,
-                    blueprint_external_networking_config: Some(
-                        BlueprintExternalNetworkingConfig {
-                            blueprint_external_networking_generation: blueprint
-                                .external_networking_generation,
-                            service_zone_nat_entries,
-                        },
-                    ),
+                    service_zone_nat_entries: Some(service_zone_nat_entries),
                 };
 
                 // bootstore_needs_update is a boolean value that determines
@@ -202,6 +195,9 @@ impl BackgroundTask for SwitchPortSettingsManager {
                 //   information is different from the last config we've cached
                 //   in the db, we update the config, cache it in the db, and
                 //   apply it.
+                // * If the bootstore generation is ahead of the last cached
+                //   config, a previous run may have pushed a config without
+                //   caching it, so we try to update.
                 // * If the last cached config cannot be succesfully
                 //   deserialized into our current bootstore format, we assume
                 //   that it is an older format and update the config,
@@ -220,7 +216,7 @@ impl BackgroundTask for SwitchPortSettingsManager {
                     )
                     .await
                 {
-                    Ok(Some(BootstoreConfig { data, .. })) => {
+                    Ok(Some(BootstoreConfig { data, generation, .. })) => {
                         match EarlyNetworkConfigEnvelope::deserialize_from_value(data.clone())
                             .and_then(|envelope| envelope.deserialize_body())
                         {
@@ -235,7 +231,19 @@ impl BackgroundTask for SwitchPortSettingsManager {
                                          contents"
                                     );
                                 }
-                                differs
+                                let cache_is_stale =
+                                    generation < expected_generation;
+                                if cache_is_stale {
+                                    info!(
+                                        log,
+                                        "will try to update bootstore: \
+                                         generation is ahead of the last \
+                                         cached config";
+                                        "cached_generation" => generation,
+                                        "generation" => expected_generation,
+                                    );
+                                }
+                                differs || cache_is_stale
                             },
                             Err(e) => {
                                 error!(
@@ -272,7 +280,9 @@ impl BackgroundTask for SwitchPortSettingsManager {
                 // The following code is designed to give us the following
                 // properties
                 // * We only push updates to the bootstore (sled-agents) if
-                //   configuration on our side (nexus) has relevant changes.
+                //   configuration on our side (nexus) has relevant changes,
+                //   or a previous successful push may not have been saved to
+                //   the db.
                 // * If the RPW encounters a critical error or crashes at any
                 //   point of the operation, it will retry the configuration
                 //   again during the next run

@@ -95,6 +95,7 @@ use sled_agent_types_versions::v39;
 use sled_agent_types_versions::v42;
 use sled_agent_types_versions::v47;
 use sled_agent_types_versions::v48;
+use sled_agent_types_versions::v71;
 use sled_diagnostics::SledDiagnosticsQueryOutput;
 use sled_hardware_types::BaseboardId;
 use std::collections::BTreeMap;
@@ -375,6 +376,19 @@ impl SledAgentApi for SledAgentSimImpl {
         let vnics = sa.list_virtual_nics().map_err(HttpError::from)?;
 
         Ok(HttpResponseOk(vnics))
+    }
+
+    async fn write_network_bootstore_config_v71(
+        rqctx: RequestContext<Self::Context>,
+        body: TypedBody<v71::system_networking::WriteNetworkConfigRequest>,
+    ) -> Result<HttpResponseUpdatedNoContent, HttpError> {
+        let sa = rqctx.context();
+        let body = body.into_inner();
+        sa.set_bootstore_network_config(
+            EarlyNetworkConfigEnvelope::from(&body.body)
+                .serialize_to_bootstore_with_generation(body.generation),
+        );
+        Ok(HttpResponseUpdatedNoContent())
     }
 
     async fn write_network_bootstore_config_v48(

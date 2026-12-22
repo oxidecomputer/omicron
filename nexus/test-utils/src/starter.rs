@@ -1108,7 +1108,7 @@ impl<'a, N: NexusServer> ControlPlaneStarter<'a, N> {
                     rack_subnet: "fd00:1122:3344:0100::/56".parse().unwrap(),
                 },
                 // TODO-correctness Can we fill this in for tests?
-                blueprint_external_networking_config: None,
+                service_zone_nat_entries: None,
             },
             generation: 1,
         };
