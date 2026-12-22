@@ -860,9 +860,9 @@ impl super::Nexus {
         self.sled_list_uninitialized_batched(opctx, SQL_BATCH_SIZE).await
     }
 
-    /// Internal implementation of [`sled_list_uninitialized`], factored out to
-    /// allow tests to pass in custom batch sizes to be used for the queries we
-    /// make to the `sled` table.
+    /// Internal implementation of [`Self::sled_list_uninitialized`], factored
+    /// out to allow tests to pass in custom batch sizes to be used for the
+    /// queries we make to the `sled` table.
     async fn sled_list_uninitialized_batched(
         &self,
         opctx: &OpContext,
