@@ -243,9 +243,9 @@ impl CaseBuilder {
     /// existing association is left unchanged and a warning is recorded in
     /// the debug log.
     ///
-    /// The problem being linked to the case must exist in the current sitrep.
-    /// If it does not, no link is created, and a warning will be logged when
-    /// this sitrep is built. This is necessary in order to ensure that
+    /// The problem being linked to the case must be active in the current
+    /// sitrep. If it does not, no link is created, and a warning will be logged
+    /// when this sitrep is built. This is necessary in order to ensure that
     /// diagnosis engines can rely on the non-existence of a linked problem in a
     /// future sitrep as an indication that the problem has been resolved.
     pub fn link_active_problem(
@@ -404,7 +404,7 @@ impl CaseBuilder {
     }
 
     /// Ensures that any problem links being added to the case in this sitrep
-    /// reference problems that actually exist in this sitrep. Any links to
+    /// reference problems that are active in this sitrep. Any links to
     /// problems that do not exist are removed and a warning is logged.
     ///
     /// This should be called only when building the sitrep, so that no new
@@ -424,15 +424,16 @@ impl CaseBuilder {
                 return true;
             }
 
-            // Otherwise, if the link was added in this sitrep, the problem
-            // should also exist in this sitrep! If it doesn't, remove it and
-            // log a warning.
+            // Otherwise, if the link was added in this sitrep, the problem must
+            // be active in this sitrep! If it isn't, remove the link and log a
+            // warning.
             if !problems.contains_problem(&link.problem_id) {
                 report_log
                     .warning(
                         &self.log,
                         "a problem link added in this sitrep references \
-                        a problem that does not exist, removing it!",
+                        a problem that is not active in this sitrep, removing \
+                        it!",
                     )
                     .kv("problem_id", &link.problem_id);
                 false
