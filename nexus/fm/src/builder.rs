@@ -854,6 +854,7 @@ mod tests {
             revisions: [revision].into_iter().collect(),
             alerts: IdOrdMap::new(),
             support_bundles: IdOrdMap::new(),
+            causes: IdOrdMap::new(),
         };
         let parent = fm::Sitrep {
             metadata: fm::SitrepMetadata {

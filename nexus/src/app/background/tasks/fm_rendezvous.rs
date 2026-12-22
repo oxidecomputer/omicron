@@ -3400,6 +3400,7 @@ mod tests {
             }]
             .into_iter()
             .collect(),
+            causes: iddqd::IdOrdMap::new(),
         };
         let case = case_requesting_alerts(sitrep1_id, [alert_id]);
         let sitrep1 = sitrep_with_problems(
@@ -3549,6 +3550,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             support_bundles: iddqd::IdOrdMap::new(),
+            causes: iddqd::IdOrdMap::new(),
         };
         let stale_sitrep = sitrep_with_problems(
             stale_sitrep_id,
@@ -3669,6 +3671,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             support_bundles: iddqd::IdOrdMap::new(),
+            causes: iddqd::IdOrdMap::new(),
         };
         let sitrep = sitrep_with_problems(
             sitrep_id,
@@ -3810,6 +3813,7 @@ mod tests {
                 .collect(),
             alerts: iddqd::IdOrdMap::new(),
             support_bundles: iddqd::IdOrdMap::new(),
+            causes: iddqd::IdOrdMap::new(),
         };
         let sitrep1 = sitrep_with_problems(
             sitrep1_id,
@@ -3959,6 +3963,7 @@ mod tests {
             }]
             .into_iter()
             .collect(),
+            causes: iddqd::IdOrdMap::new(),
         };
         let sitrep = sitrep_with_problems(
             sitrep_id,
@@ -4032,6 +4037,7 @@ mod tests {
             .collect(),
             alerts: iddqd::IdOrdMap::new(),
             support_bundles: iddqd::IdOrdMap::new(),
+            causes: iddqd::IdOrdMap::new(),
         };
         let sitrep1 = sitrep_with_problems(
             sitrep1_id,
@@ -4143,6 +4149,7 @@ mod tests {
             }]
             .into_iter()
             .collect(),
+            causes: iddqd::IdOrdMap::new(),
         };
         let sitrep = sitrep_with_problems(
             sitrep_id,

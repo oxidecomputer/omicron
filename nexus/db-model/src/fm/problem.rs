@@ -18,8 +18,8 @@ use nexus_db_schema::schema::fm_problem_request;
 use nexus_db_schema::schema::fm_problem_revision_request;
 use nexus_db_schema::schema::fm_problem_support_bundle;
 use nexus_types::fm::problem::{
-    AlertLink, ProblemCode, ProblemState, Resolution, SitrepProblem,
-    SitrepRevision, SupportBundleLink,
+    AlertLink, ProblemCode, ProblemState, Resolution, SitrepCause,
+    SitrepProblem, SitrepRevision, SupportBundleLink,
 };
 use omicron_common::api::external::Error;
 use omicron_generation_kinds::ProblemRevKind;
@@ -250,10 +250,12 @@ impl FmProblemRequest {
     /// Returns the `fm_problem_request` record for `problem` in the sitrep
     /// `sitrep_id`.
     ///
-    /// The problem's revisions, and records representing links to alerts and
-    /// support bundles, are stored in separate tables. See
-    /// [`FmProblemRevisionRequest::from_sitrep`], [`FmProblemAlert::from_sitrep`], and
-    /// [`FmProblemSupportBundle::from_sitrep`].
+    /// The problem's revisions, and records representing links to alerts,
+    /// support bundles, and causes, are stored in separate tables. See
+    /// [`FmProblemRevisionRequest::from_sitrep`],
+    /// [`FmProblemAlert::from_sitrep`],
+    /// [`FmProblemSupportBundle::from_sitrep`], and
+    /// [`FmProblemCausality::from_sitrep`].
     pub fn from_sitrep(
         sitrep_id: impl Into<DbTypedUuid<SitrepKind>>,
         problem: &SitrepProblem,
@@ -265,6 +267,7 @@ impl FmProblemRequest {
             revisions: _,
             alerts: _,
             support_bundles: _,
+            causes: _,
         } = problem;
         Self {
             id: (*id).into(),
@@ -432,6 +435,54 @@ impl From<FmProblemSupportBundle> for SupportBundleLink {
             revision: revision.into(),
             linked_sitrep_id: linked_sitrep_id.into(),
             comment,
+        }
+    }
+}
+
+impl FmProblemCausality {
+    /// Constructs an `fm_problem_causality` record for `cause`, which is a
+    /// cause of the problem `consequence_id` in the sitrep `sitrep_id`.
+    pub fn from_sitrep(
+        sitrep_id: impl Into<DbTypedUuid<SitrepKind>>,
+        consequence_id: ProblemUuid,
+        cause: SitrepCause,
+    ) -> Self {
+        let SitrepCause {
+            cause_id,
+            revision,
+            cause_revision,
+            linked_sitrep_id,
+            reason,
+        } = cause;
+        Self {
+            sitrep_id: sitrep_id.into(),
+            linked_sitrep_id: linked_sitrep_id.into(),
+            cause_id: cause_id.into(),
+            cause_revision: cause_revision.into(),
+            consequence_id: consequence_id.into(),
+            consequence_revision: revision.into(),
+            reason,
+        }
+    }
+}
+
+impl From<FmProblemCausality> for SitrepCause {
+    fn from(link: FmProblemCausality) -> Self {
+        let FmProblemCausality {
+            sitrep_id: _,
+            linked_sitrep_id,
+            cause_id,
+            cause_revision,
+            consequence_id: _,
+            consequence_revision,
+            reason,
+        } = link;
+        Self {
+            cause_id: cause_id.into(),
+            revision: consequence_revision.into(),
+            cause_revision: cause_revision.into(),
+            linked_sitrep_id: linked_sitrep_id.into(),
+            reason,
         }
     }
 }

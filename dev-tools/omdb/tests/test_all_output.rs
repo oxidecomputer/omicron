@@ -1233,6 +1233,7 @@ async fn insert_example_sitrep(
                 revisions: revisions.into_iter().collect(),
                 alerts: Default::default(),
                 support_bundles: Default::default(),
+                causes: Default::default(),
             }
         };
 

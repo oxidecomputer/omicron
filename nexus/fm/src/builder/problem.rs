@@ -308,6 +308,7 @@ impl PendingRevision {
                         revisions,
                         alerts,
                         support_bundles,
+                        causes,
                         requested_sitrep_id,
                     } = Arc::unwrap_or_clone(parent_problem);
                     let problem = Arc::new(SitrepProblem {
@@ -315,6 +316,7 @@ impl PendingRevision {
                         revisions,
                         alerts,
                         support_bundles,
+                        causes,
                         requested_sitrep_id,
                         comment: comment.clone(),
                     });
@@ -379,6 +381,9 @@ impl PendingRevision {
             p.extend(self.new_alerts);
             p
         };
+        // TODO(eliza): also include causes added in this revision, once
+        // `RevisionBuilder` has a way to add them.
+        let causes = parent.map(|p| p.causes.clone()).unwrap_or_default();
         let comment = self
             .problem_comment
             .or_else(|| parent.map(|p| p.comment.clone()))
@@ -412,6 +417,7 @@ impl PendingRevision {
             revisions,
             alerts,
             support_bundles,
+            causes,
         });
         (problem, report)
     }
@@ -925,6 +931,7 @@ mod tests {
     use crate::builder::SitrepBuilderRng;
     use chrono::{DateTime, Utc};
     use nexus_types::fm::analysis_reports::ProblemState as ReportState;
+    use nexus_types::fm::problem::SitrepCause;
     use omicron_test_utils::dev;
 
     const DE: DiagnosisEngineKind = DiagnosisEngineKind::PhysicalDisk;
@@ -938,7 +945,7 @@ mod tests {
     }
 
     /// Returns a parent problem with a single, unresolved revision, which
-    /// has one linked alert and one linked support bundle.
+    /// has one linked alert, one linked support bundle, and one cause.
     fn parent_problem() -> SitrepProblem {
         let sitrep_id = SitrepUuid::new_v4();
         let num = ProblemRevNum::new();
@@ -972,6 +979,16 @@ mod tests {
                 comment: "parent support bundle".to_string(),
             })
             .expect("map is empty");
+        let mut causes = IdOrdMap::new();
+        causes
+            .insert_unique(SitrepCause {
+                cause_id: ProblemUuid::new_v4(),
+                revision: num,
+                cause_revision: num,
+                linked_sitrep_id: sitrep_id,
+                reason: "parent cause".to_string(),
+            })
+            .expect("map is empty");
         SitrepProblem {
             id: ProblemUuid::new_v4(),
             requested_sitrep_id: sitrep_id,
@@ -979,6 +996,7 @@ mod tests {
             revisions,
             alerts,
             support_bundles,
+            causes,
         }
     }
 
@@ -1141,6 +1159,7 @@ mod tests {
         let parent = parent_problem();
         let id = parent.id;
         let parent_requested_in = parent.requested_sitrep_id;
+        let parent_causes = parent.causes.clone();
         let parent_problems = AllProblems::try_from_iter([parent])
             .expect("parent problem is valid");
         let mut problems = builder(&logctx.log, &parent_problems);
@@ -1167,6 +1186,7 @@ mod tests {
         assert_eq!(rev.action_required, "parent action");
         assert_eq!(problem.alerts.len(), 1);
         assert_eq!(problem.support_bundles.len(), 2);
+        assert_eq!(problem.causes, parent_causes);
         let link =
             problem.support_bundles.get(&new_bundle).expect("bundle is linked");
         assert_eq!(link.revision, rev.number);

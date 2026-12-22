@@ -1580,6 +1580,7 @@ mod tests {
             revisions,
             alerts: IdOrdMap::new(),
             support_bundles: IdOrdMap::new(),
+            causes: IdOrdMap::new(),
         }
     }
 

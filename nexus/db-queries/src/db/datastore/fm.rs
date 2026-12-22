@@ -45,6 +45,7 @@ use nexus_db_schema::schema::fm_case::dsl as case_dsl;
 use nexus_db_schema::schema::fm_case_problem::dsl as case_problem_dsl;
 use nexus_db_schema::schema::fm_ereport_in_case::dsl as case_ereport_dsl;
 use nexus_db_schema::schema::fm_problem_alert::dsl as problem_alert_dsl;
+use nexus_db_schema::schema::fm_problem_causality::dsl as problem_causality_dsl;
 use nexus_db_schema::schema::fm_problem_request::dsl as problem_dsl;
 use nexus_db_schema::schema::fm_problem_revision_request::dsl as problem_rev_dsl;
 use nexus_db_schema::schema::fm_problem_support_bundle::dsl as problem_bundle_dsl;
@@ -55,6 +56,7 @@ use nexus_db_schema::schema::fm_support_bundle_request::dsl as support_bundle_re
 use nexus_types::fm;
 use nexus_types::fm::Sitrep;
 use nexus_types::fm::case::CaseProblem;
+use nexus_types::fm::problem::SitrepCause;
 use nexus_types::fm::problem::SitrepProblem;
 use nexus_types::fm::problem::SitrepRevision;
 use nexus_types::support_bundle::{BundleData, BundleDataSelection};
@@ -654,14 +656,17 @@ impl DataStore {
             cases
         };
 
-        // Load every problem revision, alert link, and support bundle link in
-        // this sitrep, grouped by problem.
+        // Load every problem revision, alert link, support bundle link, and
+        // causal link in this sitrep, grouped by problem.
         let mut revisions_by_problem =
             Self::problem_revs_read_on_conn(id, conn).await?;
         let mut alerts_by_problem =
             Self::problem_alerts_read_on_conn(id, conn).await?;
         let mut support_bundles_by_problem =
             Self::problem_support_bundles_read_on_conn(id, conn).await?;
+        // Causes are grouped by the consequence problem.
+        let mut causes_by_problem =
+            Self::problem_causes_read_on_conn(id, conn).await?;
         // Load the problem requests themselves.
         let problem_requests = Self::problems_read_on_conn(id, conn).await?;
 
@@ -684,9 +689,9 @@ impl DataStore {
         // It's necessary to wait to do this until we have confirmed that the
         // metadata still exists, because we will return an internalerror if we
         // encounter invalid foreign key relationships (such as a problem that
-        // has no revisions, revisions that have no problem, or alert/support
-        // bundle links for which the problem does not exist). Because
-        // `fm_sitrep_read_current` will retry any `NotFound` errors that
+        // has no revisions, revisions that have no problem, or alert, support
+        // bundle, or causal links for which the problem does not exist).
+        // Because `fm_sitrep_read_current` will retry any `NotFound` errors that
         // indicate the sitrep we read is in the process of being deleted, but
         // will not retry internal errors, the checking for a corrupt sitrep can
         // only be performed after we are sure we didn't read a sitrep that was
@@ -709,13 +714,15 @@ impl DataStore {
                         let revisions = revisions_by_problem
                             .remove(&id)
                             .unwrap_or_default();
-                        // Unlike revisions, a problem need not have any alert or
-                        // support-bundle links.
+                        // Unlike revisions, a problem need not have any alerrt
+                        // or support bundle links, or any causes.
                         let alerts =
                             alerts_by_problem.remove(&id).unwrap_or_default();
                         let support_bundles = support_bundles_by_problem
                             .remove(&id)
                             .unwrap_or_default();
+                        let causes =
+                            causes_by_problem.remove(&id).unwrap_or_default();
                         SitrepProblem {
                             id,
                             requested_sitrep_id: requested_sitrep_id.into(),
@@ -723,6 +730,7 @@ impl DataStore {
                             revisions,
                             alerts,
                             support_bundles,
+                            causes,
                         }
                     },
                 ),
@@ -776,6 +784,15 @@ impl DataStore {
                 &id,
                 "support bundle link",
                 support_bundles_by_problem,
+            )?;
+            // Note that this only checks that the *consequence* problem is in
+            // the sitrep. The cause need not be, since it may have been
+            // resolved and dropped from the sitrep while the consequence is
+            // still active.
+            check_for_orphaned_problem_records(
+                &id,
+                "causal link",
+                causes_by_problem,
             )?;
 
             problems
@@ -973,6 +990,60 @@ impl DataStore {
         }
 
         Ok(by_problem)
+    }
+
+    /// Fetch all causal links between problems in the given sitrep, grouped by
+    /// the consequence problem.
+    async fn problem_causes_read_on_conn(
+        sitrep_id: SitrepUuid,
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+    ) -> Result<HashMap<ProblemUuid, IdOrdMap<SitrepCause>>, Error> {
+        use nexus_db_schema::schema::fm_problem_causality::dsl;
+
+        let mut by_consequence = HashMap::<_, IdOrdMap<_>>::new();
+        let mut paginator =
+            Paginator::new(SQL_BATCH_SIZE, PaginationOrder::Descending);
+        while let Some(p) = paginator.next() {
+            // Although we group links by consequence ID, we paginate by cause
+            // ID first, because that's the order of the table's primary key.
+            let batch = paginated_multicolumn(
+                dsl::fm_problem_causality,
+                (dsl::cause_id, dsl::consequence_id),
+                &p.current_pagparams(),
+            )
+            .filter(dsl::sitrep_id.eq(sitrep_id.into_untyped_uuid()))
+            .select(model::fm::FmProblemCausality::as_select())
+            .load_async(conn)
+            .await
+            .map_err(|e| {
+                public_error_from_diesel(e, ErrorHandler::Server)
+                    .internal_context("failed to load problem causal links")
+            })?;
+
+            paginator = p.found_batch(&batch, &|link| {
+                (link.cause_id, link.consequence_id)
+            });
+            for link in batch {
+                let cause_id: ProblemUuid = link.cause_id.into();
+                let consequence_id: ProblemUuid = link.consequence_id.into();
+                by_consequence
+                    .entry(consequence_id)
+                    .or_default()
+                    .insert_unique(link.into())
+                    .map_err(|_| {
+                        let internal_message = format!(
+                            "encountered multiple causality records indicating \
+                             that problem {cause_id} causes problem \
+                             {consequence_id}. this should really not be \
+                             possible, as the cause ID and consequence ID are \
+                             a primary key!",
+                        );
+                        Error::InternalError { internal_message }
+                    })?;
+            }
+        }
+
+        Ok(by_consequence)
     }
 
     /// Fetch all associations between cases and problems in the given
@@ -1469,29 +1540,47 @@ impl DataStore {
         let mut problem_revisions = Vec::new();
         let mut problem_alerts = Vec::new();
         let mut problem_support_bundles = Vec::new();
+        let mut problem_causes = Vec::new();
         for problem in sitrep.problems {
             problems.push(model::fm::FmProblemRequest::from_sitrep(
                 sitrep_id, &problem,
             ));
-            problem_revisions.extend(problem.revisions.into_iter().map(
-                |revision| {
-                    model::fm::FmProblemRevisionRequest::from_sitrep(
-                        sitrep_id, problem.id, revision,
+            // This is destructured exhaustively so that adding a new kind of
+            // child record to `SitrepProblem` without inserting it here is a
+            // compiler error. When new fields are added, make sure to also
+            // add code to insert those records into the database!
+            let SitrepProblem {
+                id: problem_id,
+                // These are part of the `FmProblemRequest` record.
+                requested_sitrep_id: _,
+                comment: _,
+                revisions,
+                alerts,
+                support_bundles,
+                causes,
+            } = problem;
+            problem_revisions.extend(revisions.into_iter().map(|revision| {
+                model::fm::FmProblemRevisionRequest::from_sitrep(
+                    sitrep_id, problem_id, revision,
+                )
+            }));
+            problem_alerts.extend(alerts.into_iter().map(|link| {
+                model::fm::FmProblemAlert::from_sitrep(
+                    sitrep_id, problem_id, link,
+                )
+            }));
+            problem_support_bundles.extend(support_bundles.into_iter().map(
+                |link| {
+                    model::fm::FmProblemSupportBundle::from_sitrep(
+                        sitrep_id, problem_id, link,
                     )
                 },
             ));
-            problem_alerts.extend(problem.alerts.into_iter().map(|link| {
-                model::fm::FmProblemAlert::from_sitrep(
-                    sitrep_id, problem.id, link,
+            problem_causes.extend(causes.into_iter().map(|cause| {
+                model::fm::FmProblemCausality::from_sitrep(
+                    sitrep_id, problem_id, cause,
                 )
             }));
-            problem_support_bundles.extend(
-                problem.support_bundles.into_iter().map(|link| {
-                    model::fm::FmProblemSupportBundle::from_sitrep(
-                        sitrep_id, problem.id, link,
-                    )
-                }),
-            );
         }
 
         if !problems.is_empty() {
@@ -1538,6 +1627,19 @@ impl DataStore {
                     public_error_from_diesel(e, ErrorHandler::Server)
                         .internal_context(
                             "failed to insert problem support bundle links",
+                        )
+                })?;
+        }
+
+        if !problem_causes.is_empty() {
+            diesel::insert_into(problem_causality_dsl::fm_problem_causality)
+                .values(problem_causes)
+                .execute_async(&*conn)
+                .await
+                .map_err(|e| {
+                    public_error_from_diesel(e, ErrorHandler::Server)
+                        .internal_context(
+                            "failed to insert problem causal links",
                         )
                 })?;
         }
@@ -3311,10 +3413,10 @@ mod tests {
 
         // Two problems, which should be sufficient to exercise the
         // fm_problem_request, fm_problem_revision_request, fm_problem_alert,
-        // fm_problem_support_bundle, and fm_case_problem read, write, and GC
-        // paths. One problem has
-        // multiple revisions, the latest of which is resolved. The other is
-        // associated with more than one case.
+        // fm_problem_support_bundle, fm_problem_causality, and fm_case_problem
+        // read, write, and GC paths. One problem has multiple revisions, the
+        // latest of which is resolved. The other is associated with more than
+        // one case, and was caused by the resolved problem.
         //
         // Both problems link the same alert, which is requested by case 1 in
         // this sitrep. The resolved problem also links to alert which is not
@@ -3382,6 +3484,7 @@ mod tests {
             }]
             .into_iter()
             .collect(),
+            causes: iddqd::IdOrdMap::new(),
         };
         let shared_problem = fm::problem::SitrepProblem {
             id: ProblemUuid::new_v4(),
@@ -3398,6 +3501,17 @@ mod tests {
             .into_iter()
             .collect(),
             support_bundles: iddqd::IdOrdMap::new(),
+            // The two revision numbers are different, so that we would notice
+            // if they were swapped when writing or reading the link.
+            causes: [fm::problem::SitrepCause {
+                cause_id: resolved_problem.id,
+                revision: ProblemRevNum::from_u32(1),
+                cause_revision: ProblemRevNum::from_u32(2),
+                linked_sitrep_id: sitrep_id,
+                reason: "one thing led to another".to_string(),
+            }]
+            .into_iter()
+            .collect(),
         };
         let case_problem = |problem: &fm::problem::SitrepProblem,
                             comment: &str| {

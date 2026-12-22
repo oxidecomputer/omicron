@@ -448,6 +448,11 @@ pub struct SitrepProblem {
     ///
     /// See [`SupportBundleLink`] for details.
     pub support_bundles: IdOrdMap<SupportBundleLink>,
+
+    // TODO(eliza): it would be nice if this was a private field, so that we
+    // could validate that the revision exists when adding a cause...we could
+    // maybe also do this for the support bundle and alert maps...
+    pub causes: IdOrdMap<SitrepCause>,
 }
 
 impl iddqd::IdOrdItem for SitrepProblem {
@@ -568,6 +573,7 @@ impl fmt::Display for DisplayProblemSummary<'_> {
             revisions: _,
             alerts: _,
             support_bundles: _,
+            causes: _,
         } = problem;
         let current_rev = problem.current_revision();
 
@@ -896,6 +902,36 @@ impl iddqd::IdOrdItem for SupportBundleLink {
     iddqd::id_upcast!();
 }
 
+/// A link from one problem to another problem that is considered its cause, in
+/// the [`SitrepProblem`] that represents the consequence problem.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct SitrepCause {
+    /// The ID of the problem that caused this problem.
+    pub cause_id: ProblemUuid,
+    /// The revision of *this* problem at which this cause was added.
+    pub revision: ProblemRevNum,
+    /// The revision of the cause problem when this link was created.
+    pub cause_revision: ProblemRevNum,
+    /// The sitrep in which this link was first requested.
+    pub linked_sitrep_id: SitrepUuid,
+    /// A human-readable, operator-facing description of why this problem is
+    /// caused by the linked problem.
+    ///
+    /// This will be shown on both problems, and therefore, should make sense in
+    /// either context. It should be fairly brief, and should not be more than
+    /// one line.
+    pub reason: String,
+}
+
+impl iddqd::IdOrdItem for SitrepCause {
+    type Key<'a> = &'a ProblemUuid;
+    fn key(&self) -> Self::Key<'_> {
+        &self.cause_id
+    }
+
+    iddqd::id_upcast!();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1031,6 +1067,16 @@ mod tests {
                 comment: "linked support bundle".to_string(),
             })
             .expect("map is empty");
+        let mut causes = IdOrdMap::new();
+        causes
+            .insert_unique(SitrepCause {
+                cause_id: ProblemUuid::new_v4(),
+                revision: ProblemRevNum::from_u32(1),
+                cause_revision: ProblemRevNum::from_u32(2),
+                linked_sitrep_id: sitrep_id,
+                reason: "linked cause".to_string(),
+            })
+            .expect("map is empty");
         SitrepProblem {
             id: ProblemUuid::new_v4(),
             requested_sitrep_id: sitrep_id,
@@ -1038,6 +1084,7 @@ mod tests {
             revisions: revs,
             alerts,
             support_bundles,
+            causes,
         }
     }
 

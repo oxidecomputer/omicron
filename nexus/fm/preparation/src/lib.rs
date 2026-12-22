@@ -1075,6 +1075,7 @@ mod tests {
                 .collect(),
             alerts: iddqd::IdOrdMap::new(),
             support_bundles: iddqd::IdOrdMap::new(),
+            causes: iddqd::IdOrdMap::new(),
         };
 
         // The parent sitrep's problems, the problems we expect to be copied
