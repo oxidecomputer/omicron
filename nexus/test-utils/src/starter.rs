@@ -1095,8 +1095,8 @@ impl<'a, N: NexusServer> ControlPlaneStarter<'a, N> {
         let early_network_config = WriteNetworkConfigRequest {
             body: SystemNetworkingConfig {
                 rack_network_config: RackNetworkConfig {
-                    bfd: Vec::new(),
-                    bgp: Vec::new(),
+                    bfd: BTreeSet::new(),
+                    bgp: BTreeSet::new(),
                     infra_ip_first: "192.0.2.10".parse().unwrap(),
                     infra_ip_last: "192.0.2.100".parse().unwrap(),
                     // `UplinkPorts` must be non-empty; this test harness

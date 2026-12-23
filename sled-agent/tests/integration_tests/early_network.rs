@@ -22,6 +22,7 @@ use sled_agent_types::system_networking::{
     ServiceZoneNatEntry, ServiceZoneNatKind, SystemNetworkingConfig,
 };
 use slog_error_chain::InlineErrorChain;
+use std::collections::BTreeSet;
 
 const BLOB_PATH: &str = "tests/data/early_network_blobs.txt";
 
@@ -312,7 +313,7 @@ fn current_config_example() -> (&'static str, EarlyNetworkConfigEnvelope) {
                 },
             ])
             .expect("test port list is non-empty"),
-            bgp: vec![BgpConfig {
+            bgp: BTreeSet::from([BgpConfig {
                 asn: 65002,
                 originate: vec![
                     "172.20.52.0/22".parse().unwrap(),
@@ -321,8 +322,8 @@ fn current_config_example() -> (&'static str, EarlyNetworkConfigEnvelope) {
                 shaper: None,
                 checker: None,
                 max_paths: MaxPathConfig::default(),
-            }],
-            bfd: vec![],
+            }]),
+            bfd: BTreeSet::new(),
         },
         blueprint_external_networking_config: Some(
             BlueprintExternalNetworkingConfig {

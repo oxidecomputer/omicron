@@ -172,15 +172,15 @@ mod tests {
                 infra_ip_first: "203.0.113.8".parse().unwrap(),
                 infra_ip_last: "203.0.113.15".parse().unwrap(),
                 ports: UplinkPorts::new(vec![port]).unwrap(),
-                bgp: vec![],
-                bfd: vec![BfdPeerConfig {
+                bgp: BTreeSet::new(),
+                bfd: BTreeSet::from([BfdPeerConfig {
                     local: Some("203.0.113.10".parse().unwrap()),
                     remote: "203.0.113.9".parse().unwrap(),
                     detection_threshold: 3,
                     required_rx: 1_000_000,
                     mode: BfdMode::SingleHop,
                     switch: SwitchSlot::Switch0,
-                }],
+                }]),
             },
             allowed_source_ips: AllowedSourceIps::Any,
             external_jumbo_frames_opt_in_enabled: false,
@@ -233,14 +233,14 @@ mod tests {
             infra_ip_first: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
             infra_ip_last: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
             ports: UplinkPorts::new(vec![port]).unwrap(),
-            bgp: vec![BgpConfig {
+            bgp: BTreeSet::from([BgpConfig {
                 asn: 65001,
                 originate: vec!["198.51.100.0/24".parse().unwrap()],
                 shaper: None,
                 checker: None,
                 max_paths: MaxPathConfig::default(),
-            }],
-            bfd: vec![],
+            }]),
+            bfd: BTreeSet::new(),
         };
         request
     }

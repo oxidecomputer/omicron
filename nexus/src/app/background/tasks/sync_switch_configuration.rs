@@ -25,12 +25,11 @@ use nexus_types::internal_api::background::SwitchPortSettingsManagerStatus;
 use omicron_common::api::external::DataPageParams;
 use serde_json::json;
 use sled_agent_types::early_networking::EarlyNetworkConfigEnvelope;
-use sled_agent_types::early_networking::RackNetworkConfig;
 use sled_agent_types::system_networking::BlueprintExternalNetworkingConfig;
 use sled_agent_types::system_networking::SystemNetworkingConfig;
 use sled_agent_types::system_networking::WriteNetworkConfigRequest;
 use slog_error_chain::InlineErrorChain;
-use std::{collections::HashSet, hash::Hash, sync::Arc};
+use std::sync::Arc;
 
 pub struct SwitchPortSettingsManager {
     datastore: Arc<DataStore>,
@@ -226,11 +225,17 @@ impl BackgroundTask for SwitchPortSettingsManager {
                             .and_then(|envelope| envelope.deserialize_body())
                         {
                             Ok(config) => {
-                                does_bootstore_need_update(
-                                    &config,
-                                    &desired_config,
-                                    &log,
-                                )
+                                // `RackNetworkConfig` keeps ports, BGP configs
+                                // and BFD sessions sorted, so `!=` is enough.
+                                let differs = config != desired_config;
+                                if differs {
+                                    info!(
+                                        log,
+                                        "will update bootstore with new \
+                                         contents"
+                                    );
+                                }
+                                differs
                             },
                             Err(e) => {
                                 error!(
@@ -411,215 +416,5 @@ impl BackgroundTask for SwitchPortSettingsManager {
             json!(status)
         }
         .boxed()
-    }
-}
-
-fn hashset_eq<T>(left: &[T], right: &[T]) -> bool
-where
-    T: Hash + Eq,
-{
-    let left = left.iter().collect::<HashSet<&T>>();
-    let right = right.iter().collect::<HashSet<&T>>();
-    left == right
-}
-
-// Whether `desired` differs from `current`, the most-recently-written bootstore
-// contents.
-fn does_bootstore_need_update(
-    current: &SystemNetworkingConfig,
-    desired: &SystemNetworkingConfig,
-    log: &slog::Logger,
-) -> bool {
-    let SystemNetworkingConfig {
-        rack_network_config:
-            RackNetworkConfig {
-                rack_subnet: current_subnet,
-                infra_ip_first: current_infra_ip_first,
-                infra_ip_last: current_infra_ip_last,
-                ports: current_ports,
-                bgp: current_bgp,
-                bfd: current_bfd,
-            },
-        blueprint_external_networking_config: current_blueprint,
-    } = current;
-
-    let SystemNetworkingConfig {
-        rack_network_config:
-            RackNetworkConfig {
-                rack_subnet: desired_subnet,
-                infra_ip_first: desired_infra_ip_first,
-                infra_ip_last: desired_infra_ip_last,
-                ports: desired_ports,
-                bgp: desired_bgp,
-                bfd: desired_bfd,
-            },
-        blueprint_external_networking_config: desired_blueprint,
-    } = desired;
-
-    let differs = !hashset_eq(current_bgp, desired_bgp)
-        || !hashset_eq(current_bfd, desired_bfd)
-        || !hashset_eq(current_ports.as_slice(), desired_ports.as_slice())
-        || current_subnet != desired_subnet
-        || current_infra_ip_first != desired_infra_ip_first
-        || current_infra_ip_last != desired_infra_ip_last
-        || current_blueprint != desired_blueprint;
-
-    if differs {
-        info!(log, "will update bootstore with new contents");
-    } else {
-        info!(log, "will not update bootstore: it is up to date");
-    }
-
-    differs
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use iddqd::IdOrdMap;
-    use omicron_common::api::external::Vni;
-    use omicron_generation_kinds::Generation;
-    use omicron_test_utils::dev::test_setup_log;
-    use sled_agent_types::early_networking::PortConfig;
-    use sled_agent_types::early_networking::UplinkPorts;
-    use sled_agent_types::inventory::SourceNatConfigGeneric;
-    use sled_agent_types::system_networking::ServiceZoneNatEntries;
-    use sled_agent_types::system_networking::ServiceZoneNatEntry;
-    use sled_agent_types::system_networking::ServiceZoneNatKind;
-
-    fn make_rack_network_config(rack_subnet: &str) -> RackNetworkConfig {
-        RackNetworkConfig {
-            rack_subnet: rack_subnet.parse().unwrap(),
-            infra_ip_first: "172.20.15.21".parse().unwrap(),
-            infra_ip_last: "172.20.15.22".parse().unwrap(),
-            // `UplinkPorts` must be non-empty -- use a single placeholder port.
-            ports: UplinkPorts::new(vec![PortConfig::empty_for_tests("qsfp0")])
-                .expect("placeholder port list is non-empty"),
-            bgp: vec![],
-            bfd: vec![],
-        }
-    }
-
-    fn make_nat_entries(nexus_external_ip: &str) -> ServiceZoneNatEntries {
-        ServiceZoneNatEntries::try_from(
-            [
-                ServiceZoneNatEntry {
-                    zone_id: "00000000-0000-0000-0000-000000000001"
-                        .parse()
-                        .unwrap(),
-                    sled_underlay_ip: "fd00:1122:3344:101::1".parse().unwrap(),
-                    nic_mac: "A8:40:25:FF:80:00".parse().unwrap(),
-                    vni: Vni::SERVICES_VNI,
-                    kind: ServiceZoneNatKind::BoundaryNtp {
-                        snat_cfg: SourceNatConfigGeneric::new(
-                            "172.20.26.1".parse().unwrap(),
-                            0,
-                            16383,
-                        )
-                        .expect("valid snat cfg"),
-                    },
-                },
-                ServiceZoneNatEntry {
-                    zone_id: "00000000-0000-0000-0000-000000000002"
-                        .parse()
-                        .unwrap(),
-                    sled_underlay_ip: "fd00:1122:3344:102::1".parse().unwrap(),
-                    nic_mac: "A8:40:25:FF:80:01".parse().unwrap(),
-                    vni: Vni::SERVICES_VNI,
-                    kind: ServiceZoneNatKind::ExternalDns {
-                        external_ip: "172.20.26.2".parse().unwrap(),
-                    },
-                },
-                ServiceZoneNatEntry {
-                    zone_id: "00000000-0000-0000-0000-000000000003"
-                        .parse()
-                        .unwrap(),
-                    sled_underlay_ip: "fd00:1122:3344:103::1".parse().unwrap(),
-                    nic_mac: "A8:40:25:FF:80:02".parse().unwrap(),
-                    vni: Vni::SERVICES_VNI,
-                    kind: ServiceZoneNatKind::Nexus {
-                        external_ip: nexus_external_ip.parse().unwrap(),
-                    },
-                },
-            ]
-            .into_iter()
-            .collect::<IdOrdMap<_>>(),
-        )
-        .expect("valid service zone NAT entries")
-    }
-
-    fn make_blueprint_config(
-        service_zone_nat_entries: ServiceZoneNatEntries,
-    ) -> BlueprintExternalNetworkingConfig {
-        BlueprintExternalNetworkingConfig {
-            blueprint_external_networking_generation: Generation::new(),
-            service_zone_nat_entries,
-        }
-    }
-
-    fn make_system_networking_config(
-        rnc: RackNetworkConfig,
-        blueprint: Option<BlueprintExternalNetworkingConfig>,
-    ) -> SystemNetworkingConfig {
-        SystemNetworkingConfig {
-            rack_network_config: rnc,
-            blueprint_external_networking_config: blueprint,
-        }
-    }
-
-    #[test]
-    fn bootstore_update_when_nat_differs() {
-        let logctx = test_setup_log("bootstore_update_when_nat_differs");
-
-        let rnc = make_rack_network_config("fd00:1122:3344:100::/56");
-        let current = make_system_networking_config(
-            rnc.clone(),
-            Some(make_blueprint_config(make_nat_entries("172.20.26.3"))),
-        );
-        let desired = make_system_networking_config(
-            rnc,
-            Some(make_blueprint_config(make_nat_entries("172.20.26.4"))),
-        );
-
-        assert!(does_bootstore_need_update(&current, &desired, &logctx.log));
-
-        logctx.cleanup_successful();
-    }
-
-    #[test]
-    fn bootstore_update_when_nat_matches_but_rnc_differs() {
-        let logctx =
-            test_setup_log("bootstore_update_when_nat_matches_but_rnc_differs");
-
-        let blueprint =
-            Some(make_blueprint_config(make_nat_entries("172.20.26.3")));
-        let current = make_system_networking_config(
-            make_rack_network_config("fd00:1122:3344:100::/56"),
-            blueprint.clone(),
-        );
-        let desired = make_system_networking_config(
-            make_rack_network_config("fd00:1122:3344:200::/56"),
-            blueprint,
-        );
-
-        assert!(does_bootstore_need_update(&current, &desired, &logctx.log));
-
-        logctx.cleanup_successful();
-    }
-
-    #[test]
-    fn bootstore_no_update_when_everything_matches() {
-        let logctx =
-            test_setup_log("bootstore_no_update_when_everything_matches");
-
-        let current = make_system_networking_config(
-            make_rack_network_config("fd00:1122:3344:100::/56"),
-            Some(make_blueprint_config(make_nat_entries("172.20.26.3"))),
-        );
-        let desired = current.clone();
-
-        assert!(!does_bootstore_need_update(&current, &desired, &logctx.log));
-
-        logctx.cleanup_successful();
     }
 }

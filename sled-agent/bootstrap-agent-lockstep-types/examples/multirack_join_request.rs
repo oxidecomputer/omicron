@@ -102,14 +102,14 @@ fn main() {
             },
         ])
         .expect("port list is non-empty"),
-        bgp: vec![BgpConfig {
+        bgp: BTreeSet::from([BgpConfig {
             asn: 65002,
             originate: vec!["172.20.52.0/22".parse().unwrap()],
             shaper: None,
             checker: None,
             max_paths: MaxPathConfig::default(),
-        }],
-        bfd: vec![],
+        }]),
+        bfd: BTreeSet::new(),
     };
 
     let trust_quorum_peers = TrustQuorumMembers::new(trust_quorum_peers)
