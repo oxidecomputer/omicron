@@ -18894,6 +18894,7 @@ dependencies = [
  "hickory-resolver 0.25.2",
  "http",
  "http-body-util",
+ "httpmock",
  "hyper",
  "iddqd",
  "illumos-utils",

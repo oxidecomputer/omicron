@@ -96,6 +96,7 @@ wicketd-commission-types-versions.workspace = true
 fs-err.workspace = true
 gateway-test-utils.workspace = true
 http.workspace = true
+httpmock.workspace = true
 installinator.workspace = true
 installinator-client.workspace = true
 maplit.workspace = true
