@@ -389,7 +389,7 @@ pub mod probe {
 
     pub use crate::v2026_01_03_00::probe::ProbeInfo;
 
-    pub use crate::v2026_01_05_00::probe::ProbeCreate;
+    pub use crate::v2026_12_16_02::probe::ProbeCreate;
 }
 
 pub mod problem {

@@ -16,6 +16,7 @@ use diesel::prelude::*;
 use diesel::sql_types::BigInt;
 use nexus_db_errors::ErrorHandler;
 use nexus_db_errors::public_error_from_diesel;
+use nexus_db_lookup::DbConnection;
 use nexus_db_model::ExternalIp;
 use nexus_db_model::NatChange;
 use nexus_types::internal_api::views::NatEntryView;
@@ -149,21 +150,12 @@ impl DataStore {
         opctx: &OpContext,
         external_ip: &ExternalIp,
     ) -> DeleteResult {
-        use nexus_db_schema::schema::nat_entry::dsl;
-
-        let updated_rows = diesel::update(dsl::nat_entry)
-            .set((
-                dsl::version_removed.eq(nat_next_version().nullable()),
-                dsl::time_deleted.eq(Utc::now()),
-            ))
-            .filter(dsl::time_deleted.is_null())
-            .filter(dsl::version_removed.is_null())
-            .filter(dsl::external_address.eq(external_ip.ip))
-            .filter(dsl::first_port.eq(external_ip.first_port))
-            .filter(dsl::last_port.eq(external_ip.last_port))
-            .execute_async(&*self.pool_connection_authorized(opctx).await?)
-            .await
-            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
+        let updated_rows = Self::nat_delete_by_external_ip_on_conn(
+            &*self.pool_connection_authorized(opctx).await?,
+            external_ip,
+        )
+        .await
+        .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
 
         if updated_rows == 0 {
             return Err(Error::ObjectNotFound {
@@ -174,6 +166,31 @@ impl DataStore {
             });
         }
         Ok(())
+    }
+
+    /// Soft-delete the NAT entries matching `external_ip`'s address and port
+    /// range on an existing connection.
+    ///
+    /// Probe deletion calls this within its transaction in order for the
+    /// NAT update to commit along with releasing the address.
+    pub(crate) async fn nat_delete_by_external_ip_on_conn(
+        conn: &async_bb8_diesel::Connection<DbConnection>,
+        external_ip: &ExternalIp,
+    ) -> Result<usize, diesel::result::Error> {
+        use nexus_db_schema::schema::nat_entry::dsl;
+
+        diesel::update(dsl::nat_entry)
+            .set((
+                dsl::version_removed.eq(nat_next_version().nullable()),
+                dsl::time_deleted.eq(Utc::now()),
+            ))
+            .filter(dsl::time_deleted.is_null())
+            .filter(dsl::version_removed.is_null())
+            .filter(dsl::external_address.eq(external_ip.ip))
+            .filter(dsl::first_port.eq(external_ip.first_port))
+            .filter(dsl::last_port.eq(external_ip.last_port))
+            .execute_async(conn)
+            .await
     }
 
     /// Lookup a NAT entry by its associated data.

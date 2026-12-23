@@ -2,24 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Atomic CTE for attaching instances to multicast groups.
+//! Atomic CTE for attaching instances and probes to multicast groups.
 //!
-//! Uses CTEs to atomically validate group exists (not in "Deleting" state)
-//! and instance exists, then inserts or updates the member row. This
-//! operation handles:
+//! The `valid_group` and `parent_sled` CTEs check that the group is in
+//! "Creating" or "Active" and that the parent instance or probe exists. The
+//! same statement retrieves the parent's `sled_id` and upserts the member.
 //!
-//! - **No existing member**: Insert new row in "Joining" state
-//! - **Member in "Left" (time_deleted=NULL)**: Transition to "Joining", update sled_id
-//! - **Member in "Left" (time_deleted set)**: Insert new row (soft-delete ignored / not reactivated)
-//! - **Member in "Joining"/"Joined"**: No-op (already attached)
-//! - **Probe member with the same parent ID**: No update and no row returned
-//!
-//! Upsert only runs if group exists ("Creating" or "Active") and instance exists
-//! (validated by `valid_group` and `instance_sled` CTEs). The operation returns
-//! the full member record in a single database round-trip.
-//!
-//! Prevents TOCTOU races: group validation, instance sled_id lookup, and member
-//! upsert all happen in one atomic database operation.
+//! The upsert inserts a row in "Joining" for a new or soft-deleted member.
+//! For an existing row (`time_deleted IS NULL`) with the same parent ID,
+//! a different parent kind yields `AttachMemberError::ParentKindConflict`.
+//! With a matching kind, a member in "Left" moves to "Joining" with the
+//! current `sled_id`. A member in "Joining" or "Joined" is returned as is.
+//! On success the statement returns the full member record.
 //!
 //! We use sentinel-based error handling (like `network_interface`): validation
 //! failures trigger a CAST error with a sentinel string, which is decoded in
@@ -39,11 +33,10 @@ use uuid::Uuid;
 
 use nexus_db_lookup::DbConnection;
 use nexus_db_model::{
-    MulticastGroupMember, MulticastGroupMemberParentKind,
-    MulticastGroupMemberState,
+    MemberParentRef, MulticastGroupMember, MulticastGroupMemberState,
 };
 use omicron_common::api::external;
-use omicron_uuid_kinds::{GenericUuid, InstanceUuid, MulticastGroupUuid};
+use omicron_uuid_kinds::{GenericUuid, MulticastGroupUuid};
 
 use crate::db::true_or_cast_error::matches_sentinel;
 
@@ -52,29 +45,32 @@ use crate::db::true_or_cast_error::matches_sentinel;
 // the specific failure reason from the error message.
 const GROUP_NOT_FOUND_SENTINEL: &str = "group-not-found";
 const INSTANCE_NOT_FOUND_SENTINEL: &str = "instance-not-found";
+const PROBE_NOT_FOUND_SENTINEL: &str = "probe-not-found";
 
-/// Result of attaching an instance to a multicast group.
+/// The result of attaching an instance or probe to a multicast group.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AttachMemberResult {
-    /// Full member record for this (group, instance) pair.
+    /// Full member record for this (group, parent) pair.
     pub member: MulticastGroupMember,
 }
 
-/// Errors from attaching an instance to a multicast group.
+/// Errors from attaching an instance or probe to a multicast group.
 #[derive(Debug)]
 pub(crate) enum AttachMemberError {
     /// Multicast group doesn't exist or is being deleted
     GroupNotFound,
     /// Instance doesn't exist or has been deleted
     InstanceNotFound,
+    /// Probe doesn't exist or has been deleted
+    ProbeNotFound,
     /// Database constraint violation (unique index, etc.)
     ConstraintViolation(String),
-    /// A probe member of the group already has the instance's ID as its
-    /// parent ID
-    ProbeParentConflict {
-        group_id: MulticastGroupUuid,
-        instance_id: InstanceUuid,
-    },
+    /// The group already has a member with this parent ID under another
+    /// parent kind.
+    ///
+    /// Instance and probe IDs are both UUIDs, which makes this
+    /// an internal inconsistency.
+    ParentKindConflict { group_id: MulticastGroupUuid, parent: MemberParentRef },
     /// Other database error
     DatabaseError(DieselError),
 }
@@ -83,16 +79,21 @@ impl AttachMemberError {
     /// Construct an [`AttachMemberError`] from a database error.
     ///
     /// This catches the sentinel errors that indicate validation failures
-    /// (group not found, instance not found) as well as constraint violations.
+    /// (group, instance, or probe not found) as well as constraint violations.
     fn from_diesel(err: DieselError) -> Self {
         // Check for sentinel errors first
-        let sentinels = [GROUP_NOT_FOUND_SENTINEL, INSTANCE_NOT_FOUND_SENTINEL];
+        let sentinels = [
+            GROUP_NOT_FOUND_SENTINEL,
+            INSTANCE_NOT_FOUND_SENTINEL,
+            PROBE_NOT_FOUND_SENTINEL,
+        ];
         if let Some(sentinel) = matches_sentinel(&err, &sentinels) {
             return match sentinel {
                 GROUP_NOT_FOUND_SENTINEL => AttachMemberError::GroupNotFound,
                 INSTANCE_NOT_FOUND_SENTINEL => {
                     AttachMemberError::InstanceNotFound
                 }
+                PROBE_NOT_FOUND_SENTINEL => AttachMemberError::ProbeNotFound,
                 _ => unreachable!("Unknown sentinel: {sentinel}"),
             };
         }
@@ -126,18 +127,24 @@ impl From<AttachMemberError> for external::Error {
                     "Instance does not exist or has been deleted",
                 )
             }
+            AttachMemberError::ProbeNotFound => {
+                external::Error::invalid_request(
+                    "Probe does not exist or has been deleted",
+                )
+            }
             AttachMemberError::ConstraintViolation(msg) => {
                 external::Error::invalid_request(&format!(
                     "Constraint violation: {msg}"
                 ))
             }
-            AttachMemberError::ProbeParentConflict {
-                group_id,
-                instance_id,
-            } => external::Error::internal_error(&format!(
-                "multicast group {group_id} has a probe member with \
-                     parent ID {instance_id}, expected an instance"
-            )),
+            AttachMemberError::ParentKindConflict { group_id, parent } => {
+                external::Error::internal_error(&format!(
+                    "multicast group {group_id} has a member with parent ID \
+                     {}, expected a {:?} parent",
+                    parent.as_untyped_uuid(),
+                    parent.kind(),
+                ))
+            }
             AttachMemberError::DatabaseError(e) => {
                 external::Error::internal_error(&format!(
                     "Database error: {e:?}"
@@ -147,33 +154,20 @@ impl From<AttachMemberError> for external::Error {
     }
 }
 
-/// Atomically attach an instance to a multicast group.
-///
-/// Single database round-trip performs the upsert:
-///
-/// - **Insert**: No member exists → create in "Joining" state
-/// - **Reactivate**: Member in "Left" (time_deleted=NULL) → transition to
-///   "Joining", update `sled_id`
-/// - **Insert new**: Member in "Left" (time_deleted set) → create new row
-/// - **Idempotent**: Member already "Joining" or "Joined" → no-op
-/// - **Probe conflict**: Probe member with the same parent ID → no update,
-///   no row returned
-///
-/// Atomically validates group and instance exist, retrieves instance's current
-/// sled_id, and performs member upsert. Returns member ID.
+/// Atomically attach an instance or probe to a multicast group.
 ///
 /// Source IPs handling:
 /// - `None` → preserve existing source_ips on reactivation, empty for new inserts
 /// - `Some([])` → clear source_ips (only valid for ASM addresses as SSM requires sources)
 /// - `Some([a,b])` → set/replace with new source_ips
 ///
-/// Note: The address range (not sources) determines SSM vs ASM mode. SSM
-/// addresses (232/8, ff3x::/32) require sources and the app layer validates
-/// this before calling.
+/// The address range determines SSM vs ASM mode. SSM addresses
+/// (232/8, ff3x::/32) require sources and the app layer validates this before
+/// calling.
 #[must_use = "Queries must be executed"]
 pub(crate) struct AttachMemberToGroupStatement {
     group_id: MulticastGroupUuid,
-    instance_id: InstanceUuid,
+    parent: MemberParentRef,
     new_member_id: Uuid,
     time_created: DateTime<Utc>,
     time_modified: DateTime<Utc>,
@@ -189,23 +183,24 @@ impl AttachMemberToGroupStatement {
     /// # Arguments
     ///
     /// - `group_id`: Multicast group to attach to
-    /// - `instance_id`: Instance being attached as member
+    /// - `parent`: Instance or probe being attached as member
     /// - `new_member_id`: UUID for new member row (if creating)
     /// - `source_ips`: Source IPs for filtering (`None` preserves existing on reactivation)
     ///
     /// CTEs atomically validate group is not in a "Deleting" state,
-    /// that the instance exists, retrieves the current `sled_id` from
-    /// VMM table, then performs the upsert.
+    /// that the parent exists, retrieve the current `sled_id` (from the VMM
+    /// table for an instance or from the probe row for a probe), and then
+    /// perform the upsert.
     pub fn new(
         group_id: MulticastGroupUuid,
-        instance_id: InstanceUuid,
+        parent: MemberParentRef,
         new_member_id: Uuid,
         source_ips: Option<Vec<IpNetwork>>,
     ) -> Self {
         let now = Utc::now();
         Self {
             group_id,
-            instance_id,
+            parent,
             new_member_id,
             time_created: now,
             time_modified: now,
@@ -219,17 +214,14 @@ impl AttachMemberToGroupStatement {
         self,
         conn: &async_bb8_diesel::Connection<DbConnection>,
     ) -> Result<AttachMemberResult, AttachMemberError> {
-        let (group_id, instance_id) = (self.group_id, self.instance_id);
+        let (group_id, parent) = (self.group_id, self.parent);
         self.get_result_async::<MulticastGroupMember>(conn)
             .await
             .map_err(|err| match err {
-                // The upsert's `DO UPDATE` skips probe rows, so a conflict
-                // with one returns no row.
+                // On conflict, the upsert updates and returns the member only
+                // if its parent kind matches the requested kind.
                 DieselError::NotFound => {
-                    AttachMemberError::ProbeParentConflict {
-                        group_id,
-                        instance_id,
-                    }
+                    AttachMemberError::ParentKindConflict { group_id, parent }
                 }
                 err => AttachMemberError::from_diesel(err),
             })
@@ -251,10 +243,10 @@ impl RunQueryDsl<DbConnection> for AttachMemberToGroupStatement {}
 
 /// Generates SQL for atomic member attachment via CTEs.
 ///
-/// CTEs validate group and instance exist (triggering sentinel errors on failure),
-/// retrieve instance's current sled_id, then perform the upsert
+/// CTEs validate group and parent exist (triggering sentinel errors on failure),
+/// retrieve the parent's current sled_id, then perform the upsert
 /// (handles insert, reactivation, and idempotent cases). ON CONFLICT DO UPDATE
-/// only modifies instance rows in "Left" state.
+/// only modifies "Left" rows of the same parent kind.
 ///
 /// Prevents TOCTOU races by performing all validation and updates in one atomic
 /// database operation.
@@ -282,32 +274,57 @@ impl AttachMemberToGroupStatement {
         Ok(())
     }
 
-    /// Generates the `instance_sled` CTE (validates instance and gets sled_id).
+    /// Generates the `parent_sled` CTE for an instance or probe.
     ///
-    /// Joins instance and VMM tables via active_propolis_id to get current `sled_id`.
-    /// Returns one row with (`instance_id`, `sled_id`) if instance exists and not deleted.
-    fn push_instance_sled_cte<'a>(
+    /// The CTE returns one row with the parent ID and `sled_id` if the parent
+    /// exists and is not deleted. For probes, `sled_id` comes from `probe.sled`.
+    /// The `LEFT JOIN` on `instance.active_propolis_id` preserves the instance
+    /// row when there is no active VMM, in which case `sled_id` is `NULL`.
+    fn push_parent_sled_cte<'a>(
         &'a self,
         mut out: AstPass<'_, 'a, Pg>,
     ) -> QueryResult<()> {
-        out.push_sql(
-            "SELECT instance.id, vmm.sled_id \
-             FROM instance \
-             LEFT JOIN vmm ON instance.active_propolis_id = vmm.id \
-             WHERE instance.id = ",
-        );
-        out.push_bind_param::<diesel::sql_types::Uuid, _>(
-            self.instance_id.as_untyped_uuid(),
-        )?;
-        out.push_sql(" AND instance.time_deleted IS NULL");
+        match &self.parent {
+            MemberParentRef::Instance(instance_id) => {
+                out.push_sql(
+                    "SELECT instance.id, vmm.sled_id \
+                     FROM instance \
+                     LEFT JOIN vmm ON instance.active_propolis_id = vmm.id \
+                     WHERE instance.id = ",
+                );
+                out.push_bind_param::<diesel::sql_types::Uuid, _>(
+                    instance_id.as_untyped_uuid(),
+                )?;
+                out.push_sql(" AND instance.time_deleted IS NULL");
+            }
+            MemberParentRef::Probe(probe_id) => {
+                out.push_sql(
+                    "SELECT probe.id, probe.sled AS sled_id \
+                     FROM probe \
+                     WHERE probe.id = ",
+                );
+                out.push_bind_param::<diesel::sql_types::Uuid, _>(
+                    probe_id.as_untyped_uuid(),
+                )?;
+                out.push_sql(" AND probe.time_deleted IS NULL");
+            }
+        }
         Ok(())
+    }
+
+    fn parent_not_found_sentinel(&self) -> &'static str {
+        match self.parent {
+            MemberParentRef::Instance(_) => INSTANCE_NOT_FOUND_SENTINEL,
+            MemberParentRef::Probe(_) => PROBE_NOT_FOUND_SENTINEL,
+        }
     }
 
     /// Generates the `validation` CTE that triggers sentinel errors on failure.
     ///
     /// Uses CAST to trigger a predictable error when validation fails:
     /// - If group not found → CAST('group-not-found' AS BOOL) fails
-    /// - If instance not found → CAST('instance-not-found' AS BOOL) fails
+    /// - If the parent is not found → CAST('instance-not-found' AS BOOL) or
+    ///   CAST('probe-not-found' AS BOOL) fails
     /// - If both valid → CAST('TRUE' AS BOOL) succeeds
     ///
     /// This follows the pattern used in `network_interface.rs` and `external_ip.rs`.
@@ -317,16 +334,17 @@ impl AttachMemberToGroupStatement {
     ) -> QueryResult<()> {
         // SELECT CAST(
         //   CASE
-        //     WHEN NOT EXISTS (SELECT 1 FROM instance_sled) THEN 'instance-not-found'
+        //     WHEN NOT EXISTS (SELECT 1 FROM parent_sled)
+        //       THEN 'instance-not-found' (or 'probe-not-found')
         //     WHEN NOT EXISTS (SELECT 1 FROM valid_group) THEN 'group-not-found'
         //     ELSE 'TRUE'
         //   END AS BOOL
         // ) AS validated
         //
-        // Instance is checked first to provide more those errors up front
+        // Parent is checked first to provide more those errors up front
         out.push_sql("SELECT CAST(CASE ");
-        out.push_sql("WHEN NOT EXISTS (SELECT 1 FROM instance_sled) THEN '");
-        out.push_sql(INSTANCE_NOT_FOUND_SENTINEL);
+        out.push_sql("WHEN NOT EXISTS (SELECT 1 FROM parent_sled) THEN '");
+        out.push_sql(self.parent_not_found_sentinel());
         out.push_sql("' ");
         out.push_sql("WHEN NOT EXISTS (SELECT 1 FROM valid_group) THEN '");
         out.push_sql(GROUP_NOT_FOUND_SENTINEL);
@@ -337,20 +355,17 @@ impl AttachMemberToGroupStatement {
 
     /// Generates the `upserted_member` CTE (performs the upsert).
     ///
-    /// SELECT joins with both `valid_group` and `instance_sled` CTEs to:
+    /// SELECT joins with both `valid_group` and `parent_sled` CTEs to:
     /// 1. Ensure group exists and is attachable (FROM valid_group)
     /// 2. Retrieve group's multicast_ip (FROM valid_group)
-    /// 3. Retrieve instance's current sled_id (CROSS JOIN instance_sled)
+    /// 3. Retrieve the parent's current sled_id (CROSS JOIN parent_sled)
     ///
-    /// ON CONFLICT clause uses partial unique index (only rows with time_deleted IS NULL):
-    /// - Conflict only for members with time_deleted=NULL (active or stopped)
-    /// - Members with time_deleted set ignored by constraint (INSERT new row)
-    /// - UPDATE path preserves time_deleted=NULL for reactivated members
-    /// - UPDATE path bypasses probe rows (a probe conflict returns no row)
+    /// `ON CONFLICT` uses a partial unique index on members with
+    /// `time_deleted IS NULL`.
     ///
     /// Source IPs handling on conflict:
     /// - If `update_source_ips_on_reactivation` → use EXCLUDED.source_ips
-    /// - Otherwise → preserve existing (no update)
+    /// - Otherwise → preserve existing
     fn push_upserted_member_cte<'a>(
         &'a self,
         mut out: AstPass<'_, 'a, Pg>,
@@ -375,9 +390,9 @@ impl AttachMemberToGroupStatement {
         )?;
         out.push_sql(", ");
         out.push_bind_param::<diesel::sql_types::Uuid, _>(
-            self.instance_id.as_untyped_uuid(),
+            self.parent.as_untyped_uuid(),
         )?;
-        out.push_sql(", instance_sled.sled_id, ");
+        out.push_sql(", parent_sled.sled_id, ");
         out.push_sql(super::member_state_as_sql_literal(
             MulticastGroupMemberState::Joining,
         ));
@@ -387,9 +402,9 @@ impl AttachMemberToGroupStatement {
         )?;
         out.push_sql(", ");
         out.push_sql(super::member_parent_kind_as_sql_literal(
-            MulticastGroupMemberParentKind::Instance,
+            self.parent.kind(),
         ));
-        out.push_sql(" FROM valid_group CROSS JOIN instance_sled ");
+        out.push_sql(" FROM valid_group CROSS JOIN parent_sled ");
 
         // ON CONFLICT: only update "Left" members, preserve other states
         out.push_sql("ON CONFLICT (external_group_id, parent_id) WHERE time_deleted IS NULL DO UPDATE SET state = CASE WHEN multicast_group_member.state = ");
@@ -432,7 +447,7 @@ impl AttachMemberToGroupStatement {
         out.push_sql(" ELSE multicast_group_member.source_ips END");
         out.push_sql(" WHERE multicast_group_member.parent_kind = ");
         out.push_sql(super::member_parent_kind_as_sql_literal(
-            MulticastGroupMemberParentKind::Instance,
+            self.parent.kind(),
         ));
 
         // Return all columns so caller gets full member record
@@ -448,10 +463,6 @@ impl AttachMemberToGroupStatement {
     }
 
     /// Generates the final SELECT (returns member columns directly).
-    ///
-    /// The `validation` CTE raises an error if validation fails. The
-    /// `upserted_member` CTE returns one row or no rows if the conflicting
-    /// row belongs to a probe.
     fn push_final_select<'a>(
         &'a self,
         mut out: AstPass<'_, 'a, Pg>,
@@ -478,9 +489,9 @@ impl QueryFragment<Pg> for AttachMemberToGroupStatement {
         self.push_valid_group_cte(out.reborrow())?;
         out.push_sql("), ");
 
-        // CTE: Validate instance exists and get sled_id
-        out.push_sql("instance_sled AS (");
-        self.push_instance_sled_cte(out.reborrow())?;
+        // CTE: Validate the parent exists and get sled_id
+        out.push_sql("parent_sled AS (");
+        self.push_parent_sled_cte(out.reborrow())?;
         out.push_sql("), ");
 
         // CTE: Validation that triggers sentinel errors on failure
@@ -488,15 +499,12 @@ impl QueryFragment<Pg> for AttachMemberToGroupStatement {
         self.push_validation_cte(out.reborrow())?;
         out.push_sql("), ");
 
-        // CTE: Upsert (INSERT, or UPDATE of an instance row)
+        // CTE: Upsert (INSERT or UPDATE of a row with the same parent kind)
         // This depends on validation CTE being evaluated first (MATERIALIZED ensures this)
         out.push_sql("upserted_member AS (");
         self.push_upserted_member_cte(out.reborrow())?;
         out.push_sql(") ");
 
-        // Final SELECT: return member columns directly
-        // The final SELECT returns one row after validation or no rows if
-        // the upsert conflicts with a probe.
         self.push_final_select(out.reborrow())?;
 
         Ok(())

@@ -32,6 +32,7 @@ use omicron_common::api::internal::shared::PrivateIpv6Config;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::InstanceUuid;
 use omicron_uuid_kinds::OmicronZoneUuid;
+use omicron_uuid_kinds::ProbeUuid;
 use omicron_uuid_kinds::VnicUuid;
 use oxnet::IpNet;
 use sled_agent_types::inventory::ZoneKind;
@@ -538,7 +539,7 @@ impl IncompleteNetworkInterface {
 
     pub fn new_probe(
         interface_id: Uuid,
-        probe_id: Uuid,
+        probe_id: ProbeUuid,
         subnet: VpcSubnet,
         identity: external::IdentityMetadataCreateParams,
         ip_config: PrivateIpStackCreate,
@@ -547,7 +548,7 @@ impl IncompleteNetworkInterface {
         Self::new(
             interface_id,
             NetworkInterfaceKind::Probe,
-            probe_id,
+            probe_id.into_untyped_uuid(),
             subnet,
             identity,
             ip_config,

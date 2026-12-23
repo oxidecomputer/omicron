@@ -155,3 +155,5 @@ pub mod v2026_12_15_00;
 pub mod v2026_12_15_01;
 #[path = "instance_ext_dest_id/mod.rs"]
 pub mod v2026_12_15_02;
+#[path = "multicast_probe_enrollment/mod.rs"]
+pub mod v2026_12_16_02;

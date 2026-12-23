@@ -440,8 +440,7 @@ impl MulticastDataplaneClient {
         // Source filtering per RFC 4607:
         // - SSM (232/8, ff3x::/32): always use specific sources. API
         //   validation prevents SSM joins without sources.
-        // - ASM: use specific sources when all members specify sources,
-        //   otherwise None to allow any source at the switch level.
+        // - ASM: see `dpd_state_matches_sources`.
         let sources_dpd = if is_ssm_address(external_group_ip) {
             Some(
                 source_filter
@@ -450,7 +449,9 @@ impl MulticastDataplaneClient {
                     .map(|ip| IpSrc::Exact(*ip))
                     .collect::<Vec<_>>(),
             )
-        } else if source_filter.has_any_source_member {
+        } else if source_filter.has_any_source_member
+            || source_filter.specific_sources.is_empty()
+        {
             None
         } else {
             Some(
@@ -599,8 +600,7 @@ impl MulticastDataplaneClient {
         // Source filtering per RFC 4607:
         // - SSM (232/8, ff3x::/32): always use specific sources. API
         //   validation prevents SSM joins without sources.
-        // - ASM: use specific sources when all members specify sources,
-        //   otherwise None to allow any source at the switch level.
+        // - ASM: see `dpd_state_matches_sources`, which this follows.
         let sources_dpd = if is_ssm_address(external_group_ip) {
             Some(
                 params
@@ -610,7 +610,9 @@ impl MulticastDataplaneClient {
                     .map(|ip| IpSrc::Exact(*ip))
                     .collect::<Vec<_>>(),
             )
-        } else if params.source_filter.has_any_source_member {
+        } else if params.source_filter.has_any_source_member
+            || params.source_filter.specific_sources.is_empty()
+        {
             None
         } else {
             Some(
@@ -722,7 +724,9 @@ impl MulticastDataplaneClient {
                     let update_entry = MulticastGroupUpdateExternalEntry {
                         external_forwarding: external_forwarding.clone(),
                         internal_forwarding: internal_forwarding.clone(),
-                        sources: sources.clone(),
+                        sources: Some(
+                            sources.clone().unwrap_or_else(|| vec![IpSrc::Any]),
+                        ),
                     };
                     let create_entry = MulticastGroupCreateExternalEntry {
                         group_ip,
@@ -1274,72 +1278,61 @@ impl MulticastDataplaneClient {
         }
     }
 
-    /// Fetch current underlay group members from a single switch.
-    ///
-    /// Used by the reconciler to detect stale ports that need to be removed
-    /// when a member's physical location changes. Queries a single switch
-    /// since all switches should have identical underlay state.
-    ///
-    /// For determinism in drift checks, we select the first switch in sorted
-    /// order by switch location.
-    pub(crate) async fn fetch_underlay_members(
+    pub(crate) async fn retain_underlay_members(
         &self,
-        underlay_ip: IpAddr,
-    ) -> MulticastDataplaneResult<Option<Vec<MulticastGroupMember>>> {
-        let (switch_slot, client) = self.select_one_switch()?;
+        group: &UnderlayMulticastGroup,
+        retain: impl Fn(&MulticastGroupMember) -> bool + Sync,
+    ) -> MulticastDataplaneResult<()> {
+        let ip = group.multicast_ip.ip().into_underlay_multicast()?;
+        let tag = group.tag.as_deref().ok_or_else(|| {
+            Error::internal_error("underlay multicast group missing tag")
+        })?;
+        let dpd_tag: MulticastTag = tag
+            .parse()
+            .map_err(|_| Error::internal_error("invalid multicast tag"))?;
 
-        debug!(
-            self.log,
-            "fetching underlay group members from DPD for drift detection";
-            "underlay_ip" => %underlay_ip,
-            "switch" => ?switch_slot,
-            "dpd_operation" => "fetch_underlay_members"
-        );
-
-        match client
-            .multicast_group_get_underlay(
-                &underlay_ip.into_underlay_multicast()?,
-            )
-            .await
-        {
-            Ok(response) => {
-                let members = response.into_inner().members;
-                debug!(
-                    self.log,
-                    "underlay group members fetched from DPD";
-                    "underlay_ip" => %underlay_ip,
-                    "switch" => ?switch_slot,
-                    "member_count" => members.len(),
-                    "dpd_operation" => "fetch_underlay_members"
-                );
-                Ok(Some(members))
+        let updates = self.dpd_clients.iter().map(|(switch, client)| {
+            let dpd_tag = &dpd_tag;
+            let retain = &retain;
+            async move {
+                let current = match client.multicast_group_get_underlay(&ip).await {
+                    Ok(response) => response.into_inner(),
+                    Err(DpdError::ErrorResponse(resp))
+                        if resp.status() == reqwest::StatusCode::NOT_FOUND =>
+                    {
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        return Err(Error::internal_error(&format!(
+                            "failed to fetch underlay {ip} on {switch:?}: {e}"
+                        )));
+                    }
+                };
+                if current.tag != tag {
+                    return Err(Error::internal_error(&format!(
+                        "unexpected tag for underlay {ip} on {switch:?}: {}",
+                        current.tag
+                    )));
+                }
+                let mut members = current.members;
+                let count = members.len();
+                members.retain(retain);
+                if members.len() != count {
+                    let update = MulticastGroupUpdateUnderlayEntry { members };
+                    client
+                        .multicast_group_update_underlay(&ip, dpd_tag, &update)
+                        .await
+                        .map_err(|e| {
+                            Error::internal_error(&format!(
+                                "failed to prune underlay {ip} on {switch:?}: {e}"
+                            ))
+                        })?;
+                }
+                Ok(())
             }
-            Err(DpdError::ErrorResponse(resp))
-                if resp.status() == reqwest::StatusCode::NOT_FOUND =>
-            {
-                debug!(
-                    self.log,
-                    "underlay group not found on switch";
-                    "underlay_ip" => %underlay_ip,
-                    "switch" => ?switch_slot,
-                    "dpd_operation" => "fetch_underlay_members"
-                );
-                Ok(None)
-            }
-            Err(e) => {
-                error!(
-                    self.log,
-                    "underlay group fetch failed";
-                    "underlay_ip" => %underlay_ip,
-                    "switch" => ?switch_slot,
-                    "error" => %e,
-                    "dpd_operation" => "fetch_underlay_members"
-                );
-                Err(Error::internal_error(&format!(
-                    "failed to fetch underlay group from DPD: {e}"
-                )))
-            }
-        }
+        });
+        try_join_all(updates).await?;
+        Ok(())
     }
 
     pub(crate) async fn remove_groups(

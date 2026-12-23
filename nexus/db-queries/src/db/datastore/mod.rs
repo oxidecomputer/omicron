@@ -190,6 +190,7 @@ use nexus_types::internal_api::views::HeldDbClaimInfo;
 pub use oximeter::CollectorReassignment;
 pub use physical_disk::PhysicalDiskCrucibleResources;
 pub use physical_disk::PhysicalDiskCrucibleResourcesMap;
+pub use probe::ProbeMulticastMembership;
 pub use rack::RackInit;
 pub use rack::SledUnderlayAllocationResult;
 pub use region::RegionAllocationFor;
