@@ -19,7 +19,7 @@ use omicron_common::api::internal::shared::{
 use sled_agent_types_versions::{
     latest, v1, v11, v14, v15, v18, v19, v20, v22, v24, v25, v26, v28, v29,
     v30, v31, v32, v33, v34, v37, v39, v40, v41, v42, v43, v44, v46, v47, v48,
-    v49, v50, v51, v52, v53, v55, v57, v59, v61, v65, v68,
+    v49, v50, v51, v52, v53, v55, v57, v59, v61, v65, v68, v71,
 };
 use sled_diagnostics::SledDiagnosticsQueryOutput;
 use slog_error_chain::InlineErrorChain;
@@ -36,6 +36,7 @@ api_versions!([
     // |  example for the next person.
     // v
     // (next_int, IDENT),
+    (71, REMOVE_BOOTSTORE_SERVICE_NAT_GENERATION),
     (70, PROPOLIS_EXT_DEST_ID),
     (69, ADD_HELIOS_ROT),
     (68, PROPOLIS_CPU_TOPOLOGY),
@@ -1044,7 +1045,7 @@ pub trait SledAgentApi {
     // -------------------------------------------------------------------------
     fn static_assert_latest_write_network_config_type() {
         static_assertions::assert_type_eq_all!(
-            v48::system_networking::WriteNetworkConfigRequest,
+            v71::system_networking::WriteNetworkConfigRequest,
             latest::system_networking::WriteNetworkConfigRequest
         );
     }
@@ -1054,7 +1055,21 @@ pub trait SledAgentApi {
     #[endpoint {
         method = PUT,
         path = "/network-bootstore-config",
-        versions = VERSION_ALLOW_DDM_TRAFFIC..,
+        versions = VERSION_REMOVE_BOOTSTORE_SERVICE_NAT_GENERATION..,
+        operation_id = "write_network_bootstore_config",
+    }]
+    async fn write_network_bootstore_config_v71(
+        rqctx: RequestContext<Self::Context>,
+        body: TypedBody<v71::system_networking::WriteNetworkConfigRequest>,
+    ) -> Result<HttpResponseUpdatedNoContent, HttpError>;
+
+    // As described above, this must not forward to newer versions; sled-agent
+    // must implement this by faithfully serializing the requested version.
+    #[endpoint {
+        method = PUT,
+        path = "/network-bootstore-config",
+        versions =
+            VERSION_ALLOW_DDM_TRAFFIC..VERSION_REMOVE_BOOTSTORE_SERVICE_NAT_GENERATION,
         operation_id = "write_network_bootstore_config",
     }]
     async fn write_network_bootstore_config_v48(

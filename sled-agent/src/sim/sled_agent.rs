@@ -425,7 +425,7 @@ impl SledAgent {
             },
             // TODO-correctness Can we fill this in for the simulated
             // sled-agent?
-            blueprint_external_networking_config: None,
+            service_zone_nat_entries: None,
         };
 
         let initial_bootstore =

@@ -86,7 +86,9 @@ use trust_quorum_types::messages::{
 use trust_quorum_types::status::{CommitStatus, NodeStatus};
 
 // Fixed identifiers for prior versions only
-use sled_agent_types_versions::{v20, v25, v26, v30, v33, v39, v42, v47, v48};
+use sled_agent_types_versions::{
+    v20, v25, v26, v30, v33, v39, v42, v47, v48, v71,
+};
 use sled_diagnostics::{
     SledDiagnosticsCommandHttpOutput, SledDiagnosticsQueryOutput,
 };
@@ -903,6 +905,26 @@ impl SledAgentApi for SledAgentImpl {
                 Ok(HttpResponseOk(vnics))
             })
             .await
+    }
+
+    async fn write_network_bootstore_config_v71(
+        rqctx: RequestContext<Self::Context>,
+        body: TypedBody<v71::system_networking::WriteNetworkConfigRequest>,
+    ) -> Result<HttpResponseUpdatedNoContent, HttpError> {
+        let sa = rqctx.context();
+        let bs = sa.bootstore();
+        let body = body.into_inner();
+        let config = EarlyNetworkConfigEnvelope::from(&body.body)
+            .serialize_to_bootstore_with_generation(body.generation);
+
+        bs.update_network_config(config).await.map_err(|e| {
+            HttpError::for_internal_error(format!(
+                "failed to write updated config to boot store: {}",
+                InlineErrorChain::new(&e),
+            ))
+        })?;
+
+        Ok(HttpResponseUpdatedNoContent())
     }
 
     async fn write_network_bootstore_config_v48(

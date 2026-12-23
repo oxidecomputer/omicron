@@ -6,6 +6,9 @@
 
 use http::StatusCode;
 use http::method::Method;
+use nexus_db_queries::context::OpContext;
+use nexus_db_queries::db::datastore::BootstoreGenerationBump;
+use nexus_db_queries::db::model::NETWORK_KEY;
 use nexus_test_utils::RACK_UUID;
 use nexus_test_utils::http_testing::{AuthnMode, NexusRequest, RequestBuilder};
 use nexus_test_utils::resource_helpers::object_get_error;
@@ -28,6 +31,7 @@ use omicron_test_utils::dev::poll::CondCheckError;
 use omicron_test_utils::dev::poll::Error;
 use omicron_test_utils::dev::poll::wait_for_condition;
 use oxnet::IpNet;
+use sled_agent_types::early_networking::EarlyNetworkConfigEnvelope;
 use sled_agent_types::early_networking::ImportExportPolicy;
 use sled_agent_types::early_networking::LinkFec;
 use sled_agent_types::early_networking::LinkSpeed;
@@ -36,6 +40,8 @@ use sled_agent_types::early_networking::NumberedRouter;
 use sled_agent_types::early_networking::RouterLifetimeConfig;
 use sled_agent_types::early_networking::SwitchSlot;
 use sled_agent_types::early_networking::UnnumberedRouter;
+use sled_agent_types::system_networking::SystemNetworkingConfig;
+use sled_agent_types::system_networking::WriteNetworkConfigRequest;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -748,6 +754,79 @@ async fn wait_for_sled_agent_bootstore_gen(
         &Duration::from_secs(60),
     )
     .await
+}
+
+/// A write that reached the sleds but failed to write to the cache is
+/// corrected by the next run of `sync_switch_configuration`.
+#[nexus_test]
+async fn test_bootstore_is_written_when_cache_is_stale(
+    ctx: &ControlPlaneTestContext,
+) {
+    let nexus = &ctx.server.server_context().nexus;
+    let datastore = nexus.datastore();
+    let opctx = OpContext::for_tests(ctx.logctx.log.clone(), datastore.clone());
+
+    let read_config = |s: &sim::SledAgent| {
+        EarlyNetworkConfigEnvelope::deserialize_from_bootstore(
+            &s.current_bootstore_network_config(),
+        )
+        .and_then(|envelope| envelope.deserialize_body())
+        .unwrap()
+    };
+
+    // Wait for the initial bootstore config.
+    for s in &ctx.sled_agents {
+        wait_for_sled_agent_bootstore_gen(s.sled_agent(), 3).await.unwrap();
+    }
+    let wanted = read_config(ctx.sled_agents[0].sled_agent());
+
+    // Write a different config to the sleds but not to the cache.
+    let target = datastore.blueprint_target_get_current(&opctx).await.unwrap();
+    let bump = datastore
+        .try_bump_bootstore_generation(
+            &opctx,
+            nexus.rack_id(),
+            NETWORK_KEY.into(),
+            3,
+            target.target_id,
+        )
+        .await
+        .unwrap();
+    let BootstoreGenerationBump::Bumped(generation) = bump else {
+        panic!("generation bump failed: {bump:?}");
+    };
+    let request = WriteNetworkConfigRequest {
+        generation: u64::try_from(generation).unwrap(),
+        body: SystemNetworkingConfig {
+            service_zone_nat_entries: None,
+            ..wanted.clone()
+        },
+    };
+
+    // Write to sled-agents.
+    for s in &ctx.sled_agents {
+        sled_agent_client::Client::new(
+            &format!("http://{}", s.local_addr()),
+            ctx.logctx.log.clone(),
+        )
+        .unwrap()
+        .write_network_bootstore_config(&request)
+        .await
+        .unwrap();
+        assert_ne!(read_config(s.sled_agent()), wanted);
+    }
+
+    // Wanted and cached still match, we depend on checking the generation.
+    nexus_test_utils::background::activate_background_task(
+        &ctx.lockstep_client,
+        "switch_port_config_manager",
+    )
+    .await;
+
+    // Sled agents should contain `wanted`.
+    for s in &ctx.sled_agents {
+        assert_eq!(read_config(s.sled_agent()), wanted);
+    }
 }
 
 #[nexus_test]

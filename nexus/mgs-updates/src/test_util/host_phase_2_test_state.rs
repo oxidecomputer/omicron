@@ -288,6 +288,7 @@ mod api_impl {
     use sled_agent_types_versions::v42;
     use sled_agent_types_versions::v47;
     use sled_agent_types_versions::v48;
+    use sled_agent_types_versions::v71;
     use sled_diagnostics::SledDiagnosticsQueryOutput;
     use std::collections::BTreeMap;
     use std::collections::BTreeSet;
@@ -761,6 +762,13 @@ mod api_impl {
             _rqctx: RequestContext<Self::Context>,
         ) -> Result<HttpResponseOk<Vec<VirtualNetworkInterfaceHost>>, HttpError>
         {
+            unimplemented!()
+        }
+
+        async fn write_network_bootstore_config_v71(
+            _rqctx: RequestContext<Self::Context>,
+            _body: TypedBody<v71::system_networking::WriteNetworkConfigRequest>,
+        ) -> Result<HttpResponseUpdatedNoContent, HttpError> {
             unimplemented!()
         }
 

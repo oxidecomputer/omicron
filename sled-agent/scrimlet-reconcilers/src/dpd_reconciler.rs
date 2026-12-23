@@ -61,10 +61,8 @@ impl Reconciler for DpdReconciler {
             )
             .await;
 
-        let nat_status = if let Some(nat_entries) = system_networking_config
-            .blueprint_external_networking_config
-            .as_ref()
-            .map(|config| &config.service_zone_nat_entries)
+        let nat_status = if let Some(nat_entries) =
+            &system_networking_config.service_zone_nat_entries
         {
             nat::reconcile(&self.client, nat_entries, log).await
         } else {
