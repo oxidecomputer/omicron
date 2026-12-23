@@ -72,6 +72,10 @@ static MANIFEST_PREBUILT_REPOS: &[PrebuiltRepoConfig] = &[
         },
     },
     PrebuiltRepoConfig {
+        repo_name: "humility",
+        behavior: PrebuiltRepoBehavior::Ignore,
+    },
+    PrebuiltRepoConfig {
         repo_name: "lldp",
         behavior: PrebuiltRepoBehavior::Inspect {
             expected_pkg_name: "lldpd-client",
