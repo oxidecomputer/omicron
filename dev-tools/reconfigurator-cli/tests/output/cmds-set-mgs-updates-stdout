@@ -1634,6 +1634,8 @@ Commands:
   set-target-release-minimum-generation
           set the minimum generation for which target releases are accepted [aliases:
           set-target-release-min-gen]
+  set-upstream-dns-servers
+          set the upstream DNS servers on all Nexus and boundary NTP zones
   expunge-zones
           expunge a zone
   mark-for-cleanup

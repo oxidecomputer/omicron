@@ -20,6 +20,7 @@ use sled_agent_types::inventory::NetworkInterface;
 use sled_agent_types::inventory::OmicronZoneDataset;
 use sled_agent_types::inventory::OmicronZoneType;
 use sled_agent_types::inventory::ZoneKind;
+use std::net::IpAddr;
 use std::net::Ipv6Addr;
 
 #[derive(
@@ -156,6 +157,80 @@ impl BlueprintZoneType {
             | BlueprintZoneType::InternalNtp(_)
             | BlueprintZoneType::Oximeter(_) => None,
         }
+    }
+
+    /// Return the upstream DNS servers carried by this zone,
+    /// if this zone type carries them.
+    ///
+    /// Two zone types have this configuration, which originates from RSS:
+    /// boundary NTP zones (`dns_servers`, used to resolve upstream NTP
+    /// server names) and Nexus zones (`external_dns_servers`, used to resolve
+    /// external hostnames and handed to instances via DHCP).
+    pub fn upstream_dns_servers(&self) -> Option<&[IpAddr]> {
+        match self {
+            BlueprintZoneType::BoundaryNtp(ntp) => Some(&ntp.dns_servers),
+            BlueprintZoneType::Nexus(nexus) => {
+                Some(&nexus.external_dns_servers)
+            }
+            BlueprintZoneType::Clickhouse(_)
+            | BlueprintZoneType::ClickhouseKeeper(_)
+            | BlueprintZoneType::ClickhouseServer(_)
+            | BlueprintZoneType::CockroachDb(_)
+            | BlueprintZoneType::Crucible(_)
+            | BlueprintZoneType::CruciblePantry(_)
+            | BlueprintZoneType::ExternalDns(_)
+            | BlueprintZoneType::InternalDns(_)
+            | BlueprintZoneType::InternalNtp(_)
+            | BlueprintZoneType::Oximeter(_) => None,
+        }
+    }
+
+    /// Set the upstream DNS servers, if this zone type has them (see
+    /// [`Self::upstream_dns_servers()`]). Returns true if anything changed.
+    pub fn set_upstream_dns_servers(&mut self, dns_servers: &[IpAddr]) -> bool {
+        let current = match self {
+            BlueprintZoneType::BoundaryNtp(ntp) => &mut ntp.dns_servers,
+            BlueprintZoneType::Nexus(nexus) => &mut nexus.external_dns_servers,
+            BlueprintZoneType::Clickhouse(_)
+            | BlueprintZoneType::ClickhouseKeeper(_)
+            | BlueprintZoneType::ClickhouseServer(_)
+            | BlueprintZoneType::CockroachDb(_)
+            | BlueprintZoneType::Crucible(_)
+            | BlueprintZoneType::CruciblePantry(_)
+            | BlueprintZoneType::ExternalDns(_)
+            | BlueprintZoneType::InternalDns(_)
+            | BlueprintZoneType::InternalNtp(_)
+            | BlueprintZoneType::Oximeter(_) => return false,
+        };
+        if current.as_slice() == dns_servers {
+            return false;
+        }
+        *current = dns_servers.to_vec();
+        true
+    }
+
+    /// Returns true if `self` and `other` are identical except for their
+    /// upstream DNS servers (see [`Self::upstream_dns_servers()`]), which
+    /// differ.
+    ///
+    /// This is the one change to an existing zone's type-specific
+    /// configuration that we allow, because it's operator-supplied
+    /// configuration with no other way to change today. See
+    /// <https://github.com/oxidecomputer/omicron/issues/3732>.
+    pub fn differs_only_in_upstream_dns_servers(&self, other: &Self) -> bool {
+        let (Some(ours), Some(theirs)) =
+            (self.upstream_dns_servers(), other.upstream_dns_servers())
+        else {
+            return false;
+        };
+        if ours == theirs {
+            return false;
+        }
+        // copy the same DNS servers to the other zone, and verify nothing
+        // else differs
+        let mut normalized = self.clone();
+        normalized.set_upstream_dns_servers(theirs);
+        normalized == *other
     }
 
     /// Identifies whether this is an NTP zone (any flavor)

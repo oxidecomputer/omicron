@@ -13,6 +13,7 @@ use omicron_generation_kinds::SledConfigGeneration;
 use omicron_uuid_kinds::OmicronZoneUuid;
 use omicron_uuid_kinds::ZpoolUuid;
 use sled_agent_types::inventory::ZoneKind;
+use std::net::IpAddr;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ZonesEditError {
@@ -263,6 +264,29 @@ impl ZonesEditor {
                 false
             }
         }
+    }
+
+    /// Set the upstream DNS servers on every zone on this sled that has
+    /// them (see `BlueprintZoneType::upstream_dns_servers()`), returning the
+    /// IDs of the zones that changed.
+    ///
+    /// This includes expunged zones (hence `_reason`) because the planner
+    /// reads this configuration from any zone (in service or expunged),
+    /// when deciding what to use for new zones, so we should not leave stale
+    /// values on expunged zones (otherwise they can be carried forward)
+    pub fn set_upstream_dns_servers(
+        &mut self,
+        dns_servers: &[IpAddr],
+        _reason: BlueprintExpungedZoneAccessReason,
+    ) -> Vec<OmicronZoneUuid> {
+        let mut changed = Vec::new();
+        for mut config in self.zones.iter_mut() {
+            if config.zone_type.set_upstream_dns_servers(dns_servers) {
+                self.counts.updated += 1;
+                changed.push(config.id);
+            }
+        }
+        changed
     }
 
     pub fn expunge_all_on_zpool(&mut self, zpool: &ZpoolUuid) -> usize {
