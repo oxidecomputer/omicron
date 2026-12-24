@@ -9,6 +9,7 @@ use super::FmConfig;
 use super::case;
 use super::display;
 use super::ereport::EreportId;
+use super::problem::ProblemExistence;
 use crate::observed_saga::{ObservedSagaState, SagaOwnerState};
 use chrono::{DateTime, Utc};
 use iddqd::IdOrdMap;
@@ -785,6 +786,16 @@ pub struct InputReport {
     /// Cases which have closed, but which have been copied forwards as they
     /// contain ereports which have not yet been marked seen.
     pub closed_cases_copied_forward: BTreeMap<CaseUuid, ClosedCaseReport>,
+    /// Problems which were resolved in the parent sitrep, but which have been
+    /// copied forwards because rendezvous may still have records to create
+    /// for them.
+    ///
+    /// Active problems are always copied forwards, so they are not listed here.
+    /// Resolved problems which have been fully published are not copied
+    /// forward.
+    #[serde(default)]
+    pub resolved_problems_copied_forward:
+        BTreeMap<ProblemUuid, ResolvedProblemReport>,
     /// Number of entries in the ereporter restart table.
     pub num_ereporter_restarts: usize,
     /// Unmarked ereports whose restart ID was not found in the ereporter
@@ -884,6 +895,20 @@ pub struct ObservedCertificateReport {
     pub not_after: DateTime<Utc>,
 }
 
+/// A report describing a resolved problem that must be copied forward into
+/// the next sitrep.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResolvedProblemReport {
+    /// The problem's latest revision in the parent sitrep. This revision is
+    /// always the one that resolved this problem.
+    pub latest_revision: ProblemRevNum,
+    /// Whether the problem's records exist in the database, or `None` if its
+    /// existence was not checked while loading inputs. This *shouldn't* be ever
+    /// be `None`, since we use the problem existence check result to determine
+    /// what problems to copy forward, so if it ever is, that's a bug.
+    pub existence: Option<ProblemExistence>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClosedCaseReport {
     pub metadata: case::Metadata,
@@ -930,6 +955,7 @@ impl fmt::Display for InputReportMultilineDisplay<'_> {
                     new_ereport_ids,
                     open_cases,
                     closed_cases_copied_forward,
+                    resolved_problems_copied_forward,
                     num_ereporter_restarts,
                     unknown_restart_ereport_ids,
                     in_service_disks,
@@ -1231,6 +1257,78 @@ impl fmt::Display for InputReportMultilineDisplay<'_> {
             )?;
         }
 
+        if resolved_problems_copied_forward.is_empty() {
+            writeln!(
+                f,
+                "\n{:indent$}{}",
+                "",
+                styles.heading().style("no resolved problems copied forward"),
+            )?;
+        } else {
+            writeln!(
+                f,
+                "\n{:indent$}{} ({} total):",
+                "",
+                heading.style("resolved problems copied forward"),
+                resolved_problems_copied_forward.len()
+            )?;
+            let indent = indent + 2;
+            for (problem_id, report) in resolved_problems_copied_forward {
+                let ResolvedProblemReport { latest_revision, existence } =
+                    report;
+
+                writeln!(
+                    f,
+                    "{:indent$}* {} (resolved at revision {latest_revision})",
+                    "",
+                    heading.style(format_args!("problem {problem_id}")),
+                )?;
+                let indent = indent + 2;
+                match existence {
+                    Some(ProblemExistence::NotCreated) => writeln!(
+                        f,
+                        "{:indent$}copied forward because the external \
+                          problem record has not yet been created",
+                        "",
+                    )?,
+                    Some(ProblemExistence::Exists { current_revision }) => {
+                        writeln!(
+                            f,
+                            "{:indent$}copied forward because not all requested \
+                             revisions have been published yet (currently at \
+                              {current_revision})",
+                            "",
+                        )?
+                    }
+                    // A resolved problem is only copied forwards when
+                    // rendezvous may still have work to do for it, which is
+                    // never the case for a deleted problem.
+                    Some(ProblemExistence::Deleted) => writeln!(
+                        f,
+                        "{:indent$}{} {}",
+                        "",
+                        styles.warning().style("/!\\ WEIRD:"),
+                        styles.warning_text().style(
+                            "this problem has been deleted, but was copied \
+                             forwards anyway. this seems like a bug!"
+                        ),
+                    )?,
+                    None => writeln!(
+                        f,
+                        "{:indent$}{} {}",
+                        "",
+                        styles.warning().style("/!\\ WEIRD:"),
+                        styles.warning_text().style(
+                            "the existence of this problem's records was not \
+                             checked for some reason, and was copied forward \
+                             unconditionally. analysis input loading SHOULD \
+                             check all resolved problems!"
+                        ),
+                    )?,
+                }
+            }
+        }
+
         if in_service_disks.is_empty() {
             writeln!(
                 f,
@@ -1464,6 +1562,45 @@ mod tests {
             },
         );
 
+        let resolved_problems_copied_forward = BTreeMap::from([
+            (
+                ProblemUuid::from_str("99999999-0000-0000-0000-000000000001")
+                    .unwrap(),
+                ResolvedProblemReport {
+                    latest_revision: ProblemRevNum::from_u32(1),
+                    existence: Some(ProblemExistence::NotCreated),
+                },
+            ),
+            (
+                ProblemUuid::from_str("99999999-0000-0000-0000-000000000002")
+                    .unwrap(),
+                ResolvedProblemReport {
+                    latest_revision: ProblemRevNum::from_u32(3),
+                    existence: Some(ProblemExistence::Exists {
+                        current_revision: ProblemRevNum::from_u32(2),
+                    }),
+                },
+            ),
+            // The real input builder never produces these; the display code
+            // prints warnings for them.
+            (
+                ProblemUuid::from_str("99999999-0000-0000-0000-000000000003")
+                    .unwrap(),
+                ResolvedProblemReport {
+                    latest_revision: ProblemRevNum::from_u32(1),
+                    existence: None,
+                },
+            ),
+            (
+                ProblemUuid::from_str("99999999-0000-0000-0000-000000000004")
+                    .unwrap(),
+                ResolvedProblemReport {
+                    latest_revision: ProblemRevNum::from_u32(1),
+                    existence: Some(ProblemExistence::Deleted),
+                },
+            ),
+        ]);
+
         let mut in_service_disks = BTreeSet::new();
         in_service_disks.insert(
             PhysicalDiskUuid::from_str("11111111-1111-1111-1111-111111111111")
@@ -1498,6 +1635,7 @@ mod tests {
             new_ereport_ids,
             open_cases,
             closed_cases_copied_forward,
+            resolved_problems_copied_forward,
             in_service_disks,
             in_service_sleds,
             observed_sagas,
@@ -1576,6 +1714,7 @@ mod tests {
             new_ereport_ids: BTreeSet::new(),
             open_cases: BTreeMap::new(),
             closed_cases_copied_forward: BTreeMap::new(),
+            resolved_problems_copied_forward: BTreeMap::new(),
             in_service_disks: BTreeSet::new(),
             in_service_sleds: BTreeSet::new(),
             observed_sagas: BTreeMap::new(),
@@ -1602,6 +1741,7 @@ mod tests {
             new_ereport_ids: BTreeSet::new(),
             open_cases: BTreeMap::new(),
             closed_cases_copied_forward: BTreeMap::new(),
+            resolved_problems_copied_forward: BTreeMap::new(),
             in_service_disks: BTreeSet::new(),
             in_service_sleds: BTreeSet::new(),
             observed_sagas: BTreeMap::new(),

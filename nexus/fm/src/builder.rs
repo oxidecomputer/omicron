@@ -14,6 +14,7 @@ use omicron_generation_kinds::SitrepSupportBundleGeneration;
 use omicron_uuid_kinds::OmicronZoneUuid;
 use omicron_uuid_kinds::SitrepUuid;
 use slog::Logger;
+use std::sync::Arc;
 
 mod case;
 pub use case::{AllCases, CaseBuilder};
@@ -35,8 +36,10 @@ pub struct SitrepBuilder<'a> {
     /// seeded from its open cases.
     input: &'a analysis_input::Input,
     closed_cases_copied_forward: &'a IdOrdMap<fm::Case>,
+    resolved_problems_copied_forward: &'a IdOrdMap<Arc<fm::SitrepProblem>>,
     alerts_changed: bool,
     support_bundles_changed: bool,
+    resolved_problems_dropped: usize,
     comment: String,
 }
 
@@ -86,17 +89,22 @@ impl<'a> SitrepBuilder<'a> {
         let active_problems = ProblemSetBuilder::new(
             rng.problem_builder_rng(),
             sitrep_id,
-            parent_sitrep,
+            inputs.active_problems(),
             log.clone(),
         );
         let cases = case::AllCases::new(log.clone(), sitrep_id, inputs, rng);
         let closed_cases_copied_forward = inputs.closed_cases_copied_forward();
+        let resolved_problems_copied_forward =
+            inputs.resolved_problems_copied_forward();
 
         slog::info!(
             &log,
             "building sitrep {sitrep_id:?}";
             "existing_open_cases" => cases.len(),
             "closed_cases_copied_forward" => closed_cases_copied_forward.len(),
+            "existing_active_problems" => inputs.active_problems().len(),
+            "resolved_problems_copied_forward" =>
+                resolved_problems_copied_forward.len(),
         );
 
         SitrepBuilder {
@@ -108,8 +116,10 @@ impl<'a> SitrepBuilder<'a> {
             comment: String::new(),
             input: inputs,
             closed_cases_copied_forward,
+            resolved_problems_copied_forward,
             alerts_changed: inputs.alerts_changed(),
             support_bundles_changed: inputs.support_bundles_changed(),
+            resolved_problems_dropped: inputs.resolved_problems_dropped(),
             active_problems,
             cases,
         }
@@ -187,17 +197,25 @@ impl<'a> SitrepBuilder<'a> {
         let new_active_problems =
             self.active_problems.new_active_problems_requested();
 
-        // TODO(eliza): we will also need to track when resolved problems are no
-        // longer carried forward here!
-        let problem_generation = if new_active_problems > 0 {
-            let new_gen = parent.problem_generation.next();
-            self.log_event("active problems changed")
-                .kv("generation", new_gen.as_u64())
-                .kv("new_active_problems", new_active_problems);
-            new_gen
-        } else {
-            parent.problem_generation
-        };
+        // Dropping a resolved problem from the sitrep changes the set of
+        // requested problems just as much as requesting a new one does. If the
+        // generation weren't bumped, the marker GC run against this sitrep
+        // could delete the dropped problem's creation marker while rendezvous
+        // tasks executing the parent sitrep, at the same generation, still
+        // request the problem, and they could re-create it if it had been
+        // hard-deleted.
+        let problems_dropped = self.resolved_problems_dropped;
+        let problem_generation =
+            if new_active_problems > 0 || problems_dropped > 0 {
+                let new_gen = parent.problem_generation.next();
+                self.log_event("requested problems changed")
+                    .kv("generation", new_gen.as_u64())
+                    .kv("new_active_problems", new_active_problems)
+                    .kv("resolved_problems_dropped", problems_dropped);
+                new_gen
+            } else {
+                parent.problem_generation
+            };
 
         let mut ereports_by_id = iddqd::IdOrdMap::new();
         let mut report_cases = IdOrdMap::new();
@@ -230,7 +248,19 @@ impl<'a> SitrepBuilder<'a> {
                     .extend(case.ereports.iter().map(|ce| ce.ereport.clone()));
             })
             .collect();
-        let (problems, problem_report) = self.active_problems.build();
+        let (mut problems, problem_report) = self.active_problems.build();
+        // Like closed cases, resolved problems which are copied forward were
+        // never exposed to the builder API, so they are unchanged, and have
+        // nothing to report.
+        problems
+            .try_extend(self.resolved_problems_copied_forward.iter().cloned())
+            .expect(
+                "resolved problems copied forward come from the parent \
+                 sitrep, so they are valid and unique among themselves. they \
+                 can't share an ID with an active problem from the parent \
+                 sitrep, and new problems are given random IDs, so they \
+                 shouldn't collide with those either",
+            );
         let report = fm::analysis_reports::AnalysisReport {
             log: self.debug_log,
             sitrep_id: self.sitrep_id,
@@ -257,10 +287,6 @@ impl<'a> SitrepBuilder<'a> {
             },
             cases,
             ereports_by_id,
-            // TODO(eliza): resolved problems are currently carried forward
-            // forever. We need to track when they have been completely
-            // rendezvoused and stop carrying those forward (and bump
-            // `problem_generation` when we do).
             problems,
         };
 
@@ -279,11 +305,18 @@ mod tests {
     use nexus_types::fm::SitrepVersion;
     use nexus_types::fm::case::AlertRequest;
     use nexus_types::fm::case::SupportBundleRequest;
+    use nexus_types::fm::problem::ProblemCode;
+    use nexus_types::fm::problem::ProblemExistence;
+    use nexus_types::fm::problem::ProblemState;
+    use nexus_types::fm::problem::Resolution;
+    use nexus_types::fm::problem::SitrepRevision;
     use nexus_types::inventory;
     use nexus_types::support_bundle::BundleDataSelection;
+    use omicron_generation_kinds::ProblemRevNum;
     use omicron_test_utils::dev;
     use omicron_uuid_kinds::AlertUuid;
     use omicron_uuid_kinds::OmicronZoneUuid;
+    use omicron_uuid_kinds::ProblemUuid;
     use omicron_uuid_kinds::SupportBundleUuid;
     use std::sync::Arc;
 
@@ -789,6 +822,164 @@ mod tests {
             "dropping a case with support bundle requests from the set of \
              closed cases being carried forwards must bump \
              support_bundle_generation past the parent's"
+        );
+        logctx.cleanup_successful();
+    }
+
+    /// Builds an `Input` whose parent sitrep contains a single problem with
+    /// ID `problem_id`, which is resolved by its only revision, and records
+    /// `existence` as the existence of that problem's database records.
+    fn input_with_resolved_problem(
+        problem_id: ProblemUuid,
+        existence: ProblemExistence,
+    ) -> Input {
+        let inv = make_collection();
+        let parent_id = SitrepUuid::new_v4();
+        let revision = SitrepRevision {
+            number: ProblemRevNum::from_u32(1),
+            requested_sitrep_id: parent_id,
+            state: ProblemState::Resolved(Resolution {
+                time_resolved: chrono::Utc::now(),
+                message: "the problem went away".to_string(),
+            }),
+            code: ProblemCode::UnhealthyZpool,
+            summary: String::new(),
+            description: String::new(),
+            action_required: String::new(),
+        };
+        let problem = fm::SitrepProblem {
+            id: problem_id,
+            requested_sitrep_id: parent_id,
+            comment: String::new(),
+            revisions: [revision].into_iter().collect(),
+            alerts: IdOrdMap::new(),
+            support_bundles: IdOrdMap::new(),
+        };
+        let parent = fm::Sitrep {
+            metadata: fm::SitrepMetadata {
+                id: parent_id,
+                parent_sitrep_id: None,
+                inv_collection_id: inv.id,
+                next_inv_min_time_started: inv.time_done,
+                creator_id: OmicronZoneUuid::new_v4(),
+                comment: String::new(),
+                time_created: chrono::Utc::now(),
+                alert_generation: SitrepAlertGeneration::new(),
+                support_bundle_generation: SitrepSupportBundleGeneration::new(),
+                problem_generation: SitrepProblemGeneration::new(),
+            },
+            cases: IdOrdMap::new(),
+            ereports_by_id: IdOrdMap::new(),
+            problems: fm::AllProblems::try_from_iter([problem])
+                .expect("the test problem is valid"),
+        };
+        let parent_version = SitrepVersion {
+            id: parent_id,
+            version: 1,
+            time_made_current: chrono::Utc::now(),
+        };
+        let mut builder_inputs = crate::analysis_input::Input::builder(
+            Some(Arc::new((parent_version, parent))),
+            inv,
+        )
+        .unwrap()
+        .with_empty_defaults();
+        builder_inputs
+            .add_resolved_problem_existence([(problem_id, existence)]);
+        let (input, _) = builder_inputs.build().expect("all inputs provided");
+        input
+    }
+
+    /// Dropping a resolved problem that rendezvous has finished with removes
+    /// it from the child sitrep, and bumps `problem_generation`.
+    #[test]
+    fn dropping_resolved_problem_bumps_problem_generation() {
+        let logctx = dev::test_setup_log(
+            "dropping_resolved_problem_bumps_problem_generation",
+        );
+        let problem_id = ProblemUuid::new_v4();
+        let input = input_with_resolved_problem(
+            problem_id,
+            ProblemExistence::Exists {
+                current_revision: ProblemRevNum::from_u32(1),
+            },
+        );
+
+        let sitrep = build_sitrep(SitrepBuilder::new(&logctx.log, &input));
+        assert!(
+            !sitrep.problems.contains(&problem_id),
+            "a resolved problem that rendezvous has finished with should be \
+             dropped"
+        );
+        assert_eq!(
+            sitrep.metadata.problem_generation,
+            SitrepProblemGeneration::new().next(),
+            "dropping a resolved problem must bump problem_generation past \
+             the parent's"
+        );
+        logctx.cleanup_successful();
+    }
+
+    /// A resolved problem that rendezvous hasn't finished with is copied into
+    /// the child sitrep, and `problem_generation` is unchanged.
+    #[test]
+    fn copying_resolved_problem_forward_keeps_problem_generation() {
+        let logctx = dev::test_setup_log(
+            "copying_resolved_problem_forward_keeps_problem_generation",
+        );
+        let problem_id = ProblemUuid::new_v4();
+        let input = input_with_resolved_problem(
+            problem_id,
+            ProblemExistence::Exists { current_revision: ProblemRevNum::ZERO },
+        );
+
+        let sitrep = build_sitrep(SitrepBuilder::new(&logctx.log, &input));
+        assert!(
+            sitrep.problems.contains(&problem_id),
+            "a resolved problem whose resolving revision isn't current yet \
+             should be copied forward"
+        );
+        assert_eq!(
+            sitrep.metadata.problem_generation,
+            SitrepProblemGeneration::new(),
+        );
+        logctx.cleanup_successful();
+    }
+
+    /// A case may not be linked to a problem which was resolved in the parent
+    /// sitrep, even if that problem is still being copied forward. The link is
+    /// removed when the sitrep is built.
+    #[test]
+    fn case_link_to_resolved_problem_is_removed() {
+        let logctx =
+            dev::test_setup_log("case_link_to_resolved_problem_is_removed");
+        let problem_id = ProblemUuid::new_v4();
+        // The problem hasn't been created yet, so it is copied forward.
+        let input = input_with_resolved_problem(
+            problem_id,
+            ProblemExistence::NotCreated,
+        );
+
+        let mut builder = SitrepBuilder::new(&logctx.log, &input);
+        let case_id = {
+            let mut case = builder
+                .cases
+                .open_case(fm::DiagnosisEngineKind::PhysicalDisk, "test case");
+            case.link_active_problem(problem_id, "link a resolved problem");
+            case.id
+        };
+        let (sitrep, _) =
+            builder.build(OmicronZoneUuid::new_v4(), chrono::Utc::now());
+
+        assert!(
+            sitrep.problems.contains(&problem_id),
+            "the resolved problem should still be copied forward"
+        );
+        let case = sitrep.cases.get(&case_id).expect("case built");
+        assert!(
+            !case.problems.contains_key(&problem_id),
+            "a link to a problem resolved in the parent sitrep should be \
+             removed"
         );
         logctx.cleanup_successful();
     }

@@ -176,6 +176,7 @@ use nexus_db_lookup::DbConnection;
 use nexus_db_schema::schema::problem::dsl as problem_dsl;
 use nexus_db_schema::schema::problem_revision::dsl as rev_dsl;
 use nexus_types::external_api::problem as api;
+use nexus_types::fm::problem::ProblemExistence;
 use nexus_types::identity::Asset;
 use omicron_common::api::external::CreateResult;
 use omicron_common::api::external::DataPageParams;
@@ -190,6 +191,8 @@ use omicron_generation_kinds::SitrepProblemGeneration;
 use omicron_uuid_kinds::GenericUuid;
 use omicron_uuid_kinds::ProblemUuid;
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 impl DataStore {
@@ -668,6 +671,120 @@ impl DataStore {
                  resolved",
             ))
         }
+    }
+
+    /// Checks whether the `problem` records for the provided `problem_id`s
+    /// exist (or have been deleted). This is used by FM analysis to determine
+    /// which resolved problems must be copied forward into a new sitrep.
+    ///
+    /// The returned map will always contain an entry for each ID in
+    /// `problem_ids`. Queries are performed using an `IN` clause over
+    /// `problem_ids`, so callers should keep the list reasonably small. The
+    /// value is a [`ProblemExistence`] enum that indicates whether the
+    /// corresponding problem record has not yet been created, exists in the
+    /// database, or was created previously but has since been deleted.
+    ///
+    /// Whether a non-existent problem record doesn't exist because it was
+    /// created and then deleted, or because it has not yet been created, is
+    /// determined based on the presence of its `rendezvous_problem_created`
+    /// marker.
+    pub async fn problem_existence_check(
+        &self,
+        opctx: &OpContext,
+        problem_ids: impl IntoIterator<Item = ProblemUuid>,
+    ) -> Result<BTreeMap<ProblemUuid, ProblemExistence>, Error> {
+        use nexus_db_schema::schema::rendezvous_problem_created::dsl as marker_dsl;
+
+        opctx.authorize(authz::Action::ListChildren, &authz::FLEET).await?;
+
+        let ids = problem_ids
+            .into_iter()
+            .map(|id| id.into_untyped_uuid())
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let conn = self.pool_connection_authorized(opctx).await?;
+
+        // These are two separate queries, and therefore do not observe the same
+        // snapshot. This is fine, IF AND ONLY IF the creation markers are
+        // *always* read before the problem records themselves.
+        //
+        // The creation markers are considered when there is no problem record
+        // found for a given ID, in order to determine whether the problem
+        // record is `NotCreated`, or has been created and was `Deleted`. The
+        // marker rows in the database are created by `SitrepGuardedInsert`,
+        // which writes both the problem record and the marker record
+        // atomically. Therefore, if we observe a marker row but no problem row,
+        // the problem was created prior to the second query, and has since been
+        // deleted. If we read the creation markers only *after* reading problem
+        // records, however, we could race with a rendezvous task that creates
+        // both the marker and problem rows between the two queries, and
+        // incorrectly report a problem that was just created as having been
+        // `Deleted`.
+        //
+        // If neither a creation marker nor a problem record is found for a
+        // particular problem ID, it is reported as `NotCreated`, so its request
+        // is copied into the next sitrep. This is also the result if the marker
+        // has been garbage-collected, which only happens once a sitrep at a
+        // later problem generation than the creation marker's generation no
+        // longer contains a request for that problem. Therefore, if the parent
+        // sitrep we are preparing an analysis step from still requests the
+        // problem, our parent is older than the current sitrep, and any new
+        // sitrep being prepared will never be made current. Copying the request
+        // forward into a sitrep that will never be committed is harmless.
+        //
+        // Hopefully this all makes sense!
+        let found_creation_markers = marker_dsl::rendezvous_problem_created
+            .filter(marker_dsl::problem_id.eq_any(ids.clone()))
+            .select(marker_dsl::problem_id)
+            .load_async(&*conn)
+            .await
+            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?
+            .into_iter()
+            .collect::<HashSet<Uuid>>();
+        // N.B. that this intentionally includes soft-deleted records, since we
+        // can reliably detect their deletion even if their creation marker is
+        // gone for some reason.
+        let found_records = problem_dsl::problem
+            .filter(problem_dsl::id.eq_any(ids.clone()))
+            .select(Problem::as_select())
+            .load_async(&*conn)
+            .await
+            .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))?;
+
+        // Begin constructing the map of IDs to the existence of the
+        // corresponding problem. First, for every problem record we found, we
+        // know that problem either exists or has been soft-deleted...
+        let mut existence: BTreeMap<_, _> = found_records
+            .into_iter()
+            .map(|problem| {
+                let existence = if problem.time_deleted.is_some() {
+                    ProblemExistence::Deleted
+                } else {
+                    let current_revision = problem.current_revision();
+                    ProblemExistence::Exists { current_revision }
+                };
+                (problem.id(), existence)
+            })
+            .collect();
+        // Next, consider the problem IDs that were *not* returned by querying
+        // the problem table. These are the IDs of problems that have no record
+        // in the database. If we *did* find a creation marker for that
+        // problem's ID, we know it has been hard-deleted. Otherwise, the lack
+        // of a marker indicates it has not yet been created.
+        for id in ids {
+            existence.entry(ProblemUuid::from_untyped_uuid(id)).or_insert_with(
+                || {
+                    if found_creation_markers.contains(&id) {
+                        ProblemExistence::Deleted
+                    } else {
+                        ProblemExistence::NotCreated
+                    }
+                },
+            );
+        }
+        Ok(existence)
     }
 }
 
@@ -1694,6 +1811,125 @@ mod test {
             .await
             .expect_err("deleting a nonexistent problem should fail");
         assert_matches!(err, Error::ObjectNotFound { .. });
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// `problem_existence_check` reports whether each requested problem's
+    /// records exist, and uses the creation marker to tell hard-deleted
+    /// problems from problems that were never created.
+    #[tokio::test]
+    async fn test_problem_existence_check() {
+        let logctx = dev::test_setup_log("test_problem_existence_check");
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+        insert_current_sitrep(opctx, datastore, SitrepProblemGeneration::new())
+            .await;
+        let now = omicron_common::now_db_precision();
+        let resolution = Resolution {
+            time_resolved: now,
+            message: "the zpool is healthy again".to_string(),
+        };
+
+        let mut expected = BTreeMap::new();
+        // A problem that was created, but has no current revision yet.
+        let (unpublished, _) = create_with_revisions(opctx, datastore, 1).await;
+        expected.insert(
+            unpublished.id(),
+            ProblemExistence::Exists { current_revision: ProblemRevNum::ZERO },
+        );
+
+        // A published problem.
+        let published =
+            create_published(opctx, datastore, now, resolution.clone()).await;
+        expected.insert(
+            published.id(),
+            ProblemExistence::Exists { current_revision: rev(1) },
+        );
+
+        // A soft-deleted problem.
+        let soft_deleted =
+            create_published(opctx, datastore, now, resolution.clone()).await;
+        datastore
+            .problem_soft_delete(opctx, &soft_deleted)
+            .await
+            .expect("deleting a resolved problem should succeed");
+        expected.insert(soft_deleted.id(), ProblemExistence::Deleted);
+
+        // A soft-deleted problem whose creation marker no longer exists. A
+        // soft-deleted record is sufficient to know that the problem was
+        // deleted, regardless of the marker.
+        let soft_deleted_no_marker =
+            create_published(opctx, datastore, now, resolution.clone()).await;
+        datastore
+            .problem_soft_delete(opctx, &soft_deleted_no_marker)
+            .await
+            .expect("deleting a resolved problem should succeed");
+        {
+            let conn = datastore.pool_connection_for_tests().await.unwrap();
+            let deleted =
+                diesel::delete(marker_dsl::rendezvous_problem_created)
+                    .filter(
+                        marker_dsl::problem_id.eq(soft_deleted_no_marker
+                            .id()
+                            .into_untyped_uuid()),
+                    )
+                    .execute_async(&*conn)
+                    .await
+                    .expect("deleting the creation marker should succeed");
+            assert_eq!(deleted, 1, "the creation marker should have existed");
+        }
+        expected.insert(soft_deleted_no_marker.id(), ProblemExistence::Deleted);
+
+        // A hard-deleted problem, which has a creation marker.
+        let hard_deleted =
+            create_published(opctx, datastore, now, resolution).await;
+        hard_delete(datastore, &hard_deleted).await;
+        expected.insert(hard_deleted.id(), ProblemExistence::Deleted);
+
+        // A problem that was never created, and therefore has no creation
+        // marker.
+        let not_created = ProblemUuid::new_v4();
+        expected.insert(not_created, ProblemExistence::NotCreated);
+
+        // Check the existence of all of the above problems.
+        let existence = datastore
+            .problem_existence_check(
+                opctx,
+                [
+                    unpublished.id(),
+                    published.id(),
+                    soft_deleted.id(),
+                    soft_deleted_no_marker.id(),
+                    hard_deleted.id(),
+                    not_created,
+                ],
+            )
+            .await
+            .expect("loading problem record existence should succeed");
+        let expected = { expected };
+
+        assert_eq!(existence, expected);
+
+        // The returned map should only contain the requested problem IDs.
+        let existence = datastore
+            .problem_existence_check(opctx, [published.id()])
+            .await
+            .expect("loading problem record existence should succeed");
+        assert_eq!(
+            existence,
+            BTreeMap::from([(
+                published.id(),
+                ProblemExistence::Exists { current_revision: rev(1) },
+            )]),
+        );
+        // ...and if no IDs are requested, the map is always empty.
+        let existence = datastore
+            .problem_existence_check(opctx, std::iter::empty())
+            .await
+            .expect("loading no problem record existence should succeed");
+        assert!(existence.is_empty(), "{existence:?}");
 
         db.terminate().await;
         logctx.cleanup_successful();
