@@ -215,6 +215,7 @@ impl Sled {
             state: self.state.into(),
             usable_hardware_threads: self.usable_hardware_threads.0,
             usable_physical_ram: *self.usable_physical_ram,
+            reservoir_ram: *self.reservoir_size,
         }
     }
 }
