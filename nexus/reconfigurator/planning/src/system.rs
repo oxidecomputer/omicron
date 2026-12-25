@@ -146,8 +146,7 @@ pub struct SystemDescription {
     wicket_ssh_auth: WicketSshAuth,
     planner_config: PlannerConfig,
     ignore_impossible_mgs_updates_since: DateTime<Utc>,
-    active_nexus_zones: BTreeSet<OmicronZoneUuid>,
-    not_yet_nexus_zones: BTreeSet<OmicronZoneUuid>,
+    nexus_states: IndexMap<OmicronZoneUuid, NexusZoneState>,
 }
 
 impl SystemDescription {
@@ -265,8 +264,7 @@ impl SystemDescription {
             wicket_ssh_auth: WicketSshAuth::initial(),
             planner_config: PlannerConfig::default(),
             ignore_impossible_mgs_updates_since: now,
-            active_nexus_zones: BTreeSet::new(),
-            not_yet_nexus_zones: BTreeSet::new(),
+            nexus_states: IndexMap::new(),
         }
     }
 
@@ -1027,19 +1025,21 @@ impl SystemDescription {
         self
     }
 
-    pub fn set_active_nexus_zones(
-        &mut self,
-        active_nexus_zones: BTreeSet<OmicronZoneUuid>,
-    ) -> &mut Self {
-        self.active_nexus_zones = active_nexus_zones;
-        self
+    /// Returns every Nexus zone this system tracks with its lifecycle state,
+    /// in the order the zones were added.
+    pub fn nexus_states(
+        &self,
+    ) -> impl Iterator<Item = (OmicronZoneUuid, NexusZoneState)> + '_ {
+        self.nexus_states.iter().map(|(&zone_id, &state)| (zone_id, state))
     }
 
-    pub fn set_not_yet_nexus_zones(
+    /// Sets the lifecycle state of a Nexus zone, adding the zone if it's new.
+    pub fn set_nexus_state(
         &mut self,
-        not_yet_nexus_zones: BTreeSet<OmicronZoneUuid>,
+        zone_id: OmicronZoneUuid,
+        state: NexusZoneState,
     ) -> &mut Self {
-        self.not_yet_nexus_zones = not_yet_nexus_zones;
+        self.nexus_states.insert(zone_id, state);
         self
     }
 
@@ -1327,8 +1327,19 @@ impl SystemDescription {
             self.external_dns_version,
             self.cockroachdb_settings.clone(),
         );
-        builder.set_active_nexus_zones(self.active_nexus_zones.clone());
-        builder.set_not_yet_nexus_zones(self.not_yet_nexus_zones.clone());
+        // TODO(#12137): Reconfigurator's planning input currently tracks the
+        // active and not-yet zones as two distinct sets, so we have to do a
+        // small bit of juggling here. This goes away with #12137.
+        let nexus_zones_in = |wanted: NexusZoneState| -> BTreeSet<_> {
+            self.nexus_states
+                .iter()
+                .filter_map(|(&zone_id, &state)| {
+                    (state == wanted).then_some(zone_id)
+                })
+                .collect()
+        };
+        builder.set_active_nexus_zones(nexus_zones_in(NexusZoneState::Active));
+        builder.set_not_yet_nexus_zones(nexus_zones_in(NexusZoneState::NotYet));
         builder.set_ignore_impossible_mgs_updates_since(
             self.ignore_impossible_mgs_updates_since,
         );
@@ -1345,6 +1356,35 @@ impl SystemDescription {
 
         Ok(builder)
     }
+}
+
+/// The lifecycle state of a Nexus zone in a [`SystemDescription`].
+///
+/// This is the state column of the `db_metadata_nexus` table, plus
+/// [`Self::Expunged`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NexusZoneState {
+    /// The zone is of the current, active generation.
+    Active,
+    /// The zone is of a newer generation that has not yet taken over.
+    NotYet,
+    /// The zone is of an older generation that has handed off.
+    ///
+    /// In a real system, a quiesced zone still has a `db_metadata_nexus`
+    /// record, so the description likewise tracks it. Reconfigurator's
+    /// [`PlanningInput`] excludes quiesced zones, but other readers do care
+    /// about them: for example, fault management treats a saga owned by a
+    /// quiesced Nexus as orphaned.
+    ///
+    /// [`PlanningInput`]: nexus_types::deployment::PlanningInput
+    Quiesced,
+    /// The zone has been expunged.
+    ///
+    /// A real system simply hard-deletes the zone's `db_metadata_nexus` record
+    /// instead of keeping it in an expunged state. We deviate here because in
+    /// the context of a simulator or tests, it's useful for error reporting to
+    /// distinguish a zone that was expunged from one that never existed.
+    Expunged,
 }
 
 #[derive(Clone, Debug)]
@@ -2319,5 +2359,59 @@ impl Iterator for SubnetIterator {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.subnets.next().map(|s| Ipv6Subnet::new(s.network()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blueprint_builder::BlueprintBuilder;
+    use nexus_types::deployment::PlanningInput;
+
+    fn planning_input(system: &SystemDescription) -> PlanningInput {
+        let parent_blueprint = Arc::new(BlueprintBuilder::build_empty("test"));
+        system
+            .to_planning_input_builder(parent_blueprint)
+            .expect("a system with no sleds converts to planning input")
+            .build()
+    }
+
+    #[test]
+    fn planning_input_gets_active_and_not_yet_nexus_zones() {
+        let [active, not_yet, quiesced, expunged] =
+            [(); 4].map(|()| OmicronZoneUuid::new_v4());
+        let mut system = SystemDescription::new();
+        system
+            .set_nexus_state(active, NexusZoneState::Active)
+            .set_nexus_state(not_yet, NexusZoneState::NotYet)
+            .set_nexus_state(quiesced, NexusZoneState::Quiesced)
+            .set_nexus_state(expunged, NexusZoneState::Expunged);
+
+        let input = planning_input(&system);
+        assert_eq!(input.active_nexus_zones(), &BTreeSet::from([active]));
+        assert_eq!(input.not_yet_nexus_zones(), &BTreeSet::from([not_yet]));
+    }
+
+    #[test]
+    fn nexus_zones_keep_the_order_they_were_added_in() {
+        // Add the zone with the greater id first, so that this order differs
+        // from the order of the ids.
+        let mut zone_ids = [(); 2].map(|()| OmicronZoneUuid::new_v4());
+        zone_ids.sort();
+        let [second, first] = zone_ids;
+
+        let mut system = SystemDescription::new();
+        system
+            .set_nexus_state(first, NexusZoneState::NotYet)
+            .set_nexus_state(second, NexusZoneState::NotYet)
+            .set_nexus_state(first, NexusZoneState::Expunged);
+
+        assert_eq!(
+            system.nexus_states().collect::<Vec<_>>(),
+            [
+                (first, NexusZoneState::Expunged),
+                (second, NexusZoneState::NotYet),
+            ]
+        );
     }
 }

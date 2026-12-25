@@ -3394,9 +3394,12 @@ fn sim_update_collection_from_blueprint(
         blueprint.nexus_generation.next(),
     );
     sim.change_state("update active Nexus zones", |state| {
-        // TODO-cleanup `sim.change_description()` also has
-        // `set_{active,not_yet}_nexus_zones()` methods, but those don't take
-        // effect. Why not?
+        // We set Nexus zone state on the `SimConfig` here rather than the
+        // `SystemDescription`, because the latter doesn't have any effect on
+        // planning.
+        //
+        // TODO(#12129): We need a single source of truth for Nexus zones; it
+        // should probably be the `SystemDescription`, not `SimConfig`.
         state
             .config_mut()
             .set_explicit_active_nexus_zones(Some(active_nexus_zones));
