@@ -51,7 +51,9 @@ use nexus_types::deployment::{
 };
 use nexus_types::deployment::{ExpectedVersion, ReconfiguratorStateInput};
 use nexus_types::deployment::{OmicronZoneNic, TargetReleaseDescription};
-use nexus_types::deployment::{PendingMgsUpdateSpDetails, PlanningInput};
+use nexus_types::deployment::{
+    PendingMgsUpdateSpDetails, PlanningInput, PlanningInputNexusState,
+};
 use nexus_types::external_api::sled::{SledPolicy, SledProvisionPolicy};
 use nexus_types::inventory::CollectionDisplayCliFilter;
 use nexus_types::tuf_repo::TufRepoDescription;
@@ -78,6 +80,7 @@ use sled_agent_types::disk::M2Slot;
 use sled_agent_types::inventory::ZoneKind;
 use slog_error_chain::InlineErrorChain;
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::fmt::{self, Write};
@@ -233,8 +236,16 @@ impl ReconfiguratorSim {
             );
         }
 
-        builder.set_active_nexus_zones(active_nexus_zones);
-        builder.set_not_yet_nexus_zones(not_yet_nexus_zones);
+        // TODO(#12129): This goes away once the simulator tracks Nexus zone
+        // state in one place.
+        let mut nexus_zone_states = BTreeMap::new();
+        for zone_id in not_yet_nexus_zones {
+            nexus_zone_states.insert(zone_id, PlanningInputNexusState::NotYet);
+        }
+        for zone_id in active_nexus_zones {
+            nexus_zone_states.insert(zone_id, PlanningInputNexusState::Active);
+        }
+        builder.set_nexus_zone_states(nexus_zone_states);
 
         Ok(builder.build())
     }

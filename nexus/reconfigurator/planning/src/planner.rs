@@ -53,11 +53,11 @@ use nexus_types::deployment::planning_report::AddUpdateBlockedReason;
 use nexus_types::deployment::{
     NexusGenerationBumpWaitingOn, PlanningAddStepReport,
     PlanningCockroachdbSettingsStepReport, PlanningDecommissionStepReport,
-    PlanningExpungeStepReport, PlanningMeasurementUpdatesStepReport,
-    PlanningMgsUpdatesStepReport, PlanningNexusGenerationBumpReport,
-    PlanningNoopImageSourceStepReport, PlanningReport,
-    PlanningZoneUpdatesStepReport, ZoneAddWaitingOn, ZoneUpdatesWaitingOn,
-    ZoneWaitingToExpunge,
+    PlanningExpungeStepReport, PlanningInputNexusState,
+    PlanningMeasurementUpdatesStepReport, PlanningMgsUpdatesStepReport,
+    PlanningNexusGenerationBumpReport, PlanningNoopImageSourceStepReport,
+    PlanningReport, PlanningZoneUpdatesStepReport, ZoneAddWaitingOn,
+    ZoneUpdatesWaitingOn, ZoneWaitingToExpunge,
 };
 use nexus_types::external_api::physical_disk::PhysicalDiskPolicy;
 use nexus_types::external_api::sled::SledPolicy;
@@ -2240,7 +2240,7 @@ impl<'a> Planner<'a> {
         // In order to do a handoff, there must be Nexus instances at the
         // proposed generation number. These Nexuses must also have records in
         // "db_metadata_nexus" (this is verified by checking that new Nexuses
-        // have entries in "self.input.not_yet_nexus_zones").
+        // are `NotYet` in `self.input.nexus_zone_states`).
         let current_generation = self.blueprint.nexus_generation();
         let proposed_generation = self.blueprint.nexus_generation().next();
         let mut old_nexuses_at_current_gen = 0;
@@ -2250,7 +2250,9 @@ impl<'a> Planner<'a> {
             if let BlueprintZoneType::Nexus(nexus_zone) = &z.zone_type {
                 if nexus_zone.nexus_generation == proposed_generation {
                     nexuses_at_proposed_gen += 1;
-                    if !self.input.not_yet_nexus_zones().contains(&z.id) {
+                    if self.input.nexus_zone_states().get(&z.id)
+                        != Some(&PlanningInputNexusState::NotYet)
+                    {
                         nexuses_at_proposed_gen_missing_metadata_record += 1;
                     }
                 }
@@ -2548,7 +2550,9 @@ impl<'a> Planner<'a> {
         let mut image_source = None;
         for sled_id in self.input.all_sled_ids(SledFilter::InService) {
             for zone in self.blueprint.current_in_service_sled_zones(sled_id) {
-                if self.input.active_nexus_zones().contains(&zone.id) {
+                if self.input.nexus_zone_states().get(&zone.id)
+                    == Some(&PlanningInputNexusState::Active)
+                {
                     image_source = Some(zone.image_source.clone());
                     break;
                 }
@@ -2571,7 +2575,7 @@ impl<'a> Planner<'a> {
         // case) to look at the parent blueprint.
         self.blueprint
             .parent_blueprint()
-            .find_generation_for_nexus(self.input.active_nexus_zones())
+            .find_generation_for_nexus(&self.input.active_nexus_zones())
             .map_err(|_| Error::NoActiveNexusZonesInBlueprint)?
             .ok_or(Error::NoActiveNexusZonesInBlueprint)
     }

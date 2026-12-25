@@ -87,6 +87,19 @@ use tufaceous_artifact::ZoneTags;
 /// <https://github.com/oxidecomputer/omicron/issues/8483> for examples.
 const MGS_UPDATE_SETTLE_TIMEOUT: TimeDelta = TimeDelta::minutes(5);
 
+/// The state of a Nexus zone in [`PlanningInput`]
+///
+/// Nexus zones in any other state (quiesced, expunged) are omitted from
+/// planning input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanningInputNexusState {
+    /// The zone is currently running
+    Active,
+    /// The zone is about to be running
+    NotYet,
+}
+
 /// Policy and database inputs to the Reconfigurator planner
 ///
 /// The primary inputs to the planner are the parent (either a parent blueprint
@@ -141,18 +154,15 @@ pub struct PlanningInput {
     /// they're currently in progress.
     ignore_impossible_mgs_updates_since: DateTime<Utc>,
 
-    /// IDs of the currently running Nexus zones
+    /// The currently running and about-to-be-running Nexus zones
     ///
-    /// This is used to determine which Nexus instances are currently in
+    /// The active zones determine which Nexus instances are currently in
     /// control, which is needed for safe shutdown decisions during handoff.
-    active_nexus_zones: BTreeSet<OmicronZoneUuid>,
-
-    /// IDs of the about-to-be-running Nexus zones
     ///
-    /// This is used to identify when it is safe to bump the top-level Nexus
+    /// The not-yet zones identify when it is safe to bump the top-level Nexus
     /// Generation number in the blueprint, which triggers active Nexuses to
     /// quiesce.
-    not_yet_nexus_zones: BTreeSet<OmicronZoneUuid>,
+    nexus_zone_states: BTreeMap<OmicronZoneUuid, PlanningInputNexusState>,
 }
 
 impl PlanningInput {
@@ -285,14 +295,20 @@ impl PlanningInput {
         &self.policy.wicket_ssh_auth
     }
 
-    /// ID of the currently running Nexus zones
-    pub fn active_nexus_zones(&self) -> &BTreeSet<OmicronZoneUuid> {
-        &self.active_nexus_zones
+    /// The currently running and about-to-be-running Nexus zones
+    pub fn nexus_zone_states(
+        &self,
+    ) -> &BTreeMap<OmicronZoneUuid, PlanningInputNexusState> {
+        &self.nexus_zone_states
     }
 
-    /// ID of the soon-to-be-running Nexus zones
-    pub fn not_yet_nexus_zones(&self) -> &BTreeSet<OmicronZoneUuid> {
-        &self.not_yet_nexus_zones
+    /// ID of the currently running Nexus zones
+    pub fn active_nexus_zones(&self) -> BTreeSet<OmicronZoneUuid> {
+        self.nexus_zone_states
+            .iter()
+            .filter(|(_, state)| **state == PlanningInputNexusState::Active)
+            .map(|(zone_id, _)| *zone_id)
+            .collect()
     }
 
     pub fn all_sleds(
@@ -374,8 +390,7 @@ impl PlanningInput {
             network_resources: self.network_resources,
             ignore_impossible_mgs_updates_since: self
                 .ignore_impossible_mgs_updates_since,
-            active_nexus_zones: self.active_nexus_zones,
-            not_yet_nexus_zones: self.not_yet_nexus_zones,
+            nexus_zone_states: self.nexus_zone_states,
         }
     }
 }
@@ -1807,8 +1822,7 @@ pub struct PlanningInputBuilder {
     sleds: BTreeMap<SledUuid, SledDetails>,
     network_resources: OmicronZoneNetworkResources,
     ignore_impossible_mgs_updates_since: DateTime<Utc>,
-    active_nexus_zones: BTreeSet<OmicronZoneUuid>,
-    not_yet_nexus_zones: BTreeSet<OmicronZoneUuid>,
+    nexus_zone_states: BTreeMap<OmicronZoneUuid, PlanningInputNexusState>,
 }
 
 impl PlanningInputBuilder {
@@ -1829,8 +1843,7 @@ impl PlanningInputBuilder {
             network_resources: OmicronZoneNetworkResources::new(),
             ignore_impossible_mgs_updates_since: Utc::now()
                 - MGS_UPDATE_SETTLE_TIMEOUT,
-            active_nexus_zones: BTreeSet::new(),
-            not_yet_nexus_zones: BTreeSet::new(),
+            nexus_zone_states: BTreeMap::new(),
         }
     }
 
@@ -1926,18 +1939,11 @@ impl PlanningInputBuilder {
         self.cockroachdb_settings = cockroachdb_settings;
     }
 
-    pub fn set_active_nexus_zones(
+    pub fn set_nexus_zone_states(
         &mut self,
-        active_nexus_zones: BTreeSet<OmicronZoneUuid>,
+        nexus_zone_states: BTreeMap<OmicronZoneUuid, PlanningInputNexusState>,
     ) {
-        self.active_nexus_zones = active_nexus_zones;
-    }
-
-    pub fn set_not_yet_nexus_zones(
-        &mut self,
-        not_yet_nexus_zones: BTreeSet<OmicronZoneUuid>,
-    ) {
-        self.not_yet_nexus_zones = not_yet_nexus_zones;
+        self.nexus_zone_states = nexus_zone_states;
     }
 
     pub fn build(self) -> PlanningInput {
@@ -1951,8 +1957,7 @@ impl PlanningInputBuilder {
             network_resources: self.network_resources,
             ignore_impossible_mgs_updates_since: self
                 .ignore_impossible_mgs_updates_since,
-            active_nexus_zones: self.active_nexus_zones,
-            not_yet_nexus_zones: self.not_yet_nexus_zones,
+            nexus_zone_states: self.nexus_zone_states,
         }
     }
 }
