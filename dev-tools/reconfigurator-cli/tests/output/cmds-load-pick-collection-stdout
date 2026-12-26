@@ -51,7 +51,6 @@ result:
   config:
     configured external DNS zone name: oxide.example
     configured silo names: example-silo
-    active Nexus generation: 1
 
 
 
@@ -78,7 +77,6 @@ result:
   config:
     configured external DNS zone name: oxide.example
     configured silo names: example-silo
-    active Nexus generation: 1
 
 
 
@@ -97,9 +95,9 @@ internal DNS generations:
 external DNS generations: 
 target number of Nexus instances: default
 target release (generation 1): unset
-active nexus zone generation: 1
-active nexus zones: inferred from generation
-not-yet nexus zones: inferred from generation
+active nexus zone generation: unknown (no active zones in the latest blueprint)
+active nexus zones: 
+not-yet nexus zones: 
 cockroachdb settings:
     state fingerprint::   (none)
     version::::::::::::   (none)

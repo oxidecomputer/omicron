@@ -15,8 +15,8 @@ external DNS generations: 1
 target number of Nexus instances: default
 target release (generation 1): unset
 active nexus zone generation: 1
-active nexus zones: inferred from generation
-not-yet nexus zones: inferred from generation
+active nexus zones: 0c71b3b2-6ceb-4e8f-b020-b08675e83038, 3eeb8d49-eb1a-43f8-bb64-c2338421c2c6, 466a9f29-62bf-4e63-924a-b9efdb86afec
+not-yet nexus zones: 
 cockroachdb settings:
     state fingerprint::   (none)
     version::::::::::::   (none)
@@ -1797,6 +1797,47 @@ external DNS:
 
 
 
+> # In a real system, executing the blueprint we just planned would create
+> # `db_metadata_nexus` records for the three new Nexus zones, in the `NotYet`
+> # state. The simulator doesn't model that execution, so we do it explicitly
+> # here. The blueprint's Nexus generation is still 1, so the three original
+> # zones (from `load-example`) stay active, and the three new ones (generation 2)
+> # become not-yet.
+> set nexus-zones --from-blueprint
+set Nexus zones from latest blueprint (9034c710-3e57-45f3-99e5-4316145e87ac) at generation 1: 3 active, 3 not-yet
+
+
+> # Both sets survive a save and load.
+> save saved-nexus-zones.out
+saved planning input, collections, and blueprints to "saved-nexus-zones.out"
+
+> wipe system
+wiped system
+
+> load saved-nexus-zones.out
+loaded data from "saved-nexus-zones.out"
+result:
+  system:
+    using collection b1bda47d-2c19-4fba-96e3-d9df28db7436 as source of sled inventory data
+    loaded sleds: 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c, 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6, d81c6a84-79b8-4958-ae41-ea46c9b19763
+    loaded collections: 61f451b3-2121-4ed6-91c7-a550054f6c21, b1bda47d-2c19-4fba-96e3-d9df28db7436, eb0796d5-ab8a-4f7b-a884-b4aeacb8ab51, f45ba181-4b56-42cc-a762-874d90184a43
+    loaded blueprints: 184f10b3-61cb-41ef-9b93-3489b2bac559, 58d5e830-0884-47d8-a7cd-b2b3751adeb4, 7f976e0d-d2a5-4eeb-9e82-c82bc2824aba, 8da82a8e-bf97-4fbd-8ddd-9f6462732cf1, 9034c710-3e57-45f3-99e5-4316145e87ac, af934083-59b5-4bf6-8966-6fb5292c29e1, dbcbd3d6-41ff-48ae-ac0b-1becc9b2fd21, df06bb57-ad42-4431-9206-abff322896c7
+    loaded external IP policy: ExternalIpPolicy { service_pool_ipv4_ranges: [Ipv4Range { first: 192.0.2.2, last: 192.0.2.20 }, Ipv4Range { first: 198.51.100.1, last: 198.51.100.30 }], service_pool_ipv6_ranges: [], external_dns_ips: {198.51.100.1, 198.51.100.2, 198.51.100.3} }
+    loaded cockroachdb settings: fingerprint = (none), version = (none), preserve downgrade = (not set)
+    loaded internal DNS generations: (none)
+    loaded external DNS generations: (none)
+    loaded wicket SSH auth: unauthenticated (generation 1)
+  config:
+    configured external DNS zone name: oxide.example
+    configured silo names: example-silo
+
+
+> show ! grep 'nexus zone'
+active nexus zone generation: 1
+active nexus zones: 0c71b3b2-6ceb-4e8f-b020-b08675e83038, 3eeb8d49-eb1a-43f8-bb64-c2338421c2c6, 466a9f29-62bf-4e63-924a-b9efdb86afec
+not-yet nexus zones: 4c6a45f3-6754-4082-a7dd-11d59b0127b1, 9882b9e4-9a10-48ef-bf78-0cc1317dadfe, a40e7821-3ec7-4aa9-995d-7d26ecec7d0f
+
+
 > # If we try to plan again, nothing happens.
 > # The report should say why: These zones haven't propagated to inventory yet.
 > blueprint-plan latest latest
@@ -1872,21 +1913,21 @@ planning report:
 
 > # If we're missing the "Active" records, we won't be able to lookup the
 > # current Nexus image, which will cause planning to fail
-> set nexus-zones --active --not-yet-inferred
-set 0 explicit active Nexus zones, inferring not-yet nexus zones from generation
+> set nexus-zones --active
+set Nexus zones: 0 active, 3 not-yet
 
 > blueprint-plan latest latest
-error: failed to construct planning input: no Nexus zones found at current active generation (1)
+error: failed to construct planning input: no active Nexus zones (set them with `set nexus-zones`)
 
 > # Reset the set of active Nexuses.
-> set nexus-zones --active-inferred --not-yet-inferred
-inferring active nexus zones from generation, inferring not-yet nexus zones from generation
+> set nexus-zones --from-blueprint
+set Nexus zones from latest blueprint (a5a8f242-ffa5-473c-8efd-2acf2dc0b736) at generation 1: 3 active, 3 not-yet
 
 
 > # If we're missing the "NotYet" records, we'll refuse to bump the Nexus
 > # generation ("new Nexus zones do not have database records yet")
-> set nexus-zones --active-inferred --not-yet
-inferring active nexus zones from generation, set 0 explicit not-yet Nexus zones
+> set nexus-zones --not-yet
+set Nexus zones: 3 active, 0 not-yet
 
 > blueprint-plan latest latest
 INFO performed noop zone image source checks on sled, sled_id: 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c, num_total: 10, num_already_artifact: 10, num_eligible: 0, num_ineligible: 0
@@ -1914,8 +1955,8 @@ planning report:
 
 
 > # Even if we have records for one of the zones, we need all of them.
-> set nexus-zones --active-inferred --not-yet a40e7821-3ec7-4aa9-995d-7d26ecec7d0f
-inferring active nexus zones from generation, set 1 explicit not-yet Nexus zones
+> set nexus-zones --not-yet a40e7821-3ec7-4aa9-995d-7d26ecec7d0f
+set Nexus zones: 3 active, 1 not-yet
 
 > blueprint-plan latest latest
 INFO performed noop zone image source checks on sled, sled_id: 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c, num_total: 10, num_already_artifact: 10, num_eligible: 0, num_ineligible: 0
@@ -1944,8 +1985,8 @@ planning report:
 
 > # This is equivalent to explicitly setting the "not-yet-nexus-zones" to
 > # all the newly created Nexuses.
-> set nexus-zones --active-inferred --not-yet-inferred
-inferring active nexus zones from generation, inferring not-yet nexus zones from generation
+> set nexus-zones --from-blueprint
+set Nexus zones from latest blueprint (c1a0d242-9160-40f4-96ae-61f8f40a0b1b) at generation 1: 3 active, 3 not-yet
 
 
 > # Bump the nexus generation to "2".
@@ -2093,8 +2134,10 @@ external DNS:
 
 
 > # Now: Pretend we're one of the new Nexuses, planning a blueprint.
-> set active-nexus-gen 2
-will use active Nexus zones from generation 2
+> # The blueprint's Nexus generation is 2 now, so this makes the new zones
+> # active.
+> set nexus-zones --from-blueprint
+set Nexus zones from latest blueprint (ce365dff-2cdb-4f35-a186-b15e20e1e700) at generation 2: 3 active, 0 not-yet
 
 
 > # Now expungement can complete
@@ -2537,4 +2580,20 @@ external DNS:
     unchanged names: 5 (records: 9)
 
 
+
+
+> # If the active set only names zones that are no longer in service, planning
+> # fails, and the error says the simulator's zones may be out of date.
+> set nexus-zones --active 0c71b3b2-6ceb-4e8f-b020-b08675e83038
+set Nexus zones: 1 active, 0 not-yet
+
+> blueprint-plan latest latest
+INFO skipped noop image source check on sled, sled_id: 2b8f0cb3-0295-4b3c-bc58-4fe88b57112c, reason: inventory stale: inventory reported generation (5) that is older than the generation in the parent blueprint (6)
+INFO skipped noop image source check on sled, sled_id: 98e6b7c2-2efa-41ca-b20a-0a4d61102fe6, reason: inventory stale: inventory reported generation (5) that is older than the generation in the parent blueprint (6)
+INFO skipped noop image source check on sled, sled_id: d81c6a84-79b8-4958-ae41-ea46c9b19763, reason: inventory stale: inventory reported generation (5) that is older than the generation in the parent blueprint (6)
+INFO skipping board for MGS-driven update (no update necessary), serial_number: serial0, part_number: 913-0000019
+INFO skipping board for MGS-driven update (no update necessary), serial_number: serial1, part_number: 913-0000019
+INFO skipping board for MGS-driven update (no update necessary), serial_number: serial2, part_number: 913-0000019
+INFO ran out of boards for MGS-driven update
+error: generating blueprint: no active Nexus zones exist in blueprint currently being built (the simulator's active Nexus zones may be out of date; update them with `set nexus-zones`)
 

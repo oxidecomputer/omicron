@@ -1102,6 +1102,14 @@ impl SimSystemBuilderInner {
         self.system
             .description
             .set_tuf_repo(state.planning_input.tuf_repo().clone());
+        self.system
+            .description
+            .set_active_nexus_zones(
+                state.planning_input.active_nexus_zones().clone(),
+            )
+            .set_not_yet_nexus_zones(
+                state.planning_input.not_yet_nexus_zones().clone(),
+            );
 
         system_res
     }

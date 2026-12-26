@@ -247,9 +247,6 @@ impl SimStateBuilder {
         let config = self.config.load_serialized(
             state.external_dns_zone_names.clone(),
             state.silo_names.clone(),
-            state.planning_input.active_nexus_zones(),
-            &state.target_blueprint,
-            &state.blueprints,
             &mut res,
         );
         let system =

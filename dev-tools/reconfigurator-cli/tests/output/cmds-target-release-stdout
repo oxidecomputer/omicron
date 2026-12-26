@@ -15,8 +15,8 @@ external DNS generations: 1
 target number of Nexus instances: default
 target release (generation 1): unset
 active nexus zone generation: 1
-active nexus zones: inferred from generation
-not-yet nexus zones: inferred from generation
+active nexus zones: 0c71b3b2-6ceb-4e8f-b020-b08675e83038, 3eeb8d49-eb1a-43f8-bb64-c2338421c2c6, 466a9f29-62bf-4e63-924a-b9efdb86afec
+not-yet nexus zones: 
 cockroachdb settings:
     state fingerprint::   (none)
     version::::::::::::   (none)
@@ -77,8 +77,8 @@ target release (generation 2): 0.0.1 (repo-0.0.1.zip)
     artifact: dcb132105ebbe9bb80c711f12a06acc3377426d317d00b725ef045a33e8a6e8e kind=zone,zone_name=ntp version 0.0.1
     artifact: d704d9f63e858b53b480cee4eb16985a9fcb65018ae05819fd4fd5532122382e kind=zone,zone_name=oximeter version 0.0.1
 active nexus zone generation: 1
-active nexus zones: inferred from generation
-not-yet nexus zones: inferred from generation
+active nexus zones: 0c71b3b2-6ceb-4e8f-b020-b08675e83038, 3eeb8d49-eb1a-43f8-bb64-c2338421c2c6, 466a9f29-62bf-4e63-924a-b9efdb86afec
+not-yet nexus zones: 
 cockroachdb settings:
     state fingerprint::   (none)
     version::::::::::::   (none)
@@ -1207,8 +1207,8 @@ target release (generation 3): 1.0.0 (repo-1.0.0.zip)
     artifact: 2c7a661d288567335a1cabbbb96ec43c648bdfa1323b9c7c4e8de7ff23edeed0 kind=zone,zone_name=ntp version 1.0.0
     artifact: cb41cb81f67ffabf0f832927162245fbd79fa2be82430ad6dd03132a34bafefb kind=zone,zone_name=oximeter version 1.0.0
 active nexus zone generation: 1
-active nexus zones: inferred from generation
-not-yet nexus zones: inferred from generation
+active nexus zones: 0c71b3b2-6ceb-4e8f-b020-b08675e83038, 3eeb8d49-eb1a-43f8-bb64-c2338421c2c6, 466a9f29-62bf-4e63-924a-b9efdb86afec
+not-yet nexus zones: 
 cockroachdb settings:
     state fingerprint::   (none)
     version::::::::::::   (none)
@@ -1234,9 +1234,9 @@ internal DNS generations:
 external DNS generations: 
 target number of Nexus instances: default
 target release (generation 1): unset
-active nexus zone generation: 1
-active nexus zones: inferred from generation
-not-yet nexus zones: inferred from generation
+active nexus zone generation: unknown (no active zones in the latest blueprint)
+active nexus zones: 
+not-yet nexus zones: 
 cockroachdb settings:
     state fingerprint::   (none)
     version::::::::::::   (none)
@@ -1262,7 +1262,6 @@ result:
   config:
     configured external DNS zone name: oxide.example
     configured silo names: example-silo
-    active Nexus generation: 1
 
 
 > # This should show the target release.
@@ -1301,8 +1300,8 @@ target release (generation 3): 1.0.0 (repo-1.0.0.zip)
     artifact: 2c7a661d288567335a1cabbbb96ec43c648bdfa1323b9c7c4e8de7ff23edeed0 kind=zone,zone_name=ntp version 1.0.0
     artifact: cb41cb81f67ffabf0f832927162245fbd79fa2be82430ad6dd03132a34bafefb kind=zone,zone_name=oximeter version 1.0.0
 active nexus zone generation: 1
-active nexus zones: inferred from generation
-not-yet nexus zones: inferred from generation
+active nexus zones: 0c71b3b2-6ceb-4e8f-b020-b08675e83038, 3eeb8d49-eb1a-43f8-bb64-c2338421c2c6, 466a9f29-62bf-4e63-924a-b9efdb86afec
+not-yet nexus zones: 
 cockroachdb settings:
     state fingerprint::   (none)
     version::::::::::::   (none)
@@ -9811,6 +9810,13 @@ set sled d81c6a84-79b8-4958-ae41-ea46c9b19763 omicron config from latest bluepri
 generated inventory collection b8392284-b0b2-4c3b-b6f0-42e03911e111 from configured sleds
 
 
+> # In a real system, executing the latest blueprint would also create
+> # `db_metadata_nexus` records for the new Nexus zones, in the `NotYet` state.
+> # The simulator doesn't model that execution, so we do it explicitly here.
+> set nexus-zones --from-blueprint
+set Nexus zones from latest blueprint (3e332949-6785-4aff-ad86-6134f5ce6152) at generation 1: 3 active, 3 not-yet
+
+
 > # Planning now should bump the top-level `nexus_generation` to 2, indicating
 > # that we want handoff to begin.
 > # Note that `blueprint-diff` will show the DNS changes as though the handoff has
@@ -10111,8 +10117,8 @@ generated inventory collection 2b99b4d7-debb-4b8c-b00e-a623f9f5714c from configu
 
 
 > # Bump the set of active Nexus zones; this simulates Nexus handoff.
-> set active-nexus-gen 2
-will use active Nexus zones from generation 2
+> set nexus-zones --from-blueprint
+set Nexus zones from latest blueprint (8bf03c24-8f07-4e5f-902e-e5f23b50be91) at generation 2: 3 active, 0 not-yet
 
 
 > # Planning should now expunge one of the old Nexus zones.
