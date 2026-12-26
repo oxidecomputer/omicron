@@ -130,6 +130,20 @@ impl From<AttachedSubnetDetails> for AttachedSubnet {
     }
 }
 
+// SQL expression for the number of addresses in a subnet.
+// Diesel has no native inet function support, so this stays as
+// a raw SQL fragment; everything else uses the DSL.
+const SUBNET_SIZE_SQL: &str = "pow(2::FLOAT8, \
+    (CASE WHEN family(subnet) = 4 THEN 32 ELSE 128 END \
+    - masklen(subnet))::FLOAT8)";
+
+#[derive(diesel::Queryable)]
+pub struct SubnetPoolWithUtilization {
+    pub subnet_pool: SubnetPool,
+    pub capacity: f64,
+    pub allocated: f64,
+}
+
 define_sql_function!(fn coalesce(x: Nullable<Double>, y: Double) -> Double);
 
 impl DataStore {
@@ -169,6 +183,63 @@ impl DataStore {
         }
         .filter(dsl::time_deleted.is_null())
         .select(SubnetPool::as_select())
+        .get_results_async(&*self.pool_connection_authorized(opctx).await?)
+        .await
+        .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
+    }
+
+    /// List Subnet Pools, paginated by name or ID, along with utilization.
+    pub async fn list_subnet_pools_with_utilization(
+        &self,
+        opctx: &OpContext,
+        pagparams: &PaginatedBy<'_>,
+    ) -> ListResultVec<SubnetPoolWithUtilization> {
+        opctx.authorize(authz::Action::ListChildren, &SUBNET_POOL_LIST).await?;
+
+        use diesel::dsl::{sql, sum};
+        use diesel::sql_types::Double as SqlDouble;
+        use nexus_db_schema::schema::external_subnet;
+        use nexus_db_schema::schema::subnet_pool;
+        use nexus_db_schema::schema::subnet_pool_member;
+
+        match pagparams {
+            PaginatedBy::Id(by_id) => paginated(
+                subnet_pool::dsl::subnet_pool,
+                subnet_pool::dsl::id,
+                by_id,
+            ),
+            PaginatedBy::Name(by_name) => paginated(
+                subnet_pool::dsl::subnet_pool,
+                subnet_pool::dsl::name,
+                &by_name.map_name(|n| Name::ref_cast(n)),
+            ),
+        }
+        .filter(subnet_pool::dsl::time_deleted.is_null())
+        .select((
+            SubnetPool::as_select(),
+            coalesce(
+                subnet_pool_member::table
+                    .filter(
+                        subnet_pool_member::dsl::subnet_pool_id
+                            .eq(subnet_pool::dsl::id),
+                    )
+                    .filter(subnet_pool_member::dsl::time_deleted.is_null())
+                    .select(sum(sql::<SqlDouble>(SUBNET_SIZE_SQL)))
+                    .single_value(),
+                0.0,
+            ),
+            coalesce(
+                external_subnet::table
+                    .filter(
+                        external_subnet::dsl::subnet_pool_id
+                            .eq(subnet_pool::dsl::id),
+                    )
+                    .filter(external_subnet::dsl::time_deleted.is_null())
+                    .select(sum(sql::<SqlDouble>(SUBNET_SIZE_SQL)))
+                    .single_value(),
+                0.0,
+            ),
+        ))
         .get_results_async(&*self.pool_connection_authorized(opctx).await?)
         .await
         .map_err(|e| public_error_from_diesel(e, ErrorHandler::Server))
@@ -773,13 +844,6 @@ impl DataStore {
         use diesel::sql_types::Double as SqlDouble;
         use nexus_db_schema::schema::external_subnet;
         use nexus_db_schema::schema::subnet_pool_member;
-
-        // SQL expression for the number of addresses in a subnet.
-        // Diesel has no native inet function support, so this stays as
-        // a raw SQL fragment; everything else uses the DSL.
-        const SUBNET_SIZE_SQL: &str = "pow(2::FLOAT8, \
-            (CASE WHEN family(subnet) = 4 THEN 32 ELSE 128 END \
-             - masklen(subnet))::FLOAT8)";
 
         opctx.authorize(authz::Action::Read, authz_pool).await?;
         opctx.authorize(authz::Action::ListChildren, authz_pool).await?;
