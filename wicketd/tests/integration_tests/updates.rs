@@ -49,8 +49,8 @@ use wicketd_client::types::{
     GetInventoryParams, GetInventoryResponse, StartUpdateParams,
 };
 use wicketd_commission_types_versions::latest::update::{
-    self, ClearUpdateStateParams, ClearUpdateStateResponse, StepOutcome,
-    UpdateStepStatus, UpdateTargets,
+    self, AbortUpdateParams, ClearUpdateStateParams, ClearUpdateStateResponse,
+    StepOutcome, UpdateStepStatus, UpdateTargets,
 };
 use wicketd_commission_types_versions::{v1, v4};
 
@@ -1032,6 +1032,46 @@ async fn test_update_races() {
         );
     }
 
+    // Try aborting sleds 0 and 1 -- this should fail at sled 0 because its
+    // update has already completed.
+    let sled0_and_1 = AbortUpdateParams {
+        targets: UpdateTargets::new(btreeset! {
+            SpIdentifier { typ: SpType::Sled, slot: 0 },
+            SpIdentifier { typ: SpType::Sled, slot: 1 },
+        })
+        .unwrap(),
+        message: None,
+    };
+    let err = wicketd_testctx
+        .commission_client
+        .post_abort_update(&sled0_and_1)
+        .await
+        .expect_err("aborting a completed update is rejected");
+    assert_client_error_message(
+        &err,
+        StatusCode::BAD_REQUEST,
+        "error aborting update for sled 0: update task already finished",
+    );
+
+    // Try aborting sled 1 -- this should fail because it never had an update.
+    let sled1 = AbortUpdateParams {
+        targets: UpdateTargets::single(SpIdentifier {
+            typ: SpType::Sled,
+            slot: 1,
+        }),
+        message: None,
+    };
+    let err = wicketd_testctx
+        .commission_client
+        .post_abort_update(&sled1)
+        .await
+        .expect_err("aborting a target with no update is rejected");
+    assert_client_error_message(
+        &err,
+        StatusCode::BAD_REQUEST,
+        "error aborting update for sled 1: update task not started",
+    );
+
     // sled 0's update completed, so it reports as cleared and no_update_data is
     // empty.
     let sled0_id = SpIdentifier { typ: SpType::Sled, slot: 0 };
@@ -1254,6 +1294,42 @@ async fn test_abort_update() {
         response.cleared,
         btreeset! { sled0 },
         "clearing reports sled 0 as cleared",
+    );
+
+    // Stall another update and abort it through the commissioning API, which
+    // supplies a default message when the caller gives none.
+    let (_sender, receiver) = oneshot::channel();
+    wicketd_testctx
+        .server
+        .update_tracker
+        .start_fake_update(UpdateTargets::single(sled0), receiver)
+        .await
+        .expect("start_fake_update successful");
+    wait_for_sled0_progress(&wicketd_testctx, "sled 0 reached Running", |p| {
+        matches!(p.progress.state, update::UpdateState::Running { .. })
+    })
+    .await;
+    wicketd_testctx
+        .commission_client
+        .post_abort_update(&AbortUpdateParams {
+            targets: UpdateTargets::single(sled0),
+            message: None,
+        })
+        .await
+        .expect("aborting through the commissioning API succeeded");
+    let entry = wait_for_sled0_progress(
+        &wicketd_testctx,
+        "sled 0 reached Aborted",
+        |p| matches!(p.progress.state, update::UpdateState::Aborted { .. }),
+    )
+    .await;
+    let update::UpdateState::Aborted { message, .. } = entry.progress.state
+    else {
+        panic!("sled 0 rolls up to Aborted: {:?}", entry.progress.state);
+    };
+    assert!(
+        message.contains("Aborted via commissioning API"),
+        "the default abort message is reported in progress: {message}",
     );
 
     wicketd_testctx.teardown().await;
