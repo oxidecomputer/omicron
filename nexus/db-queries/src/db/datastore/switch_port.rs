@@ -437,7 +437,7 @@ impl DataStore {
             .transaction(&conn, |conn| {
                 let err = err.clone();
                 async move {
-                    do_switch_port_settings_delete(&conn, &selector, err).await
+                    do_switch_port_settings_delete(&conn, &selector, err, PortAssignmentHandling::Clear).await
                 }
         })
         .await
@@ -505,7 +505,7 @@ impl DataStore {
                             .get_result_async(&conn)
                             .await?;
 
-                    do_switch_port_settings_delete(&conn, &selector, delete_err).await?;
+                    do_switch_port_settings_delete(&conn, &selector, delete_err, PortAssignmentHandling::Preserve).await?;
                     do_switch_port_settings_create(
                         &conn, Some(id), params, allow_ddm_traffic, create_err,
                     ).await
@@ -2166,10 +2166,16 @@ enum SwitchPortSettingsDeleteError {
     SwitchPortSettingsNotFound,
 }
 
+enum PortAssignmentHandling {
+    Clear,
+    Preserve,
+}
+
 async fn do_switch_port_settings_delete(
     conn: &Connection<DTraceConnection<PgConnection>>,
     selector: &NameOrId,
     err: OptionalError<SwitchPortSettingsDeleteError>,
+    port_assignment: PortAssignmentHandling,
 ) -> Result<(), diesel::result::Error> {
     use nexus_db_schema::schema::switch_port_settings;
     use nexus_db_schema::schema::switch_port_settings::dsl as port_settings_dsl;
@@ -2231,6 +2237,7 @@ async fn do_switch_port_settings_delete(
             .returning(SwitchPortLinkConfig::as_returning())
             .get_results_async(conn)
             .await?;
+
     // delete lldp configs
     use nexus_db_schema::schema::lldp_link_config;
     let lldp_link_ids: Vec<Uuid> =
@@ -2377,6 +2384,18 @@ async fn do_switch_port_settings_delete(
             .await?;
     }
 
+    if matches!(port_assignment, PortAssignmentHandling::Clear) {
+        // Clear port_settings_id on any switch ports that reference these settings
+        use nexus_db_schema::schema::switch_port;
+        use nexus_db_schema::schema::switch_port::dsl as switch_port_dsl;
+
+        diesel::update(switch_port_dsl::switch_port)
+            .filter(switch_port::port_settings_id.eq(to_db_typed_uuid(id)))
+            .set(switch_port::port_settings_id.eq(None::<Uuid>))
+            .execute_async(conn)
+            .await?;
+    }
+
     Ok(())
 }
 
@@ -2393,6 +2412,7 @@ mod test {
         BfdSessionEnable, BgpAnnounceSetCreate, BgpAnnouncementCreate,
         BgpConfigCreate, BgpPeer, BgpPeerConfig, SwitchPortConfigCreate,
         SwitchPortGeometry, SwitchPortSettingsCreate,
+        SwitchPortSettingsSelector,
     };
     use nexus_types::identity::Resource;
     use omicron_common::api::external::{
@@ -2401,6 +2421,7 @@ mod test {
     use omicron_test_utils::dev;
     use omicron_uuid_kinds::GenericUuid;
     use omicron_uuid_kinds::RackUuid;
+    use omicron_uuid_kinds::SwitchPortSettingsUuid;
     use sled_agent_types::early_networking::BfdMode;
     use sled_agent_types::early_networking::ImportExportPolicy;
     use sled_agent_types::early_networking::NumberedRouter;
@@ -3109,6 +3130,192 @@ mod test {
         assert_eq!(data.applied_ports.len(), 1);
         assert_eq!(data.applied_ports[0].0.id, ports[1]);
         assert_eq!(data.bootstore_generation, generations[1]);
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// Regression test: deleting switch port settings while they are still
+    /// applied to a port must clear `port_settings_id` on that port without
+    /// clearing unrelated settings on other ports
+    #[tokio::test]
+    async fn test_switch_port_settings_delete_clears_port_settings_id() {
+        let logctx = dev::test_setup_log(
+            "test_switch_port_settings_delete_clears_port_settings_id",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+
+        let rack_id = nexus_test_utils::RACK_UUID;
+
+        let qsfp0 = datastore
+            .switch_port_create(
+                opctx,
+                rack_id,
+                SwitchSlot::Switch0,
+                "qsfp0".parse::<Name>().unwrap().into(),
+            )
+            .await
+            .unwrap();
+
+        let qsfp0_settings =
+            SwitchPortSettingsCreate::new(IdentityMetadataCreateParams {
+                name: "test-settings".parse().unwrap(),
+                description: "test settings".into(),
+            });
+
+        let qsfp0_settings_id = datastore
+            .switch_port_settings_create(opctx, &qsfp0_settings, None, false)
+            .await
+            .unwrap()
+            .settings
+            .id();
+
+        datastore
+            .switch_port_set_settings_id(
+                opctx,
+                qsfp0.id,
+                Some(qsfp0_settings_id),
+                UpdatePrecondition::DontCare,
+            )
+            .await
+            .unwrap();
+
+        let qsfp1 = datastore
+            .switch_port_create(
+                opctx,
+                rack_id,
+                SwitchSlot::Switch0,
+                "qsfp1".parse::<Name>().unwrap().into(),
+            )
+            .await
+            .unwrap();
+
+        let qsfp1_settings =
+            SwitchPortSettingsCreate::new(IdentityMetadataCreateParams {
+                name: "more-settings".parse().unwrap(),
+                description: "more settings".into(),
+            });
+
+        let qsfp1_settings_id = datastore
+            .switch_port_settings_create(opctx, &qsfp1_settings, None, false)
+            .await
+            .unwrap()
+            .settings
+            .id();
+
+        datastore
+            .switch_port_set_settings_id(
+                opctx,
+                qsfp1.id,
+                Some(qsfp1_settings_id),
+                UpdatePrecondition::DontCare,
+            )
+            .await
+            .unwrap();
+
+        // Verify settings are applied before we delete them.
+        let port = datastore.switch_port_get(opctx, qsfp0.id).await.unwrap();
+        assert_eq!(
+            port.port_settings_id.map(SwitchPortSettingsUuid::from),
+            Some(qsfp0_settings_id),
+        );
+
+        let port = datastore.switch_port_get(opctx, qsfp1.id).await.unwrap();
+        assert_eq!(
+            port.port_settings_id.map(SwitchPortSettingsUuid::from),
+            Some(qsfp1_settings_id),
+        );
+
+        // Delete the settings while they are still applied to the port.
+        datastore
+            .switch_port_settings_delete(
+                opctx,
+                &SwitchPortSettingsSelector {
+                    port_settings: Some(NameOrId::Id(
+                        qsfp0_settings_id.into_untyped_uuid(),
+                    )),
+                },
+            )
+            .await
+            .unwrap();
+
+        // qsfp0's port_settings_id must now be cleared.
+        let port = datastore.switch_port_get(opctx, qsfp0.id).await.unwrap();
+        assert_eq!(port.port_settings_id, None);
+
+        // qsfp1's port_settings_id should still be applied
+        let port = datastore.switch_port_get(opctx, qsfp1.id).await.unwrap();
+        assert_eq!(
+            port.port_settings_id.map(SwitchPortSettingsUuid::from),
+            Some(qsfp1_settings_id),
+        );
+
+        db.terminate().await;
+        logctx.cleanup_successful();
+    }
+
+    /// Regression test: updating switch port settings must not clear
+    /// `port_settings_id` on a port that has those settings applied.
+    #[tokio::test]
+    async fn test_switch_port_settings_update_preserves_port_settings_id() {
+        let logctx = dev::test_setup_log(
+            "test_switch_port_settings_update_preserves_port_settings_id",
+        );
+        let db = TestDatabase::new_with_datastore(&logctx.log).await;
+        let (opctx, datastore) = (db.opctx(), db.datastore());
+
+        let rack_id = nexus_test_utils::RACK_UUID;
+
+        let port = datastore
+            .switch_port_create(
+                opctx,
+                rack_id,
+                SwitchSlot::Switch0,
+                "qsfp0".parse::<Name>().unwrap().into(),
+            )
+            .await
+            .unwrap();
+
+        let settings =
+            SwitchPortSettingsCreate::new(IdentityMetadataCreateParams {
+                name: "test-settings".parse().unwrap(),
+                description: "test settings".into(),
+            });
+        let settings_id = datastore
+            .switch_port_settings_create(opctx, &settings, None, false)
+            .await
+            .unwrap()
+            .settings
+            .id();
+
+        datastore
+            .switch_port_set_settings_id(
+                opctx,
+                port.id,
+                Some(settings_id),
+                UpdatePrecondition::DontCare,
+            )
+            .await
+            .unwrap();
+
+        // Update the settings (delete + recreate same UUID internally).
+        let updated =
+            SwitchPortSettingsCreate::new(IdentityMetadataCreateParams {
+                name: "test-settings".parse().unwrap(),
+                description: "updated description".into(),
+            });
+        datastore
+            .switch_port_settings_update(opctx, &updated, settings_id)
+            .await
+            .unwrap();
+
+        // The port must still reference the same settings UUID.
+        let port = datastore.switch_port_get(opctx, port.id).await.unwrap();
+        assert_eq!(
+            port.port_settings_id.map(SwitchPortSettingsUuid::from),
+            Some(settings_id),
+        );
 
         db.terminate().await;
         logctx.cleanup_successful();
