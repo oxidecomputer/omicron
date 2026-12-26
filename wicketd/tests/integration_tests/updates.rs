@@ -23,6 +23,7 @@ use maplit::btreeset;
 use omicron_common::update::{
     MupdateOverrideInfo, OmicronInstallManifest, OmicronInstallManifestSource,
 };
+use omicron_test_utils::dev::poll::{CondCheckError, wait_for_condition};
 use omicron_uuid_kinds::{InternalZpoolUuid, MupdateUuid};
 use oxide_update_engine_types::spec::SerializableError;
 use semver::Version;
@@ -351,6 +352,30 @@ async fn test_updates() {
             // Errors lose type information across the OpenAPI boundary, so
             // sadly we have to match on the error string.
             error_str.contains("existing update data found"),
+            "unexpected error: {error_str}"
+        );
+    }
+
+    // Try aborting the update via the wicket CLI -- this should fail because
+    // the update has already finished.
+    {
+        let args = vec!["rack-update", "abort", "--sled", "0,1"];
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let output = OutputKind::Captured {
+            log: wicketd_testctx.log().clone(),
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        };
+
+        let error =
+            wicket::exec_with_args(wicketd_testctx.wicketd_addrs, args, output)
+                .await
+                .expect_err("aborting a finished update fails");
+        let error_str = format!("{error:#}");
+        assert!(
+            error_str.contains("error aborting update for sled 0")
+                && error_str.contains("update task already finished"),
             "unexpected error: {error_str}"
         );
     }
@@ -1134,6 +1159,101 @@ async fn test_update_races() {
             sps: IdOrdMap::new(),
         },
         "uploading a repository clears update progress",
+    );
+
+    wicketd_testctx.teardown().await;
+}
+
+#[tokio::test]
+async fn test_abort_update() {
+    let gateway =
+        gateway_setup::test_setup("test_abort_update", SpPort::One).await;
+    let wicketd_testctx = WicketdTestContext::setup(gateway).await;
+
+    let zip_bytes = RepositoryEditor::fake(Version::new(1, 0, 0))
+        .unwrap()
+        .finish()
+        .await
+        .unwrap()
+        .generate_root()
+        .sign()
+        .await
+        .unwrap()
+        .write_zip(Vec::new(), chrono::Utc::now())
+        .await
+        .unwrap();
+    wicketd_testctx
+        .commission_client
+        .put_repository(zip_bytes)
+        .await
+        .expect("bytes read and archived");
+
+    // Start a fake update on sled 0 that stalls until `_sender` is used, which
+    // it never is.
+    let sled0 = SpIdentifier { typ: SpType::Sled, slot: 0 };
+    let (_sender, receiver) = oneshot::channel();
+    wicketd_testctx
+        .server
+        .update_tracker
+        .start_fake_update(UpdateTargets::single(sled0), receiver)
+        .await
+        .expect("start_fake_update successful");
+    wait_for_sled0_progress(&wicketd_testctx, "sled 0 reached Running", |p| {
+        matches!(p.progress.state, update::UpdateState::Running { .. })
+    })
+    .await;
+
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let output = OutputKind::Captured {
+        log: wicketd_testctx.log().clone(),
+        stdout: &mut stdout,
+        stderr: &mut stderr,
+    };
+    let args =
+        vec!["rack-update", "abort", "--sled", "0", "--message", "stalled"];
+    wicket::exec_with_args(wicketd_testctx.wicketd_addrs, args, output)
+        .await
+        .expect("wicket rack-update abort succeeded");
+
+    // Check that the progress reports the abort, including the CLI's message.
+    let entry = wait_for_sled0_progress(
+        &wicketd_testctx,
+        "sled 0 reached Aborted",
+        |p| matches!(p.progress.state, update::UpdateState::Aborted { .. }),
+    )
+    .await;
+    let update::UpdateState::Aborted { message, .. } = entry.progress.state
+    else {
+        panic!("sled 0 rolls up to Aborted: {:?}", entry.progress.state);
+    };
+    assert!(
+        message.contains("stalled"),
+        "abort message is reported in progress: {message}",
+    );
+
+    // Clear the aborted update's state. The update task can briefly outlive
+    // the abort, so retry while the clear is rejected.
+    let params =
+        ClearUpdateStateParams { targets: UpdateTargets::single(sled0) };
+    let response = wait_for_condition(
+        || async {
+            wicketd_testctx
+                .commission_client
+                .post_clear_update_state(&params)
+                .await
+                .map(|response| response.into_inner())
+                .map_err(|_| CondCheckError::<()>::NotYet { status: None })
+        },
+        &Duration::from_millis(50),
+        &Duration::from_secs(30),
+    )
+    .await
+    .expect("clearing the aborted update succeeded");
+    assert_eq!(
+        response.cleared,
+        btreeset! { sled0 },
+        "clearing reports sled 0 as cleared",
     );
 
     wicketd_testctx.teardown().await;

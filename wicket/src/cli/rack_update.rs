@@ -36,6 +36,7 @@ use wicket_cli_types::rack_update::{
 };
 use wicket_common::{
     WICKETD_TIMEOUT,
+    rack_update::AbortUpdateOptions,
     update_events::{EventReport, WicketdEngineSpec},
 };
 use wicketd_client::types::{
@@ -62,6 +63,9 @@ pub(crate) enum RackUpdateArgs {
 
     /// Clear updates.
     Clear(ClearArgs),
+
+    /// Abort running updates.
+    Abort(AbortArgs),
 
     /// Dump artifacts and event reports from wicketd.
     ///
@@ -94,6 +98,10 @@ impl RackUpdateArgs {
             RackUpdateArgs::Status(args) => args.exec(log, addrs, output).await,
             RackUpdateArgs::Clear(args) => {
                 args.exec(log, addrs, global_opts, output).await?;
+                Ok(ExitCode::SUCCESS)
+            }
+            RackUpdateArgs::Abort(args) => {
+                args.exec(log, addrs).await?;
                 Ok(ExitCode::SUCCESS)
             }
             RackUpdateArgs::DebugDump(args) => {
@@ -655,6 +663,40 @@ impl ClearArgs {
             }
         }
 
+        Ok(())
+    }
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct AbortArgs {
+    #[clap(flatten)]
+    component_ids: ComponentIdSelector,
+    /// The reason for the abort.
+    #[clap(long, default_value = "Aborted by wicket CLI")]
+    message: String,
+}
+
+impl AbortArgs {
+    async fn exec(self, log: Logger, addrs: WicketdAddrs) -> Result<()> {
+        let client =
+            create_wicketd_client(&log, addrs.wicketd, WICKETD_TIMEOUT);
+        let options =
+            AbortUpdateOptions { message: self.message, test_error: None };
+
+        for id in self.component_ids.to_component_ids()? {
+            let sp = SpIdentifier::from(id);
+            client
+                .post_abort_update(&sp.typ, sp.slot, &options)
+                .await
+                .map_err(|error| match error {
+                    wicketd_client::Error::ErrorResponse(rv) => {
+                        anyhow!("{}", rv.message)
+                    }
+                    error => anyhow!(error),
+                })
+                .with_context(|| format!("error aborting update for {id}"))?;
+            slog::info!(log, "aborted update for {id}");
+        }
         Ok(())
     }
 }
