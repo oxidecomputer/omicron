@@ -394,8 +394,8 @@ async fn srrd_drive_region_replacement_check(
                 .map_err(saga_action_failed)?;
 
             check_from_previous_propolis_step(
-                log,
-                params.request.id,
+                &sagactx,
+                &params.request,
                 last_request_step.step_time,
                 step_instance_id,
                 step_vmm_id,
@@ -472,13 +472,16 @@ async fn srrd_drive_region_replacement_check(
 
 /// Generate a DriveCheck if the previous step was a Propolis step
 async fn check_from_previous_propolis_step(
-    log: &Logger,
-    request_id: Uuid,
+    sagactx: &NexusActionContext,
+    request: &db::model::RegionReplacement,
     step_time: DateTime<Utc>,
     step_instance_id: Uuid,
     step_vmm_id: Uuid,
     instance_and_vmm: InstanceAndActiveVmm,
 ) -> Result<DriveCheck, ActionError> {
+    let log = sagactx.user_data().log();
+    let request_id = request.id;
+
     // When this saga recorded a Propolis replacement step, an instance existed
     // and had a running vmm. Is this true now?
 
@@ -596,19 +599,32 @@ async fn check_from_previous_propolis_step(
         );
 
         match &state {
-            // If propolis is running, or rebooting, then it is likely that the
-            // Upstairs that was previously sent the volume replacement request
-            // is still running the live repair (note: rebooting does not affect
-            // the running volume).
             VmmState::Running | VmmState::Rebooting => {
-                // Until crucible#1277 is merged, choose to _not_ poll Propolis
-                // (which would happen if ActionRequired was returned here).
-                //
-                // TODO Nexus needs to poll, as it could miss receiving the
-                // "Finished" notification that would complete this region
-                // replacement. Most of the time it will receive that ok though.
+                // We may have missed the Finished notification. Check the
+                // existing step without issuing another replacement request
+                // or recording another step on every driver pass.
+                let datastore = sagactx.user_data().datastore();
+                let Some(disk) = datastore
+                    .disk_for_volume_id(request.volume_id())
+                    .await
+                    .map_err(saga_action_failed)?
+                else {
+                    return Ok(DriveCheck::ActionRequired);
+                };
+                if disk.runtime().attach_instance_id != Some(step_instance_id) {
+                    return Ok(DriveCheck::ActionRequired);
+                }
 
-                Ok(DriveCheck::LastStepStillRunning)
+                let addr = replacement_region_addr(datastore, request).await?;
+                let endpoint = std::net::SocketAddr::new(
+                    current_vmm.propolis_ip.ip(),
+                    current_vmm.propolis_port.into(),
+                );
+                let client = propolis_client::Client::new_with_client(
+                    &format!("http://{endpoint}"),
+                    internal_http_client(),
+                );
+                check_propolis_repair(log, &client, disk.id(), addr).await
             }
 
             // These states are unexpected, considering Nexus previously sent a
@@ -1274,28 +1290,9 @@ async fn srrd_drive_region_replacement_execute(
                 .await
                 .map_err(saga_action_failed)?;
 
-            let Some(new_region_id) = params.request.new_region_id else {
-                return Err(saga_action_failed(Error::internal_error(
-                    &format!(
-                        "region replacement request {} has new_region_id = None",
-                        params.request.id,
-                    ),
-                )));
-            };
-
-            let Some(new_region_addr) = osagactx
-                .datastore()
-                .region_addr(new_region_id)
-                .await
-                .map_err(saga_action_failed)?
-            else {
-                return Err(saga_action_failed(Error::internal_error(
-                    &format!(
-                        "new region {} has a None region_addr result",
-                        new_region_id,
-                    ),
-                )));
-            };
+            let new_region_addr =
+                replacement_region_addr(osagactx.datastore(), &params.request)
+                    .await?;
 
             let replacement_done = execute_propolis_drive_action(
                 log,
@@ -1598,13 +1595,11 @@ async fn execute_propolis_drive_action(
             // new propolis will have received the updated VCR when it was
             // created.
             //
-            // The upstairs will be performing reconciliation (or have
-            // previously performed it), not live repair, and will have no
-            // record of a previous replace request (sent to a different
-            // propolis!) starting a live repair.
+            // The same Propolis may also have already updated its VCR
+            // while live repair is still running.
             //
-            // If the Volume is active, that means reconcilation completed ok,
-            // and therefore Nexus can consider this repair complete. This is
+            // If the Upstairs containing the replacement is healthy, Nexus
+            // can consider this repair complete. This is
             // only true if one repair occurs at a time per volume (which is
             // true due to the presence of volume_repair records), and if this
             // saga locks the region replacement request record as part of it
@@ -1612,76 +1607,11 @@ async fn execute_propolis_drive_action(
             // If either of those conditions are not held, then multiple
             // replacement calls and activation checks can interleave and
             // confuse this saga.
-            //
-            // Check if the Volume activated.
-
-            let result = client
-                .disk_volume_status()
-                .id(disk.id())
-                .send()
-                .await
-                .map_err(|e| match e {
-                    propolis_client::Error::ErrorResponse(rv) => {
-                        saga_action_failed(Error::internal_error(&rv.message))
-                    }
-
-                    _ => saga_action_failed(Error::internal_error(&format!(
-                        "unexpected failure during \
-                                `disk_volume_status`: {e}",
-                    ))),
-                })?;
-
-            // If the part of the Volume containing the replaced region is
-            // healthy, then reconciliation finished successfully.
-            //
-            // There's a few reasons it may not be healthy yet:
-            //
-            // - Propolis could be shutting down, and tearing down the Upstairs
-            //   in the process (which deactivates the whole Volume)
-            //
-            // - reconciliation could still be going on
-            //
-            // - reconciliation could have failed
-            //
-            // If it's not healthy, wait until the next invocation of this saga
-            // to decide what to do next.
-
-            let health = propolis_client_upstairs_health(
-                &log,
-                &result.into_inner().volume_info,
-                new_region_addr,
-            );
-
-            match health {
-                None => {
-                    let m = format!(
-                        "did not find {new_region_addr} in volume info!",
-                    );
-
-                    error!(log, "{m}");
-
-                    return Err(saga_action_failed(Error::internal_error(m)));
-                }
-
-                Some(UpstairsHealth::Healthy { upstairs_id }) => {
-                    // If "healthy" is seen after we have replaced a downstairs,
-                    // then we're done waiting - the replacement is done
-                    info!(log, "upstairs {upstairs_id} is healthy");
-                    true
-                }
-
-                Some(UpstairsHealth::Degraded(details)) => {
-                    let UpstairsHealthDegradedDetails { upstairs_id, reason } =
-                        details;
-
-                    info!(
-                        log,
-                        "upstairs {upstairs_id} is not healthy: {reason}",
-                    );
-
-                    false
-                }
-            }
+            matches!(
+                check_propolis_repair(log, &client, disk.id(), new_region_addr)
+                    .await?,
+                DriveCheck::Done
+            )
         }
 
         ReplaceResult::Missing => {
@@ -1695,6 +1625,74 @@ async fn execute_propolis_drive_action(
     };
 
     Ok(replacement_done)
+}
+
+async fn replacement_region_addr(
+    datastore: &db::DataStore,
+    request: &db::model::RegionReplacement,
+) -> Result<SocketAddrV6, ActionError> {
+    let region_id = request.new_region_id.ok_or_else(|| {
+        saga_action_failed(Error::internal_error(&format!(
+            "region replacement request {} has no new region",
+            request.id,
+        )))
+    })?;
+    datastore
+        .region_addr(region_id)
+        .await
+        .map_err(saga_action_failed)?
+        .ok_or_else(|| {
+            saga_action_failed(Error::internal_error(&format!(
+                "new region {region_id} has no address",
+            )))
+        })
+}
+
+/// A matching configuration alone does not tell us whether live repair
+/// or reconciliation has finished. Check the Upstairs containing the new target.
+async fn check_propolis_repair(
+    log: &Logger,
+    client: &propolis_client::Client,
+    disk_id: Uuid,
+    new_region_addr: SocketAddrV6,
+) -> Result<DriveCheck, ActionError> {
+    let result =
+        client.disk_volume_status().id(disk_id).send().await.map_err(|e| {
+            match e {
+                propolis_client::Error::ErrorResponse(rv) => {
+                    saga_action_failed(Error::internal_error(&rv.message))
+                }
+
+                _ => saga_action_failed(Error::internal_error(&format!(
+                    "unexpected failure during `disk_volume_status`: {e}",
+                ))),
+            }
+        })?;
+
+    let health = propolis_client_upstairs_health(
+        log,
+        &result.into_inner().volume_info,
+        new_region_addr,
+    );
+
+    match health {
+        None => Err(saga_action_failed(Error::internal_error(&format!(
+            "did not find {new_region_addr} in volume info!"
+        )))),
+
+        Some(UpstairsHealth::Healthy { upstairs_id }) => {
+            info!(log, "upstairs {upstairs_id} is healthy");
+            Ok(DriveCheck::Done)
+        }
+
+        Some(UpstairsHealth::Degraded(details)) => {
+            let UpstairsHealthDegradedDetails { upstairs_id, reason } = details;
+
+            info!(log, "upstairs {upstairs_id} is not healthy: {reason}");
+
+            Ok(DriveCheck::LastStepStillRunning)
+        }
+    }
 }
 
 async fn srrd_drive_region_replacement_commit(
@@ -1842,4 +1840,260 @@ async fn srrd_finish_saga(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::RegionAllocationStrategy;
+    use crate::app::db::datastore::Disk;
+    use crate::app::sagas::region_replacement_start::{
+        self, SagaRegionReplacementStart,
+    };
+    use crate::app::sagas::test_helpers;
+    use nexus_db_model::{RegionReplacement, RegionReplacementState};
+    use nexus_test_utils::resource_helpers::{
+        DiskTestBuilder, InstanceCreateBuilder, create_default_ip_pools,
+        create_disk, create_instance_from_body, create_project,
+    };
+    use nexus_test_utils_macros::nexus_test;
+    use nexus_types::external_api::instance::{
+        InstanceDiskAttach, InstanceDiskAttachment,
+    };
+    use omicron_uuid_kinds::{GenericUuid, InstanceUuid};
+    use propolis_client::types::{
+        DownstairsInfo, DownstairsInfoStatus, UpstairsInfoStatus, VolumeInfo,
+    };
+
+    type ControlPlaneTestContext =
+        nexus_test_utils::ControlPlaneTestContext<crate::Server>;
+
+    async fn mock_disk_status(
+        server: &httpmock::MockServer,
+        disk_id: Uuid,
+        upstairs_id: Uuid,
+        session_id: Uuid,
+        targets: impl IntoIterator<Item = SocketAddrV6>,
+        repairing: bool,
+    ) -> httpmock::Mock<'_> {
+        let volume_info = VolumeInfo::Upstairs {
+            state: UpstairsInfoStatus::Active,
+            block_size: Some(512),
+            upstairs_id,
+            session_id,
+            generation: 1,
+            read_only: false,
+            encrypted: true,
+            reconcile_in_progress: false,
+            live_repair_in_progress: repairing,
+            targets: targets
+                .into_iter()
+                .map(|addr| DownstairsInfo {
+                    region_id: None,
+                    target_addr: Some(addr.to_string()),
+                    repair_addr: None,
+                    state: DownstairsInfoStatus::Active,
+                })
+                .collect(),
+        };
+        server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET)
+                    .path(format!("/instance/disk/{disk_id}/status"));
+                then.status(200).json_body(serde_json::json!({
+                    "volume_info": volume_info,
+                }));
+            })
+            .await
+    }
+
+    #[nexus_test(server = crate::Server)]
+    async fn test_drive_completes_without_finish_notification(
+        cptestctx: &ControlPlaneTestContext,
+    ) {
+        use RegionReplacementState::{ReplacementDone, Running};
+
+        let client = &cptestctx.external_client;
+        let nexus = &cptestctx.server.server_context().nexus;
+        let datastore = nexus.datastore();
+        let opctx = test_helpers::test_opctx(cptestctx);
+
+        // Start an instance with a three-way replicated disk and a spare
+        // pool for the replacement.
+        let _disk_test =
+            DiskTestBuilder::new(cptestctx).with_zpool_count(4).build().await;
+        create_default_ip_pools(client).await;
+        create_project(client, "project").await;
+        let disk = create_disk(client, "project", "disk").await;
+        let disk_id = disk.identity.id;
+        let instance = create_instance_from_body(
+            client,
+            "project",
+            InstanceCreateBuilder::new("instance")
+                .with_disks(vec![InstanceDiskAttachment::Attach(
+                    InstanceDiskAttach { name: disk.identity.name },
+                )])
+                .finish(),
+        )
+        .await;
+        let instance_id = InstanceUuid::from_untyped_uuid(instance.identity.id);
+        test_helpers::instance_simulate(cptestctx, &instance_id).await;
+        let ids = test_helpers::instance_fetch_vmm_and_sled_ids(
+            cptestctx,
+            &instance_id,
+        )
+        .await;
+        let server = httpmock::MockServer::start_async().await;
+        let vmm = datastore
+            .vmm_overwrite_addr_for_test(&opctx, &ids.vmm_id, *server.address())
+            .await
+            .unwrap();
+        assert_eq!(vmm.state, VmmState::Running);
+
+        // Let the start saga allocate the new region and update the volume.
+        let Disk::Crucible(disk) =
+            datastore.disk_get(&opctx, disk_id).await.unwrap()
+        else {
+            unreachable!()
+        };
+        let regions =
+            datastore.get_allocated_regions(disk.volume_id()).await.unwrap();
+        let request = RegionReplacement::for_region(&regions[0].1);
+        let request_id = request.id;
+        datastore
+            .insert_region_replacement_request(&opctx, request.clone())
+            .await
+            .unwrap();
+        nexus
+            .sagas
+            .saga_execute::<SagaRegionReplacementStart>(
+                region_replacement_start::Params {
+                    serialized_authn: authn::saga::Serialized::for_opctx(
+                        &opctx,
+                    ),
+                    request,
+                    allocation_strategy: RegionAllocationStrategy::Random {
+                        seed: None,
+                    },
+                },
+            )
+            .await
+            .unwrap();
+
+        let drive = async || {
+            let request = datastore
+                .get_region_replacement_request_by_id(&opctx, request_id)
+                .await
+                .unwrap();
+            nexus
+                .sagas
+                .saga_execute::<SagaRegionReplacementDrive>(Params {
+                    serialized_authn: authn::saga::Serialized::for_opctx(
+                        &opctx,
+                    ),
+                    request,
+                })
+                .await
+                .unwrap();
+            let updated = datastore
+                .get_region_replacement_request_by_id(&opctx, request_id)
+                .await
+                .unwrap();
+            assert!(updated.operating_saga_id.is_none());
+            updated.replacement_state
+        };
+
+        // The first pass sends the replacement and records a Propolis step.
+        let replace = server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::PUT)
+                    .path(format!("/instance/disk/{disk_id}/vcr"));
+                then.status(200).json_body_obj(&ReplaceResult::Started);
+            })
+            .await;
+        assert_eq!(drive().await, Running);
+        let steps = datastore
+            .region_replacement_request_steps(&opctx, request_id)
+            .await
+            .unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(
+            steps[0].instance_and_vmm_ids(),
+            Some((instance.identity.id, vmm.id))
+        );
+
+        // No Finished notification arrives. The same VMM reports the new
+        // targets on both polls, but only the second reports a finished repair.
+        let regions =
+            datastore.get_allocated_regions(disk.volume_id()).await.unwrap();
+        let upstairs_id = Uuid::new_v4();
+        let session_id = Uuid::new_v4();
+        for (repairing, expected) in [(true, Running), (false, ReplacementDone)]
+        {
+            let targets = regions.iter().map(|(dataset, region)| {
+                dataset.address_with_port(region.port().unwrap())
+            });
+            let status = mock_disk_status(
+                &server,
+                disk_id,
+                upstairs_id,
+                session_id,
+                targets,
+                repairing,
+            )
+            .await;
+            assert_eq!(drive().await, expected);
+            status.delete_async().await;
+        }
+
+        replace.assert_async().await;
+        assert_eq!(
+            datastore
+                .region_replacement_request_steps(&opctx, request_id)
+                .await
+                .unwrap(),
+            steps,
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_propolis_without_finish_notification() {
+        let log = Logger::root(slog::Discard, slog::o!());
+        let server = httpmock::MockServer::start_async().await;
+        let client = propolis_client::Client::new(&server.base_url()).unwrap();
+        let disk_id = Uuid::new_v4();
+        let replacement = "[::1]:10003".parse().unwrap();
+        let upstairs_id = Uuid::new_v4();
+        let session_id = Uuid::new_v4();
+
+        // A healthy original set does not establish that the new target
+        // joined. Even with that target present, wait for repair to finish.
+        for (port, repairing) in [(10002, false), (10003, true), (10003, false)]
+        {
+            let targets = [10000, 10001, port]
+                .map(|p| format!("[::1]:{p}").parse().unwrap());
+            let mock = mock_disk_status(
+                &server,
+                disk_id,
+                upstairs_id,
+                session_id,
+                targets,
+                repairing,
+            )
+            .await;
+            let result =
+                check_propolis_repair(&log, &client, disk_id, replacement)
+                    .await;
+            mock.assert_async().await;
+            mock.delete_async().await;
+
+            if port != 10003 {
+                assert!(result.is_err());
+            } else if repairing {
+                assert!(matches!(result, Ok(DriveCheck::LastStepStillRunning)));
+            } else {
+                assert!(matches!(result, Ok(DriveCheck::Done)));
+            }
+        }
+    }
 }
