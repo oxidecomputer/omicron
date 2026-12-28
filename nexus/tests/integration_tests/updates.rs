@@ -49,6 +49,7 @@ use omicron_nexus::app::DEBUG_DROPBOX_PRODUCER_RECONFIGURATOR;
 use omicron_test_utils::dev::dropbox::DropboxReader;
 use omicron_test_utils::dev::poll::CondCheckError;
 use omicron_test_utils::dev::poll::wait_for_condition;
+use omicron_test_utils::dev::poll::wait_for_watch_channel_condition;
 use omicron_uuid_kinds::GenericUuid;
 use slog_error_chain::InlineErrorChain;
 
@@ -712,15 +713,22 @@ async fn test_update_status() -> Result<()> {
             .await;
     let client = &cptestctx.external_client;
 
-    // During high contention the inventory might not be ready yet, which will
-    // cause the call to /v1/system/update/status to 500. Ensure the inventory
-    // watch channel is populated. (Do not query the database directly, since
-    // update status uses the watch channel.)
-    cptestctx
-        .wait_for_at_least_one_inventory_collection(
-            std::time::Duration::from_secs(60),
-        )
-        .await;
+    // The first inventory collection can precede sled configuration. Wait
+    // until the watch channel used by update status includes the sled's
+    // reconciliation, which supplies the zone versions counted below.
+    let sled_id = cptestctx.first_sled_id();
+    wait_for_watch_channel_condition(
+        &mut cptestctx.server.inventory_load_rx(),
+        |inventory| {
+            inventory
+                .as_ref()
+                .and_then(|inv| inv.sled_agents.get(&sled_id))
+                .is_some_and(|sled| sled.last_reconciliation.is_some())
+        },
+        std::time::Duration::from_secs(60),
+    )
+    .await
+    .context("waiting for inventory with the sled's first reconciliation")?;
 
     // initial status
     let status: update::UpdateStatus =
