@@ -1845,9 +1845,216 @@ async fn srrd_finish_saga(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::RegionAllocationStrategy;
+    use crate::app::db::datastore::Disk;
+    use crate::app::sagas::region_replacement_start::{
+        self, SagaRegionReplacementStart,
+    };
+    use crate::app::sagas::test_helpers;
+    use nexus_db_model::{RegionReplacement, RegionReplacementState};
+    use nexus_test_utils::resource_helpers::{
+        DiskTestBuilder, InstanceCreateBuilder, create_default_ip_pools,
+        create_disk, create_instance_from_body, create_project,
+    };
+    use nexus_test_utils_macros::nexus_test;
+    use nexus_types::external_api::instance::{
+        InstanceDiskAttach, InstanceDiskAttachment,
+    };
+    use omicron_uuid_kinds::{GenericUuid, InstanceUuid};
     use propolis_client::types::{
         DownstairsInfo, DownstairsInfoStatus, UpstairsInfoStatus, VolumeInfo,
     };
+
+    type ControlPlaneTestContext =
+        nexus_test_utils::ControlPlaneTestContext<crate::Server>;
+
+    async fn mock_disk_status(
+        server: &httpmock::MockServer,
+        disk_id: Uuid,
+        upstairs_id: Uuid,
+        session_id: Uuid,
+        targets: impl IntoIterator<Item = SocketAddrV6>,
+        repairing: bool,
+    ) -> httpmock::Mock<'_> {
+        let volume_info = VolumeInfo::Upstairs {
+            state: UpstairsInfoStatus::Active,
+            block_size: Some(512),
+            upstairs_id,
+            session_id,
+            generation: 1,
+            read_only: false,
+            encrypted: true,
+            reconcile_in_progress: false,
+            live_repair_in_progress: repairing,
+            targets: targets
+                .into_iter()
+                .map(|addr| DownstairsInfo {
+                    region_id: None,
+                    target_addr: Some(addr.to_string()),
+                    repair_addr: None,
+                    state: DownstairsInfoStatus::Active,
+                })
+                .collect(),
+        };
+        server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET)
+                    .path(format!("/instance/disk/{disk_id}/status"));
+                then.status(200).json_body(serde_json::json!({
+                    "volume_info": volume_info,
+                }));
+            })
+            .await
+    }
+
+    #[nexus_test(server = crate::Server)]
+    async fn test_drive_completes_without_finish_notification(
+        cptestctx: &ControlPlaneTestContext,
+    ) {
+        use RegionReplacementState::{ReplacementDone, Running};
+
+        let client = &cptestctx.external_client;
+        let nexus = &cptestctx.server.server_context().nexus;
+        let datastore = nexus.datastore();
+        let opctx = test_helpers::test_opctx(cptestctx);
+
+        // Start an instance with a three-way replicated disk and a spare
+        // pool for the replacement.
+        let _disk_test =
+            DiskTestBuilder::new(cptestctx).with_zpool_count(4).build().await;
+        create_default_ip_pools(client).await;
+        create_project(client, "project").await;
+        let disk = create_disk(client, "project", "disk").await;
+        let disk_id = disk.identity.id;
+        let instance = create_instance_from_body(
+            client,
+            "project",
+            InstanceCreateBuilder::new("instance")
+                .with_disks(vec![InstanceDiskAttachment::Attach(
+                    InstanceDiskAttach { name: disk.identity.name },
+                )])
+                .finish(),
+        )
+        .await;
+        let instance_id = InstanceUuid::from_untyped_uuid(instance.identity.id);
+        test_helpers::instance_simulate(cptestctx, &instance_id).await;
+        let ids = test_helpers::instance_fetch_vmm_and_sled_ids(
+            cptestctx,
+            &instance_id,
+        )
+        .await;
+        let server = httpmock::MockServer::start_async().await;
+        let vmm = datastore
+            .vmm_overwrite_addr_for_test(&opctx, &ids.vmm_id, *server.address())
+            .await
+            .unwrap();
+        assert_eq!(vmm.state, VmmState::Running);
+
+        // Let the start saga allocate the new region and update the volume.
+        let Disk::Crucible(disk) =
+            datastore.disk_get(&opctx, disk_id).await.unwrap()
+        else {
+            unreachable!()
+        };
+        let regions =
+            datastore.get_allocated_regions(disk.volume_id()).await.unwrap();
+        let request = RegionReplacement::for_region(&regions[0].1);
+        let request_id = request.id;
+        datastore
+            .insert_region_replacement_request(&opctx, request.clone())
+            .await
+            .unwrap();
+        nexus
+            .sagas
+            .saga_execute::<SagaRegionReplacementStart>(
+                region_replacement_start::Params {
+                    serialized_authn: authn::saga::Serialized::for_opctx(
+                        &opctx,
+                    ),
+                    request,
+                    allocation_strategy: RegionAllocationStrategy::Random {
+                        seed: None,
+                    },
+                },
+            )
+            .await
+            .unwrap();
+
+        let drive = async || {
+            let request = datastore
+                .get_region_replacement_request_by_id(&opctx, request_id)
+                .await
+                .unwrap();
+            nexus
+                .sagas
+                .saga_execute::<SagaRegionReplacementDrive>(Params {
+                    serialized_authn: authn::saga::Serialized::for_opctx(
+                        &opctx,
+                    ),
+                    request,
+                })
+                .await
+                .unwrap();
+            let updated = datastore
+                .get_region_replacement_request_by_id(&opctx, request_id)
+                .await
+                .unwrap();
+            assert!(updated.operating_saga_id.is_none());
+            updated.replacement_state
+        };
+
+        // The first pass sends the replacement and records a Propolis step.
+        let replace = server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::PUT)
+                    .path(format!("/instance/disk/{disk_id}/vcr"));
+                then.status(200).json_body_obj(&ReplaceResult::Started);
+            })
+            .await;
+        assert_eq!(drive().await, Running);
+        let steps = datastore
+            .region_replacement_request_steps(&opctx, request_id)
+            .await
+            .unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(
+            steps[0].instance_and_vmm_ids(),
+            Some((instance.identity.id, vmm.id))
+        );
+
+        // No Finished notification arrives. The same VMM reports the new
+        // targets on both polls, but only the second reports a finished repair.
+        let regions =
+            datastore.get_allocated_regions(disk.volume_id()).await.unwrap();
+        let upstairs_id = Uuid::new_v4();
+        let session_id = Uuid::new_v4();
+        for (repairing, expected) in [(true, Running), (false, ReplacementDone)]
+        {
+            let targets = regions.iter().map(|(dataset, region)| {
+                dataset.address_with_port(region.port().unwrap())
+            });
+            let status = mock_disk_status(
+                &server,
+                disk_id,
+                upstairs_id,
+                session_id,
+                targets,
+                repairing,
+            )
+            .await;
+            assert_eq!(drive().await, expected);
+            status.delete_async().await;
+        }
+
+        replace.assert_async().await;
+        assert_eq!(
+            datastore
+                .region_replacement_request_steps(&opctx, request_id)
+                .await
+                .unwrap(),
+            steps,
+        );
+    }
 
     #[tokio::test]
     async fn poll_propolis_without_finish_notification() {
@@ -1863,35 +2070,17 @@ mod tests {
         // joined. Even with that target present, wait for repair to finish.
         for (port, repairing) in [(10002, false), (10003, true), (10003, false)]
         {
-            let volume_info = VolumeInfo::Upstairs {
-                state: UpstairsInfoStatus::Active,
-                block_size: Some(512),
+            let targets = [10000, 10001, port]
+                .map(|p| format!("[::1]:{p}").parse().unwrap());
+            let mock = mock_disk_status(
+                &server,
+                disk_id,
                 upstairs_id,
                 session_id,
-                generation: 1,
-                read_only: false,
-                encrypted: true,
-                reconcile_in_progress: false,
-                live_repair_in_progress: repairing,
-                targets: [10000, 10001, port]
-                    .into_iter()
-                    .map(|p| DownstairsInfo {
-                        region_id: None,
-                        target_addr: Some(format!("[::1]:{p}")),
-                        repair_addr: None,
-                        state: DownstairsInfoStatus::Active,
-                    })
-                    .collect(),
-            };
-            let mock = server
-                .mock_async(|when, then| {
-                    when.method(httpmock::Method::GET)
-                        .path(format!("/instance/disk/{disk_id}/status"));
-                    then.status(200).json_body(serde_json::json!({
-                        "volume_info": volume_info,
-                    }));
-                })
-                .await;
+                targets,
+                repairing,
+            )
+            .await;
             let result =
                 check_propolis_repair(&log, &client, disk_id, replacement)
                     .await;
