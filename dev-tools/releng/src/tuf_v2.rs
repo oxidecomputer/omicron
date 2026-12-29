@@ -75,11 +75,17 @@ enum AddKind {
     RotBootloaderArchive,
     SpArchive,
     ZoneImage,
+    /// A file emulated development environments, by target name.
+    ExtraTarget(&'static str),
 }
 
 impl SharedEditor {
     pub(crate) fn new(system_version: Version) -> Result<Self> {
-        let mut editor_cell = Some(RepositoryEditor::new(system_version)?);
+        Ok(Self::from_editor(RepositoryEditor::new(system_version)?))
+    }
+
+    fn from_editor(editor: RepositoryEditor<'static>) -> Self {
+        let mut editor_cell = Some(editor);
         let (tx, mut rx) = mpsc::channel(1);
         tokio::task::spawn(async move {
             while let Some(editor) = editor_cell.take()
@@ -106,6 +112,9 @@ impl SharedEditor {
                             AddKind::ZoneImage => {
                                 editor.add_zone_image(path).await
                             }
+                            AddKind::ExtraTarget(target_name) => {
+                                editor.add_extra_target(target_name, path).await
+                            }
                         };
                         match result {
                             Ok(editor) => {
@@ -123,7 +132,7 @@ impl SharedEditor {
                 }
             }
         });
-        Ok(Self(tx))
+        Self(tx)
     }
 
     async fn add(&self, kind: AddKind, path: Utf8PathBuf) -> Result<()> {
@@ -171,6 +180,16 @@ impl SharedEditor {
         self.add(AddKind::ZoneImage, path).await
     }
 
+    /// Add a target that is signed with the rest of the repo but is not an
+    /// artifact.The control plane never distributes it to sleds.
+    pub(crate) async fn add_extra_target(
+        &self,
+        target_name: &'static str,
+        path: Utf8PathBuf,
+    ) -> Result<()> {
+        self.add(AddKind::ExtraTarget(target_name), path).await
+    }
+
     pub(crate) async fn take_editor(
         &self,
     ) -> Result<RepositoryEditor<'static>> {
@@ -178,5 +197,53 @@ impl SharedEditor {
         let req = EditorRequest::TakeEditor(tx);
         ensure!(self.0.send(req).await.is_ok(), "shared editor task hung up");
         rx.await.context("shared editor task hung up")
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[tokio::test]
+    async fn extra_target_is_not_an_artifact() {
+        const TARGET_NAME: &str = "extra/dendrite-softnpu.tar.gz";
+
+        let logger = Logger::root(slog::Discard, slog::o!());
+        let dir = camino_tempfile::tempdir().unwrap();
+        let version = Version::new(1, 0, 0);
+        let path = dir.path().join("dendrite-softnpu.tar.gz");
+        fs::write(&path, "softnpu").await.unwrap();
+
+        let expected = RepositoryEditor::fake(version.clone()).unwrap();
+        let expected = SharedEditor::from_editor(expected);
+        let expected_dir = dir.path().join("expected");
+        fs::create_dir(&expected_dir).await.unwrap();
+        build_tuf_repo(logger.clone(), expected_dir.clone(), expected, 1)
+            .await
+            .unwrap();
+
+        // `build_tuf_repo` also checks the repo for compatibility problems.
+        let editor =
+            SharedEditor::from_editor(RepositoryEditor::fake(version).unwrap());
+        editor.add_extra_target(TARGET_NAME, path).await.unwrap();
+        build_tuf_repo(logger.clone(), dir.path().to_owned(), editor, 1)
+            .await
+            .unwrap();
+
+        let load = |dir: Utf8PathBuf| {
+            let logger = logger.clone();
+            async move {
+                RepositoryLoader::new()
+                    .unsafe_blindly_trust_repo()
+                    .load_zip_path(dir.join("repo.zip"), &logger)
+                    .await
+                    .unwrap()
+            }
+        };
+        let expected = load(expected_dir).await;
+        let repo = load(dir.path().to_owned()).await;
+        assert!(repo.targets().keys().any(|name| name.raw() == TARGET_NAME));
+        assert_eq!(repo.targets().len(), expected.targets().len() + 1);
+        assert_eq!(repo.artifacts(), expected.artifacts());
     }
 }

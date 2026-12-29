@@ -18,4 +18,5 @@ tags
 .img/*
 connectivity-report.json
 *.local
+/tools/opte.p5p
 .DS_Store

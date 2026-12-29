@@ -68,6 +68,21 @@ the temporary exception of artifact downloads handled by
   illumos zones that are not installed into the OS images. This archive
   can be uploaded to Wicket to perform an upgrade of the rack while the
   control plane is not running.
++
+The archive also carries two files for voxel They are signed like everything
+else in the repository but are not listed as artifacts. They are never installed
+on a rack.
++
+`extra/dendrite-softnpu.tar.gz` is the softnpu build of dendrite. The host OS
+image has only the tofino_asic build, which cannot drive an emulated switch.
++
+`extra/omicron-src.tar` has a few Omicron source files voxel needs. These fom
+from the source tree the repository was built from.
+
+To build the OS images with your own OPTE, put its package at `tools/opte.p5p`.
+It takes precedence over `tools/opte_version` and `tools/opte_version_override`.
+This makes it so that a voxel run can execute entirely based on the TUF repo
+contents.
 
 == Beyond `cargo xtask releng`
 
