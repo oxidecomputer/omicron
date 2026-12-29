@@ -528,7 +528,7 @@ crossterm = { version = "0.29.0", features = ["event-stream"] }
 crucible-agent-client = { git = "https://github.com/oxidecomputer/crucible", rev = "290e462c098dd0d809753b3263a19dc10ee1c8a2" }
 crucible-pantry-client = { git = "https://github.com/oxidecomputer/crucible", rev = "290e462c098dd0d809753b3263a19dc10ee1c8a2" }
 crucible-smf = { git = "https://github.com/oxidecomputer/crucible", rev = "290e462c098dd0d809753b3263a19dc10ee1c8a2" }
-crucible-common = { git = "https://github.com/oxidecomputer/crucible", rev = "290e462c098dd0d809753b3263a19dc10ee1c8a2" }
+crucible-common = { git = "https://github.com/oxidecomputer/crucible", rev = "2f446f4a221d0b331b11afeb972cbbb459fb2bc0" }
 crucible-client-types = { git = "https://github.com/oxidecomputer/crucible", rev = "290e462c098dd0d809753b3263a19dc10ee1c8a2" }
 # NOTE: See above!
 csv = "1.3.1"
