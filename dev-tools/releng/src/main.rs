@@ -997,6 +997,9 @@ async fn main() -> Result<()> {
             softnpu_package(&["target", "create", "--preset", SOFTNPU_PRESET]),
         )
         .after("omicron-package");
+        // softnpu-target and host-target both update out/target/active. Ensure
+        // they cannot run at the same time.
+        jobs.select("host-target").after("softnpu-target");
 
         // Fetch the dendrite-softnpu package
         jobs.push_command(
