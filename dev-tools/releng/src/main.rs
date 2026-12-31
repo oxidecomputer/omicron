@@ -7,6 +7,7 @@ mod cmd;
 mod helios;
 mod hubris;
 mod job;
+mod omicron_src;
 mod tuf;
 mod tuf_v2;
 
@@ -92,6 +93,13 @@ const TUF_PACKAGES: [&PackageName; 12] = [
     &PackageName::new_const("oximeter"),
     &PackageName::new_const("probe"),
 ];
+/// The softnpu packaging of dendrite that includes dpd rust and p4 code
+/// compiled for softnpu.
+const SOFTNPU_DENDRITE: PackageName =
+    PackageName::new_const("dendrite-softnpu");
+const SOFTNPU_DENDRITE_TARGET_NAME: &str = "extra/dendrite-softnpu.tar.gz";
+/// The `target.preset` in package-manifest.toml that includes it.
+const SOFTNPU_PRESET: &str = "voxel";
 
 const HELIOS_PKGREPO: &str = "https://pkg.oxide.computer/helios/3/dev/";
 const HELIOS_REPO: &str = "https://github.com/oxidecomputer/helios.git";
@@ -206,6 +214,8 @@ impl Args {
 struct OpteDetails {
     version: String,
     r#override: Option<OpteOverride>,
+    /// A package at `tools/opte.p5p`, e.g. a local build.
+    local_p5p: Option<Utf8PathBuf>,
 }
 
 /// Get a file from the public repo at the provided commit.
@@ -314,6 +324,27 @@ async fn fetch_opte_details(
     logger: &Logger,
     client: &reqwest::Client,
 ) -> Result<OpteDetails> {
+    // If there is an OPTE package at tools/opte.p5p, use it and ignore
+    // tools/opte_version and tools/opte_version_override. This is how to build
+    // the OS images with a local OPTE.
+    let local_p5p = WORKSPACE_DIR.join("tools/opte.p5p");
+    if local_p5p.exists() {
+        let version = Command::new("pkg")
+            .args(["list", "-H", "-o", "release", "-n", "-g"])
+            .arg(&local_p5p)
+            .arg("pkg://helios/driver/network/opte")
+            .ensure_stdout(logger)
+            .await?
+            .trim()
+            .to_string();
+        warn!(logger, "using OPTE {version} from {local_p5p}, not the pin");
+        return Ok(OpteDetails {
+            version,
+            r#override: None,
+            local_p5p: Some(local_p5p),
+        });
+    }
+
     // Parse tools/opte_version_override for OPTE_COMMIT. When set, we
     // download the override p5p from buildomat and use it as a package
     // source during image build instead of the helios pkg repo version.
@@ -333,7 +364,7 @@ async fn fetch_opte_details(
             .trim()
             .to_string()
     };
-    Ok(OpteDetails { version, r#override: override_ })
+    Ok(OpteDetails { version, r#override: override_, local_p5p: None })
 }
 
 #[expect(
@@ -429,11 +460,16 @@ async fn main() -> Result<()> {
         .chain(RECOVERY_IMAGE_PACKAGES)
         .map(|(package, _)| package)
         .chain(TUF_PACKAGES)
+        // XXX(dendrite#355)
+        // This is a bit of a hack to get the softnpu dendrite package into
+        // the tuf repo. It will go away when dendrite #355 is sorted as then
+        // we'll be in a one-build-multiple-asic model for dpd.
+        .chain([&SOFTNPU_DENDRITE])
     {
         if !manifest.packages.contains_key(package) {
             error!(
                 logger,
-                "package {} to be installed in the OS image \
+                "package {} to be shipped in the TUF repo \
                 is not listed in the package manifest",
                 package
             );
@@ -864,6 +900,10 @@ async fn main() -> Result<()> {
             image_cmd =
                 image_cmd.arg("-p").arg(format!("helios=file://{p5p_path}"));
         }
+        if let Some(p5p_path) = &opte_details.local_p5p {
+            image_cmd =
+                image_cmd.arg("-p").arg(format!("helios=file://{p5p_path}"));
+        }
 
         let image_job_name = format!("{target}-image");
         let image_job = jobs
@@ -932,6 +972,60 @@ async fn main() -> Result<()> {
             Ok(())
         })
         .after("tuf-stamp");
+    }
+
+    // XXX(dendrite#355)
+    // Fetch the dendrite-softnpu omicron package and add it to
+    //   extra/dendrite-softnpu.tar.gz
+    {
+        let artifacts_path = Target::Host.artifacts_path(&args);
+        let softnpu_package = |subcommand: &[&str]| {
+            Command::new(&omicron_package)
+                .args([
+                    "--target",
+                    "softnpu",
+                    "--artifacts",
+                    artifacts_path.as_str(),
+                ])
+                .args(subcommand)
+                .env_remove("CARGO_MANIFEST_DIR")
+        };
+
+        // Set the omicron-package target to build softnpu images
+        jobs.push_command(
+            "softnpu-target",
+            softnpu_package(&["target", "create", "--preset", SOFTNPU_PRESET]),
+        )
+        .after("omicron-package");
+        // softnpu-target and host-target both update out/target/active. Ensure
+        // they cannot run at the same time.
+        jobs.select("host-target").after("softnpu-target");
+
+        // Fetch the dendrite-softnpu package
+        jobs.push_command(
+            "softnpu-package",
+            softnpu_package(&["package", "--only", SOFTNPU_DENDRITE.as_str()]),
+        )
+        .after("softnpu-target");
+
+        // Add the package to extra/dendrite-softnpu.tar.gz in the tuf repo.
+        let editor = editor_v2.clone();
+        let path = artifacts_path.join(format!("{SOFTNPU_DENDRITE}.tar.gz"));
+        jobs.push("tuf-v2-softnpu", async move {
+            editor.add_extra_target(SOFTNPU_DENDRITE_TARGET_NAME, path).await
+        })
+        .after("softnpu-package");
+    }
+
+    // Add the few omicron source files voxel needs to extra/omicron-src.tar so
+    // it does not rely on a download outside the TUF repo.
+    {
+        let editor = editor_v2.clone();
+        let path = args.output_dir.join("omicron-src.tar");
+        jobs.push("tuf-v2-omicron-src", async move {
+            omicron_src::write_tar(&WORKSPACE_DIR, &path)?;
+            editor.add_extra_target(omicron_src::TARGET_NAME, path).await
+        });
     }
 
     if args.verify_debug_libraries {
@@ -1008,6 +1102,8 @@ async fn main() -> Result<()> {
     .after("tuf-v2-host")
     .after("tuf-v2-recovery")
     .after("tuf-v2-zones")
+    .after("tuf-v2-softnpu")
+    .after("tuf-v2-omicron-src")
     .after("hubris-staging")
     .after("hubris-production")
     .after("hubris-sp");

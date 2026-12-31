@@ -783,8 +783,8 @@ only_for_targets.image = "standard"
 # the other `source.*` keys.
 source.type = "prebuilt"
 source.repo = "dendrite"
-source.commit = "01ff703036abfa02e12344d0bc446231fa8cc998"
-source.sha256 = "5e27e8ab4d1a6bdba518934fb72a7c9b477ea5a4674b47238fcf62d52c8385a1"
+source.commit = "75cef8288e783d252be128ab5265bd5f2d92db22"
+source.sha256 = "a11375e78431a1ea48d1ecb2112fea5c5eb1f679fc5df08eb70f61dff6e433a2"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -810,8 +810,8 @@ only_for_targets.image = "standard"
 # the other `source.*` keys.
 source.type = "prebuilt"
 source.repo = "dendrite"
-source.commit = "01ff703036abfa02e12344d0bc446231fa8cc998"
-source.sha256 = "11729ee7aebd40523f704ec6cc5a610289b735e5585e0dbb962c67de515f078a"
+source.commit = "75cef8288e783d252be128ab5265bd5f2d92db22"
+source.sha256 = "ccdea348132a9ca9858262ca2e49a5af6b555660a4e77221b83500b6317b4d43"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -830,8 +830,8 @@ only_for_targets.image = "standard"
 # the other `source.*` keys.
 source.type = "prebuilt"
 source.repo = "dendrite"
-source.commit = "01ff703036abfa02e12344d0bc446231fa8cc998"
-source.sha256 = "cee51cd43ea3043f851909b95f37bbb94d1a7a85a966e02f5c0744c8e522afa4"
+source.commit = "75cef8288e783d252be128ab5265bd5f2d92db22"
+source.sha256 = "28e2f776081683f862175a70370b4ba3a93d31005f85787f0765142709e73bd0"
 output.type = "zone"
 output.intermediate_only = true
 
@@ -1045,7 +1045,16 @@ switch = "softnpu"
 rack-topology = "single-sled"
 clickhouse-topology = "single-node"
 
-# A preset for the `a4x2` testbed environment.
+# A preset for `voxel` virtual racks.
+[target.preset.voxel]
+image = "standard"
+machine = "non-gimlet"
+switch = "softnpu"
+rack-topology = "multi-sled"
+clickhouse-topology = "single-node"
+
+# Deprecated: use `voxel`. Kept for tools that still ask for this preset by
+# name.
 [target.preset.a4x2]
 image = "standard"
 machine = "non-gimlet"

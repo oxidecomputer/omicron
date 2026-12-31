@@ -437,8 +437,24 @@ async fn do_package(
 
     let packages = config.packages_to_build();
 
-    let package_iter = packages.build_order();
-    for batch in package_iter {
+    let mut batches = packages.build_order().collect::<Vec<_>>();
+    // `build_order` leaves out intermediate packages that no composite package
+    // depends on. If one was explicitly requested with `--only`, package it
+    // anyway. (It has no dependencies, so it can go first.)
+    let requested = packages
+        .0
+        .iter()
+        .map(|(name, package)| (*name, *package))
+        .filter(|(name, _)| {
+            config.only().contains(name)
+                && !batches.iter().flatten().any(|(other, _)| other == name)
+        })
+        .collect::<Vec<_>>();
+    if !requested.is_empty() {
+        batches.insert(0, requested);
+    }
+
+    for batch in batches {
         let ui_refs = vec![ui.clone(); batch.len()];
         let pkg_stream = stream::iter(batch)
             .zip(stream::iter(ui_refs))

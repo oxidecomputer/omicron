@@ -274,6 +274,12 @@ impl Config {
         self
     }
 
+    /// Returns the packages set with [`Self::set_only`].
+    #[inline]
+    pub fn only(&self) -> &[PackageName] {
+        &self.only
+    }
+
     /// Returns the logger.
     #[inline]
     pub fn log(&self) -> &Logger {

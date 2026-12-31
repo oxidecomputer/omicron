@@ -550,8 +550,8 @@ digest = "0.10.7"
 dns-server = { path = "dns-server" }
 dns-server-api = { path = "dns-server-api" }
 dns-service-client = { path = "clients/dns-service-client" }
-dpd-client = { git = "https://github.com/oxidecomputer/dendrite", rev = "01ff703036abfa02e12344d0bc446231fa8cc998" }
-dpd-types = { git = "https://github.com/oxidecomputer/dendrite", rev = "01ff703036abfa02e12344d0bc446231fa8cc998" }
+dpd-client = { git = "https://github.com/oxidecomputer/dendrite", rev = "75cef8288e783d252be128ab5265bd5f2d92db22" }
+dpd-types = { git = "https://github.com/oxidecomputer/dendrite", rev = "75cef8288e783d252be128ab5265bd5f2d92db22" }
 dropshot = { version = "0.18.0", features = [ "usdt-probes" ] }
 dropshot-api-manager = "0.9.1"
 dropshot-api-manager-types = "0.9.1"
